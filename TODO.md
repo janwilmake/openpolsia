@@ -8,6 +8,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Google Business Profile API access**: Jan applies (Google's access request form; Claude fills it in Jan's browser, 6 Dec). Decided 6 Dec: apply now, build later (`research/polsia-comparison.md`). Once granted: the API in the Google Cloud project, then Claude builds it.
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
 - [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; read aloud (Aura 2 en/es) is built but off (`AI_TTS` = `1` turns it on; see "Later" below); Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
@@ -88,6 +89,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).
 - 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
 - 6 Dec (night): weekly review reminders live (#166, first run 07:00 UTC), SEO basics live (#187), new post card (#185), upload link fix (#184), TikTok demo video + review submitted.
 - 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
