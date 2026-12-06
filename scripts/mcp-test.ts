@@ -62,6 +62,19 @@
 // on 5xx, 429's Retry-After, 401 and no answer dropped, the daily cap, a
 // deleted company's triggers. Firing from mail: mail-domain-test; from
 // Stripe: stripe-test; app errors: app-logs-test.
+// MCP only, steps 3 and 4: the MCP apps (mcp-apps.ts). resources/list and
+// resources/read give the two views (the MCP app MIME type, inline scripts
+// that parse, nothing loaded from outside); pendingApprovals and overview
+// name their view (_meta.ui.resourceUri). pendingApprovals lists the open
+// cards with what approving does (text and structuredContent; reply drafts
+// from customer mail wrapped); decideCard runs the dashboard's own path
+// (founder-cards.ts): an email reply edited and sent, a post edited (links
+// follow) and marked as posted, a decision with an answer (the company AI's
+// follow-up task) and one from an agent (none), a live Stripe request sent
+// once (the approval replay) and never again, an app's kind of request
+// allowed and refused, an "Add key" card, Stripe's verification; a card of
+// another company can't be decided; stripeRule revokes and allows as the
+// Payments section; overview's numbers for a seeded company.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -99,6 +112,13 @@ import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/repos";
 import { paymentRoutineEvent } from "../src/stripe-connect";
 import { open as openSealed } from "../src/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
+import { founderCard, type FounderCardDeps } from "../src/founder-cards";
+import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME } from "../src/mcp-apps";
+import { askApproval, stripeCardActions } from "../src/stripe-tools";
+import { STRIPE_LOCAL_SQL } from "../src/stripe-apps";
+import { ensureAnalytics } from "../src/analytics";
+import { requestSecret } from "../src/secrets";
+import { createCard } from "../src/cards";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -284,6 +304,20 @@ function depsOf(id: string) {
     onSecretChange: async (name: string, saved: boolean) => void secretHooks.push([id, name, saved])
   };
 }
+/** What deciding a card needs in the fake DO (company-do.ts founderCardDeps):
+ *  the founder-only actions of apps and payments, live updates, tasks */
+const founderNotified: string[] = [];
+function founderDeps(id: string, company: { id: string; slug: string; name: string }): FounderCardDeps {
+  const d = depsOf(id);
+  return {
+    sender: { sql: d.sql, resendApiKey: "", companySlug: company.slug, companyName: company.name, mailDryRun: true, db: DB, companyId: company.id },
+    site: async () => company.slug,
+    actions: () => ({ ...d.apps!.cardActions(), ...stripeCardActions({ env: d.env, sql: d.sql, companyId: async () => company.id, stripe: (d.apps as any).stripe }) }),
+    notify: (type) => void founderNotified.push(type),
+    addTask: async (title, description) =>
+      d.sql.exec("INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, 'todo', ?)", crypto.randomUUID(), title, description, new Date().toISOString())
+  };
+}
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
@@ -306,6 +340,12 @@ const COMPANY_DO = {
       return out;
     },
     mcpAccountNote: async (what: string) => void accountNotes.push({ company: id, what }),
+    // The MCP apps' side of the DO (company-do.ts: the same functions)
+    mcpFounderCard: async (company: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(founderDeps(id, company), cardId, op, input),
+    mcpAppData: async (company: any, what: "cards" | "overview") => {
+      const co = companies[id] || (depsOf(id), companies[id]);
+      return appDataInDo({ sql: co.sql, apps: co.apps, slug: company.slug, site: company.slug }, what);
+    },
     fetch: async (req: Request) => {
       const text = await req.text().catch(() => "");
       doFetches.push({ company: id, path: new URL(req.url).pathname, body: text ? JSON.parse(text) : null });
@@ -444,7 +484,9 @@ const MCP_TOOLS = [...TOOL_SCOPES.mcp].sort();
 const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
-const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS].sort();
+// The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
+const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule"];
+const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
 const founder = await sessionCookie("u1");
 
 // ---------- The scope ----------
@@ -611,9 +653,9 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   assert.equal(q(`SELECT COUNT(*) AS n FROM user_billing`)[0].n, 0, "no credits touched");
 });
 
-await test("never over MCP: decideCard, createTask, editTask, requestSecret, justBash, webFetch; a customer's clone link is refused", async () => {
+await test("never over MCP: createTask, editTask, requestSecret, justBash, webFetch; a customer's clone link is refused", async () => {
   const client = sdk!.client;
-  for (const name of ["decideCard", "createTask", "editTask", "requestSecret", "justBash", "webFetch", "webSearch"]) {
+  for (const name of ["createTask", "editTask", "requestSecret", "justBash", "webFetch", "webSearch"]) {
     await assert.rejects(client.callTool({ name, arguments: { id: "x", title: "t", command: "ls", url: "https://x.example" } }), /Unknown tool/, name);
   }
   const link = await client.callTool({ name: "repoCloneLink", arguments: { repo: "x", for: "customer" } });
@@ -626,7 +668,7 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
   assert.ok(rows.length >= 6, "calls logged");
   assert.ok(rows.every((r) => r.company_id === "c1" && r.client_name === "Claude Code (check)"));
   assert.ok(rows.some((r) => r.tool === "whoami" && r.ok === 1));
-  assert.ok(rows.some((r) => r.tool === "decideCard" && r.ok === 0), "refused calls too");
+  assert.ok(rows.some((r) => r.tool === "createTask" && r.ok === 0), "refused calls too");
   assert.equal(argsSummary({ name: "K", value: "v4lue" }, "setSecret"), '{"name":"K","value":"***"}');
   assert.equal(
     argsSummary({ mode: "live", method: "GET", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRequest"),
@@ -655,7 +697,7 @@ await test("protocol: versions, ping, notifications 202, unknown method, batches
   assert.equal(((await (await init("2099-01-01")).json()) as any).result.protocolVersion, MCP_PROTOCOL_VERSIONS[0]);
   assert.deepEqual(((await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "ping" })).json()) as any).result, {});
   assert.equal((await rpc(token, { jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
-  assert.equal(((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "resources/list" })).json()) as any).error.code, -32601);
+  assert.equal(((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "prompts/list" })).json()) as any).error.code, -32601);
   assert.equal((await rpc(token, [{ jsonrpc: "2.0", id: 4, method: "ping" }])).status, 400);
   assert.equal((await rpc(token, { jsonrpc: "2.0", id: 5, method: "ping" }, { "mcp-protocol-version": "1999-01-01" })).status, 400);
   assert.equal((await rpc(token, { jsonrpc: "2.0", id: 6, method: "ping" }, { origin: "http://evil.example" })).status, 403);
@@ -1217,7 +1259,8 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.match(pre, /Access: full/);
   assert.match(pre, /uploadLink for apps\/<app>\/.*deployApp.*testApp.*promoteApp.*rollbackApp/s);
   assert.match(pre, /nothing waits for a card: sendMail sends at once, and a live Stripe request moves real money at once/);
-  assert.match(pre, /Not from here: deciding cards/);
+  assert.match(pre, /pendingApprovals shows them.*decideCard decides one only when the founder says so for that card/);
+  assert.match(pre, /Not from here: tasks for the company AI/);
   assert.match(pre, /Secret values are never shown, also not the ones you set/);
   assert.match(pre, /uploadSecretLink.*never ask for a value in the chat/);
   assert.doesNotMatch(pre, /setSecret/);
@@ -3618,6 +3661,419 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
   const back = await s7("restoreFromTrash", { id: del.json.trashed[0].id });
   assert.equal(back.isError, false, JSON.stringify(back.json));
   assert.ok(r2.objects.has("c1/files/reports/q3.pdf"), "restored");
+});
+
+// ---------- MCP only, steps 3 and 4: the MCP apps (mcp-apps.ts) ----------
+
+ip = "198.51.100.200";
+const appConn = await rawConnect(founder, (await register("Claude (apps)")).client_id);
+const T = appConn.access_token;
+const tool = async (name: string, args: Record<string, unknown> = {}) => {
+  freshMinute();
+  const r = (await callTool(T, name, args)) as any;
+  assert.ok(r.result, JSON.stringify(r).slice(0, 300));
+  return { isError: r.result.isError as boolean, text: r.result.content[0].text as string, data: r.result.structuredContent as any };
+};
+const c1Card = (id: string) => ([...companies.c1.sql.exec("SELECT * FROM card WHERE id = ?", id)] as any[])[0];
+const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: any) => c.id);
+/** Close every open card of c1 (so each check starts from a known queue) */
+const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
+
+await test("MCP apps: initialize offers resources; resources/list and read give two self-contained views; pendingApprovals and overview name them", async () => {
+  const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
+  assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
+  assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
+  const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
+  assert.deepEqual(list.result.resources.map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
+    const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
+    const c = read.result.contents[0];
+    assert.equal(c.uri, uri);
+    assert.equal(c.mimeType, MCP_APP_MIME);
+    assert.match(c.text, /^<!DOCTYPE html>/);
+    assert.match(c.text, /"ui\/initialize"/);
+    assert.match(c.text, /protocolVersion: "2026-01-26"/);
+    assert.match(c.text, /ui\/notifications\/initialized/);
+    assert.match(c.text, /ui\/notifications\/size-changed/);
+    assert.match(c.text, /#f7f5ef/);
+    assert.doesNotMatch(c.text, /<script[^>]+src=|<link[^>]+href=|@import|url\(/i, "nothing loaded from outside");
+    assert.doesNotMatch(c.text, /innerHTML/, "data goes in as text, never as HTML");
+    const scripts = [...c.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m: any) => m[1]);
+    assert.equal(scripts.length, 1);
+    new Function(scripts[0]);
+  }
+  const missing = (await (await rpc(T, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: "ui://openpolsia/nope.html" } })).json()) as any;
+  assert.equal(missing.error.code, -32002);
+  const tools = ((await (await rpc(T, { jsonrpc: "2.0", id: 5, method: "tools/list" })).json()) as any).result.tools as any[];
+  const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+  assert.equal(byName.pendingApprovals._meta.ui.resourceUri, APPROVALS_URI);
+  assert.equal(byName.pendingApprovals._meta["ui/resourceUri"], APPROVALS_URI, "the older key too");
+  assert.equal(byName.overview._meta.ui.resourceUri, OVERVIEW_URI);
+  assert.equal(byName.decideCard.annotations.destructiveHint, true);
+  assert.deepEqual(byName.decideCard.inputSchema.properties.decision.enum, ["approve", "reject", "edit"]);
+  assert.equal(byName.stripeRule.inputSchema.required.join(), "kind,action");
+  // Without a session: still c1 (the founder's one company)
+  assert.equal(toolJson(await callTool(T, "whoami")).company.id, "c1");
+});
+
+await test("pendingApprovals: the open cards, oldest first, with what approving does; a reply drafted from customer mail is wrapped; empty says so", async () => {
+  clearCards();
+  const empty = await tool("pendingApprovals");
+  assert.equal(empty.isError, false);
+  assert.equal(empty.text, "Nothing waits for the founder.");
+  assert.deepEqual(empty.data.cards, []);
+  companies.c1.sql.exec(
+    "INSERT INTO email (id, subject, body, from_addr, to_addr, created_at, needs_reply, origin) VALUES ('em-apps', 'Order question', 'Where is my order?', 'jane@example.com', 'hi@acme.openpolsia.app', ?, 1, 'inbound')",
+    new Date().toISOString()
+  );
+  const draft = await tool("draftReply", { emailId: "em-apps", body: "Hi Jane, it ships today." });
+  assert.equal(draft.isError, false, draft.text);
+  const post = await tool("proposeCard", { kind: "post", title: "Launch post", body: "For the launch", payload: { text: "We launched! acme.openpolsia.app", channels: ["x", "linkedin"] } });
+  assert.equal(post.isError, false, post.text);
+  const r = await tool("pendingApprovals");
+  assert.equal(r.data.cards.length, 2);
+  const [reply, p] = r.data.cards;
+  assert.equal(reply.tag, "Email reply");
+  assert.equal(reply.from, "customer email");
+  assert.equal(reply.approve.label, "Send");
+  assert.match(reply.approve.does, /Sends this email to jane@example\.com from the company address/);
+  assert.equal(reply.confirm, true);
+  assert.match(reply.text.value, /^<<<UNTRUSTED INPUT id=[0-9a-f]+: email body of a reply card/);
+  assert.match(reply.text.value, /Hi Jane, it ships today\./);
+  assert.equal(p.tag, "Post");
+  assert.equal(p.from, "connected agent");
+  assert.equal(p.approve.label, "Mark as posted");
+  assert.equal(p.text.value, "We launched! acme.openpolsia.app");
+  assert.deepEqual(p.links.map((l: any) => l.label), ["Post on X", "LinkedIn"]);
+  // The text version: the same cards, what each does, the reply wrapped
+  assert.match(r.text, /^2 cards wait for the founder, oldest first\. Decide one with decideCard only on the founder's word\./);
+  assert.match(r.text, /1\. \[Email reply\] <<<UNTRUSTED INPUT/);
+  assert.match(r.text, /Send: Sends this email to jane@example\.com/);
+  assert.match(r.text, /2\. \[Post\] Launch post \(id [0-9a-f-]+\) from connected agent/);
+  assert.match(r.text, /Post on X: https:\/\/twitter\.com\/intent\/tweet\?text=/);
+});
+
+await test("decideCard: an email reply edited, then sent with the edited text (the dashboard's path: sent once, card done, a note)", async () => {
+  const [reply] = (await tool("pendingApprovals")).data.cards;
+  const notes = accountNotes.length;
+  const edited = await tool("decideCard", { id: reply.id, decision: "edit", text: "Hi Jane, it shipped this morning." });
+  assert.equal(edited.isError, false, edited.text);
+  assert.match(edited.text, /^Saved: .*It still waits for the founder\./s);
+  assert.equal(JSON.parse(c1Card(reply.id).payload).body, "Hi Jane, it shipped this morning.");
+  assert.equal(c1Card(reply.id).status, "pending");
+  const sent = await tool("decideCard", { id: reply.id, decision: "approve", text: "Hi Jane, it shipped this morning. Thanks!" });
+  assert.equal(sent.isError, false, sent.text);
+  assert.equal(c1Card(reply.id).status, "done");
+  const mail = ([...companies.c1.sql.exec("SELECT * FROM email WHERE origin = 'sent' AND to_addr = 'jane@example.com'")] as any[]).at(-1);
+  assert.equal(mail.body, "Hi Jane, it shipped this morning. Thanks!");
+  assert.match(mail.subject, /^Re: Order question/);
+  assert.match(sent.text, /^Approved: /);
+  assert.match(sent.text, /1 card still waits\./);
+  assert.equal(sent.data.remaining, 1);
+  assert.ok(founderNotified.includes("email") && founderNotified.includes("card"), "live updates as from the dashboard");
+  assert.deepEqual(
+    accountNotes.slice(notes).map((n) => n.what),
+    ["edited the card `a reply drafted from a customer email`", "approved the card `a reply drafted from a customer email`"]
+  );
+  const again = await tool("decideCard", { id: reply.id, decision: "approve" });
+  assert.equal(again.isError, true);
+  assert.match(again.text, /No card with this id waits/);
+});
+
+await test("decideCard: a post edited (its links follow), then marked as posted; another rejected; bad input refused", async () => {
+  const [p] = (await tool("pendingApprovals")).data.cards;
+  const e = await tool("decideCard", { id: p.id, decision: "edit", text: "We launched today!" });
+  assert.equal(e.isError, false, e.text);
+  assert.match(e.data.card.links[0].url, /text=We%20launched%20today!/);
+  assert.match(e.text, /Post on X: https:\/\/twitter\.com\/intent\/tweet\?text=We%20launched%20today!/);
+  assert.equal((await tool("decideCard", { id: p.id, decision: "edit" })).text, JSON.stringify({ error: 'decision "edit" needs text: the new text.' }));
+  assert.match((await tool("decideCard", { id: p.id, decision: "maybe" })).text, /decision must be approve, reject, edit/);
+  assert.match((await tool("decideCard", { id: p.id, decision: "approve", force: "yes" })).text, /unknown `force`/);
+  assert.match((await tool("decideCard", { id: p.id, decision: "approve", answer: "ok" })).text, /answer is for decision and other cards/);
+  const done = await tool("decideCard", { id: p.id, decision: "approve" });
+  assert.equal(done.isError, false, done.text);
+  assert.equal(c1Card(p.id).status, "done", "a post approved is a post the founder posted");
+  assert.match(done.text, /^Marked as posted: Launch post\./);
+  const id2 = JSON.parse((await tool("proposeCard", { kind: "post", title: "Second post", payload: { text: "More news" } })).text).card.id;
+  const rej = await tool("decideCard", { id: id2, decision: "reject" });
+  assert.equal(rej.isError, false, rej.text);
+  assert.equal(c1Card(id2).status, "rejected");
+  assert.match(rej.text, /Nothing else waits\./);
+});
+
+await test("decideCard: decisions with an answer: the company AI's card gets its follow-up task, an agent's card none", async () => {
+  const tasks = () => [...companies.c1.sql.exec("SELECT title, description FROM task")] as any[];
+  const before = tasks().length;
+  const ai = createCard(companies.c1.sql, "acme", { kind: "decision", title: "Raise the price to 19?", body: "Three customers asked for more.", payload: { price: 19 } }, "operator");
+  assert.ok("card" in ai);
+  const v = (await tool("pendingApprovals")).data.cards.find((c: any) => c.id === ai.card.id);
+  assert.equal(v.tag, "Decision");
+  assert.equal(v.answer, true);
+  assert.match(v.approve.does, /the company AI acts on it next/);
+  const ok = await tool("decideCard", { id: ai.card.id, decision: "approve", answer: "Yes, from Monday" });
+  assert.equal(ok.isError, false, ok.text);
+  assert.equal(c1Card(ai.card.id).status, "approved");
+  assert.equal(c1Card(ai.card.id).result, "Yes, from Monday");
+  assert.equal(tasks().length, before + 1);
+  assert.match(tasks().at(-1).description, /The founder approved the card "Raise the price to 19\?".*answered: "Yes, from Monday"/s);
+  const mine = JSON.parse((await tool("proposeCard", { kind: "decision", title: "Pick a color" })).text).card;
+  const no = await tool("decideCard", { id: mine.id, decision: "reject", answer: "Neither" });
+  assert.equal(no.isError, false, no.text);
+  assert.equal(c1Card(mine.id).status, "rejected");
+  assert.equal(tasks().length, before + 1, "no task for an agent's card");
+});
+
+await test("decideCard: an \"Add key\" card points to uploadSecretLink and can be put off; Stripe's verification card can be put off", async () => {
+  const ask = requestSecret(companies.c1.sql, "acme", { name: "MAILCHIMP_KEY", why: "To add sign-ups to the list" });
+  assert.ok("card" in ask, JSON.stringify(ask));
+  const list = await tool("pendingApprovals");
+  const v = list.data.cards.find((c: any) => c.id === ask.card.id);
+  assert.equal(v.tag, "Add key");
+  assert.equal(v.secretName, "MAILCHIMP_KEY");
+  assert.equal(v.text, null);
+  assert.match(list.text, /To add it: uploadSecretLink \{"name": "MAILCHIMP_KEY"\}/);
+  const a = await tool("decideCard", { id: ask.card.id, decision: "approve" });
+  assert.equal(a.isError, true);
+  assert.match(a.text, /uploadSecretLink \{\\"name\\": \\"MAILCHIMP_KEY\\"\}/);
+  assert.match((await tool("decideCard", { id: ask.card.id, decision: "approve", text: "x" })).text, /can't be edited/);
+  assert.equal(c1Card(ask.card.id).status, "pending");
+  assert.equal((await tool("decideCard", { id: ask.card.id, decision: "reject" })).isError, false);
+  assert.equal(c1Card(ask.card.id).status, "rejected");
+  const onboard = ([...companies.c1.sql.exec("SELECT id FROM card WHERE status = 'pending' AND json_extract(payload, '$._action') = 'stripe_onboard'")] as any[])[0];
+  if (onboard) {
+    const ov = (await tool("pendingApprovals")).data.cards.find((c: any) => c.id === onboard.id);
+    assert.equal(ov.tag, "Stripe verification");
+    assert.equal(ov.reject.label, "Not now");
+    assert.equal((await tool("decideCard", { id: onboard.id, decision: "reject" })).isError, false);
+  }
+});
+
+await test("decideCard: a card of another company can't be decided (nor seen); it stays pending", async () => {
+  const other = createCard(companies.c2.sql, "other", { kind: "decision", title: "Other's decision" }, "operator");
+  assert.ok("card" in other);
+  assert.ok(!(await openIds()).includes(other.card.id));
+  for (const decision of ["approve", "reject", "edit"]) {
+    const r = await tool("decideCard", { id: other.card.id, decision, ...(decision === "edit" ? { text: "x" } : {}) });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /No card with this id waits for the founder/);
+  }
+  assert.equal(([...companies.c2.sql.exec("SELECT status FROM card WHERE id = ?", other.card.id)] as any[])[0].status, "pending");
+  // Another user's connection doesn't reach c1's cards either
+  const theirs = await rawConnect(await sessionCookie("u2"), (await register("Other (apps)")).client_id);
+  const mine = createCard(companies.c1.sql, "acme", { kind: "decision", title: "Only mine" }, "operator");
+  assert.ok("card" in mine);
+  freshMinute();
+  const r = (await callTool(theirs.access_token, "decideCard", { id: mine.card.id, decision: "approve" })) as any;
+  assert.equal(r.result.isError, true);
+  assert.equal(c1Card(mine.card.id).status, "pending");
+  companies.c1.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", mine.card.id);
+});
+
+// D1's payment tables for the rest (revenue, app rules, fee returns)
+for (const m of ["0028_stripe_revenue.sql", "0029_stripe_app_rules.sql", "0032_stripe_webhook_problem.sql", "0035_stripe_fee_refunded.sql"]) main.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
+companies.c1.db.exec(STRIPE_LOCAL_SQL);
+const liveKey = "opsk_live_" + "A".repeat(42) + "L";
+
+await test("decideCard: a live Stripe request the company AI asked for is sent once on approval (the replay), never twice; a rejected one is never sent", async () => {
+  clearCards();
+  await withStripe(async (stripeCalls) => {
+    (companies.c1.apps as any).stripe.keyOf = async (holder: string) => (holder === "ai_live" ? liveKey : null);
+    main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    const ctx = { sql: companies.c1.sql, env: depsOf("c1").env, companyId: "c1", slug: "acme" };
+    const held = { method: "POST", path: "/v1/refunds", query: "", body: "payment_intent=pi_1&amount=500" };
+    const res = await askApproval(ctx, held, "ai_live");
+    assert.equal(res.status, 403, "the AI is told it waits for the founder");
+    const v = (await tool("pendingApprovals")).data.cards[0];
+    assert.equal(v.tag, "Live Stripe");
+    assert.equal(v.money, true);
+    assert.equal(v.confirm, true);
+    assert.match(v.approve.does, /live Stripe account, once: real money/);
+    assert.ok(v.details.some(([k, val]: string[]) => k === "what" && /Refund €5\.00 of payment pi_1/.test(val)), JSON.stringify(v.details));
+    assert.ok(!v.details.some(([k]: string[]) => k.startsWith("_")), "no system fields");
+    assert.match((await tool("decideCard", { id: v.id, decision: "edit", text: "amount=99999" })).text, /can't be edited/);
+    const before = stripeCalls.filter((c) => c.path === "/v1/refunds").length;
+    const ok = await tool("decideCard", { id: v.id, decision: "approve" });
+    assert.equal(ok.isError, false, ok.text);
+    const sent = stripeCalls.filter((c) => c.path === "/v1/refunds");
+    assert.equal(sent.length, before + 1, "sent once");
+    assert.equal(sent.at(-1)!.body, "payment_intent=pi_1&amount=500");
+    assert.equal(sent.at(-1)!.account, "acct_live_c1");
+    assert.equal(c1Card(v.id).status, "approved");
+    assert.match(c1Card(v.id).result, /^Done in live mode: refund re_/);
+    assert.match(ok.text, /Result: Done in live mode: refund re_/);
+    assert.equal(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM stripe_sent_request")] as any[])[0].n, 1);
+    // Twice: the card is handled; even put back to pending, the record stops a second send
+    assert.equal((await tool("decideCard", { id: v.id, decision: "approve" })).isError, true);
+    companies.c1.sql.exec("UPDATE card SET status = 'pending', result = NULL WHERE id = ?", v.id);
+    const replay = await tool("decideCard", { id: v.id, decision: "approve" });
+    assert.match(replay.text, /Already sent once/);
+    assert.equal(stripeCalls.filter((c) => c.path === "/v1/refunds").length, before + 1, "never twice");
+    // Rejected: nothing sent
+    assert.equal((await askApproval(ctx, { ...held, body: "payment_intent=pi_1&amount=700" }, "ai_live")).status, 403);
+    const v2 = (await tool("pendingApprovals")).data.cards[0];
+    assert.equal((await tool("decideCard", { id: v2.id, decision: "reject" })).isError, false);
+    assert.equal(c1Card(v2.id).status, "rejected");
+    assert.equal(stripeCalls.filter((c) => c.path === "/v1/refunds").length, before + 1);
+  });
+});
+
+await test("decideCard and stripeRule: an app's kind of live request allowed and refused as in the Payments section; stripeStatus names the kinds", async () => {
+  clearCards();
+  await withStripe(async () => {
+    const ctx = { sql: companies.c1.sql, env: depsOf("c1").env, companyId: "c1", slug: "acme" };
+    const held = { method: "POST", path: "/v1/coupons", query: "", body: "percent_off=50&duration=once" };
+    const kindA = { kind: "POST /v1/coupons: make coupons", reasons: ["make coupons"] };
+    const kindB = { kind: "POST /v1/refunds: refund payments", reasons: ["refund payments"] };
+    assert.equal((await askApproval(ctx, held, "app:shop:production", kindA)).status, 403);
+    assert.equal((await askApproval(ctx, { ...held, path: "/v1/refunds", body: "charge=ch_1" }, "app:shop:production", kindB)).status, 403);
+    const [a, b] = (await tool("pendingApprovals")).data.cards;
+    assert.equal(a.tag, "Live Stripe rule");
+    assert.equal(a.approve.label, "Allow");
+    assert.match(a.approve.does, /^Lets shop make coupons, for every customer, until revoked \(stripeRule\)\./);
+    assert.equal(b.reject.label, "Refuse");
+    assert.equal((await tool("decideCard", { id: a.id, decision: "approve" })).isError, false);
+    assert.equal((await tool("decideCard", { id: b.id, decision: "reject" })).isError, false);
+    const rule = q(`SELECT * FROM stripe_app_rule WHERE company_id = 'c1' AND app = 'shop' AND revoked_at IS NULL`);
+    assert.equal(rule.length, 1);
+    assert.equal(rule[0].kind, kindA.kind);
+    const refusal = q(`SELECT * FROM stripe_app_refusal WHERE company_id = 'c1' AND app = 'shop'`);
+    assert.equal(refusal.length, 1, "refused for 7 days");
+    // stripeStatus names each kind for stripeRule
+    const st = toolJson(await callTool(T, "stripeStatus"));
+    assert.ok(st.appApprovals.allowed[0].endsWith(`(stripeRule kind ${rule[0].id})`), st.appApprovals.allowed[0]);
+    assert.ok(st.appApprovals.refused[0].endsWith(`(stripeRule kind ${refusal[0].id})`), st.appApprovals.refused[0]);
+    // A wrong pair: refused, with the list
+    const wrong = await tool("stripeRule", { kind: refusal[0].id, action: "revoke" });
+    assert.equal(wrong.isError, true);
+    assert.match(wrong.text, /No allowed kind .* Allowed \(revoke\): shop may make coupons \(kind /);
+    const notes = accountNotes.length;
+    const rev = await tool("stripeRule", { kind: rule[0].id, action: "revoke" });
+    assert.equal(rev.isError, false, rev.text);
+    assert.equal(rev.text, "Revoked: shop may no longer make coupons; the next such request asks the founder again (a card).");
+    assert.ok(q(`SELECT revoked_at FROM stripe_app_rule WHERE id = ?`, rule[0].id)[0].revoked_at);
+    assert.equal((await tool("stripeRule", { kind: rule[0].id, action: "revoke" })).isError, true, "once");
+    const allow = await tool("stripeRule", { kind: refusal[0].id, action: "allow" });
+    assert.equal(allow.isError, false, allow.text);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_app_refusal WHERE company_id = 'c1'`)[0].n, 0);
+    assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_app_rule WHERE company_id = 'c1' AND kind = ? AND revoked_at IS NULL`, kindB.kind)[0].n, 1);
+    assert.deepEqual(
+      accountNotes.slice(notes).map((n) => n.what),
+      ["revoked a kind of live Stripe request for `shop`: `make coupons`", "allowed a kind of live Stripe request for `shop`: `refund payments`"]
+    );
+    // Another company's rule can't be touched from here
+    main.prepare(`INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('rule-c2', 'c2', 'shop', 'k', ?)`).run(now);
+    assert.equal((await tool("stripeRule", { kind: "rule-c2", action: "revoke" })).isError, true);
+    assert.equal(q(`SELECT revoked_at FROM stripe_app_rule WHERE id = 'rule-c2'`)[0].revoked_at, null);
+  });
+});
+
+await test("overview: the seeded company's apps, visitors, errors, sign-ups, revenue this month, waiting cards and mail, domains, usage and plan (text too)", async () => {
+  clearCards();
+  const co = companies.c1;
+  ensureAnalytics(co.sql);
+  const day = (ago: number) => new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10);
+  co.sql.exec("DELETE FROM an_day");
+  co.sql.exec("INSERT INTO an_day (app, env, day, views, visitors, forms, e5) VALUES ('site', 'production', ?, 30, 12, 1, 2)", day(0));
+  co.sql.exec("INSERT INTO an_day (app, env, day, views, visitors) VALUES ('site', 'production', ?, 8, 5)", day(9));
+  co.sql.exec("INSERT INTO an_day (app, env, day, views, visitors) VALUES ('site', 'preview', ?, 99, 99)", day(0));
+  createCard(co.sql, "acme", { kind: "decision", title: "One" }, "operator");
+  createCard(co.sql, "acme", { kind: "other", title: "Two" }, "operator");
+  co.sql.exec("UPDATE email SET needs_reply = 0");
+  co.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, created_at, needs_reply, origin) VALUES ('em-o1', 's', 'b', 'a@example.com', 'hi@acme', ?, 1, 'inbound')", new Date().toISOString());
+  const month = new Date().toISOString().slice(0, 7);
+  main.prepare("DELETE FROM stripe_charge").run();
+  const charge = main.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES (?, ?, ?, 'eur', ?, ?, ?, ?, ?)");
+  const t0 = new Date().toISOString();
+  charge.run("ch_m1", "c1", "live", 5000, 0, 1000, t0, now);
+  charge.run("ch_m2", "c1", "live", 2500, 500, 500, t0, now);
+  charge.run("ch_old", "c1", "live", 90000, 0, 18000, "2020-01-15T00:00:00.000Z", now);
+  charge.run("ch_t", "c1", "test", 1234, 0, 247, t0, now);
+  charge.run("ch_c2", "c2", "live", 7777, 0, 1555, t0, now);
+  for (const m of ["0014_custom_domains.sql", "0015_domain_history.sql", "0017_app_domains.sql", "0018_domain_setup.sql", "0023_domain_app_name.sql", "0034_domain_lapse.sql", "0036_domain_wildcard.sql"]) {
+    try {
+      main.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
+    } catch (e) {
+      console.log(`  (${m}: ${String(e).slice(0, 120)})`);
+    }
+  }
+  main.prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, created_at, updated_at) VALUES ('shop.example.com', 'c1', 't', 'site', ?, ?)`).run(now, now);
+  // A worker app with sign-ups next to the website (read as the dashboard reads them)
+  const apps = co.apps as any;
+  const realList = apps.list;
+  const realSignups = apps.signupSummary;
+  apps.list = (slug: string) => [
+    ...realList.call(apps, slug),
+    {
+      name: "booking",
+      main: false,
+      kind: "worker",
+      database: true,
+      production: { created_at: now },
+      preview: { created_at: now },
+      liveUrl: "https://booking--acme.openpolsia.app",
+      previewUrl: null,
+      previewAhead: false,
+      disabled: null,
+      lastError: { message: "TypeError: x is undefined\n at y" }
+    }
+  ];
+  apps.signupSummary = async (name: string) => (name === "booking" ? { total: 7, recent: [] } : null);
+  main.prepare("UPDATE user_billing SET subscribed_company_count = 1 WHERE user_id = 'u1'").run();
+  main.prepare(`UPDATE "company" SET active = 1 WHERE id = 'c1'`).run();
+  env.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
+  try {
+    await withStripe(async () => {
+      const r = await tool("overview");
+      assert.equal(r.isError, false, r.text);
+      const d = r.data;
+      assert.deepEqual(d.company, { name: "Acme", slug: "acme" });
+      assert.deepEqual(d.plan, { subscribed: true, companiesCovered: 1, active: true, tier: "paid" });
+      const site = d.apps.find((a: any) => a.name === "site");
+      assert.equal(site.main, true);
+      assert.equal(site.visitors, 12, "live only, last 7 days");
+      assert.equal(site.visitorsBefore, 5);
+      assert.equal(site.views, 30);
+      assert.equal(site.forms, 1);
+      assert.equal(site.errors, 2);
+      const booking = d.apps.find((a: any) => a.name === "booking");
+      assert.equal(booking.state, "live");
+      assert.equal(booking.signups, 7);
+      assert.equal(booking.address, "https://booking--acme.openpolsia.app");
+      assert.equal(booking.lastError, "TypeError: x is undefined");
+      assert.deepEqual(d.waiting, { cards: 2, mail: 1 });
+      assert.equal(d.revenue.month, month);
+      assert.equal(d.revenue.live, "ready");
+      assert.deepEqual(d.revenue.liveRevenue, [{ currency: "eur", payments: 2, gross: 7500, refunds: 500, fee: 1500, net: 5500 }], "this month only, this company only");
+      assert.deepEqual(d.revenue.testRevenue.map((x: any) => x.gross), [1234]);
+      assert.deepEqual(d.domains.map((x: any) => [x.hostname, x.live]), [["shop.example.com", false]]);
+      assert.ok(d.usage && typeof d.usage.usd === "number" && d.usage.budgetUsd > 0, JSON.stringify(d.usage));
+      // The same as text
+      assert.match(r.text, /^Acme \(acme\) · subscribed \(covers 1 company\), this one active\n/);
+      assert.match(r.text, /12 visitors \(5 the week before\), 30 page views, 1 form · 2 errors for visitors/);
+      assert.match(r.text, /- booking · live · https:\/\/booking--acme\.openpolsia\.app.* · 7 sign-ups · last error: TypeError: x is undefined/);
+      assert.match(r.text, /Revenue this month \(live\): €75\.00 from 2 payments \(fee €15\.00, net €55\.00\)\./);
+      assert.match(r.text, /Waiting: 2 cards \(pendingApprovals\), 1 customer email to answer \(listMail\)\./);
+      assert.match(r.text, /Domains: shop\.example\.com \(site, /);
+      assert.match(r.text, /Usage this month: \$[\d.]+ of \$\d+/);
+    });
+  } finally {
+    delete env.STRIPE_TEST_SECRET_KEY;
+    apps.list = realList;
+    apps.signupSummary = realSignups;
+    clearCards();
+  }
+});
+
+await test("the app tools without a company answer that one is needed", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u9', 'u9', 'nine@example.com', 1, ?, ?)`).run(now, now);
+  const g = await rawConnect(await sessionCookie("u9"), (await register("No company (apps)")).client_id);
+  for (const name of ["pendingApprovals", "overview", "decideCard", "stripeRule"]) {
+    freshMinute();
+    const r = (await callTool(g.access_token, name, name === "decideCard" ? { id: "x", decision: "approve" } : name === "stripeRule" ? { kind: "x", action: "allow" } : {})) as any;
+    assert.equal(r.result.isError, true, name);
+    assert.match(r.result.content[0].text, /company/i, name);
+  }
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

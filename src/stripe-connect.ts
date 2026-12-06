@@ -1695,7 +1695,7 @@ async function webhookMayMissEvents(env: Env, mode: StripeMode): Promise<boolean
 export async function paymentsSummary(
   env: Env,
   companyId: string,
-  opts: { fromStripe?: boolean; waitMs?: number; waitUntil?: (p: Promise<unknown>) => void } = {}
+  opts: { fromStripe?: boolean; waitMs?: number; waitUntil?: (p: Promise<unknown>) => void; /** Revenue only from payments since (ISO), e.g. this month's (overview, mcp-apps.ts) */ since?: string } = {}
 ): Promise<PaymentsSummary> {
   if (opts.fromStripe) {
     const sync = syncRecentCharges(env, companyId, { onlyWithoutWebhook: true, minAgeMs: 60_000, timeoutMs: 3_000 }).catch(() => null);
@@ -1714,9 +1714,9 @@ export async function paymentsSummary(
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
        SUM(disputed_lost) AS disputes, SUM(CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END) AS known_fee,
        SUM(CASE WHEN fee IS NOT NULL THEN 0 WHEN created_at >= ? THEN MAX(0, captured - refunded) ELSE captured END) AS unknown_base
-     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`
+     FROM stripe_charge WHERE company_id = ?${opts.since ? " AND created_at >= ?" : ""} GROUP BY mode, currency ORDER BY gross DESC`
   )
-    .bind(sinceIso, companyId)
+    .bind(sinceIso, companyId, ...(opts.since ? [opts.since] : []))
     .all<Row>();
   const revenue: Record<StripeMode, RevenueLine[]> = { test: [], live: [] };
   for (const r of rows) {
@@ -1855,6 +1855,14 @@ export async function allowRefusedAppKind(db: D1Database, companyId: string, ref
   if (!r) return false;
   await allowAppKind(db, companyId, r.app, r.kind);
   return true;
+}
+
+/** The founder changes one kind of live request for apps: revokes an
+ *  allowed one (a rule's id) or allows a refused one (a refusal's id). The
+ *  Payments section (POST /api/company/:cid/stripe/(rules|refusals)/:id/
+ *  (revoke|allow), worker.ts) and stripeRule over MCP (mcp-apps.ts). */
+export async function changeAppRule(db: D1Database, companyId: string, action: "revoke" | "allow", id: string): Promise<boolean> {
+  return action === "revoke" ? (await revokeAppRules(db, companyId, { id })) > 0 : allowRefusedAppKind(db, companyId, id);
 }
 
 /** Revoke rules: one (by id), or every rule of an app (also forgetting its
