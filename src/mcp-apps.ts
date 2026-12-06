@@ -538,7 +538,9 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
       text: { label: "Post", value: String(p.text || "") },
       confirm: postsTo.length > 0,
       details: [
-        ...shown(["text", "channels", "tiktok"]),
+        ...shown(["text", "channels", "tiktok", "media"]),
+        // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
+        ...(Array.isArray(p.media) && p.media.length ? ([["Media", p.media.map(String).join(", ")]] as [string, string][]) : []),
         ...tiktokRow,
         ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])
       ],

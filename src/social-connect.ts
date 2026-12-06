@@ -41,6 +41,18 @@
 // Writes are same-origin only (worker.ts isCrossSiteWrite, and here). The
 // call log gets one line per account connected (the network, never a
 // token); the company chat one note.
+//
+// Meta (social-meta.ts) adds, at the end of this file:
+//   POST /connect/facebook/pick       a Facebook sign-in with several Pages:
+//                                     the founder picks one (a single-use
+//                                     choice bound to them and the link,
+//                                     the Pages' tokens sealed meanwhile)
+//   POST /connect/meta/deauthorize    Meta's callbacks (signed_request,
+//   POST /connect/meta/data-deletion  checked with each app's secret): the
+//   GET  /connect/meta/deletion/<c>   user's accounts deleted; the status
+//                                     page of a deletion's code
+//   GET  /connect/meta/media/<token>  a post's image or video for Meta to
+//                                     fetch (signed, an hour)
 import { googleSignInRedirect, type Auth } from "./auth";
 import { argsSummary } from "./mcp";
 import { liveGrant } from "./mcp-oauth";
@@ -49,7 +61,23 @@ import { noteValue } from "./mcp-tools";
 import { siteBrandOf } from "./brand";
 import { b64url, sha256 } from "./encode";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "./pages/mcp-secret";
-import { connectFormHTML, connectSignInHTML } from "./pages/social-connect";
+import { connectFormHTML, connectSignInHTML, pagePickerHTML } from "./pages/social-connect";
+import { open, seal } from "./secrets";
+import {
+  META_DELETION_PATH,
+  META_LABEL,
+  META_MEDIA_PATH,
+  META_PATH,
+  PAGE_CHOICE_TTL_MS,
+  deletionCode,
+  handleMetaMedia,
+  isMetaNetwork,
+  metaAuthorizeUrl,
+  metaSignIn,
+  metaUserGone,
+  readDeletionCode,
+  type MetaPage
+} from "./social-meta";
 import {
   BLUESKY_APP_PASSWORD,
   LINKEDIN,
@@ -84,7 +112,8 @@ export { SOCIAL_CONNECT_PATH };
 /** Each network's sign-in (the link goes straight there) */
 const AUTHORIZE_URL: Record<OAuthNetwork, string> = { linkedin: LINKEDIN.authorize, x: X_API.authorize, tiktok: TIKTOK.authorize };
 
-/** A page of ours (Bluesky's form, a sign-in, one line of state): no form goes elsewhere */
+/** A page of ours (Bluesky's form, Facebook's Page picker, a sign-in, one
+ *  line of state): no form goes elsewhere */
 const html = (body: string, status = 200) => new Response(body, { status, headers: SECRET_PAGE_HEADERS });
 
 interface LinkRow {
@@ -130,10 +159,12 @@ export const callbackUri = (origin: string, network: SocialNetwork) => `${origin
 
 /** /connect/... on a brand's site; null: not one of ours. */
 export async function handleSocialConnect(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
+  if (url.pathname.startsWith(META_PATH)) return metaRoute(request, env, ctx, url);
   const m = url.pathname.match(/^\/connect\/([a-z]+)\/([A-Za-z0-9_-]{1,80})$/);
   if (!m || !isSocialNetwork(m[1])) return null;
   const network = m[1];
   const drop = () => request.body?.cancel().catch(() => {});
+  if (network === "facebook" && m[2] === "pick") return pickPage(request, env, ctx, auth);
   if (m[2] === "callback") {
     drop();
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
@@ -232,6 +263,8 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   await env.DB.prepare(`INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(await stateId(st), session.user.id, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS)
     .run();
+  // Threads, Instagram, Facebook: their own sign-in (social-meta.ts; no PKCE: Meta documents none for web apps)
+  if (isMetaNetwork(network)) return redirect(metaAuthorizeUrl(env, network, redirectUri, st));
   const q =
     network === "linkedin"
       ? new URLSearchParams({ response_type: "code", client_id: env.LINKEDIN_CLIENT_ID!, redirect_uri: redirectUri, state: st, scope: SOCIAL_SCOPES.linkedin })
@@ -292,6 +325,18 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  if (isMetaNetwork(network)) {
+    const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
+    const r = await metaSignIn(env, network, code, row.redirect_uri);
+    if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
+    if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens, undefined, done);
+    // Facebook: one Page is the one; several: the founder picks
+    if (r.pages.length === 1) {
+      const p = r.pages[0];
+      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token }, undefined, done);
+    }
+    return pagePicker(env, network, link, owner, session.user.id, r.pages, r.ownerId);
+  }
   const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
   if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
   const noPosting = network === "tiktok" ? await tiktokWithoutPosting(env, link.company_id, tokens) : null;
@@ -350,4 +395,124 @@ async function store(
       .catch((e) => console.error("social connect log failed", String(e).slice(0, 200)))
   );
   return page(200, `${label} is connected${who ? ` as ${who}` : ""}. Posts you approve go out from this account. You can close this tab.`);
+}
+
+// ---------- Meta: the Facebook Page choice, Meta's callbacks, media ----------
+
+const PAGES_NAME = "social:facebook:pages";
+const choiceId = async (choice: string) => b64url(await sha256("social-page-choice:" + choice));
+
+interface ChoiceRow {
+  user_id: string;
+  link_hash: string;
+  company_id: string;
+  owner_id: string;
+  pages_enc: string;
+}
+
+/** Several Pages: a single-use choice for this founder and link (the Pages
+ *  and their tokens sealed), and the page that asks which one. */
+async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner: Owner, userId: string, pages: MetaPage[], ownerId: string): Promise<Response> {
+  const choice = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  const sealed = await seal(env.BETTER_AUTH_SECRET, link.company_id, PAGES_NAME, JSON.stringify(pages));
+  await env.DB.prepare(
+    `INSERT INTO social_page_choice (id, user_id, link_hash, company_id, network, owner_id, pages_enc, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(await choiceId(choice), userId, link.token_hash, link.company_id, network, ownerId, sealed, new Date(now).toISOString(), now + PAGE_CHOICE_TTL_MS)
+    .run();
+  return html(pagePickerHTML({ companyName: owner.companyName, pages: pages.map((p) => ({ id: p.id, name: p.name })), choice, minutes: PAGE_CHOICE_TTL_MS / 60_000 }));
+}
+
+/** POST /connect/facebook/pick: the founder's Page, stored as the account. */
+async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth): Promise<Response> {
+  const drop = () => request.body?.cancel().catch(() => {});
+  const state = (title: string, line: string, status: number) => {
+    drop();
+    return html(secretStateHTML(title, line), status);
+  };
+  const again = "Open the link from your agent again (it works 15 minutes), or ask for a new one (connectSocial).";
+  if (request.method !== "POST") {
+    drop();
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
+  }
+  const site = request.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin") return state("Not allowed", "This page only takes its own form.", 403);
+  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+  if (!session) return state("Sign in", `Sign in to connect Facebook. ${again}`, 401);
+  const body = await readCapped(request, 2048, 30_000);
+  if ("error" in body) return state("Not connected", "That took too long, or was too much. Try again.", 400);
+  const f = new URLSearchParams(body.text);
+  const choice = String(f.get("choice") || "");
+  const pageId = String(f.get("page") || "");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", "Pick a Page.", 400);
+  const id = await choiceId(choice);
+  const row = await env.DB.prepare(
+    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id = ? AND network = 'facebook' AND expires_at > ?`
+  )
+    .bind(id, session.user.id, Date.now())
+    .first<ChoiceRow>();
+  if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
+  let pages: MetaPage[] = [];
+  try {
+    pages = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME, row.pages_enc)) || "[]");
+  } catch {}
+  const chosen = Array.isArray(pages) ? pages.find((p) => p?.id === pageId) : undefined;
+  if (!chosen) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
+  // Single use: the choice goes, with its sealed tokens
+  const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, session.user.id).first();
+  if (!taken) return state("Not connected", `This choice was used already. ${again}`, 410);
+  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = 'facebook'`)
+    .bind(row.link_hash)
+    .first<LinkRow>();
+  if (!link || link.used_at || link.company_id !== row.company_id) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
+  const owner = await linkOwner(env.DB, link);
+  if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: chosen.token }, undefined, (status, line) =>
+    html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status)
+  );
+}
+
+/** /connect/meta/...: Meta's deauthorize and data deletion callbacks (no
+ *  session: the signed_request is the proof), a deletion's status page,
+ *  and the media links. */
+async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
+  const drop = () => request.body?.cancel().catch(() => {});
+  const plain = (title: string, line: string, status: number) => {
+    drop();
+    return new Response(secretStateHTML(title, line), { status, headers: SECRET_PAGE_HEADERS });
+  };
+  if (url.pathname.startsWith(META_MEDIA_PATH)) {
+    drop();
+    return handleMetaMedia(request, env, url);
+  }
+  if (url.pathname.startsWith(META_DELETION_PATH)) {
+    if (request.method !== "GET" && request.method !== "HEAD") return plain("Not allowed", "Use GET.", 405);
+    const code = url.pathname.slice(META_DELETION_PATH.length);
+    const d = env.BETTER_AUTH_SECRET ? await readDeletionCode(env.BETTER_AUTH_SECRET, code) : null;
+    if (!d) return plain("Unknown code", "This isn't a deletion confirmation code of ours.", 404);
+    const names = d.networks.map((n) => META_LABEL[n]).join(" and ");
+    const at = new Date(d.at).toISOString().slice(0, 16).replace("T", " ");
+    return plain("Deleted", `Confirmation code ${code}: everything OpenPolsia stored for that ${names} account (the connection's tokens, its id and name) was deleted on ${at} UTC.`, 200);
+  }
+  const what = url.pathname.slice(META_PATH.length);
+  if (what !== "deauthorize" && what !== "data-deletion") return plain("Not found", "Nothing here.", 404);
+  if (request.method !== "POST") return plain("Not allowed", "Use POST.", 405);
+  const body = await readCapped(request, 16 * 1024, 10_000);
+  if ("error" in body) return Response.json({ error: "body too large or too slow" }, { status: 400 });
+  const gone = await metaUserGone(env, new URLSearchParams(body.text).get("signed_request") || "");
+  if (!gone) return Response.json({ error: "invalid signed_request" }, { status: 400 });
+  console.log("meta user removed", what, gone.networks.join(","), gone.companies.length);
+  for (const c of gone.companies) {
+    const label = META_LABEL[c.network];
+    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
+    ctx.waitUntil(
+      stub
+        .mcpAccountNote(`deleted the company's ${label} connection: ${label} said its account ${what === "deauthorize" ? "removed the app" : "asked for its data to be deleted"}`)
+        .catch((e) => console.error("social note failed", String((e as Error)?.name || "error").slice(0, 60)))
+    );
+  }
+  if (what === "deauthorize") return Response.json({ ok: true });
+  const code = await deletionCode(env.BETTER_AUTH_SECRET, Date.now(), gone.networks);
+  return Response.json({ url: `${url.origin}${META_DELETION_PATH}${code}`, confirmation_code: code });
 }

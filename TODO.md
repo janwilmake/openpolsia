@@ -13,7 +13,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Social posting apps** (the code is ready and off until the keys are set; Bluesky needs no app):
   - [ ] **X** developer app: OAuth 2.0, confidential client (Web App), scopes `tweet.read tweet.write users.read offline.access`, callback URLs `https://openpolsia.com/connect/x/callback` and `https://firmkit.cc/connect/x/callback`. Then the secrets `X_CLIENT_ID` and `X_CLIENT_SECRET`.
   - [ ] **LinkedIn** app: products "Sign In with LinkedIn using OpenID Connect" and "Share on LinkedIn" (scopes `openid profile w_member_social`), redirect URLs `https://openpolsia.com/connect/linkedin/callback` and `https://firmkit.cc/connect/linkedin/callback`. Then the secrets `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`.
-  - [ ] Later: LinkedIn Community Management API (company pages), Meta business verification + app review (Threads, Instagram), TikTok audit.
+  - [ ] **Meta** (Threads, Instagram, Facebook Pages; [#181](https://github.com/janwilmake/openpolsia/pull/181)): one Meta app with three use cases. Per use case: redirect URIs `https://openpolsia.com/connect/<threads|instagram|facebook>/callback` and the same on `https://firmkit.cc`; deauthorize URL `https://openpolsia.com/connect/meta/deauthorize`; data deletion URL `https://openpolsia.com/connect/meta/data-deletion`. Then the secrets `THREADS_APP_ID`/`THREADS_APP_SECRET`, `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET`. Business verification + app review (screencasts per permission: the PR body says what to show).
+  - [ ] Later: LinkedIn Community Management API (company pages), TikTok audit.
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
@@ -42,6 +43,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] After the open PRs are merged: one move-only PR, `src/` into `platform/`, `mcp/` and `capabilities/<name>/` (hosting, domains, email, payments, git, files, social, analytics, ai), and split `apps.ts`. No behaviour change.
 - [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
 - [ ] **Billing link**: `/billing` on both brands (Stripe portal or subscribe); `createCompany` and the `billing` tool give it.
+- [ ] **Meta social posting** ([#181](https://github.com/janwilmake/openpolsia/pull/181)): Threads, Instagram and Facebook Pages behind their keys; migration 0057. Review before merge (tokens, Meta's deletion callbacks); merge after the TikTok PR (same files).
 Top 5, decided 6 Dec:
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
 

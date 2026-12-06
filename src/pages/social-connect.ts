@@ -1,12 +1,14 @@
 // The pages of a connectSocial link (/connect/<network>/<token>,
-// social-connect.ts). LinkedIn, X and TikTok have none: the link goes
-// straight to the network's sign-in. Bluesky's: the founder, signed in as
-// the company's owner, types a handle and an app password; then one line:
-// connected, or why not. Signed in as someone else: a line saying so, with
-// a sign-in link back here. The secret link pages' look and headers
-// (pages/mcp-secret.ts): no script, nothing from elsewhere, never framed or
-// cached, no referrer; the form posts back to the same URL. A password is
-// never put back into the page.
+// social-connect.ts). LinkedIn, X, TikTok, Threads, Instagram and Facebook
+// have none: the link goes straight to the network's sign-in. Bluesky's:
+// the founder, signed in as the company's owner, types a handle and an app
+// password; Facebook, when the founder manages several Pages: after the
+// sign-in, they pick the company's; then one line: connected, or why not.
+// Signed in as someone else: a line saying so, with a sign-in link back
+// here. The secret link pages' look and headers (pages/mcp-secret.ts): no
+// script, nothing from elsewhere, never framed or cached, no referrer; the
+// forms post back to our own site. A password is never put back into the
+// page.
 import { escapeHtml } from "../types";
 import { page } from "./mcp-secret";
 
@@ -34,6 +36,28 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <button type="submit">Connect</button>
 </form>
 <p class="can">An app password, never your own: Bluesky → Settings → Privacy and security → App passwords. Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
+  );
+}
+
+/** Facebook: the Pages the founder may post on; they pick the company's.
+ *  Page names are Facebook's (outside text): escaped. */
+export function pagePickerHTML(v: { companyName: string; pages: { id: string; name: string }[]; choice: string; minutes: number }): string {
+  const options = v.pages
+    .map(
+      (p, i) =>
+        `<label style="display:block;margin:0 0 8px"><input type="radio" name="page" value="${escapeHtml(p.id)}"${i === 0 ? " checked" : ""}> ${escapeHtml(p.name)}</label>`
+    )
+    .join("\n");
+  return page(
+    "Pick the Page",
+    `<h1>Pick the Page</h1>
+<p class="muted">For ${escapeHtml(v.companyName)}. Posts you approve go out on this Page.</p>
+<form method="post" action="/connect/facebook/pick">
+<input type="hidden" name="choice" value="${escapeHtml(v.choice)}">
+${options}
+<button type="submit">Connect this Page</button>
+</form>
+<p class="can">Works once, for ${v.minutes} minutes.</p>`
   );
 }
 

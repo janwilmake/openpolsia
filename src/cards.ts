@@ -21,10 +21,14 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 export type CardKind = (typeof CARD_KINDS)[number];
-export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok"] as const;
+export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram"] as const;
+/** Images and videos a post card may carry (payload.media: company files
+ *  or image documents; Meta's networks post them, social-meta.ts) */
+export const MAX_POST_MEDIA = 10;
 type Channel = (typeof POST_CHANNELS)[number];
 /** A post without channels goes to these: TikTok only when named (it
- *  needs a video and the founder's TikTok settings) */
+ *  needs a video and the founder's TikTok settings); Instagram only with
+ *  media (normalizePayload) */
 const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok");
 
 /** Posting from the company's own accounts (social.ts socialPublisher):
@@ -33,8 +37,9 @@ export interface PostPublisher {
   /** Which of these channels have a connected account */
   connected(channels: string[]): Promise<string[]>;
   /** Why this post can't go on this network as it is (too long; TikTok's
-   *  video or settings missing), or null */
-  cantPost(network: string, text: string, payload: Record<string, unknown>): string | null;
+   *  video or settings missing; Meta: its media's count, type or size,
+   *  looked up, so it may be async), or null */
+  cantPost(network: string, text: string, payload: Record<string, unknown>): string | null | Promise<string | null>;
   /** Post it: the post's URL (id: the network's id for it, e.g. TikTok's
    *  publish id; note: one line for the founder), or why not */
   publish(network: string, text: string, payload: Record<string, unknown>): Promise<{ url: string; id?: string; note?: string } | { error: string }>;
@@ -173,6 +178,24 @@ function channelMap(v: unknown, ok: (u: string) => boolean): Record<string, stri
   ) as Record<string, string>;
 }
 
+/** A post card's media: paths of company files or image documents (as
+ *  listFiles and the documents name them), checked for shape only; what
+ *  they are is checked when the founder approves (social-meta.ts). */
+function postMedia(v: unknown): string[] | { error: string } {
+  if (v === undefined || v === null || v === "") return [];
+  const list = Array.isArray(v) ? v : [v];
+  if (list.length > MAX_POST_MEDIA) return { error: `post payload.media: at most ${MAX_POST_MEDIA} images or videos.` };
+  const out: string[] = [];
+  for (const raw of list) {
+    const path = typeof raw === "string" ? raw.trim().replace(/^\/+/, "") : "";
+    if (!path || path.length > 400 || /[\u0000-\u001f\u007f\\]/.test(path) || path.split("/").some((s) => !s || s === "." || s === "..")) {
+      return { error: 'post payload.media: paths of company files or uploaded images, e.g. ["images/launch.jpg"].' };
+    }
+    if (!out.includes(path)) out.push(path);
+  }
+  return out;
+}
+
 /** Check and clean a card's payload for its kind. keepPosted: a stored
  *  card's own payload (its _posted stays). */
 function normalizePayload(
@@ -226,8 +249,12 @@ function normalizePayload(
     }
     const title = str(p.title, 300);
     const wanted = Array.isArray(p.channels) ? p.channels.map((c) => String(c).toLowerCase()) : [];
+    const media = postMedia(p.media);
+    if ("error" in media) return media;
     let channels: Channel[] = POST_CHANNELS.filter((c) => wanted.includes(c));
-    if (!channels.length) channels = [...DEFAULT_CHANNELS];
+    // Instagram only takes posts with an image or video
+    if (channels.includes("instagram") && !media.length) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
+    if (!channels.length) channels = DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length);
     // TikTok: a video (a company file's path, as listFiles gives it) and the
     // founder's settings (checked again with TikTok before posting)
     const video = str(p.video, 400).replace(/^\/+/, "");
@@ -242,6 +269,7 @@ function normalizePayload(
         ...(link ? { link } : {}),
         ...(title ? { title } : {}),
         channels,
+        ...(media.length ? { media } : {}),
         ...(video ? { video } : {}),
         ...(tiktok ? { tiktok } : {}),
         ...(Object.keys(posted).length ? { _posted: posted } : {}),
@@ -331,7 +359,10 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
     } else if (channel === "tiktok") {
       // No TikTok link fills in a post: its upload page (the video: fileLink)
       out.push({ channel, label: "TikTok (upload the video)", url: "https://www.tiktok.com/tiktokstudio/upload" });
+    } else if (channel === "threads") {
+      out.push({ channel, label: "Threads", url: `https://www.threads.com/intent/post?text=${enc(full)}` });
     }
+    // Instagram has no link that opens it with a post filled in
   }
   return out;
 }
@@ -646,7 +677,7 @@ async function approvePost(
     };
   }
   for (const n of targets) {
-    const why = publisher.cantPost(n, postText(next.payload, site, n), next.payload);
+    const why = await publisher.cantPost(n, postText(next.payload, site, n), next.payload);
     if (why) return { error: why, card: card() };
   }
   const save = (status: string, from: string, result: string | null) =>

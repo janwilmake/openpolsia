@@ -40,6 +40,7 @@ import {
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
 import { socialPublisher } from "./social";
+import { docImage } from "./social-meta";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval, appRuleCard } from "./stripe-tools";
@@ -489,7 +490,7 @@ export class CompanyDO extends DurableObject<Env> {
       },
       site: () => this.site(request),
       // Approving a post card posts it from the company's connected accounts (social.ts)
-      publisher: socialPublisher(this.env, companyId),
+      publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
       actions: async () => ({
         ...this.apps.cardActions(),
         ...repoCardActions(await this.repoCtx(request)),
@@ -510,6 +511,14 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A note in the chat about an account tool's write over MCP
    *  (activateCompany, deleteCompany: mcp-account.ts). */
+  /** An image document of a post card, for Meta to fetch (the worker has
+   *  checked the signed media link: social-meta.ts handleMetaMedia). */
+  async socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> {
+    await this.ensureInit();
+    const d = docImage(this.ctx.storage.sql, String(path));
+    return d ? { contentType: d.contentType, base64: d.base64 } : null;
+  }
+
   async mcpAccountNote(what: string): Promise<void> {
     await this.ensureInit();
     mcpNote({ sql: this.ctx.storage.sql, onDataChange: (type) => this.onTaskData(type) }, String(what).slice(0, 300));

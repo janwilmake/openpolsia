@@ -62,6 +62,20 @@ export interface Env {
   LINKEDIN_API_VERSION?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
+  /** Meta's networks (social-meta.ts), each off until its pair is set.
+   *  Facebook Pages: the Meta app (Facebook Login); META_LOGIN_CONFIG_ID
+   *  when the app uses Facebook Login for Business (its configuration's
+   *  permissions replace the scope). Threads and Instagram: the app id and
+   *  secret Meta shows in each use case's settings. META_API_VERSION
+   *  (vNN.N) overrides the Graph API version of Instagram and Facebook. */
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_LOGIN_CONFIG_ID?: string;
+  META_API_VERSION?: string;
+  THREADS_APP_ID?: string;
+  THREADS_APP_SECRET?: string;
+  INSTAGRAM_APP_ID?: string;
+  INSTAGRAM_APP_SECRET?: string;
   /** TikTok's app (Login Kit for Web, Content Posting API). Its only
    *  redirect URI is https://firmkit.cc/connect/tiktok/callback: TikTok's
    *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
