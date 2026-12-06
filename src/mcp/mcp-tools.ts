@@ -156,6 +156,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   sendMail: (a, out) => `sent an email to ${q(a.to)}: ${q(a.subject)}${out?.dryRun ? " (dry run)" : ""}`,
   draftReply: (a) => `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)`,
   markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
+  sendWeeklyUpdate: (_a, out) => `emailed you the weekly update${out?.dryRun ? " (dry run)" : ""}`,
   // Only the name (uploadSecretLink is noted when the value arrives)
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}` : null),
   assignDomain: (_a, out) => `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`,

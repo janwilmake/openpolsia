@@ -6,6 +6,7 @@ import { z } from "zod/v4";
 import { sendCompanyEmail } from "../../capabilities/email/mail";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { siteOf, type ToolContext } from "./context";
+import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
 
 export function mailTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -21,6 +22,11 @@ export function mailTools(ctx: ToolContext) {
       execute: async ({ to, subject, body }) => {
         const out = await sendCompanyEmail(ctx, { to, subject, body });
         if ("sent" in out) ctx.onDataChange?.("email");
+        // A weekly review set up before sendWeeklyUpdate emails the founder
+        // this way: it counts as set up too (weekly-review.ts)
+        if ("sent" in out && ctx.mcp && isWeeklyUpdateMail(to, subject, ctx.userEmail)) {
+          await recordWeeklyUpdate(ctx.db, ctx.companyId).catch(() => {});
+        }
         return out;
       }
     }),

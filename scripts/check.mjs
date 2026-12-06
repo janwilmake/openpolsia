@@ -35,7 +35,8 @@ const TESTS = {
   stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"],
-  wallet: ["wallet-test"] // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  "weekly-review": ["weekly-review-test"] // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
 };
 
 const name = process.argv[2];
