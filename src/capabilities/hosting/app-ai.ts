@@ -13,14 +13,16 @@
 //   const t = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: bytes });
 //                                         // { text, transcription_info: { duration }, segments, vtt }
 //   const mp3 = await env.AI.run("@cf/deepgram/aura-2-en", { text: "Hello" });
-//                                         // Uint8Array (MP3)
+//                                         // Uint8Array (MP3), with AI_TTS only
 //   const v = await env.AI.run("@cf/google/gemma-4-26b-a4b-it", { messages: [{ role: "user", content: [
 //     { type: "text", text: "What is on this receipt?" },
 //     { type: "image_url", image_url: { url: "data:image/jpeg;base64,..." } }] }] });
 //   await env.AI.models();                // the allowed models, with prices
 //
 // Five kinds of model (AI_MODELS): text, vision (text that also reads
-// images), embeddings, stt (speech to text) and tts (text read aloud).
+// images), embeddings, stt (speech to text) and tts (text read aloud; off
+// until AI_TTS is "1": the EU AI Act may require marking synthetic audio).
+// Audio calls: at most AI_AUDIO_CONCURRENCY at once per company.
 // Only the models of AI_MODELS, only the inputs each kind lists. No
 // streaming (each answer is metered whole), no LoRA or raw prompts.
 // Frontier models (Claude, GPT, Gemini through AI Gateway) are in
@@ -43,9 +45,10 @@
 // runs about 4 characters a token; Chinese, Japanese or emoji take 3 or 4
 // bytes a character, so counting bytes never estimates them 4 times too
 // low), and AI_IMAGE_TOKENS per image. Audio minutes are the model's own
-// duration; before the call they are estimated from the size (a WAV's
-// header gives its length; other audio is taken at 16 kbit/s, a voice
-// note's low end, so the estimate is on the high side). Before each call
+// duration (none readable: the larger of the estimate and the last word's
+// end); before the call they are estimated from the size (a consistent
+// WAV header gives its length; other audio is taken at 5 kbit/s, below
+// speech codecs, so the estimate is on the high side). Before each call
 // the most it can cost is taken from the company's daily AI allowance
 // (AI_DAILY_NEURONS, D1 daily_cap); after it, what it didn't use is given
 // back, or what it used beyond that is added (with no limit: the next call
@@ -165,12 +168,23 @@ export const AI_MAX_TEXTS = 100;
 export const AI_MAX_IMAGES = 4;
 export const AI_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 export const AI_IMAGE_TOKENS = 3200;
-/** Audio per call: 10 MB (about 10 minutes of MP3 at 128 kbit/s, over an
- *  hour of a voice note); longer recordings go in parts. */
-export const AI_MAX_AUDIO_BYTES = 10 * 1024 * 1024;
-/** Bytes of audio per minute before the call: 16 kbit/s, the low end of
- *  voice notes (Opus), so the estimate is rarely under the real length. */
-export const AUDIO_BYTES_PER_MINUTE = 120_000;
+/** Audio per call: 5 MB (about 5 minutes of MP3 at 128 kbit/s, much more of
+ *  a voice note); longer recordings go in parts. Whisper takes base64, so a
+ *  call holds the bytes, their base64 and the request's JSON at once:
+ *  about 4 times this in memory. */
+export const AI_MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+/** Bytes of audio per minute before the call: 5 kbit/s, below what speech
+ *  codecs use in practice (Opus voice notes 16 to 32), so the estimate is
+ *  not under the real length. */
+export const AUDIO_BYTES_PER_MINUTE = 37_500;
+/** Audio calls running at once per company (in this isolate): bounds the
+ *  memory above and how far a call can run past its reservation. */
+export const AI_AUDIO_CONCURRENCY = 2;
+/** Read aloud (Aura) is off until AI_TTS is "1": the EU AI Act's marking of
+ *  synthetic audio (Art. 50(2)) first (TODO.md). */
+export function ttsEnabled(env: { AI_TTS?: string }): boolean {
+  return env.AI_TTS === "1" || env.AI_TTS === "true";
+}
 /** Characters per text-to-speech call (Deepgram Aura's own limit). */
 export const AI_MAX_TTS_CHARS = 2000;
 /** The audio a text-to-speech call may answer (bytes). */
@@ -200,7 +214,9 @@ const WHISPER_KEYS: Record<string, "string" | "boolean" | "number"> = {
   hallucination_silence_threshold: "number"
 };
 // Nova-3's options priced in its one per-minute price; not its add-ons
-// (topics, intents, sentiment, summaries) or the WebSocket ones
+// (topics, intents, sentiment, summaries) or the WebSocket ones; no
+// encoding or channels (raw headerless audio, whose length its size
+// doesn't bound)
 const NOVA_KEYS: Record<string, "string" | "boolean" | "number"> = {
   language: "string",
   detect_language: "boolean",
@@ -216,11 +232,13 @@ const NOVA_KEYS: Record<string, "string" | "boolean" | "number"> = {
   dictation: "boolean",
   profanity_filter: "boolean",
   keyterm: "string",
-  keywords: "string",
-  encoding: "string",
-  channels: "number"
+  keywords: "string"
 };
 const TTS_ENCODINGS = new Set(["linear16", "flac", "mulaw", "alaw", "mp3", "opus", "aac"]);
+// Deepgram Aura's documented sample rates, and its bit rates (bits a second)
+const TTS_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 32000, 44100, 48000]);
+const TTS_MIN_BIT_RATE = 4000;
+const TTS_MAX_BIT_RATE = 192_000;
 const TTS_CONTAINERS = new Set(["none", "wav", "ogg"]);
 const ROLES = new Set(["system", "user", "assistant", "tool"]);
 const IMAGE_DATA_URL = /^data:image\/(jpeg|jpg|png|webp|gif);base64,/i;
@@ -239,6 +257,17 @@ export interface AiUse {
 
 function aiModel(model: string): AiModel | undefined {
   return Object.prototype.hasOwnProperty.call(AI_MODELS, model) ? AI_MODELS[model] : undefined;
+}
+
+/** What is switched on beyond the default models. */
+export interface AiOptions {
+  /** Read aloud (tts models), AI_TTS */
+  tts?: boolean;
+}
+
+/** The models apps can use now: text-to-speech only with AI_TTS. */
+export function availableModels(opts: AiOptions = {}): string[] {
+  return Object.keys(AI_MODELS).filter((k) => AI_MODELS[k].kind !== "tts" || opts.tts);
 }
 
 function modelsOf(kind: AiKind): string {
@@ -334,11 +363,22 @@ export function sniffAudio(b: Uint8Array): string | null {
 }
 
 /** Minutes of audio, at most: a plain WAV's own length, else the size at
- *  16 kbit/s. `head` is the first bytes (for the WAV header). */
+ *  5 kbit/s. `head` is the first bytes (for the WAV header). The header is
+ *  believed only when it adds up (byteRate = sampleRate x blockAlign, PCM
+ *  between 8,000 and 384,000 bytes a second), so a forged one can't make
+ *  the reservation small: its length is the data at that rate, which a
+ *  decoder plays at the same rate. */
 export function audioMinutesAtMost(size: number, head: Uint8Array): number {
-  if (head.length >= 44 && sniffAudio(head) === "audio/wav") {
-    const byteRate = head[28] | (head[29] << 8) | (head[30] << 16) | (head[31] << 24);
-    if (byteRate > 0) return Math.max(0, size - 44) / byteRate / 60;
+  if (head.length >= 44 && sniffAudio(head) === "audio/wav" && String.fromCharCode(head[12], head[13], head[14], head[15]) === "fmt ") {
+    const u32 = (i: number) => (head[i] | (head[i + 1] << 8) | (head[i + 2] << 16) | (head[i + 3] << 24)) >>> 0;
+    const u16 = (i: number) => head[i] | (head[i + 1] << 8);
+    const format = u16(20);
+    const sampleRate = u32(24);
+    const byteRate = u32(28);
+    const blockAlign = u16(32);
+    if ((format === 1 || format === 3 || format === 0xfffe) && byteRate === sampleRate * blockAlign && byteRate >= 8_000 && byteRate <= 384_000) {
+      return Math.max(0, size - 44) / byteRate / 60;
+    }
   }
   return size / AUDIO_BYTES_PER_MINUTE;
 }
@@ -379,11 +419,11 @@ export interface CheckedCall {
 
 /** The call's inputs as Workers AI gets them and the most it can use, or
  *  why not. Audio given as a stream must be read first (readAudioInputs). */
-export function checkAiInputs(model: string, inputs: unknown): CheckedCall | { error: string } {
+export function checkAiInputs(model: string, inputs: unknown, opts: AiOptions = {}): CheckedCall | { error: string } {
   const m = aiModel(model);
-  if (!m) {
+  if (!m || (m.kind === "tts" && !opts.tts)) {
     const hint = /image|flux|stable-diffusion|dreamshaper|lucid|phoenix|nano-banana|veo|lyria/i.test(model) ? " Image generation isn't available." : "";
-    return { error: `The model "${String(model).slice(0, 80)}" isn't available.${hint} Models: ${Object.keys(AI_MODELS).join(", ")} (env.AI.models() lists them with prices).` };
+    return { error: `The model "${String(model).slice(0, 80)}" isn't available.${hint} Models: ${availableModels(opts).join(", ")} (env.AI.models() lists them with prices).` };
   }
   if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return { error: "The second argument of env.AI.run is an object, e.g. { messages: [...] }, { text: [...] } or { audio }." };
   const raw = inputs as Record<string, unknown>;
@@ -440,7 +480,7 @@ function checkText(m: AiTextModel, raw: Record<string, unknown>): CheckedCall | 
       if (role !== "user") return { error: "Images go in a user message." };
       for (const part of content) {
         if (part && part.type === "text" && typeof part.text === "string" && Object.keys(part).length === 2) continue;
-        if (!part || part.type !== "image_url" || !part.image_url || typeof part.image_url !== "object") return { error: 'Each part of a message is { type: "text", text } or { type: "image_url", image_url: { url } }.' };
+        if (!part || part.type !== "image_url" || !part.image_url || typeof part.image_url !== "object" || Object.keys(part).some((k) => k !== "type" && k !== "image_url")) return { error: 'Each part of a message is { type: "text", text } or { type: "image_url", image_url: { url } }.' };
         const extraKeys = Object.keys(part.image_url).filter((k) => k !== "url" && k !== "detail");
         if (extraKeys.length || (part.image_url.detail !== undefined && !["auto", "low", "high"].includes(part.image_url.detail))) return { error: 'image_url takes url and detail ("auto", "low" or "high").' };
         const url = part.image_url.url;
@@ -504,8 +544,9 @@ function checkTts(m: AiTtsModel, raw: Record<string, unknown>): CheckedCall | { 
   if (raw.speaker !== undefined && !m.speakers.includes(raw.speaker as string)) return { error: `speaker is one of: ${m.speakers.join(", ")}.` };
   if (raw.encoding !== undefined && !TTS_ENCODINGS.has(raw.encoding as string)) return { error: `encoding is one of: ${[...TTS_ENCODINGS].join(", ")}.` };
   if (raw.container !== undefined && !TTS_CONTAINERS.has(raw.container as string)) return { error: `container is one of: ${[...TTS_CONTAINERS].join(", ")}.` };
-  for (const k of ["sample_rate", "bit_rate"]) {
-    if (raw[k] !== undefined && (typeof raw[k] !== "number" || !Number.isInteger(raw[k]) || (raw[k] as number) <= 0)) return { error: `${k} must be a whole number.` };
+  if (raw.sample_rate !== undefined && !TTS_SAMPLE_RATES.has(raw.sample_rate as number)) return { error: `sample_rate is one of: ${[...TTS_SAMPLE_RATES].join(", ")}.` };
+  if (raw.bit_rate !== undefined && (typeof raw.bit_rate !== "number" || !Number.isInteger(raw.bit_rate) || raw.bit_rate < TTS_MIN_BIT_RATE || raw.bit_rate > TTS_MAX_BIT_RATE)) {
+    return { error: `bit_rate is a whole number from ${TTS_MIN_BIT_RATE.toLocaleString("en-US")} to ${TTS_MAX_BIT_RATE.toLocaleString("en-US")}.` };
   }
   return { inputs: { ...raw }, most: { chars } };
 }
@@ -538,17 +579,22 @@ export function usedAmount(model: string, most: AiUse, out: unknown): AiUse {
   const o = (out && typeof out === "object" ? out : {}) as any;
   if (m?.kind === "tts") return { chars: most.chars };
   if (m?.kind === "stt") {
-    // Whisper: transcription_info.duration; Deepgram: metadata.duration,
-    // else the last word's end; else the estimate before the call
+    // The model's duration (Whisper: transcription_info.duration; Deepgram:
+    // metadata.duration). A duration of 0 with text heard is no duration.
+    // Without one: the estimate before the call, or the last word's end
+    // when that is later (a length we can't read is never billed lower)
+    const heard = (typeof o.text === "string" && o.text.trim() !== "") || (o.results?.channels || []).some((ch: any) => String(ch?.alternatives?.[0]?.transcript || "").trim() !== "");
     let secs = num(o.transcription_info?.duration);
     if (Number.isNaN(secs)) secs = num(o.metadata?.duration);
-    if (Number.isNaN(secs)) {
-      const ends: number[] = [];
-      for (const ch of o.results?.channels || []) for (const w of ch?.alternatives?.[0]?.words || []) if (Number.isFinite(w?.end)) ends.push(w.end);
-      for (const s of o.segments || []) if (Number.isFinite(s?.end)) ends.push(s.end);
-      if (ends.length) secs = Math.max(...ends);
+    if (secs === 0 && heard) secs = NaN;
+    if (!Number.isNaN(secs)) return { audioMinutes: secs / 60 };
+    let lastEnd = 0;
+    for (const ch of Array.isArray(o.results?.channels) ? o.results.channels : []) {
+      const words = ch?.alternatives?.[0]?.words;
+      if (Array.isArray(words)) for (const w of words) if (Number.isFinite(w?.end) && w.end > lastEnd) lastEnd = w.end;
     }
-    return { audioMinutes: Number.isNaN(secs) ? most.audioMinutes : secs / 60 };
+    if (Array.isArray(o.segments)) for (const s of o.segments) if (Number.isFinite(s?.end) && s.end > lastEnd) lastEnd = s.end;
+    return { audioMinutes: Math.max(most.audioMinutes || 0, lastEnd / 60) };
   }
   const usage = o.usage || {};
   const pin = num(usage.prompt_tokens ?? usage.input_tokens);
@@ -606,10 +652,11 @@ function answerText(out: unknown): string | null {
 }
 
 /** The allowed models with what they cost (env.AI.models()). Frontier
- *  models only when the gateway is set up. */
-export function aiModelList(frontier?: FrontierConfig) {
+ *  models only when the gateway is set up, read aloud only with AI_TTS. */
+export function aiModelList(frontier?: FrontierConfig, opts: AiOptions = {}) {
   const r = (n: number, d: number) => +n.toFixed(d);
-  const list: Record<string, unknown>[] = Object.entries(AI_MODELS).map(([id, m]) => {
+  const list: Record<string, unknown>[] = availableModels(opts).map((id) => {
+    const m = AI_MODELS[id];
     switch (m.kind) {
       case "text":
       case "vision":
@@ -655,6 +702,8 @@ export interface AiDeps {
   meter(neurons: number): void;
   /** The clock (tests) */
   now?: () => number;
+  /** Read aloud (AI_TTS) */
+  tts?: boolean;
   /** Frontier models through AI Gateway (app-ai-frontier.ts); off when unset */
   frontier?: FrontierConfig;
   /** fetch, for the gateway's REST API (tests) */
@@ -702,7 +751,7 @@ async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: stri
       }
     };
   }
-  const checked = checkAiInputs(model, await readAudioInputs(model, inputs));
+  const checked = checkAiInputs(model, await readAudioInputs(model, inputs), { tts: deps.tts });
   if ("error" in checked) throw new AiError(checked.error);
   return {
     most: neuronsFor(model, checked.most),
@@ -716,11 +765,41 @@ async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: stri
   };
 }
 
+/** Audio calls running now, per company (this isolate). */
+const audioInFlight = new Map<string, number>();
+
+/** What the app is told when the model or the gateway fails: the status or
+ *  error code only (the details go to our logs). */
+export function failureText(message: string): string {
+  const code = /^\s*(\d{3,5})\b/.exec(message)?.[1];
+  return code ? `AI: the model failed (${code}). Try again, or try another model.` : "AI: the model failed. Try again, or try another model.";
+}
+
 /** One env.AI.run of an app: checked, within the company's daily neurons,
  *  run on Workers AI (or a frontier model on AI Gateway) and metered.
  *  Throws AiError with our words. */
 export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
   if (!deps.ai && !(deps.frontier?.accountId && frontierModel(model))) throw new AiError("AI isn't available right now.");
+  // At most AI_AUDIO_CONCURRENCY audio calls at once per company, taken
+  // before the audio is read into memory
+  const audio = AI_MODELS[model]?.kind === "stt" && Object.prototype.hasOwnProperty.call(AI_MODELS, model);
+  if (audio) {
+    const n = audioInFlight.get(caller.companyId) || 0;
+    if (n >= AI_AUDIO_CONCURRENCY) throw new AiError(`At most ${AI_AUDIO_CONCURRENCY} recordings are transcribed at once per company: wait for one to finish.`);
+    audioInFlight.set(caller.companyId, n + 1);
+  }
+  try {
+    return await runChecked(deps, caller, model, inputs);
+  } finally {
+    if (audio) {
+      const n = (audioInFlight.get(caller.companyId) || 1) - 1;
+      if (n > 0) audioInFlight.set(caller.companyId, n);
+      else audioInFlight.delete(caller.companyId);
+    }
+  }
+}
+
+async function runChecked(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
   const call = await prepareCall(deps, caller, model, inputs);
   const limit = AI_DAILY_NEURONS[caller.tier === "paid" ? "paid" : "free"];
   const key = `app_ai:${caller.companyId}`;
@@ -737,8 +816,8 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   } catch (e) {
     await releaseDailyAmount(deps.db, key, reserved, day);
     const msg = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 300);
-    console.error(JSON.stringify({ app_ai_failed: msg.slice(0, 200), model }));
-    throw new AiError(`AI: ${msg}`);
+    console.error(JSON.stringify({ app_ai_failed: msg, model, company: caller.companyId, app: caller.app }));
+    throw new AiError(failureText(msg));
   }
   let settled: Awaited<ReturnType<AiCall["settle"]>>;
   try {
@@ -779,6 +858,7 @@ export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
         ai: this.env.AI as unknown as AiDeps["ai"],
         db: this.env.DB,
         meter: (n) => usageBuffer.add(companySink(this.env), p.companyId, p.app, "ai_neurons", n, (x) => this.ctx.waitUntil?.(x)),
+        tts: ttsEnabled(this.env),
         frontier: frontierConfig(this.env),
         waitUntil: (x) => this.ctx.waitUntil?.(x)
       }
@@ -795,6 +875,6 @@ export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
     }
   }
   async models() {
-    return aiModelList(frontierConfig(this.env));
+    return aiModelList(frontierConfig(this.env), { tts: ttsEnabled(this.env) });
   }
 }

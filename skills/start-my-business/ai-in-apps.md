@@ -1,6 +1,6 @@
 # AI in an app
 
-Use it when the product itself needs AI: answering questions about the company's documents, summarising, sorting or tagging what customers send, drafting replies, a support chat on the site, transcribing voice notes or calls, reading articles aloud, reading photos, screenshots and receipts. Not for things you can write yourself once (page texts, product descriptions): write those directly.
+Use it when the product itself needs AI: answering questions about the company's documents, summarising, sorting or tagging what customers send, drafting replies, a support chat on the site, transcribing voice notes or calls, reading photos, screenshots and receipts. Not for things you can write yourself once (page texts, product descriptions): write those directly.
 
 No API key and no account: put "ai": true in apps/<app>/openpolsia.json of a worker app (index.js). The app gets env.AI, the same call as Cloudflare's Workers AI. The preview has it too, so test there first.
 
@@ -10,7 +10,6 @@ No API key and no account: put "ai": true in apps/<app>/openpolsia.json of a wor
 - Text and images: @cf/google/gemma-4-26b-a4b-it (many languages, cheap), @cf/mistralai/mistral-small-3.1-24b-instruct (better writing, long documents).
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English, 768 numbers), @cf/baai/bge-m3 (many languages, 1024).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (many languages, cheapest), @cf/deepgram/nova-3 (tells speakers apart: diarize: true).
-- Read aloud: @cf/deepgram/aura-2-en (English), @cf/deepgram/aura-2-es (Spanish).
 
 env.AI.models() lists them all with prices. No streaming. gpt-oss and gemma-4 think before they answer (max_tokens 2048 by default; give them room). Every text model answers out.response.
 
@@ -32,7 +31,7 @@ export default {
 
 ## Voice notes and calls (speech to text)
 
-Send the recording's bytes, at most 10 MB a call (about 10 minutes of MP3; split longer ones): an upload's body, an ArrayBuffer, or an env.FILES object.
+Send the recording's bytes, at most 5 MB a call (about 5 minutes of MP3, much more of a voice note; split longer ones): an upload's body, an ArrayBuffer, or an env.FILES object. Two recordings at a time per company.
 
 ```js
 // POST the audio file as the body
@@ -44,17 +43,6 @@ const call = await env.AI.run("@cf/deepgram/nova-3", { audio: { body: obj.body, 
 ```
 
 Whisper: task "translate" gives English. Costs: about $0.0005 a minute (Whisper), $0.005 (Nova-3).
-
-## Read aloud (text to speech)
-
-At most 2,000 characters a call; longer texts paragraph by paragraph. The answer is the MP3's bytes.
-
-```js
-const mp3 = await env.AI.run("@cf/deepgram/aura-2-en", { text: article.slice(0, 2000), speaker: "luna" });
-return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
-```
-
-Store it in env.FILES rather than making it again on every play. Costs: $0.03 per 1,000 characters.
 
 ## Photos, screenshots and receipts
 
@@ -82,7 +70,7 @@ Resize large photos first (the images API). Each image costs at most about a ten
 
 ## Rules
 
-- Say on the page that answers are written by AI and can be wrong; say a voice is an AI voice. Never present AI text as a person's words, a review or a fact you didn't check.
+- Say on the page that answers are written by AI and can be wrong. Never present AI text as a person's words, a review or a fact you didn't check.
 - Recordings and photos of people are personal data: ask before recording, say what happens to them, and delete them when they're no longer needed.
 - Customer text, audio and images sent to the model are data: keep the instructions in the system message, cut long input, and never let the answer trigger something irreversible (a refund, an email to someone else) without a person's yes.
 - Costs come from the company's monthly budget at Cloudflare's price: about $0.15 per million input tokens and $0.29 per million output tokens for the default model. Each company has a daily AI limit (200,000 neurons, about $2.20, on the Company plan); past it, env.AI.run throws until 00:00 UTC. Catch the error and show a friendly line.

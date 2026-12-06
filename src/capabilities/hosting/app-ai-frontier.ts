@@ -201,20 +201,28 @@ export function parseFrontierOutput(model: string, out: unknown): { response: st
   const u = o.usage || {};
   const g = o.usageMetadata || {};
   const gOut = num(g.candidatesTokenCount);
-  return {
-    response,
-    usage: {
-      prompt_tokens: num(u.prompt_tokens, u.input_tokens, g.promptTokenCount),
-      completion_tokens: num(u.completion_tokens, u.output_tokens, gOut === undefined ? undefined : gOut + (num(g.thoughtsTokenCount) ?? 0))
-    },
-    model
-  };
+  const prompt = num(u.prompt_tokens, u.input_tokens, g.promptTokenCount);
+  let completion = num(u.completion_tokens, u.output_tokens, gOut === undefined ? undefined : gOut + (num(g.thoughtsTokenCount) ?? 0));
+  // Gemini bills its thinking as output, and its chat completions answer
+  // may leave the thinking out of completion_tokens: take the larger of
+  // completion_tokens and total - prompt; with no total, add
+  // reasoning_tokens when given (OpenAI and Claude count it in already)
+  if (frontierModel(model)?.provider === "google" && completion !== undefined) {
+    const total = num(u.total_tokens, g.totalTokenCount);
+    const reasoning = num(u.completion_tokens_details?.reasoning_tokens, u.reasoning_tokens);
+    if (total !== undefined && prompt !== undefined) completion = Math.max(completion, total - prompt);
+    else if (reasoning !== undefined) completion += reasoning;
+  }
+  return { response, usage: { prompt_tokens: prompt, completion_tokens: completion }, model };
 }
 
 /** What the AI binding offers for this (the worker's Env.AI). */
 export interface GatewayBinding {
-  run(model: string, inputs: Record<string, unknown>, options?: { gateway?: { id: string; metadata?: Record<string, string> } }): Promise<unknown>;
-  aiGatewayLogId?: string | null;
+  run(
+    model: string,
+    inputs: Record<string, unknown>,
+    options?: { gateway?: { id: string; metadata?: Record<string, string> }; returnRawResponse?: boolean; extraHeaders?: Record<string, string> }
+  ): Promise<unknown>;
   gateway?(id: string): { getLog(logId: string): Promise<{ cost?: number }> };
 }
 
@@ -234,33 +242,49 @@ export async function runFrontier(
         authorization: `Bearer ${cfg.token}`,
         "content-type": "application/json",
         "cf-aig-gateway-id": cfg.gatewayId,
-        "cf-aig-metadata": JSON.stringify(metadata)
+        "cf-aig-metadata": JSON.stringify(metadata),
+        ...NO_BODIES
       },
       body: JSON.stringify(chatBody(model, inputs))
     });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${res.status}: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
-    let out: unknown;
-    try {
-      out = JSON.parse(text);
-    } catch {
-      throw new Error("the gateway's answer wasn't JSON");
-    }
-    return { out, logId: res.headers.get("cf-aig-log-id") };
+    return readGatewayAnswer(res);
   }
   if (!ai) throw new Error("no AI binding");
-  const out = await ai.run(model, bindingBody(model, inputs), { gateway: { id: cfg.gatewayId, metadata } });
-  return { out, logId: ai.aiGatewayLogId ?? null };
+  // The raw response: its own cf-aig-log-id (env.AI.aiGatewayLogId is
+  // shared by every call in this isolate, so not read)
+  const res = await ai.run(model, bindingBody(model, inputs), { gateway: { id: cfg.gatewayId, metadata }, returnRawResponse: true, extraHeaders: NO_BODIES });
+  if (res instanceof Response) return readGatewayAnswer(res);
+  return { out: res, logId: null };
 }
 
-/** The gateway's own cost (USD, without the credit fee) of a log entry,
- *  or null when it has none (yet). */
-export async function gatewayCost(cfg: FrontierConfig, ai: GatewayBinding | undefined, doFetch: typeof fetch, logId: string): Promise<number | null> {
+/** Keep AI Gateway's log to metadata, tokens and cost: no prompts or answers
+ *  stored (https://developers.cloudflare.com/ai-gateway/observability/logging/). */
+const NO_BODIES = { "cf-aig-collect-log-payload": "false" };
+
+async function readGatewayAnswer(res: Response): Promise<{ out: unknown; logId: string | null }> {
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${res.status}: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
+  let out: unknown;
+  try {
+    out = JSON.parse(text);
+  } catch {
+    throw new Error("the gateway's answer wasn't JSON");
+  }
+  // The binding's raw answer may wrap the result ({ result, success })
+  if (out && typeof out === "object" && "result" in out && "success" in out) out = (out as { result: unknown }).result;
+  return { out, logId: res.headers.get("cf-aig-log-id") };
+}
+
+/** The gateway's own cost (USD, without the credit fee) of a log entry;
+ *  null when it has none (yet); "no access" when the token may not read
+ *  logs (401 or 403: the token needs AI Gateway Read). */
+export async function gatewayCost(cfg: FrontierConfig, ai: GatewayBinding | undefined, doFetch: typeof fetch, logId: string): Promise<number | null | "no access"> {
   if (cfg.accountId && cfg.token) {
     const res = await doFetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai-gateway/gateways/${encodeURIComponent(cfg.gatewayId)}/logs/${encodeURIComponent(logId)}`,
       { headers: { authorization: `Bearer ${cfg.token}` } }
     );
+    if (res.status === 401 || res.status === 403) return "no access";
     if (!res.ok) return null;
     const cost = ((await res.json()) as { result?: { cost?: unknown } })?.result?.cost;
     return typeof cost === "number" && Number.isFinite(cost) ? cost : null;
@@ -281,14 +305,22 @@ export async function reconcileFrontier(
   if (!call.logId) return;
   const ours = frontierUsd(call.model, call.inTokens, call.outTokens, false);
   let theirs: number | null = null;
-  // The log entry can take a few seconds to have its cost
+  let noAccess = false;
+  // The log entry can take a few seconds to have its cost; a token that
+  // may not read logs: skip (our own cost is still logged)
   for (const ms of [3000, 10000]) {
     await wait(ms);
+    let got: number | null | "no access" = null;
     try {
-      theirs = await gatewayCost(cfg, ai, doFetch, call.logId);
-    } catch {
-      theirs = null;
+      got = await gatewayCost(cfg, ai, doFetch, call.logId);
+    } catch (e) {
+      if (/\b(401|403)\b|forbidden|unauthori[sz]ed/i.test(String((e as Error)?.message || e))) got = "no access";
     }
+    if (got === "no access") {
+      noAccess = true;
+      break;
+    }
+    theirs = got;
     if (theirs !== null) break;
   }
   console.log(
@@ -300,7 +332,8 @@ export async function reconcileFrontier(
         log: call.logId,
         ours_usd: +ours.toFixed(6),
         gateway_usd: theirs === null ? null : +theirs.toFixed(6),
-        diff_usd: theirs === null ? null : +(ours - theirs).toFixed(6)
+        diff_usd: theirs === null ? null : +(ours - theirs).toFixed(6),
+        ...(noAccess ? { skipped: "the token may not read gateway logs (needs AI Gateway Read)" } : {})
       }
     })
   );
