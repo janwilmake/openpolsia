@@ -25,17 +25,17 @@ import {
   siteHostOf,
   siteLabel,
   slugOfCompanyAddress
-} from "../src/hosts";
-import { platformAppUrl, websiteAddress } from "../src/app-address";
-import { BRANDS, DEFAULT_BRAND, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, siteBrandOf } from "../src/brand";
-import { parseAppHost, outboundBlockReason } from "../src/apps";
-import { CLIENT_GUIDES, GUIDE_PAGES } from "../src/pages/guides";
-import { connectDomain, isPlatformHost, normalizeHostname } from "../src/domains";
-import { assignSubdomain, zoneOf } from "../src/domain-wildcard";
-import { hostBlockReason } from "../src/net-guard";
-import { parseReposHost } from "../src/repos-host";
-import { mailIdentity } from "../src/mail";
-import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, MAX_SLUG_LENGTH, RESERVED_SLUGS, isReservedSlug, isValidSlug, newCompanySlug, previewLabelLength, toSlug } from "../src/slugs";
+} from "../src/platform/hosts";
+import { platformAppUrl, websiteAddress } from "../src/capabilities/hosting/app-address";
+import { BRANDS, DEFAULT_BRAND, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, siteBrandOf } from "../src/platform/brand";
+import { parseAppHost, outboundBlockReason } from "../src/capabilities/hosting/apps";
+import { CLIENT_GUIDES, GUIDE_PAGES } from "../src/platform/pages/guides";
+import { connectDomain, isPlatformHost, normalizeHostname } from "../src/capabilities/domains/domains";
+import { assignSubdomain, zoneOf } from "../src/capabilities/domains/domain-wildcard";
+import { hostBlockReason } from "../src/platform/net-guard";
+import { parseReposHost } from "../src/capabilities/git/repos-host";
+import { mailIdentity } from "../src/capabilities/email/mail";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, MAX_SLUG_LENGTH, RESERVED_SLUGS, isReservedSlug, isValidSlug, newCompanySlug, previewLabelLength, toSlug } from "../src/platform/slugs";
 
 let passed = 0;
 let failed = 0;

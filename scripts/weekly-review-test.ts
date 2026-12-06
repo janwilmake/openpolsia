@@ -1,4 +1,4 @@
-// Checks for the weekly review (src/weekly-review.ts): node scripts/check.mjs
+// Checks for the weekly review (src/platform/weekly-review.ts): node scripts/check.mjs
 // weekly-review. D1 on Node's SQLite, Resend faked (no network).
 // - Detection: set up while a weekly update reached the founder in the
 //   last 8 days (sendWeeklyUpdate, or an older routine's sendMail to the
@@ -20,8 +20,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { sqlShim } from "./app-fakes";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { mailTools } from "../src/tools/mail";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { mailTools } from "../src/mcp/tools/mail";
 import {
   FRESH_DAYS,
   NUDGE_MAX,
@@ -37,9 +37,9 @@ import {
   stopUrl,
   weeklyReviewState,
   weeklyUpdateTool
-} from "../src/weekly-review";
-import { BRANDS } from "../src/brand";
-import type { ToolContext } from "../src/tools/context";
+} from "../src/platform/weekly-review";
+import { BRANDS } from "../src/platform/brand";
+import type { ToolContext } from "../src/mcp/tools/context";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;

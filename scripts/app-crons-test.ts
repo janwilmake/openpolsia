@@ -20,10 +20,10 @@ import {
   earlierAlarm,
   alarmWithCrons,
   CRON_LIMITS
-} from "../src/app-crons";
-import { appTools, parseAppSettings } from "../src/apps";
-import { saveSecret } from "../src/secrets";
-import { readAppLogs } from "../src/app-logs";
+} from "../src/capabilities/hosting/app-crons";
+import { appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { saveSecret } from "../src/platform/secrets";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
@@ -163,7 +163,7 @@ await test("openpolsia.json: secrets and crons together; other keys refused", ()
   assert.deepEqual(s, { secrets: ["RESEND_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }] });
   assert.deepEqual(parseAppSettings('{"secrets": []}'), { secrets: [], crons: [] });
   const bad = parseAppSettings('{"cron": []}') as { error: string };
-  assert.match(bad.error, /unknown keys \(cron\); only "secrets", "crons" and "stripe" are read/);
+  assert.match(bad.error, /unknown keys \(cron\); only "secrets", "crons", "stripe", "email", "ai" and "browser" are read/);
 });
 
 await test("hasScheduledHandler: method, property, shorthand; not just the word", () => {

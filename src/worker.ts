@@ -1,34 +1,34 @@
-import { createAuth, googleSignInRedirect } from "./auth";
-import type { Env, Company } from "./types";
-import { movedPageHTML, movedNotice } from "./pages/moved";
-import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
-import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
-import { logoResponse } from "./logo";
-import { handleAdmin } from "./admin";
-import { sendDailyReport } from "./monitor";
-import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
-import { flushRoutineTriggers } from "./routine-triggers";
-import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./weekly-review";
-import { checkMailDomains, sweepMailDomains } from "./mail-domain";
-import { handleMailDomainRoutes } from "./mail-domain-routes";
+import { createAuth, googleSignInRedirect } from "./platform/auth";
+import type { Env, Company } from "./platform/types";
+import { movedPageHTML, movedNotice } from "./platform/pages/moved";
+import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
+import { logoResponse } from "./platform/logo";
+import { handleAdmin } from "./platform/admin";
+import { sendDailyReport } from "./platform/monitor";
+import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
+import { flushRoutineTriggers } from "./mcp/routine-triggers";
+import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
+import { checkMailDomains, sweepMailDomains } from "./capabilities/email/mail-domain";
+import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import {
   isPlatformHost,
   isServable,
   getDomainByHostname,
   sweepDomains,
   targetOf,
-} from "./domains";
-import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
-import { appEdge } from "./app-edge";
-import { activeOwnDomains } from "./app-address";
-import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
-import { handleDomainRoutes, domainPage } from "./domain-routes";
-import { checkPendingDomains, aliasRedirect } from "./domain-setup";
-import { cleanupOAuthStates } from "./domain-cloudflare";
-import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
-import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
-import { pruneDailyCaps } from "./caps";
-import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./files";
+} from "./capabilities/domains/domains";
+import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { appEdge } from "./capabilities/hosting/app-edge";
+import { activeOwnDomains } from "./capabilities/hosting/app-address";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
+import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
+import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
+import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
+import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
+import { parseReposHost, handleReposHost, handleReposLogin } from "./capabilities/git/repos-host";
+import { pruneDailyCaps } from "./platform/caps";
+import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files";
 import {
   STRIPE_API_HOST,
   CONNECT_WEBHOOK_PATH,
@@ -40,20 +40,26 @@ import {
   startLiveOnboarding,
   refreshAccount,
   getAccount
-} from "./stripe-connect";
-import { handleStripeApi } from "./stripe-proxy";
-import { runFeeRebates } from "./stripe-fee-rebates";
-import { reconcileUsage } from "./usage-reconcile";
-import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp";
-import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
-import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp-upload-files";
-import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
-import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
-import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
-import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
-import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./stripe-approval-link";
-import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
-import { withFirstTouch } from "./signup-source";
+} from "./capabilities/payments/stripe-connect";
+import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
+import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
+import { reconcileUsage } from "./platform/usage-reconcile";
+import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
+import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
+import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
+import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
+import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
+import { pruneSocialLinks } from "./capabilities/social/social";
+import { META_PATH, metaCron } from "./capabilities/social/social-meta";
+import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
+import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
+import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp/mcp-account";
+import { BILLING_PATH } from "./mcp/mcp-chatgpt";
+import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
+import { expireCredits } from "./capabilities/payments/wallet";
+import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
+import { withFirstTouch } from "./platform/signup-source";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -62,19 +68,25 @@ import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
-import { GUIDE_PAGES } from "./pages/guides";
+import { GUIDE_PAGES } from "./platform/pages/guides";
 
-export { CompanyDO } from "./company-do";
+import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
+
+export { CompanyDO } from "./platform/company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
-export { AppGateway } from "./apps";
+export { AppGateway } from "./capabilities/hosting/apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
-export { AppFiles } from "./app-files";
+export { AppFiles } from "./capabilities/hosting/app-files";
+// env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps
+// that ask for them in openpolsia.json (via ctx.exports)
+export { AppAI } from "./capabilities/hosting/app-ai";
+export { AppBrowser } from "./capabilities/hosting/app-browser";
 // The tail of stateless app sandboxes: their real CPU (metering, usage.ts)
-export { AppTail } from "./app-tail";
+export { AppTail } from "./capabilities/hosting/app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
 // app's sandbox (via ctx.exports), see app-host.ts
-export { AppHost, AppObjects } from "./app-host";
-export type { Env } from "./types";
+export { AppHost, AppObjects } from "./capabilities/hosting/app-host";
+export type { Env } from "./platform/types";
 
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*
@@ -88,15 +100,21 @@ export type { Env } from "./types";
  * Also the MCP consent form (/oauth/consent, mcp-oauth.ts) and the
  * confirm button of deleteCompany's link (/mcp/delete/, mcp-account.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
- * (/mcp/approve/, stripe-approval-link.ts);
+ * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
+ * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
+ * button and form (/connect/, social-connect.ts); and the Subscribe
+ * button of the billing page (/billing, mcp-account.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
+  // Meta's deauthorize and data deletion callbacks: server to server, the
+  // signed_request is their proof (social-meta.ts)
+  if (p.startsWith(META_PATH)) return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
   const origin = request.headers.get("origin");
@@ -207,6 +225,12 @@ export default {
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      // The usage wallet: old confirm links, and credit past its 24 months (wallet.ts)
+      ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(expireCredits(env.DB).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
+      // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
+      ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
       ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
@@ -329,6 +353,12 @@ export default {
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
     if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
+    // ... connectSocial's one-time links and the networks' callbacks (the
+    // founder signed in as the owner; social-connect.ts)
+    if (url.pathname.startsWith(SOCIAL_CONNECT_PATH)) {
+      const social = await handleSocialConnect(request, env, ctx, url, auth);
+      if (social) return social;
+    }
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
     const mcpAuth = await handleMcpOAuth(request, env, url, auth);
@@ -337,6 +367,8 @@ export default {
     if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
+    // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
+    if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 
     // Handle all Better Auth routes (/api/auth/*)
     if (url.pathname.startsWith("/api/auth")) {
@@ -359,6 +391,12 @@ export default {
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
     if (mailRes) return mailRes;
+
+    // --- Unsubscribe from a company's app email: the List-Unsubscribe link
+    // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
+    if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
+      return handleUnsubscribe(request, env);
+    }
 
     // --- Resend inbound webhook: email to companies' own domains (no auth,
     // signature verified; see inbound-mail.ts) ---
@@ -411,6 +449,10 @@ export default {
       );
       return "url" in r ? Response.json({ url: r.url }) : Response.json({ error: r.error }, { status: r.status });
     }
+
+    // --- The founder's billing page: on to Stripe's portal, or the free
+    // plan with Subscribe (signed in; mcp-account.ts) ---
+    if (url.pathname === BILLING_PATH) return handleBillingPage(request, env, url, auth);
 
     // --- Billing: Stripe's portal (the moved screen's Billing link;
     // subscribing goes through the billing tool over MCP) ---

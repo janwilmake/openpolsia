@@ -1,0 +1,384 @@
+// The usage wallet and Stripe (wallet.ts is the ledger): top-ups through
+// Stripe Checkout in payment mode on OpenPolsia's own Stripe account (the
+// one the subscription uses, not Connect), auto-recharge with the card a
+// top-up saved, and the webhook events that credit or debit the wallet.
+//
+// - topUpSession: the founder's Stripe customer (the subscription's,
+//   created if needed), one line "<brand> usage credit", $10 to $1,000,
+//   an invoice after payment (as the subscription has invoices), no tax
+//   collected at top-up: prepaid credit for several services is a payment
+//   on account, VAT is due when it is spent (research/company-credits.md).
+//   saveCard: setup_future_usage off_session, for auto-recharge.
+// - Credit only from the verified webhook (stripe.ts handleWebhook passes
+//   the event here first): checkout.session.completed and
+//   checkout.session.async_payment_succeeded of a top-up's session, and
+//   payment_intent.succeeded of a top-up or recharge. The PaymentIntent is
+//   read back from Stripe (status, amount, currency), and credited once per
+//   PaymentIntent (wallet_ledger ref pi:<id>), whichever event comes first.
+// - charge.refunded, charge.dispute.created and charge.dispute.closed (won)
+//   of a wallet payment debit (or credit back) the wallet; it may go below
+//   zero, which stops wallet spending until a top-up.
+// - Auto-recharge (off by default): when a company's draw leaves the
+//   available credit below the threshold, one off-session PaymentIntent for
+//   the set amount, at most one in flight (claimed in D1 first), at most the
+//   monthly maximum of recharges. A failed charge turns auto-recharge off
+//   and emails the owner once.
+// - After every change to a balance, the owner's companies hear of it
+//   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
+import { getStripe, createOrGetCustomer } from "./stripe";
+import { reserveDailyCap } from "../../platform/caps";
+import { sendPlatformEmail } from "../email/mail";
+import { brandOf, type Brand } from "../../platform/brand";
+import { monthOf } from "../../platform/usage";
+import {
+  WALLET,
+  creditDisputeWon,
+  creditPayment,
+  debitDispute,
+  debitRefund,
+  money,
+  usdOf,
+  walletNumbers,
+  walletSettings
+} from "./wallet";
+import type { Env } from "../../platform/types";
+
+/** metadata.op_kind of a top-up (Checkout Session and its PaymentIntent)
+ *  and of a recharge (PaymentIntent): the Stripe account is shared with
+ *  other products, so only these are the wallet's. */
+export const TOPUP_KIND = "wallet_topup";
+export const RECHARGE_KIND = "wallet_recharge";
+
+type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO">;
+
+/** What a PaymentIntent tells the wallet. */
+export interface WalletPayment {
+  id: string;
+  status: string;
+  amount_received: number;
+  currency: string;
+  metadata: Record<string, string>;
+  customer: string | null;
+  setup_future_usage: string | null;
+  payment_method: { id: string; card?: { brand?: string; last4?: string } } | string | null;
+}
+
+/** Stripe for the wallet, replaced in the checks (no network there). */
+export const walletStripe = {
+  customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
+  /** A Checkout Session for a top-up: its URL. */
+  async topUpSession(env: WalletEnv, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }): Promise<string> {
+    const stripe = getStripe(env as Env);
+    const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer: o.customer,
+      line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.cents, product_data: { name: `${o.brand.name} usage credit` } } }],
+      payment_intent_data: { metadata, description: `${o.brand.name} usage credit`, ...(o.saveCard ? { setup_future_usage: "off_session" } : {}) },
+      metadata,
+      invoice_creation: { enabled: true, invoice_data: { description: `Prepaid usage credit for ${o.brand.name}'s services`, metadata } },
+      custom_text: { submit: { message: CREDIT_TERMS(o.brand) } },
+      success_url: `${o.returnUrl}?wallet=topped-up`,
+      cancel_url: `${o.returnUrl}?wallet=cancelled`
+    });
+    return session.url!;
+  },
+  /** An off-session charge of the saved card (auto-recharge). */
+  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }): Promise<WalletPayment> {
+    const stripe = getStripe(env as Env);
+    const pi = await stripe.paymentIntents.create(
+      {
+        amount: o.cents,
+        currency: "usd",
+        customer: o.customer,
+        payment_method: o.paymentMethod,
+        off_session: true,
+        confirm: true,
+        description: `${o.brand.name} usage credit (auto-recharge)`,
+        metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key }
+      },
+      { idempotencyKey: o.key }
+    );
+    return pi as unknown as WalletPayment;
+  },
+  /** A PaymentIntent as Stripe has it now, with its payment method. */
+  async payment(env: WalletEnv, id: string): Promise<WalletPayment> {
+    const stripe = getStripe(env as Env);
+    return (await stripe.paymentIntents.retrieve(id, { expand: ["payment_method"] })) as unknown as WalletPayment;
+  },
+  /** The PaymentIntent of a charge (a refund's or dispute's event that
+   *  doesn't name it: the webhook endpoint's older API version), or null. */
+  async paymentOfCharge(env: WalletEnv, charge: string): Promise<string | null> {
+    const stripe = getStripe(env as Env);
+    const c = await stripe.charges.retrieve(charge);
+    return typeof c.payment_intent === "string" ? c.payment_intent : (c.payment_intent?.id ?? null);
+  }
+};
+
+/** The PaymentIntent an event's charge or dispute belongs to: named on it,
+ *  else read from its charge at Stripe (only when the ledger has wallet
+ *  payments at all, so other products' refunds cost no call; a Stripe error
+ *  throws). */
+async function paymentOf(env: WalletEnv, o: any, chargeId: unknown): Promise<string | null> {
+  const named = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
+  if (named) return named;
+  if (typeof chargeId !== "string" || !chargeId.startsWith("ch_") || !env.STRIPE_SECRET_KEY) return null;
+  const any = await env.DB.prepare(`SELECT 1 FROM wallet_ledger WHERE kind IN ('topup', 'recharge') LIMIT 1`).first();
+  if (!any) return null;
+  // A Stripe error is thrown on: the webhook answers 500 and Stripe sends
+  // the event again, so a refund or dispute is never skipped for it
+  return walletStripe.paymentOfCharge(env, chargeId);
+}
+
+/** The terms of credit, on the Checkout page and in topUpLink's answer. */
+export const CREDIT_TERMS = (brand: Brand) =>
+  `Usage credit for ${brand.name}'s own services. Not transferable, no cash-out; unused credit is refunded when you close your account; valid ${WALLET.validMonths} months.`;
+
+// ---------- Emails and the companies ----------
+
+async function owner(db: D1Database, userId: string): Promise<{ email: string; brand: Brand } | null> {
+  const u = await db.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>();
+  return u?.email ? { email: u.email, brand: brandOf(u.brand) } : null;
+}
+
+async function emailOwner(env: WalletEnv, userId: string, subject: string, lines: string[], key: string): Promise<void> {
+  const to = await owner(env.DB, userId);
+  if (!to || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "usage_email"))) return;
+  await sendPlatformEmail(env.RESEND_API_KEY, { to: to.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: to.brand }, key);
+}
+
+/** Tell every company of the user that the wallet changed: a stop for an
+ *  empty wallet or a lower cap is decided again (CompanyDO.appWalletChanged). */
+export async function notifyCompanies(env: Pick<Env, "DB" | "COMPANY_DO">, userId: string, only?: string): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ?`).bind(userId).all<{ id: string }>();
+  await Promise.all(
+    (results ?? [])
+      .filter((c) => !only || c.id === only)
+      .map(async (c) => {
+        try {
+          const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)) as unknown as { appWalletChanged(): Promise<unknown> };
+          await stub.appWalletChanged();
+        } catch (e) {
+          console.error("wallet: company not told", String(e).slice(0, 200));
+        }
+      })
+  );
+}
+
+/**
+ * After a company drew from the wallet (or found it empty): with
+ * auto-recharge on and the available credit below its threshold, recharge;
+ * when that didn't charge (off, a failed card, the monthly maximum, a
+ * Stripe error), the wallet-low email (once a month, and only for a wallet
+ * that ever had credit).
+ */
+export async function walletCheck(env: WalletEnv, userId: string, now = Date.now()): Promise<void> {
+  const [nums, s] = await Promise.all([walletNumbers(env.DB, userId), walletSettings(env.DB, userId)]);
+  if (!s.exists) return;
+  if (s.autoOn && nums.available < s.belowCents * 10_000) {
+    const r = await rechargeNow(env, userId, now);
+    if (r === "charged" || r === "pending") return;
+  }
+  const after = (await walletNumbers(env.DB, userId)).available;
+  if (after >= WALLET.lowAlert * 1_000_000) return;
+  const month = monthOf(now);
+  const claimed = await env.DB.prepare(`UPDATE wallet SET low_alert_month = ?1 WHERE user_id = ?2 AND (low_alert_month IS NULL OR low_alert_month != ?1) RETURNING user_id`)
+    .bind(month, userId)
+    .first();
+  if (!claimed) return;
+  const left = Math.max(0, usdOf(after));
+  await emailOwner(
+    env,
+    userId,
+    `Your usage wallet is low: ${money(left)} left`,
+    [
+      `Your OpenPolsia wallet has ${money(left)} available. It pays what your apps use above the amount each Company plan includes ($50 a month per company).`,
+      "When it is empty, apps that need it pause (visitors see a \"paused for this month\" page) until you add credit or the month ends. Your websites' pages and files stay online.",
+      "In Claude, ask OpenPolsia for a top-up link (topUpLink), or to turn on auto-recharge (autoRecharge)."
+    ],
+    `wallet-low-${userId}-${month}`
+  );
+}
+
+// ---------- Auto-recharge ----------
+
+/** After a Stripe error that isn't the card's: the next try waits this long. */
+export const RECHARGE_BACKOFF_MS = 15 * 60_000;
+
+/** Whether a Stripe error means the saved card can't be charged (declined,
+ *  needs authentication, detached or gone): auto-recharge goes off. */
+function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
+  if (err?.type === "StripeCardError") return true;
+  if (["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "payment_method_not_available", "payment_intent_payment_attempt_failed"].includes(String(err?.code))) return true;
+  // The payment method itself is missing, detached or of another customer
+  return err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || /^resource_missing$|^payment_method_/.test(String(err.code)));
+}
+
+/**
+ * One recharge, if one may run now: auto-recharge on with a saved card, the
+ * available credit below the threshold, nothing in flight (or stuck a day,
+ * or a Stripe error's backoff over), and this month's recharges plus this
+ * one within the monthly maximum. The claim is one conditional statement,
+ * so two companies drawing at once start one recharge. A claim that got no
+ * answer from Stripe keeps its id, and the next try sends the same
+ * idempotency key: a charge whose answer was lost is never made twice.
+ */
+export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now()): Promise<"charged" | "pending" | "failed" | "skipped"> {
+  const db = env.DB;
+  const fresh = `rc_${crypto.randomUUID()}`;
+  const iso = new Date(now).toISOString();
+  const monthFrom = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString();
+  const row = await db
+    .prepare(
+      `UPDATE wallet SET recharge_inflight = CASE WHEN recharge_inflight LIKE 'rc!_%' ESCAPE '!' THEN recharge_inflight ELSE ?2 END, recharge_inflight_at = ?3, updated_at = ?3
+        WHERE user_id = ?1 AND auto_on = 1 AND payment_method_id IS NOT NULL
+          AND (recharge_inflight IS NULL OR recharge_inflight_at < ?4)
+          AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1 AND kind = 'recharge' AND created_at >= ?5) + auto_amount_cents * 10000 <= auto_month_max_cents * 10000
+          AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1)
+            - (SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ?1 AND closed = 0) < auto_below_cents * 10000
+        RETURNING auto_amount_cents AS cents, payment_method_id AS pm, recharge_inflight AS claim`
+    )
+    .bind(userId, fresh, iso, new Date(now - WALLET.inflightStaleMs).toISOString(), monthFrom)
+    .first<{ cents: number; pm: string; claim: string }>();
+  if (!row) return "skipped";
+  const claim = row.claim;
+  const billing = await db.prepare(`SELECT stripe_customer_id FROM user_billing WHERE user_id = ?`).bind(userId).first<{ stripe_customer_id: string | null }>();
+  const to = await owner(db, userId);
+  if (!billing?.stripe_customer_id || !env.STRIPE_SECRET_KEY) {
+    await rechargeFailed(env, userId, claim, "no Stripe customer");
+    return "failed";
+  }
+  let pi: WalletPayment;
+  try {
+    pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) });
+  } catch (e) {
+    const err = e as { type?: string; code?: string; param?: string; message?: string };
+    // The card can't be charged (declined, needs authentication, detached
+    // or gone): off, and the owner hears of it once
+    if (cardUnusable(err)) {
+      await rechargeFailed(env, userId, claim, err.code || "declined");
+      return "failed";
+    }
+    console.error("wallet: recharge not sent", String(err?.message || e).slice(0, 200));
+    // The same key was used with other settings (the amount changed): a new
+    // claim next time. Otherwise (Stripe unreachable, its answer lost) the
+    // claim is kept, so the next try after the backoff sends the same key
+    const next = err?.type === "StripeIdempotencyError" ? null : claim;
+    await db
+      .prepare(`UPDATE wallet SET recharge_inflight = ?, recharge_inflight_at = ? WHERE user_id = ? AND recharge_inflight = ?`)
+      .bind(next, new Date(now - WALLET.inflightStaleMs + RECHARGE_BACKOFF_MS).toISOString(), userId, claim)
+      .run();
+    return "skipped";
+  }
+  if (pi.status === "succeeded") {
+    await settlePayment(env, pi.id, pi);
+    return "charged";
+  }
+  if (pi.status === "processing") {
+    // The webhook ends it (payment_intent.succeeded or payment_failed)
+    await db.prepare(`UPDATE wallet SET recharge_inflight = ? WHERE user_id = ? AND recharge_inflight = ?`).bind(pi.id, userId, claim).run();
+    return "pending";
+  }
+  await rechargeFailed(env, userId, claim, pi.status);
+  return "failed";
+}
+
+/** A recharge failed: auto-recharge off, nothing in flight, and one email
+ *  (only when this turned it off). */
+export async function rechargeFailed(env: WalletEnv, userId: string, ref: string, reason: string, paymentIntent?: string): Promise<void> {
+  const off = await env.DB.prepare(`UPDATE wallet SET auto_on = 0, updated_at = ? WHERE user_id = ? AND auto_on = 1 RETURNING auto_amount_cents AS cents`)
+    .bind(new Date().toISOString(), userId)
+    .first<{ cents: number }>();
+  await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, ref, paymentIntent ?? ref).run();
+  if (!off) return;
+  await emailOwner(
+    env,
+    userId,
+    "Auto-recharge failed: it is off now",
+    [
+      `We couldn't charge your saved card ${money(Number(off.cents) / 100)} for your usage wallet (${String(reason).slice(0, 60)}). Auto-recharge is off now, so it won't try again.`,
+      "Apps that need the wallet pause when it is empty. In Claude, ask OpenPolsia for a top-up link (topUpLink); turn auto-recharge on again with autoRecharge."
+    ],
+    `wallet-recharge-failed-${ref}`
+  );
+}
+
+// ---------- Payments from the webhook ----------
+
+/** A wallet payment that succeeded: read back from Stripe (or as the
+ *  recharge just answered), credited once, its card saved when the
+ *  top-up asked for that, the companies told. */
+export async function settlePayment(env: WalletEnv, paymentIntent: string, known?: WalletPayment): Promise<boolean> {
+  const pi = known ?? (await walletStripe.payment(env, paymentIntent));
+  const kind = pi.metadata?.op_kind === TOPUP_KIND ? "topup" : pi.metadata?.op_kind === RECHARGE_KIND ? "recharge" : null;
+  const userId = pi.metadata?.user_id;
+  if (!kind || !userId || pi.status !== "succeeded" || pi.currency !== "usd") return false;
+  // The credit asked for, never more than Stripe received
+  const asked = Number(pi.metadata.credit_cents);
+  const cents = Math.min(Number.isInteger(asked) && asked > 0 ? asked : pi.amount_received, pi.amount_received);
+  const credited = await creditPayment(env.DB, { userId, kind, cents, paymentIntent: pi.id, note: kind === "recharge" ? "auto-recharge" : "top-up" });
+  const pm = pi.payment_method;
+  if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
+    const id = typeof pm === "string" ? pm : pm.id;
+    const card = typeof pm === "object" && pm.card ? `${pm.card.brand || "card"} ${pm.card.last4 || ""}`.trim() : "card";
+    await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card.slice(0, 40), new Date().toISOString(), userId).run();
+  }
+  // Only this recharge's own claim (its claim id, or its PaymentIntent once processing)
+  if (kind === "recharge") {
+    await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, pi.id, String(pi.metadata?.claim || pi.id)).run();
+  }
+  if (credited) await notifyCompanies(env, userId);
+  return credited;
+}
+
+/**
+ * The wallet's events of OpenPolsia's own Stripe webhook (stripe.ts runs
+ * this first): true when the event was the wallet's (handled), false to
+ * let the subscription's handling go on.
+ */
+export async function handleWalletEvent(env: WalletEnv, event: { type: string; data: { object: any } }): Promise<boolean> {
+  const o = event.data.object || {};
+  switch (event.type) {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded": {
+      if (o.mode !== "payment" || o.metadata?.op_kind !== TOPUP_KIND) return false;
+      const pi = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
+      // Not paid yet (a bank debit): async_payment_succeeded or
+      // payment_intent.succeeded credits it
+      if (pi && (o.payment_status === "paid" || event.type === "checkout.session.async_payment_succeeded")) await settlePayment(env, pi);
+      return true;
+    }
+    case "payment_intent.succeeded": {
+      if (o.metadata?.op_kind !== TOPUP_KIND && o.metadata?.op_kind !== RECHARGE_KIND) return false;
+      await settlePayment(env, String(o.id));
+      return true;
+    }
+    case "payment_intent.payment_failed": {
+      if (o.metadata?.op_kind !== RECHARGE_KIND) return o.metadata?.op_kind === TOPUP_KIND;
+      const userId = String(o.metadata?.user_id || "");
+      if (userId) await rechargeFailed(env, userId, String(o.metadata?.claim || o.id), String(o.last_payment_error?.code || o.last_payment_error?.decline_code || "declined"), String(o.id));
+      return true;
+    }
+    case "charge.refunded": {
+      const pi = await paymentOf(env, o, o.id);
+      if (!pi) return false;
+      const r = await debitRefund(env.DB, { paymentIntent: pi, charge: String(o.id), refundedCents: Number(o.amount_refunded) || 0 });
+      if (r) await notifyCompanies(env, r.userId);
+      return !!r;
+    }
+    case "charge.dispute.created": {
+      const pi = await paymentOf(env, o, typeof o.charge === "string" ? o.charge : o.charge?.id);
+      if (!pi) return false;
+      const r = await debitDispute(env.DB, { paymentIntent: pi, dispute: String(o.id), cents: Number(o.amount) || 0 });
+      if (r) await notifyCompanies(env, r.userId);
+      return !!r;
+    }
+    case "charge.dispute.closed": {
+      if (o.status !== "won" && o.status !== "warning_closed") return false;
+      const r = await creditDisputeWon(env.DB, { dispute: String(o.id) });
+      if (r) await notifyCompanies(env, r.userId);
+      return !!r;
+    }
+  }
+  return false;
+}

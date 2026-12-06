@@ -1,0 +1,1482 @@
+// Git repositories for a company's files, on Cloudflare Artifacts.
+//
+// The company's documents stay the source of truth; a repo is a layer on top
+// that mirrors one folder of them (for example apps/booking, or apps/site), or
+// all of them when the folder is empty. Committing snapshots the folder's
+// files into a new commit (images as their real bytes); restoring writes a
+// commit's files back into the documents (the AI does it directly: the
+// current version is committed first, so a restore can be undone); a clone
+// link hands a read-only, expiring copy to the founder or a customer. A link
+// for a customer is a card the founder approves (the code leaves the
+// company); the AI never sees a token.
+//
+// The AI deletes a repo itself (deleteRepo): the row goes to the trash
+// (trash.ts) for TRASH_DAYS, the Artifacts repo and its history stay, its
+// links stop; restoring puts the row back, purging deletes the Artifacts
+// repo. The founder's "Delete repository" on the repos host is immediate.
+//
+// Every company has a repos host, https://<slug>-repos.openpolsia.com (see
+// repos-host.ts): a page per repo, private by default. Only the founder can
+// make a repo public (the switch on its page; the AI has no tool for it); a
+// public repo can be cloned from that host without a token, through a
+// read-only proxy that uses a server-side read token (gitReadCredentials).
+//
+// One Artifacts namespace for OpenPolsia (the ARTIFACTS binding); repo names
+// are <companyId>--<name>. The binding creates repos, mints tokens and reads
+// history and files; commits are pushed over Git smart HTTP (see git-pack.ts),
+// because neither the binding nor the REST API can write files.
+
+import { tool } from "ai";
+import { z } from "zod/v4";
+import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
+import { isImageTitle } from "../files/images";
+import { companyAddress } from "../../platform/hosts";
+import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
+import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
+import { reserveDailyCount, releaseDailyCount } from "../email/mail";
+import { reserveDailyCap } from "../../platform/caps";
+import { b64url, fromB64url } from "../../platform/encode";
+import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
+import { decodeText, looksText } from "./pages/repo-markdown";
+
+export const FREE_REPO_LIMIT = 2;
+export const PAID_REPO_LIMIT = 25;
+/** Bytes in one commit. Artifacts takes 64 MiB per push; a document is at
+ *  most 2 MB (Durable Object SQLite) and the DO has 128 MB of memory. The
+ *  push is streamed (see git-pack.ts), but the files are held in memory
+ *  together with their compressed copies, so this leaves a wide margin. */
+export const MAX_COMMIT_BYTES = 16 * 1024 * 1024;
+export const MAX_COMMIT_FILES = 5000;
+/** Clone links: read-only, at most this long. */
+export const MAX_LINK_DAYS = 30;
+/** Per company per day (in the DO), and for all companies together (D1, caps.ts). */
+export const COMMITS_PER_DAY = 50;
+export const LINKS_PER_DAY = 20;
+const BRANCH = "main";
+const REF = `refs/heads/${BRANCH}`;
+/** Repo names: what is left for <name> in <companyId>--<name> */
+const MAX_NAME = 25;
+
+export const CLONE_LINK_CARD_KIND = "clone_link";
+/** Its founder-only action (payload._action, see decideCard in cards.ts). */
+export const REPO_CLONE_LINK_ACTION = "repo_clone_link";
+
+export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
+  name TEXT PRIMARY KEY,
+  artifact_name TEXT NOT NULL,
+  folder TEXT NOT NULL DEFAULT '',
+  remote TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  last_commit TEXT,
+  last_commit_at TEXT,
+  last_message TEXT,
+  tree_sha TEXT,
+  files TEXT,
+  public INTEGER NOT NULL DEFAULT 0
+)`;
+/** Columns added after the table first shipped: [table, column, definition]
+ *  for the DO's "add missing columns" step (company-do.ts). */
+export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [["repo", "public", "INTEGER NOT NULL DEFAULT 0"]];
+
+/** Single-use owner sign-in handoffs to the repos host (see repos-host.ts):
+ *  a nonce is taken once, rows are dropped after they expire. */
+export const REPO_HANDOFF_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo_handoff (
+  nonce TEXT PRIMARY KEY,
+  exp INTEGER NOT NULL
+)`;
+
+/** The clone proxy's read tokens (public repos, see gitReadCredentials): the
+ *  token encrypted (AES-GCM, key derived from BETTER_AUTH_SECRET), so one
+ *  token is reused across restarts; every one minted is kept until it
+ *  expires, so going private revokes them all and "Revoke all links" can
+ *  leave them out. */
+export const REPO_PROXY_TOKEN_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo_proxy_token (
+  id TEXT PRIMARY KEY,
+  artifact_name TEXT NOT NULL,
+  exp INTEGER NOT NULL,
+  token_enc TEXT NOT NULL
+)`;
+
+export interface RepoCtx {
+  sql: any;
+  /** D1, for the platform-wide daily caps */
+  db?: D1Database;
+  artifacts?: Artifacts;
+  companyId: string;
+  companySlug: string;
+  companyName?: string;
+  /** Active trial or paid subscription: decides the repo limit */
+  paidSubscriber?: boolean;
+  /** BETTER_AUTH_SECRET: encrypts the clone proxy's stored read token
+   *  (without it the token is minted per request and not stored) */
+  authSecret?: string;
+}
+
+interface RepoRow {
+  name: string;
+  artifact_name: string;
+  folder: string;
+  remote: string;
+  created_at: string;
+  last_commit: string | null;
+  last_commit_at: string | null;
+  last_message: string | null;
+  tree_sha: string | null;
+  files: string | null;
+  public?: number | null;
+}
+
+type Err = { error: string };
+const fail = (error: string): Err => ({ error });
+const NO_BINDING = "Git repositories aren't available right now.";
+
+// ---------- Names and folders ----------
+
+/** "Booking App" -> "booking-app" (letters, digits, dot, dash, underscore). */
+export function normalizeRepoName(name: string): string {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[^a-z0-9]+|[-._]+$/g, "")
+    .slice(0, MAX_NAME)
+    .replace(/[-._]+$/g, "");
+}
+
+/** "/apps/booking/" -> "apps/booking"; "" is the whole company; null when invalid. */
+export function normalizeFolder(folder: string | undefined): string | null {
+  const f = String(folder || "").trim().replace(/^\/+|\/+$/g, "").replace(/\/{2,}/g, "/");
+  if (!f) return "";
+  return isValidGitPath(f) ? f : null;
+}
+
+/** SQL condition and arguments for the documents in a folder: a range on
+ *  title ("0" is the character after "/"), so the title index can be used. */
+function inFolder(folder: string): { where: string; args: string[] } {
+  return folder ? { where: "title >= ? AND title < ?", args: [folder + "/", folder + "0"] } : { where: "1 = 1", args: [] };
+}
+
+function getRow(sql: any, name: string): RepoRow | undefined {
+  return [...sql.exec("SELECT * FROM repo WHERE name = ?", normalizeRepoName(name))][0] as RepoRow | undefined;
+}
+
+export function repoLimit(paid?: boolean) {
+  return paid ? PAID_REPO_LIMIT : FREE_REPO_LIMIT;
+}
+
+/** Repos as the dashboard and the AI see them. */
+export function listRepos(sql: any) {
+  return ([...sql.exec("SELECT * FROM repo ORDER BY created_at ASC")] as RepoRow[]).map((r) => ({
+    name: r.name,
+    folder: r.folder,
+    created_at: r.created_at,
+    last_commit: r.last_commit,
+    last_commit_at: r.last_commit_at,
+    last_message: r.last_message,
+    public: Number(r.public) === 1
+  }));
+}
+export type RepoView = ReturnType<typeof listRepos>[number];
+
+async function withRepo<T>(artifacts: Artifacts, artifactName: string, fn: (repo: ArtifactsRepo) => Promise<T>): Promise<T> {
+  const repo = await artifacts.get(artifactName);
+  try {
+    return await fn(repo);
+  } finally {
+    // RPC stub: release it before the request ends
+    try {
+      (repo as any)[(Symbol as any).dispose]?.();
+    } catch {}
+  }
+}
+
+function errText(e: unknown): string {
+  const code = (e as any)?.code ? `${(e as any).code}: ` : "";
+  return redactSecrets((code + String((e as any)?.message ?? e)).slice(0, 300));
+}
+
+/** Clone URLs carry a token (https://x:<token>@...), and so do raw Artifacts
+ *  tokens (art_v1_...): blank them out of anything that is stored or shown
+ *  to the AI. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/(https?:\/\/)[^\s/:@"'<>]+:[^\s/@"'<>]+@/gi, "$1[redacted]@")
+    .replace(/art_v1_[A-Za-z0-9_-]+(\?expires=\d+)?/g, "art_v1_[redacted]");
+}
+
+// One commit or restore per repo at a time (tasks and chat share the DO).
+// In memory: after a restart nothing is running, see resetInterruptedActionCards in cards.ts.
+const locks = new Map<string, Promise<unknown>>();
+function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  locks.set(key, next);
+  next.finally(() => {
+    if (locks.get(key) === next) locks.delete(key);
+  }).catch(() => {});
+  return next;
+}
+
+/** Take one place of today's per-company and platform-wide budget. */
+async function reserveToday(ctx: RepoCtx, kind: "repo_commit" | "repo_link"): Promise<Err | null> {
+  const perCompany = kind === "repo_commit" ? COMMITS_PER_DAY : LINKS_PER_DAY;
+  const what = kind === "repo_commit" ? "commits" : "clone links";
+  if (!reserveDailyCount(ctx.sql, kind, perCompany)) return fail(`This company reached today's limit of ${perCompany} ${what}. Try again tomorrow.`);
+  if (ctx.db && !(await reserveDailyCap(ctx.db, kind))) {
+    releaseDailyCount(ctx.sql, kind);
+    return fail(`OpenPolsia reached today's limit for ${what}. Try again tomorrow.`);
+  }
+  return null;
+}
+
+// ---------- Files <-> documents ----------
+
+const enc = new TextEncoder();
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64.replace(/\s/g, ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function docBytes(title: string, content: string): Uint8Array {
+  if (isImageTitle(title)) {
+    try {
+      return base64ToBytes(content);
+    } catch {}
+  }
+  return enc.encode(content);
+}
+
+function titleFor(folder: string, path: string) {
+  return folder ? `${folder}/${path}` : path;
+}
+
+/** Paths that are also a folder of another path (a path can't be both). */
+function folderPrefixes(paths: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const p of paths) {
+    const parts = p.split("/");
+    for (let i = 1; i < parts.length; i++) out.add(parts.slice(0, i).join("/"));
+  }
+  return out;
+}
+
+/** The folder's documents as repo files (path relative to the folder). Sizes
+ *  are checked in SQL before anything is loaded. The newest document wins
+ *  when two share a title; titles that aren't valid Git paths, or that are
+ *  both a file and a folder, are skipped. */
+function folderFiles(
+  sql: any,
+  folder: string
+): { files: Map<string, { title: string; bytes: Uint8Array }>; skipped: string[] } | Err {
+  const f = inFolder(folder);
+  const stats = [...sql.exec(`SELECT COUNT(*) AS n, SUM(length(CAST(content AS BLOB))) AS bytes FROM document WHERE ${f.where}`, ...f.args)][0] as any;
+  const n = Number(stats?.n || 0);
+  const size = Number(stats?.bytes || 0);
+  if (n > MAX_COMMIT_FILES) return fail(`Too many files for one commit (${n}, at most ${MAX_COMMIT_FILES}).`);
+  if (size > MAX_COMMIT_BYTES) {
+    return fail(`The folder is too large for one commit (${Math.ceil(size / 1048576)} MB, at most ${MAX_COMMIT_BYTES / 1048576} MB).`);
+  }
+  const files = new Map<string, { title: string; bytes: Uint8Array }>();
+  const skipped: string[] = [];
+  for (const r of sql.exec(`SELECT title, content FROM document WHERE ${f.where} ORDER BY created_at DESC`, ...f.args) as Iterable<any>) {
+    const title = String(r.title);
+    const path = folder ? title.slice(folder.length + 1) : title;
+    if (files.has(path)) continue;
+    if (!isValidGitPath(path)) {
+      skipped.push(title);
+      continue;
+    }
+    files.set(path, { title, bytes: docBytes(title, String(r.content ?? "")) });
+  }
+  // A path can't be a file and a folder at once: keep the folder
+  const prefixes = folderPrefixes(files.keys());
+  for (const path of [...files.keys()]) {
+    if (prefixes.has(path)) {
+      skipped.push(files.get(path)!.title);
+      files.delete(path);
+    }
+  }
+  return { files, skipped };
+}
+
+/** Titles of the folder's documents by path, without their content. */
+function folderTitles(sql: any, folder: string): Map<string, string> {
+  const f = inFolder(folder);
+  const out = new Map<string, string>();
+  for (const r of sql.exec(`SELECT title FROM document WHERE ${f.where}`, ...f.args) as Iterable<any>) {
+    const title = String(r.title);
+    out.set(folder ? title.slice(folder.length + 1) : title, title);
+  }
+  return out;
+}
+
+// ---------- Create ----------
+
+export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }): Promise<{ repo: RepoView } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const name = normalizeRepoName(input.name);
+  if (!name) return fail("name is required: letters, digits, dots, dashes or underscores (max 25).");
+  const folder = normalizeFolder(input.folder);
+  if (folder === null) return fail('folder must be a document folder such as "apps/booking" or "apps/site" (no "..", ".git" or empty parts), or empty for all files.');
+  if (getRow(ctx.sql, name)) return fail(`A repo named "${name}" already exists.`);
+  // Its history is still kept: a new repo would take it over
+  const trashed = inTrash(ctx.sql, "repo", name);
+  if (trashed) return fail(`A repo named "${name}" is in the trash (until ${trashed.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${trashed.id}"}, or pick another name.`);
+  const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
+  const limit = repoLimit(ctx.paidSubscriber);
+  if (count >= limit) {
+    return fail(
+      `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` The Company plan allows ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`
+    );
+  }
+  // Take the place before the network call (no await between the count and
+  // this insert), so two runs at once can't both pass the limit
+  const artifactName = `${ctx.companyId}--${name}`;
+  ctx.sql.exec(
+    "INSERT INTO repo (name, artifact_name, folder, remote, created_at) VALUES (?, ?, ?, '', ?)",
+    name,
+    artifactName,
+    folder,
+    new Date().toISOString()
+  );
+  let remote: string;
+  try {
+    const created = await ctx.artifacts.create(artifactName, { setDefaultBranch: BRANCH });
+    remote = created.remote;
+    // The initial token (write, 24 h) isn't used: every push mints its own
+    await withRepo(ctx.artifacts, artifactName, (r) => r.revokeToken(created.token)).catch((e) =>
+      console.log("initial repo token revoke failed", errText(e))
+    );
+  } catch (e) {
+    try {
+      // Created before, but the row was lost: take it over
+      if ((e as any)?.code !== "ALREADY_EXISTS") throw e;
+      remote = (await withRepo(ctx.artifacts, artifactName, (r) => r.info())).remote;
+    } catch (e2) {
+      ctx.sql.exec("DELETE FROM repo WHERE name = ?", name);
+      return fail("Couldn't create the repo: " + errText(e2));
+    }
+  }
+  ctx.sql.exec("UPDATE repo SET remote = ? WHERE name = ?", remote, name);
+  return { repo: listRepos(ctx.sql).find((r) => r.name === name)! };
+}
+
+// ---------- Commit ----------
+
+export type CommitResult =
+  | { repo: string; commit: string; files: number; bytes: number; skipped?: string[] }
+  | { repo: string; unchanged: true; commit: string | null; files: number }
+  | Err;
+
+/** Snapshot the repo's folder into a commit on main and push it. */
+export function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
+  return serialized(row.artifact_name, () => commitRow(ctx, row.name, input.message));
+}
+
+async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<CommitResult> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, name);
+  if (!row) return fail(`No repo named "${name}".`);
+  const loaded = folderFiles(ctx.sql, row.folder);
+  if ("error" in loaded) return loaded;
+  const { files, skipped } = loaded;
+  if (!files.size) return fail(row.folder ? `The folder "${row.folder}" has no files to commit.` : "The company has no files to commit.");
+  let bytes = 0;
+  for (const f of files.values()) bytes += f.bytes.length;
+
+  // Objects: blobs and trees are content-addressed, so an unchanged folder
+  // gives the same tree as the last commit, without asking the server
+  const blobs: GitObject[] = [];
+  const shaByPath = new Map<string, string>();
+  for (const [path, f] of files) {
+    const b = await gitObject("blob", f.bytes);
+    blobs.push(b);
+    shaByPath.set(path, b.sha);
+  }
+  const { root, trees } = await buildTrees(shaByPath);
+  if (row.last_commit && row.tree_sha === root) return { repo: row.name, unchanged: true, commit: row.last_commit, files: files.size };
+
+  const capped = await reserveToday(ctx, "repo_commit");
+  if (capped) return capped;
+  const artifacts = ctx.artifacts;
+  try {
+    return await withRepo(artifacts, row.artifact_name, async (repo) => {
+      const token = await repo.createToken("write", 600);
+      try {
+        const target = { remote: row.remote || (await repo.info()).remote, token: token.plaintext };
+        const { refs, caps } = await advertisedRefs(target);
+        const head = refs.get(REF) || ZERO_SHA;
+        // Blobs the server has (ours from the last commit): left out of the pack
+        let known = new Set<string>();
+        if (head !== ZERO_SHA && head === row.last_commit) {
+          try {
+            known = new Set(Object.values(JSON.parse(row.files || "{}")) as string[]);
+          } catch {}
+        }
+        const commit = await buildCommit({
+          tree: root,
+          parent: head,
+          authorName: ctx.companyName || ctx.companySlug,
+          authorEmail: companyAddress(ctx.companySlug),
+          message: message || "Update"
+        });
+        const pack = await buildPack([commit, ...trees, ...blobs.filter((b) => !known.has(b.sha))]);
+        await pushPack(target, REF, head, commit.sha, pack, caps);
+        ctx.sql.exec(
+          "UPDATE repo SET last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, remote = ? WHERE name = ?",
+          commit.sha,
+          new Date().toISOString(),
+          String(message || "Update").split("\n")[0].slice(0, 200),
+          root,
+          JSON.stringify(Object.fromEntries(shaByPath)),
+          target.remote,
+          row.name
+        );
+        return { repo: row.name, commit: commit.sha, files: files.size, bytes, ...(skipped.length ? { skipped } : {}) };
+      } finally {
+        // The write token was only for this push
+        await repo.revokeToken(token.id).catch(() => {});
+      }
+    });
+  } catch (e) {
+    releaseDailyCount(ctx.sql, "repo_commit");
+    return fail("Commit failed: " + errText(e));
+  }
+}
+
+// ---------- History ----------
+
+export async function repoHistory(ctx: RepoCtx, input: { repo: string; limit?: number }) {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) return fail(`No repo named "${input.repo}".`);
+  if (!row.last_commit) return { repo: row.name, folder: row.folder, commits: [] };
+  // The AI asks for at most 100 (its tool's schema); the repo pages for 101
+  const limit = Math.min(Math.max(Math.floor(input.limit || 20), 1), 101);
+  try {
+    const log = await withRepo(ctx.artifacts, row.artifact_name, (r) => r.log({ ref: BRANCH, limit }));
+    return {
+      repo: row.name,
+      folder: row.folder,
+      commits: log.map((c) => ({
+        commit: c.hash,
+        message: c.message.slice(0, 500),
+        at: new Date(c.committedAt * 1000).toISOString(),
+        author: c.author.name
+      }))
+    };
+  } catch (e) {
+    return fail("Couldn't read the history: " + errText(e));
+  }
+}
+
+// ---------- Cards the founder approves: restore, clone link for a customer ----------
+
+function insertCard(ctx: RepoCtx, kind: string, title: string, body: string, payload: Record<string, unknown>): Card {
+  const id = crypto.randomUUID();
+  ctx.sql.exec(
+    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 'operator', ?)",
+    id,
+    kind,
+    title.slice(0, 120),
+    body.slice(0, 2000),
+    JSON.stringify(payload),
+    new Date().toISOString()
+  );
+  return formatCard([...ctx.sql.exec("SELECT * FROM card WHERE id = ?", id)][0], ctx.companySlug);
+}
+
+function cardRoom(sql: any): Err | null {
+  return pendingCardCount(sql) >= MAX_PENDING_CARDS
+    ? fail(`There are already ${MAX_PENDING_CARDS} cards waiting for the founder. Don't add more until they handle some.`)
+    : null;
+}
+
+/** The files of a commit: path -> blob sha (regular and executable files). */
+async function commitFiles(repo: ArtifactsRepo, treeHash: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  async function walk(hash: string, prefix: string) {
+    const entries = (await repo.readTree(hash)) || [];
+    for (const e of entries) {
+      const path = prefix + e.name;
+      if (e.type === "tree") await walk(e.hash, path + "/");
+      else if (e.type === "blob" || e.type === "exec") out.set(path, e.hash);
+      if (out.size > MAX_COMMIT_FILES) throw new Error(`More than ${MAX_COMMIT_FILES} files in that commit.`);
+    }
+  }
+  await walk(treeHash, "");
+  return out;
+}
+
+/** restoreFromRepo: put a repo's folder back to an earlier commit, now.
+ *  The current version is committed first, so this can be undone the
+ *  same way (restoring to that commit). */
+export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commit: string }, budget?: DeleteBudget): Promise<{ restored: string; undo?: string; trashed?: Trashed[] } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) return fail(`No repo named "${input.repo}".`);
+  const hash = String(input.commit || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from repoHistory.");
+  const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash, budget));
+  if ("error" in out) return out;
+  return {
+    restored: out.summary,
+    ...(out.trashed
+      ? {
+          trashed: out.trashed,
+          undo: `The documents it replaced or removed are in the trash: restoreFromTrash {id: "${out.trashed[0].id}"} puts them back as they were (the founder has an Undo button).`
+        }
+      : {}),
+    ...(out.before ? { beforeCommit: out.before } : {})
+  };
+}
+
+/** Propose a read-only clone link for a customer, as a card: the token is
+ *  only made when the founder approves, and only the founder sees the link. */
+export function proposeCloneLink(ctx: RepoCtx, input: { repo: string; customer: string; expiresInDays?: number }): { card: Card; note: string } | Err {
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) return fail(`No repo named "${input.repo}".`);
+  if (!row.last_commit) return fail("This repo has no commits yet. Use commitFolder first.");
+  const customer = String(input.customer || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
+  if (!customer) return fail("customer is required: who the link is for (a name or email).");
+  const days = Math.min(Math.max(Math.round(input.expiresInDays || 14), 1), MAX_LINK_DAYS);
+  const room = cardRoom(ctx.sql);
+  if (room) return room;
+  const card = insertCard(
+    ctx,
+    CLONE_LINK_CARD_KIND,
+    `Create a read-only clone link for ${customer} for repo ${row.name} (${days} days)`,
+    `${customer} gets a link to download the code of ${row.name} (${row.folder || "all files"}). It only allows reading and works for ${days} day${days === 1 ? "" : "s"}. The link is shown to you when you approve; send it only to them.`,
+    { repo: row.name, customer, days, _action: REPO_CLONE_LINK_ACTION }
+  );
+  return { card, note: "The founder creates the link from pendingApprovals and sends it to the customer themselves. You don't get the link." };
+}
+
+export interface CloneLink {
+  repo: string;
+  cloneUrl: string;
+  command: string;
+  readOnly: true;
+  expiresAt: string;
+}
+
+/** What approving a clone-link card does (only the founder's dashboard
+ *  passes these to decideCard). The link comes back in `reply` only: it is
+ *  never stored and never reaches the AI. */
+export function repoCardActions(ctx: RepoCtx): CardActions {
+  const repoOf = (p: Record<string, unknown>) => getRow(ctx.sql, String(p.repo || ""));
+  return {
+    [REPO_CLONE_LINK_ACTION]: async (p) => {
+      const repo = repoOf(p);
+      if (!repo) return { error: "The repo no longer exists.", close: true };
+      const link = await mintCloneLink(ctx, repo, Number(p.days) || 14);
+      if ("error" in link) return { error: link.error };
+      const customer = String(p.customer || "the customer");
+      return {
+        result: `Link created for ${customer}, works until ${link.expiresAt.slice(0, 10)}. It is only shown once; make a new one if it gets lost.`,
+        status: "done",
+        reply: { link: { ...link, customer } }
+      };
+    }
+  };
+}
+
+async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: DeleteBudget): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const sql = ctx.sql;
+  const row = getRow(sql, name);
+  if (!row) return fail("The repo no longer exists.");
+  if (!/^[0-9a-f]{40}$/.test(hash)) return fail("That isn't a valid commit.");
+  const short = hash.slice(0, 7);
+
+  // 1. Save the current version, so the restore itself can be undone
+  const loaded = folderFiles(sql, row.folder);
+  if ("error" in loaded) return fail(`Didn't restore: ${loaded.error}`);
+  const current = loaded.files;
+  let before: string | undefined;
+  if (current.size) {
+    const saved = await commitRow(ctx, row.name, `Before restoring to ${short}`);
+    if ("error" in saved) return fail(`Didn't restore: saving the current version failed first (${saved.error}).`);
+    before = saved.commit || undefined;
+  }
+
+  // 2. Read the commit's files; only blobs that differ from the documents
+  let wanted = new Map<string, string>();
+  const contents = new Map<string, Uint8Array>();
+  try {
+    await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
+      const commit = await repo.readCommit(hash);
+      if (!commit) throw new Error("That commit isn't in this repo.");
+      wanted = await commitFiles(repo, commit.treeHash);
+      const have = new Map<string, string>();
+      for (const [path, f] of current) have.set(path, await blobSha(f.bytes));
+      let total = 0;
+      for (const [path, sha] of wanted) {
+        if (!isValidGitPath(path) || have.get(path) === sha) continue;
+        const blob = await repo.readBlob(sha);
+        if (!blob) throw new Error(`File ${path} is missing in the repo.`);
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        total += bytes.length;
+        if (total > MAX_COMMIT_BYTES) throw new Error("That version is too large to restore.");
+        contents.set(path, bytes);
+      }
+    });
+  } catch (e) {
+    return fail("Restore failed: " + errText(e));
+  }
+
+  // 3. Write them back: changed and missing files, and remove files added
+  // since (every document in the folder that the commit doesn't have). The
+  // documents it replaces or removes go to the trash first, as one entry
+  // whose restore undoes this (not every one of them is in the commit made
+  // in step 1: a file Git can't hold, a change made meanwhile). No await
+  // from here to the last write: one atomic step.
+  const dec = new TextDecoder();
+  const now = new Date().toISOString();
+  const titlesNow = folderTitles(sql, row.folder);
+  const writes: { id: string; title: string; content: string }[] = [];
+  const replaced = new Set<string>();
+  for (const [path, bytes] of contents) {
+    const title = titleFor(row.folder, path);
+    writes.push({ id: crypto.randomUUID(), title, content: isImageTitle(title) ? bytesToBase64(bytes) : dec.decode(bytes) });
+    if (titlesNow.has(path)) replaced.add(title);
+  }
+  let removed = 0;
+  for (const [path, title] of titlesNow) {
+    if (wanted.has(path)) continue;
+    replaced.add(title);
+    removed++;
+  }
+  const ids: string[] = [];
+  for (const title of replaced) for (const d of [...sql.exec("SELECT id FROM document WHERE title = ?", title)] as any[]) ids.push(String(d.id));
+  let trashed: Trashed[] | undefined;
+  // What it replaces or removes counts like deleting documents (this run's budget)
+  const refused = ids.length ? spendDeletes(budget, "documents", ids.length) : null;
+  if (refused) return fail(`Didn't restore: it would replace or remove ${ids.length} documents. ${refused}`);
+  if (ids.length) {
+    const t = trashDocuments(sql, { ids }, "ai", {
+      name: `${ids.length} document${ids.length === 1 ? "" : "s"} replaced by restoring ${row.name} to ${short}`,
+      replace: true,
+      added: writes.map((w) => w.id)
+    });
+    if ("error" in t) return fail(`Didn't restore: ${t.error}`);
+    trashed = t.trashed;
+  }
+  for (const w of writes) sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.title, w.content, now);
+  const written = writes.length;
+
+  // 4. Record the restore as a commit, so the repo matches the documents again
+  const after = await commitRow(ctx, row.name, `Restore to ${short}`);
+  const note = "error" in after ? ` (The repo wasn't updated: ${after.error})` : "";
+  return {
+    summary: `Restored ${row.folder || "all files"} to ${short}: ${written} file${written === 1 ? "" : "s"} written, ${removed} removed.${note}`,
+    ...(before ? { before } : {}),
+    ...(trashed ? { trashed } : {})
+  };
+}
+
+// ---------- Clone links ----------
+
+/** A read-only, expiring clone URL. The token is in it, so it is a password:
+ *  only for the founder's browser, never for the AI or storage. */
+async function mintCloneLink(ctx: RepoCtx, row: RepoRow, days: number): Promise<CloneLink | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  if (!row.last_commit) return fail("This repo has no commits yet.");
+  const capped = await reserveToday(ctx, "repo_link");
+  if (capped) return capped;
+  const d = Math.min(Math.max(Math.round(days || 7), 1), MAX_LINK_DAYS);
+  try {
+    const token = await withRepo(ctx.artifacts, row.artifact_name, (r) => r.createToken("read", d * 86400));
+    const url = new URL(row.remote || (await withRepo(ctx.artifacts, row.artifact_name, (r) => r.info())).remote);
+    // Basic auth form: any username, the token secret (before ?expires=) as password
+    url.username = "x";
+    url.password = token.plaintext.split("?expires=")[0];
+    const cloneUrl = url.toString();
+    return { repo: row.name, cloneUrl, command: `git clone ${cloneUrl} ${row.name}`, readOnly: true, expiresAt: token.expiresAt };
+  } catch (e) {
+    releaseDailyCount(ctx.sql, "repo_link");
+    return fail("Couldn't create a clone link: " + errText(e));
+  }
+}
+
+/** For the founder on the dashboard (the owner API). */
+export async function cloneLink(ctx: RepoCtx, input: { repo: string; expiresInDays?: number }): Promise<CloneLink | Err> {
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) return fail(`No repo named "${input.repo}".`);
+  return mintCloneLink(ctx, row, input.expiresInDays || 7);
+}
+
+/** Revoke every read token (clone link) of a repo. Push tokens are left
+ *  alone (they live minutes and a push may be using one), and so are the
+ *  clone proxy's (a public repo's permanent address isn't a link; going
+ *  private revokes those). */
+export async function revokeCloneLinks(ctx: RepoCtx, input: { repo: string }): Promise<{ repo: string; revoked: number } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) return fail(`No repo named "${input.repo}".`);
+  try {
+    const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name)] as { id: string }[]).map((t) => t.id));
+    return { repo: row.name, revoked: await revokeReadTokens(ctx.artifacts, row.artifact_name, proxy) };
+  } catch (e) {
+    return fail("Couldn't revoke the links: " + errText(e));
+  }
+}
+
+/** Revoke a repo's active read tokens except `keep`, a page at a time. */
+async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep: Set<string>): Promise<number> {
+  return withRepo(artifacts, artifactName, async (r) => {
+    let n = 0;
+    for (let page = 0; page < 20; page++) {
+      const active = (await r.listTokens()).tokens.filter((t) => t.scope === "read" && t.state === "active" && !keep.has(t.id));
+      if (!active.length) break;
+      for (const t of active) if (await r.revokeToken(t.id)) n++;
+    }
+    return n;
+  });
+}
+
+// ---------- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts) ----------
+
+/** The public address of a company's repos, or of one repo (also its
+ *  permanent clone URL when the repo is public). */
+export function reposHostUrl(slug: string, repo?: string): string {
+  return `https://${slug}-repos.openpolsia.com${repo ? "/" + repo : ""}`;
+}
+
+/** A repo by the name in a URL: exactly, else without a trailing ".git"
+ *  (git clone .../booking.git). */
+function findRepo(sql: any, name: string): RepoRow | undefined {
+  const n = String(name || "");
+  if (!/^[a-z0-9][a-z0-9._-]{0,40}$/.test(n)) return undefined;
+  return (
+    ([...sql.exec("SELECT * FROM repo WHERE name = ?", n)][0] as RepoRow | undefined) ||
+    (n.endsWith(".git") ? ([...sql.exec("SELECT * FROM repo WHERE name = ?", n.slice(0, -4))][0] as RepoRow | undefined) : undefined)
+  );
+}
+
+/** Visible on the repos host: every repo for the owner, public ones for
+ *  anyone else (a private repo is "not found", as if it didn't exist). */
+const visible = (r: RepoRow | undefined, owner: boolean): r is RepoRow => !!r && (owner || Number(r.public) === 1);
+
+function fileCount(r: RepoRow): number {
+  try {
+    return Object.keys(JSON.parse(r.files || "{}")).length;
+  } catch {
+    return 0;
+  }
+}
+
+export function hostRepoList(sql: any, owner: boolean) {
+  return (listRepos(sql) as RepoView[])
+    .filter((r) => owner || r.public)
+    .map((r) => ({ ...r, files: fileCount(getRow(sql, r.name)!) }));
+}
+export type HostRepo = ReturnType<typeof hostRepoList>[number];
+
+/** What the repo pages show and read. The files of the last commit are the
+ *  repo row's `files` (path -> blob sha, written by commitRow), so folder
+ *  listings need no Artifacts call; file contents are read from Artifacts by
+ *  blob sha (readBlob) and kept in memory a while (content-addressed, so a
+ *  cached blob never goes stale). */
+export const MAX_TREE_ENTRIES = 1000;
+/** Commits read for the pages (once per head commit) */
+export const HISTORY_LIMIT = 100;
+/** Text shown on a file page or as a README; larger files: "view raw" */
+export const TEXT_VIEW_MAX = 512 * 1024;
+/** The raw endpoint serves files up to this size (a document is at most 2 MB) */
+export const RAW_MAX = 2 * 1024 * 1024;
+const BLOB_CACHE_MAX = 8 * 1024 * 1024;
+const BLOB_CACHE_ENTRY_MAX = 1024 * 1024;
+
+export interface HostCommit {
+  commit: string;
+  message: string;
+  at: string;
+  author: string;
+}
+export interface HostEntry {
+  name: string;
+  dir: boolean;
+}
+export interface HostReadme {
+  path: string;
+  /** Its blob (rendered READMEs are cached by it) */
+  sha: string;
+  size: number;
+  /** null: see `problem` */
+  text: string | null;
+  problem?: "large" | "binary" | "unavailable";
+}
+/** A folder of a repo (the repo page is its top folder). */
+export interface HostRepoPage {
+  repo: HostRepo;
+  /** "" for the top folder */
+  path: string;
+  /** Folders first, then files, by name */
+  entries: HostEntry[];
+  entryTotal: number;
+  readme: HostReadme | null;
+  /** Newest first; null when the history couldn't be read */
+  commits: HostCommit[] | null;
+  /** The history has more than `commits` */
+  commitsMore: boolean;
+}
+/** One file of a repo. */
+export interface HostBlobPage {
+  repo: HostRepo;
+  path: string;
+  sha: string;
+  size: number;
+  /** base64, when asked for and at most TEXT_VIEW_MAX; null otherwise */
+  content: string | null;
+  /** The file couldn't be read from Artifacts right now */
+  unavailable?: boolean;
+}
+export type HostRedirect = { redirect: "tree" | "blob"; repo: string };
+
+/** The last commit's files: path -> blob sha. */
+function repoFiles(row: RepoRow): Map<string, string> {
+  try {
+    const o = JSON.parse(row.files || "{}");
+    return new Map(Object.entries(o).filter((e): e is [string, string] => typeof e[1] === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
+/** "" (the top folder) or a valid Git path; null otherwise. Lookups are by
+ *  exact path in the row's file list, so nothing outside it can be named. */
+function pagePath(p: unknown): string | null {
+  const s = String(p ?? "");
+  return s === "" || isValidGitPath(s) ? s : null;
+}
+
+/** The folder's direct entries; null when `path` isn't a folder of the repo. */
+function folderEntries(files: Map<string, string>, path: string): HostEntry[] | null {
+  const prefix = path ? path + "/" : "";
+  const dirs = new Set<string>();
+  const out: HostEntry[] = [];
+  let found = !path;
+  for (const p of files.keys()) {
+    if (!p.startsWith(prefix)) continue;
+    found = true;
+    const rest = p.slice(prefix.length);
+    const i = rest.indexOf("/");
+    if (i < 0) out.push({ name: rest, dir: false });
+    else if (!dirs.has(rest.slice(0, i))) {
+      dirs.add(rest.slice(0, i));
+      out.push({ name: rest.slice(0, i), dir: true });
+    }
+  }
+  if (!found) return null;
+  const byName = (a: HostEntry, b: HostEntry) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || (a.name < b.name ? -1 : 1);
+  return [...out.filter((e) => e.dir).sort(byName), ...out.filter((e) => !e.dir).sort(byName)];
+}
+
+/** The README a folder shows: README.md (any case), then .markdown, README, README.txt. */
+export function pickReadme(entries: HostEntry[]): string | null {
+  const files = entries.filter((e) => !e.dir).map((e) => e.name);
+  for (const want of ["readme.md", "readme.markdown", "readme", "readme.txt"]) {
+    const hit = files.find((f) => f.toLowerCase() === want);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** File contents by repo and blob sha, recently used last (in memory). */
+const BLOB_CACHE = new Map<string, Uint8Array>();
+let blobCacheBytes = 0;
+
+function cacheBlob(key: string, bytes: Uint8Array) {
+  // Two misses for one blob at once: the second one doesn't count it again
+  if (bytes.length > BLOB_CACHE_ENTRY_MAX || BLOB_CACHE.has(key)) return;
+  BLOB_CACHE.set(key, bytes);
+  blobCacheBytes += bytes.length;
+  for (const [k, v] of BLOB_CACHE) {
+    if (blobCacheBytes <= BLOB_CACHE_MAX) break;
+    BLOB_CACHE.delete(k);
+    blobCacheBytes -= v.length;
+  }
+}
+
+/** A blob of the repo: its size, and its bytes when at most `max`. With
+ *  `stream`, a blob too large for the cache comes back as the Blob itself
+ *  (served as it is, not copied into a buffer). null when it can't be read
+ *  (Artifacts down, or missing). */
+async function readRepoBlob(
+  ctx: RepoCtx,
+  row: RepoRow,
+  sha: string,
+  max: number,
+  stream = false
+): Promise<{ size: number; bytes: Uint8Array | null; blob?: Blob } | null> {
+  const key = row.artifact_name + ":" + sha;
+  const hit = BLOB_CACHE.get(key);
+  if (hit) {
+    BLOB_CACHE.delete(key);
+    BLOB_CACHE.set(key, hit);
+    return { size: hit.length, bytes: hit.length <= max ? hit : null };
+  }
+  if (!ctx.artifacts) return null;
+  try {
+    return await withRepo(ctx.artifacts, row.artifact_name, async (r) => {
+      const blob = await r.readBlob(sha);
+      if (!blob) return null;
+      if (blob.size > max) return { size: blob.size, bytes: null };
+      if (stream && blob.size > BLOB_CACHE_ENTRY_MAX) return { size: blob.size, bytes: null, blob };
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      cacheBlob(key, bytes);
+      return { size: bytes.length, bytes };
+    });
+  } catch (e) {
+    console.log("repo blob read failed", errText(e));
+    return null;
+  }
+}
+
+/** The recent history of a repo, by Artifacts repo, for its head commit (in
+ *  memory; one log() call per head and DO start; a failed read is retried
+ *  after a minute). Every commit goes through commitRow, which moves last_commit. */
+const HISTORY_CACHE = new Map<string, { head: string; commits: HostCommit[] | null; at: number }>();
+
+async function hostHistory(ctx: RepoCtx, row: RepoRow): Promise<HostCommit[] | null> {
+  if (!row.last_commit) return [];
+  const key = row.artifact_name;
+  const hit = HISTORY_CACHE.get(key);
+  if (hit && hit.head === row.last_commit && (hit.commits || Date.now() - hit.at < 60_000)) return hit.commits;
+  // One more than shown: "100+" only when there are more
+  const h = await repoHistory(ctx, { repo: row.name, limit: HISTORY_LIMIT + 1 }).catch(() => null);
+  const commits =
+    h && "commits" in h ? h.commits.map((c) => ({ commit: c.commit, message: c.message.split("\n")[0].slice(0, 200), at: c.at, author: String(c.author || "").slice(0, 80) })) : null;
+  HISTORY_CACHE.set(key, { head: row.last_commit, commits, at: Date.now() });
+  return commits;
+}
+
+function hostRepoOf(sql: any, row: RepoRow): HostRepo {
+  return hostRepoList(sql, true).find((r) => r.name === row.name)!;
+}
+
+/** A folder page (the repo page is its top folder), a redirect when the
+ *  path is a file, or null when it isn't there for this visitor. */
+export async function hostRepoPage(ctx: RepoCtx, name: string, owner: boolean, path = ""): Promise<HostRepoPage | HostRedirect | null> {
+  const row = findRepo(ctx.sql, name);
+  if (!visible(row, owner)) return null;
+  const p = pagePath(path);
+  if (p === null) return null;
+  const files = repoFiles(row);
+  if (p && files.has(p)) return { redirect: "blob", repo: row.name };
+  const entries = folderEntries(files, p);
+  if (!entries) return null;
+  let readme: HostReadme | null = null;
+  const readmeName = pickReadme(entries);
+  if (readmeName) {
+    const rp = p ? `${p}/${readmeName}` : readmeName;
+    const sha = files.get(rp)!;
+    const b = await readRepoBlob(ctx, row, sha, TEXT_VIEW_MAX);
+    const text = b?.bytes ? decodeText(b.bytes) : null;
+    readme = { path: rp, sha, size: b?.size ?? 0, text };
+    if (text === null) readme.problem = !b ? "unavailable" : !b.bytes ? "large" : "binary";
+  }
+  return { repo: hostRepoOf(ctx.sql, row), path: p, entries: entries.slice(0, MAX_TREE_ENTRIES), entryTotal: entries.length, readme, ...(await pageHistory(ctx, row)) };
+}
+
+/** The commits a page shows, and whether there are more. */
+async function pageHistory(ctx: RepoCtx, row: RepoRow): Promise<{ commits: HostCommit[] | null; commitsMore: boolean }> {
+  const all = await hostHistory(ctx, row);
+  return { commits: all ? all.slice(0, HISTORY_LIMIT) : null, commitsMore: !!all && all.length > HISTORY_LIMIT };
+}
+
+/** A file page (content only when asked for and small enough), a redirect
+ *  when the path is a folder, or null when it isn't there for this visitor. */
+export async function hostBlobPage(ctx: RepoCtx, name: string, owner: boolean, path: string, withContent: boolean): Promise<HostBlobPage | HostRedirect | null> {
+  const row = findRepo(ctx.sql, name);
+  if (!visible(row, owner)) return null;
+  const p = pagePath(path);
+  if (!p) return null;
+  const files = repoFiles(row);
+  const sha = files.get(p);
+  if (!sha) return folderEntries(files, p) ? { redirect: "tree", repo: row.name } : null;
+  const b = await readRepoBlob(ctx, row, sha, withContent ? TEXT_VIEW_MAX : 0);
+  return { repo: hostRepoOf(ctx.sql, row), path: p, sha, size: b?.size ?? 0, content: b?.bytes ? bytesToBase64(b.bytes) : null, ...(b ? {} : { unavailable: true }) };
+}
+
+/** A file for the raw endpoint: its bytes (small, cached) or the Blob
+ *  itself (streamed), and whether it looks like text (from its first bytes). */
+export async function hostRawFile(
+  ctx: RepoCtx,
+  name: string,
+  owner: boolean,
+  path: string
+): Promise<{ repo: string; body: Uint8Array | Blob; text: boolean } | { tooLarge: true; size: number } | { unavailable: true } | null> {
+  const row = findRepo(ctx.sql, name);
+  if (!visible(row, owner)) return null;
+  const p = pagePath(path);
+  const sha = p ? repoFiles(row).get(p) : undefined;
+  if (!sha) return null;
+  const b = await readRepoBlob(ctx, row, sha, RAW_MAX, true);
+  if (!b) return { unavailable: true };
+  if (b.bytes) return { repo: row.name, body: b.bytes, text: looksText(b.bytes.subarray(0, 8192)) };
+  if (b.blob) {
+    try {
+      return { repo: row.name, body: b.blob, text: looksText(new Uint8Array(await b.blob.slice(0, 8192).arrayBuffer())) };
+    } catch {
+      return { unavailable: true };
+    }
+  }
+  return { tooLarge: true, size: b.size };
+}
+
+/** The commits page. */
+export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): Promise<{ repo: HostRepo; commits: HostCommit[] | null; commitsMore: boolean } | null> {
+  const row = findRepo(ctx.sql, name);
+  if (!visible(row, owner)) return null;
+  return { repo: hostRepoOf(ctx.sql, row), ...(await pageHistory(ctx, row)) };
+}
+
+/** The founder's Public switch (owner only: the repos host checks that; the
+ *  AI has no tool for it). Making the repo of all documents public needs
+ *  its name typed (confirmName). Going private revokes every read token
+ *  the proxy minted, so the permanent clone address stops working at once. */
+export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolean, confirmName?: string): Promise<{ repo: HostRepo } | Err> {
+  const row = findRepo(ctx.sql, name);
+  if (!row) return fail("Repo not found.");
+  if (isPublic && !row.folder && confirmName !== row.name) {
+    return fail(`This repo holds all of the company's documents. Type its name (${row.name}) to make it public.`);
+  }
+  ctx.sql.exec("UPDATE repo SET public = ? WHERE name = ?", isPublic ? 1 : 0, row.name);
+  if (!isPublic) await revokeProxyTokens(ctx, row.artifact_name);
+  return { repo: hostRepoList(ctx.sql, true).find((r) => r.name === row.name)! };
+}
+
+/** The founder's "Delete repository" (owner only: the repos host checks
+ *  that; the AI has no tool for it), with the repo's name typed. Deletes
+ *  the Artifacts repo (its whole history and every token made for it, so
+ *  clone links and the public address stop at once), then the row, the
+ *  clone proxy's stored tokens, what is cached in memory and the cards that
+ *  still wait for this repo. The documents stay. Waits for a commit or
+ *  restore that is running. If Artifacts fails, nothing is removed. */
+export async function deleteRepo(ctx: RepoCtx, name: string, confirmName?: string): Promise<{ deleted: string } | Err> {
+  const row = findRepo(ctx.sql, name);
+  if (!row || row.name !== name) return fail("Repo not found.");
+  if (confirmName !== row.name) return fail(`Type the repo's name (${row.name}) to delete it.`);
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const artifacts = ctx.artifacts;
+  return serialized(row.artifact_name, async () => {
+    try {
+      await artifacts.delete(row.artifact_name);
+    } catch (e) {
+      console.log("repo delete failed", errText(e));
+      return fail("The repository couldn't be deleted right now. Please try again in a minute.");
+    }
+    const sql = ctx.sql;
+    sql.exec("DELETE FROM repo WHERE name = ?", row.name);
+    sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name);
+    closeRepoCards(sql, row.name);
+    forgetRepoCaches(row.artifact_name);
+    return { deleted: row.name };
+  });
+}
+
+/** Waiting clone-link cards of a deleted repo close. One being carried out
+ *  ('sending') finishes on its own: a link made meanwhile dies with the
+ *  repo's tokens, and one approved later answers "The repo no longer
+ *  exists." */
+function closeRepoCards(sql: any, name: string) {
+  sql.exec(
+    "UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE status = 'pending' AND kind = ? AND json_valid(payload) AND json_extract(payload, '$.repo') = ?",
+    new Date().toISOString(),
+    "The repo was deleted.",
+    CLONE_LINK_CARD_KIND,
+    name
+  );
+}
+
+// ---------- The trash (trash.ts) ----------
+
+/** deleteRepo (the AI): the repo goes to the trash. Its row goes (its page,
+ *  commits and clone address stop), its links stop (clone links and the
+ *  public address's tokens are revoked); the Artifacts repo and its whole
+ *  history stay until the purge. The documents never change. */
+export async function trashRepo(ctx: RepoCtx, input: { repo: string }, by = "ai"): Promise<Record<string, unknown> | Err> {
+  const row = getRow(ctx.sql, input.repo);
+  if (!row) {
+    const t = inTrash(ctx.sql, "repo", normalizeRepoName(input.repo));
+    return fail(t ? `${t.name} is already in the trash (id ${t.id}).` : `No repo named "${input.repo}".`);
+  }
+  return serialized(row.artifact_name, async () => {
+    const cur = getRow(ctx.sql, row.name);
+    if (!cur || cur.artifact_name !== row.artifact_name) return fail("The repo was deleted meanwhile.");
+    ctx.sql.exec("DELETE FROM repo WHERE name = ?", cur.name);
+    closeRepoCards(ctx.sql, cur.name);
+    forgetRepoCaches(cur.artifact_name);
+    const item = addTrash(ctx.sql, { kind: "repo", name: cur.name, data: { row: cur }, by });
+    // Its links stop (best effort: the row is already gone, so nothing
+    // serves the repo any more)
+    let linksLeft = false;
+    try {
+      await revokeProxyTokens(ctx, cur.artifact_name);
+      if (ctx.artifacts) await revokeReadTokens(ctx.artifacts, cur.artifact_name, new Set());
+    } catch (e) {
+      linksLeft = true;
+      console.log("repo links not revoked", errText(e));
+    }
+    const trashed: Trashed[] = [{ id: item.id, line: item.line }];
+    return {
+      deleted: cur.name,
+      trashId: item.id,
+      trashed,
+      restoreUntil: item.purgeAt,
+      note:
+        `In the trash until ${item.purgeAt.slice(0, 10)} with its whole history; restoreFromTrash {id: "${item.id}"} brings it back. Its page and clone links stopped${linksLeft ? " (some links may work a little longer)" : ""}. ` +
+        "The documents it mirrored are unchanged (deleteDocuments deletes those)."
+    };
+  });
+}
+
+/** The trash's handler for repos: restore puts the row back (its history
+ *  is still there); purge deletes the Artifacts repo, only this company's. */
+export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
+  const rowOf = (data: Record<string, any>): RepoRow | null => {
+    const r = data?.row as RepoRow | undefined;
+    if (!r || typeof r.name !== "string" || normalizeRepoName(r.name) !== r.name) return null;
+    // Only ever this company's repository
+    return r.artifact_name === `${ctx.companyId}--${r.name}` ? r : null;
+  };
+  return {
+    restore(t) {
+      const r = rowOf(trashData(t));
+      if (!r) return { error: "This trash entry isn't a repo of this company." };
+      if (getRow(ctx.sql, r.name)) return { error: `A repo named "${r.name}" exists again; it can't be restored next to it.`, keep: true };
+      const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
+      const limit = repoLimit(ctx.paidSubscriber);
+      if (count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
+      ctx.sql.exec(
+        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        r.name,
+        r.artifact_name,
+        r.folder || "",
+        r.remote || "",
+        r.created_at,
+        r.last_commit ?? null,
+        r.last_commit_at ?? null,
+        r.last_message ?? null,
+        r.tree_sha ?? null,
+        r.files ?? null,
+        Number(r.public) === 1 ? 1 : 0
+      );
+      return {
+        restored: `repo ${r.name}`,
+        page: reposHostUrl(ctx.companySlug, r.name),
+        note: "Its history is back. Clone links made before the delete stay revoked: make new ones if needed."
+      };
+    },
+    async purge(t) {
+      const r = rowOf(trashData(t));
+      // Not this company's, or a repo of that name uses it again: nothing to delete
+      if (!r || getRow(ctx.sql, r.name)?.artifact_name === r.artifact_name) return;
+      if (!ctx.artifacts) throw new Error(NO_BINDING);
+      const artifacts = ctx.artifacts;
+      await serialized(r.artifact_name, async () => {
+        try {
+          await artifacts.delete(r.artifact_name);
+        } catch (e) {
+          if ((e as any)?.code !== "NOT_FOUND" && !/not.?found/i.test(errText(e))) throw e;
+        }
+        ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", r.artifact_name);
+        forgetRepoCaches(r.artifact_name);
+      });
+    }
+  };
+}
+
+/** Drop a deleted repo's history and file contents from memory. */
+function forgetRepoCaches(artifactName: string) {
+  HISTORY_CACHE.delete(artifactName);
+  for (const [k, v] of BLOB_CACHE) {
+    if (!k.startsWith(artifactName + ":")) continue;
+    BLOB_CACHE.delete(k);
+    blobCacheBytes -= v.length;
+  }
+}
+
+async function revokeProxyTokens(ctx: RepoCtx, artifactName: string) {
+  const ids = ([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", artifactName)] as { id: string }[]).map((t) => t.id);
+  ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", artifactName);
+  if (!ids.length || !ctx.artifacts) return;
+  await withRepo(ctx.artifacts, artifactName, async (r) => {
+    for (const id of ids) await r.revokeToken(id).catch((e) => console.log("proxy token revoke failed", errText(e)));
+  }).catch((e) => console.log("proxy token revoke failed", errText(e)));
+}
+
+const PROXY_TOKEN_TTL_S = 6 * 3600;
+const PROXY_TOKEN_MIN_LEFT_MS = 30 * 60 * 1000;
+
+const tokEnc = new TextEncoder();
+async function proxyTokenKey(secret: string) {
+  const base = await crypto.subtle.importKey("raw", tokEnc.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: tokEnc.encode("openpolsia-repo-proxy-token"), info: tokEnc.encode("read-token") },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+async function sealToken(secret: string, artifactName: string, token: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: tokEnc.encode(artifactName) }, await proxyTokenKey(secret), tokEnc.encode(token)));
+  return "v1." + b64url(iv) + "." + b64url(ct);
+}
+async function openToken(secret: string, artifactName: string, sealed: string): Promise<string | null> {
+  try {
+    const [v, iv, ct] = sealed.split(".");
+    if (v !== "v1") return null;
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64url(iv), additionalData: tokEnc.encode(artifactName) }, await proxyTokenKey(secret), fromB64url(ct));
+    return new TextDecoder().decode(pt);
+  } catch {
+    return null;
+  }
+}
+
+/** Where the read-only clone proxy fetches a PUBLIC repo from, and with
+ *  which read token; null for a private, missing or empty repo. Only the
+ *  worker's proxy (repos-host.ts) asks, and it never passes the token on.
+ *  A token is reused while it has more than 30 minutes left (stored
+ *  encrypted, so restarts don't mint new ones); refresh: it was refused. */
+export async function gitReadCredentials(ctx: RepoCtx, name: string, refresh = false): Promise<{ remote: string; token: string } | null> {
+  const row = findRepo(ctx.sql, name);
+  if (!row || Number(row.public) !== 1 || !row.last_commit || !ctx.artifacts) return null;
+  const artifacts = ctx.artifacts;
+  const sql = ctx.sql;
+  try {
+    const remote = row.remote || (await withRepo(artifacts, row.artifact_name, (r) => r.info())).remote;
+    sql.exec("DELETE FROM repo_proxy_token WHERE exp < ?", Date.now());
+    if (!refresh && ctx.authSecret) {
+      const cur = [...sql.exec("SELECT id, token_enc FROM repo_proxy_token WHERE artifact_name = ? AND exp > ? ORDER BY exp DESC LIMIT 1", row.artifact_name, Date.now() + PROXY_TOKEN_MIN_LEFT_MS)][0] as
+        | { id: string; token_enc: string }
+        | undefined;
+      const token = cur ? await openToken(ctx.authSecret, row.artifact_name, cur.token_enc) : null;
+      if (token) return { remote, token };
+    }
+    const t = await withRepo(artifacts, row.artifact_name, (r) => r.createToken("read", PROXY_TOKEN_TTL_S));
+    sql.exec(
+      "INSERT OR REPLACE INTO repo_proxy_token (id, artifact_name, exp, token_enc) VALUES (?, ?, ?, ?)",
+      t.id,
+      row.artifact_name,
+      Date.parse(t.expiresAt) || Date.now() + PROXY_TOKEN_TTL_S * 1000,
+      // Without a secret only the id is kept (to revoke it and leave it out of the count)
+      ctx.authSecret ? await sealToken(ctx.authSecret, row.artifact_name, t.plaintext) : ""
+    );
+    return { remote, token: t.plaintext };
+  } catch (e) {
+    console.log("proxy token failed", errText(e));
+    return null;
+  }
+}
+
+/** Take a sign-in handoff's nonce once (false when it was used before). */
+export function takeHandoffNonce(sql: any, nonce: string, expMs: number): boolean {
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) return false;
+  sql.exec("DELETE FROM repo_handoff WHERE exp < ?", Date.now());
+  const taken = [...sql.exec("INSERT INTO repo_handoff (nonce, exp) VALUES (?, ?) ON CONFLICT(nonce) DO NOTHING RETURNING nonce", nonce, expMs)];
+  return taken.length === 1;
+}
+
+/** The company DO's /repos-host/* routes. Only the worker calls them;
+ *  x-repos-owner is set by the worker alone, after it checked the owner's
+ *  sign-in (repos-host.ts). */
+export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?: () => void): Promise<Response> {
+  const sql = ctx.sql;
+  const owner = request.headers.get("x-repos-owner") === "1";
+  const route = url.pathname.slice("/repos-host/".length);
+  const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
+  const body = async () => (await request.json<Record<string, unknown>>().catch(() => ({}))) as Record<string, unknown>;
+  if (route === "list" && request.method === "GET") return Response.json({ repos: hostRepoList(sql, owner) });
+  const q = (k: string) => url.searchParams.get(k) || "";
+  if (route === "repo" && request.method === "GET") {
+    const page = await hostRepoPage(ctx, q("name"), owner, q("path"));
+    return page ? Response.json(page) : notFound();
+  }
+  if (route === "blob" && request.method === "GET") {
+    const page = await hostBlobPage(ctx, q("name"), owner, q("path"), q("content") === "1");
+    return page ? Response.json(page) : notFound();
+  }
+  if (route === "raw" && request.method === "GET") {
+    const f = await hostRawFile(ctx, q("name"), owner, q("path"));
+    if (!f) return notFound();
+    if ("body" in f) {
+      return new Response(f.body as Uint8Array<ArrayBuffer> | Blob, { headers: { "Content-Type": "application/octet-stream", "x-repo": f.repo, "x-raw-text": f.text ? "1" : "0" } });
+    }
+    if ("tooLarge" in f) return Response.json({ error: "Too large", size: f.size }, { status: 413 });
+    return Response.json({ error: "Unavailable" }, { status: 503 });
+  }
+  if (route === "commits" && request.method === "GET") {
+    const page = await hostCommits(ctx, q("name"), owner);
+    return page ? Response.json(page) : notFound();
+  }
+  if (route === "handoff" && request.method === "POST") {
+    const b = await body();
+    return Response.json({ ok: takeHandoffNonce(sql, String(b.nonce || ""), Number(b.exp) || 0) });
+  }
+  if (route === "git-auth" && request.method === "POST") {
+    const b = await body();
+    const cred = await gitReadCredentials(ctx, String(b.name || ""), b.refresh === true);
+    return cred ? Response.json(cred) : notFound();
+  }
+  // The founder's actions on a repo page
+  const action = route.match(/^action\/(public|clone-link|share-link|revoke-links|delete)$/);
+  if (action && request.method === "POST") {
+    if (!owner) return Response.json({ error: "Only the owner can do this." }, { status: 403 });
+    const b = await body();
+    const row = getRow(sql, String(b.name || ""));
+    if (!row || row.name !== b.name) return Response.json({ error: "Repo not found." }, { status: 404 });
+    let out;
+    if (action[1] === "delete") {
+      out = await deleteRepo(ctx, row.name, typeof b.confirmName === "string" ? b.confirmName : undefined);
+      if (!("error" in out)) onChange?.();
+    } else if (action[1] === "public") {
+      if (typeof b.public !== "boolean") return Response.json({ error: "public must be true or false" }, { status: 400 });
+      out = await setRepoPublic(ctx, row.name, b.public, typeof b.confirmName === "string" ? b.confirmName : undefined);
+      onChange?.();
+    } else if (action[1] === "revoke-links") out = await revokeCloneLinks(ctx, { repo: row.name });
+    else out = await cloneLink(ctx, { repo: row.name, expiresInDays: action[1] === "share-link" ? CUSTOMER_LINK_DAYS : FOUNDER_LINK_DAYS });
+    return Response.json(out, { status: "error" in out ? 400 : 200 });
+  }
+  return notFound();
+}
+
+// ---------- Company deleted ----------
+
+export async function deleteAllRepos(sql: any, artifacts?: Artifacts) {
+  const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
+  if (artifacts) {
+    for (const r of rows) {
+      await artifacts.delete(r.artifact_name).catch((e) => console.log("repo delete failed", errText(e)));
+    }
+  }
+  sql.exec("DELETE FROM repo");
+  sql.exec("DELETE FROM repo_proxy_token");
+}
+
+// ---------- For the AI ----------
+
+export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budget?: DeleteBudget) {
+  return {
+    createRepo: tool({
+      description:
+        "Create a Git repository that mirrors one folder of the company's files (or all files when folder is empty). Use it for software the company delivers, e.g. one repo per customer. Nothing is committed yet: call commitFolder after.",
+      inputSchema: z.object({
+        name: z.string().describe("Short repo name, e.g. 'booking-app' or 'acme-site' (letters, digits, dashes; max 25)"),
+        folder: z.string().optional().describe("Document folder it mirrors, e.g. 'apps/booking' or 'apps/site'. Empty: all files")
+      }),
+      execute: async ({ name, folder }) => {
+        const out = await createRepo(ctx, { name, folder });
+        if (!("error" in out)) onChange?.("repo");
+        return out;
+      }
+    }),
+
+    commitFolder: tool({
+      description:
+        "Save the current files of a repo's folder as a new commit (a snapshot; images are stored as real image files). Do it after a meaningful change. Nothing happens when nothing changed since the last commit.",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        message: z.string().min(1).max(500).describe("What changed, e.g. 'Add booking form validation'")
+      }),
+      execute: async ({ repo, message }) => {
+        const out = await commitFolder(ctx, { repo, message });
+        if (!("error" in out)) onChange?.("repo");
+        return out;
+      }
+    }),
+
+    repoHistory: tool({
+      description: "List a repo's commits, newest first (commit hash, message, time).",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        limit: z.number().int().min(1).max(100).optional().describe("How many commits (default 20)")
+      }),
+      execute: async ({ repo, limit }) => repoHistory(ctx, { repo, limit })
+    }),
+
+    restoreFromRepo: tool({
+      description:
+        "Undo changes to files: put a repo's folder back to an earlier commit, right away (no approval). Files changed since go back to that version and documents added since are removed. " +
+        "The documents it replaces or removes go to the trash as one entry: restoreFromTrash with the returned id undoes the restore.",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        commit: z.string().describe("Full commit hash from repoHistory")
+      }),
+      execute: async ({ repo, commit }) => {
+        const out = await restoreFromRepo(ctx, { repo, commit }, budget);
+        if (!("error" in out)) {
+          onChange?.("document");
+          onChange?.("repo");
+          if (out.trashed) onChange?.("trash");
+        }
+        return out;
+      }
+    }),
+
+    deleteRepo: tool({
+      description:
+        `Delete a Git repo now, no approval needed: its page and clone links stop, and it goes to the trash for ${TRASH_DAYS} days with its whole history (restoreFromTrash brings it back), then it is deleted for good. The documents it mirrored stay.`,
+      inputSchema: z.object({ repo: z.string().describe("Repo name") }),
+      execute: async ({ repo }) => {
+        const out = await trashRepo(ctx, { repo });
+        if (!("error" in out)) {
+          onChange?.("repo");
+          onChange?.("trash");
+        }
+        return out;
+      }
+    }),
+
+    repoCloneLink: tool({
+      description:
+        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token, and you can't make a repo public (only the founder can, on the repo page).",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        for: z.enum(["founder", "customer"]).describe("Who the link is for"),
+        customer: z.string().optional().describe("For a customer: their name or email (shown on the card)"),
+        readOnly: z.literal(true).default(true).describe("Always true: links are read-only"),
+        expiresInDays: z.number().int().min(1).max(MAX_LINK_DAYS).optional().describe(`Days the link works (default 14, max ${MAX_LINK_DAYS})`)
+      }),
+      execute: async (input) => {
+        const row = getRow(ctx.sql, input.repo);
+        if (!row) return fail(`No repo named "${input.repo}".`);
+        const page = reposHostUrl(ctx.companySlug, row.name);
+        if (Number(row.public) === 1) {
+          return {
+            public: true,
+            page,
+            cloneCommand: `git clone ${page}`,
+            message: `${row.name} is public: anyone can clone it read-only with "git clone ${page}" (permanent, no token). Its page: ${page}.`
+          };
+        }
+        if (input.for === "founder") {
+          return {
+            page,
+            message: `Tell the founder to open ${page} (signed in with their OpenPolsia account) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch (only the founder decides to make a repo public).`
+          };
+        }
+        const out = proposeCloneLink(ctx, { repo: input.repo, customer: input.customer || "", expiresInDays: input.expiresInDays });
+        if (!("error" in out)) onChange?.("card");
+        return out;
+      }
+    })
+  };
+}
+

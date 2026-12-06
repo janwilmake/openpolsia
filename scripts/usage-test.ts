@@ -23,12 +23,12 @@ import {
   usageBuffer,
   usageCost,
   usd
-} from "../src/usage";
-import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/app-serve";
-import { cpuOfTraces } from "../src/app-tail";
-import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/apps";
-import { FILE_DAILY_OPS } from "../src/files";
-import { FILE_OPS_PER_REQUEST } from "../src/app-runtime";
+} from "../src/platform/usage";
+import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
+import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
+import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/capabilities/hosting/apps";
+import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
+import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
 let passed = 0;
@@ -149,16 +149,16 @@ await test("a report id counts once; amounts add up per app and month", () => {
   assert.equal(u.isSeen(undefined), false, "no id: nothing to remember");
 });
 
-await test("the budget: $20 paid and $1 free by default; set by the admin API, lower only until raising is allowed; 80% warns, 100% is reached; a new month starts at zero", () => {
+await test("the budget: $50 paid and $1 free by default; set by the admin API, lower only until raising is allowed; 80% warns, 100% is reached; a new month starts at zero", () => {
   const u = usage();
   const now = at("2026-12-10T10:00:00Z");
   assert.equal(u.status("paid", now).cap, USAGE_CAPS.paid);
   assert.equal(u.status("free", now).cap, USAGE_CAPS.free);
-  assert.equal(USAGE_CAPS.paid, 20);
+  assert.equal(USAGE_CAPS.paid, 50);
   assert.equal(USAGE_CAPS.free, 1);
   // Until reconciliation exists, only lower
-  assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$20/);
-  assert.match(String((u.setCap(21) as any).error), /RECONCILE_OK/);
+  assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$50/);
+  assert.match(String((u.setCap(51) as any).error), /RECONCILE_OK/);
   assert.match(String((u.setCap(2, "free") as any).error), /between \$1 and \$1/);
   assert.match(String((u.setCap("lots") as any).error), /between/);
   assert.deepEqual(u.setCap(15), { cap: 15 });
@@ -168,7 +168,7 @@ await test("the budget: $20 paid and $1 free by default; set by the admin API, l
   s = u.status("paid", now);
   assert.equal(s.cap, 15, "the owner's lower budget");
   assert.equal(s.capSet, true);
-  assert.equal(s.capMax, 20);
+  assert.equal(s.capMax, 50);
   u.add("shop", { rows_written: 12e6 }, now); // $12
   u.add("blog", { requests: 1e6 }, now); // $0.30
   s = u.status("paid", now);
@@ -261,7 +261,7 @@ await test("mirrorUsage: the DO's numbers written as they are (a repeat writes t
   assert.equal(byKey["shop:rows_written"], 2e6);
   assert.equal(byKey["shop:fetches"], 1000);
   near(byKey[":cost_usd"], 0.3 + 2 + 1000 * USAGE_PRICES.fetches, "the month's cost");
-  assert.equal(byKey[":cap_usd"], 20);
+  assert.equal(byKey[":cap_usd"], 50);
   // An hour later the file storage has grown by an hour of 1 GB
   await mirrorUsage(d1, "c1", u, "paid", now + 3600_000);
   near(u.rows("2026-12").find((r) => r.metric === "r2_byte_ms")!.amount, 1e9 * 3600_000, "an hour of 1 GB in R2");

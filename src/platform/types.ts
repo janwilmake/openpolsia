@@ -1,0 +1,125 @@
+export interface Env {
+  DB: D1Database;
+  COMPANY_DO: DurableObjectNamespace;
+  /** Workers AI: image generation (see images.ts) */
+  AI: Ai;
+  /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
+  ARTIFACTS?: Artifacts;
+  /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
+  IMAGES?: ImagesBinding;
+  /** R2: large and binary files of companies and apps (see files.ts) */
+  FILES?: R2Bucket;
+  BETTER_AUTH_URL: string;
+  BETTER_AUTH_SECRET: string;
+  /** Per-company burst limit at the edge (rate limiting binding, see
+   *  APP_RATE_LIMIT in app-serve.ts) */
+  APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  GOOGLE_CLIENT_ID: string;
+  GOOGLE_CLIENT_SECRET: string;
+  RESEND_API_KEY: string;
+  /** Signing secret (whsec_...) of the Resend webhook: inbound email on
+   *  founders' own domains, and the outbound events of app email
+   *  (POST /webhooks/resend-inbound, see inbound-mail.ts and app-mail.ts) */
+  RESEND_WEBHOOK_SECRET?: string;
+  /** "1" or "true": all email from apps is off (app-mail.ts); platform and
+   *  the AI's mail keep going */
+  APP_MAIL_OFF?: string;
+  ANTHROPIC_API_KEY: string;
+  PARALLEL_API_KEY?: string;
+  STRIPE_SECRET_KEY: string;
+  /** Restricted live key for Stripe Connect (founders' payments, see stripe-connect.ts);
+   *  separate from STRIPE_SECRET_KEY, which only bills OpenPolsia subscriptions */
+  STRIPE_CONNECT_LIVE_KEY?: string;
+  STRIPE_WEBHOOK_SECRET: string;
+  STRIPE_PRICE_COMPANY: string;
+  /** Test-mode secret key of the same Stripe account (Stripe Connect for
+   *  companies in test mode: previews and the AI, see stripe-connect.ts) */
+  STRIPE_TEST_SECRET_KEY?: string;
+  /** From when (ISO time, the deploy) refunds get OpenPolsia's fee back by
+   *  themselves (stripe-connect.ts: feeReturnsFrom); unset: when migration
+   *  0035 ran */
+  FEE_RETURNS_FROM?: string;
+  /** The first month ("2026-12", UTC) whose platform fee goes by monthly
+   *  revenue (fee-tiers.ts); unset: Stripe's 20% stands, nothing refunded */
+  FEE_TIERS_FROM?: string;
+  /** Comma-separated emails allowed to open /admin/metrics */
+  ADMIN_EMAILS?: string;
+  /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */
+  CF_SAAS_TOKEN?: string;
+  /** Zone id of openpolsia.com, the Cloudflare for SaaS zone */
+  CF_ZONE_ID?: string;
+  /** "Connect with Cloudflare" for founders' own domains (see domain-cloudflare.ts):
+   *  OAuth client id (a var) and secret (a secret) */
+  CF_OAUTH_CLIENT_ID?: string;
+  CF_OAUTH_CLIENT_SECRET?: string;
+  /** First-party social posting (social.ts): each network's developer app.
+   *  Unset: that network answers "Not available yet: <network> app pending
+   *  approval" (Bluesky needs no app). The redirect URIs to register:
+   *  https://<brand site>/connect/<network>/callback, per brand site */
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  /** The LinkedIn Posts API version (YYYYMM), when social.ts's is retired */
+  LINKEDIN_API_VERSION?: string;
+  X_CLIENT_ID?: string;
+  X_CLIENT_SECRET?: string;
+  /** Meta's networks (social-meta.ts), each off until its pair is set.
+   *  Facebook Pages: the Meta app (Facebook Login); META_LOGIN_CONFIG_ID
+   *  when the app uses Facebook Login for Business (its configuration's
+   *  permissions replace the scope). Threads and Instagram: the app id and
+   *  secret Meta shows in each use case's settings. META_API_VERSION
+   *  (vNN.N) overrides the Graph API version of Instagram and Facebook. */
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_LOGIN_CONFIG_ID?: string;
+  META_API_VERSION?: string;
+  THREADS_APP_ID?: string;
+  THREADS_APP_SECRET?: string;
+  INSTAGRAM_APP_ID?: string;
+  INSTAGRAM_APP_SECRET?: string;
+  /** TikTok's app (Login Kit for Web, Content Posting API). Its only
+   *  redirect URI is https://firmkit.cc/connect/tiktok/callback: TikTok's
+   *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
+  TIKTOK_CLIENT_KEY?: string;
+  TIKTOK_CLIENT_SECRET?: string;
+  /** The domain token OpenAI's plugin portal shows when it connects the MCP
+   *  server (a secret, not in the repo): served as plain text at
+   *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
+  OPENAI_APPS_CHALLENGE?: string;
+  /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
+   *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
+  LOCAL_DEV?: string;
+}
+
+export interface Company {
+  id: string;
+  user_id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  method: string;
+  source_input: string | null;
+  created_at: string;
+  /** 1 = covered by the owner's subscription (see plan.ts); ignored without one */
+  active?: number | null;
+  activated_at?: string | null;
+}
+
+/** Text for HTML (element content and double-quoted attributes); null and
+ *  undefined are empty. The dashboard's browser renderers escape the same
+ *  characters, so the server's HTML matches theirs. */
+export function escapeHtml(v: unknown): string {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** The owner's addresses (ADMIN_EMAILS, comma-separated), lowercase. */
+export function adminEmails(env: Pick<Env, "ADMIN_EMAILS">): string[] {
+  return (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+}
+
+/** A JSON answer that is never cached. */
+export const noStoreJson = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+

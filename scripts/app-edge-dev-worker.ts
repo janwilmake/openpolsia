@@ -17,17 +17,17 @@
 //   without hibernation),
 //   ws://localhost:8798/room/r1?app=notes (a Room through env.OBJECTS)
 import { DurableObject } from "cloudflare:workers";
-import { CompanyApps, ensureAppTables } from "../src/apps";
-import { AppEdge, forwardToApp, type EdgeControl } from "../src/app-edge";
-import type { AppEnv, AppTarget, EdgeReport } from "../src/app-serve";
-import { CARD_TABLE_SQL } from "../src/cards";
-import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import type { Env } from "../src/types";
+import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
+import { AppEdge, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
+import type { AppEnv, AppTarget, EdgeReport } from "../src/capabilities/hosting/app-serve";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { SECRET_TABLE_SQL, saveSecret } from "../src/platform/secrets";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import type { Env } from "../src/platform/types";
 
-export { AppGateway } from "../src/apps";
-export { AppTail } from "../src/app-tail";
-export { AppHost, AppObjects } from "../src/app-host";
+export { AppGateway } from "../src/capabilities/hosting/apps";
+export { AppTail } from "../src/capabilities/hosting/app-tail";
+export { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
 
 const COMPANY = "devco";
 

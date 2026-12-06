@@ -9,13 +9,14 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { CompanyApps, ensureAppTables } from "../src/apps";
-import type { EdgeControl } from "../src/app-edge";
-import { AppHost, AppObjects } from "../src/app-host";
-import { CARD_TABLE_SQL } from "../src/cards";
-import { SECRET_TABLE_SQL } from "../src/secrets";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { CompanyTrash, TRASH_SQL } from "../src/trash";
+import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
+import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
+import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
+import { AppFiles } from "../src/capabilities/hosting/app-files";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { SECRET_TABLE_SQL } from "../src/platform/secrets";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { CompanyTrash, TRASH_SQL } from "../src/platform/trash";
 
 /** RPC in workerd can't pass a Request that has an AbortSignal
  *  ("DataCloneError: AbortSignal serialization is not enabled"): one made
@@ -381,7 +382,8 @@ export function hostControlOf(apps: CompanyApps) {
  * name, each with its own storage (and alarm), sharing `facets` under the
  * names the company DO's facets had ("<app>:<env>" for App "main", else
  * "<app>:<env>:<Class>:<name>"), so tests see one list of facets. ctx.exports
- * has AppObjects (env.OBJECTS) made with its props; `apps` finds a
+ * has AppObjects (env.OBJECTS) and AppFiles (env.FILES, when workerEnv has
+ * FILES) made with their props; `apps` finds a
  * company's CompanyApps for the AppHosts' calls back.
  */
 export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; delete: any }; apps: (companyId: string) => CompanyApps; workerEnv: any }) {
@@ -393,6 +395,13 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
     AppObjects: (opts: { props: any }) => {
       const e = new (AppObjects as any)();
       e.ctx = { props: opts.props };
+      e.env = o.workerEnv;
+      return e;
+    },
+    // env.FILES (only when the worker env has a FILES bucket)
+    AppFiles: (opts: { props: any }) => {
+      const e = new (AppFiles as any)();
+      e.ctx = { props: opts.props, waitUntil: (p: Promise<unknown>) => void pending.push(p) };
       e.env = o.workerEnv;
       return e;
     }

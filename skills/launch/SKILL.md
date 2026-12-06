@@ -1,11 +1,16 @@
 ---
 name: launch
-description: "Launch an offer for the founder's OpenPolsia company and take payments: a concrete offer or pre-order, a Stripe payment link or checkout on the website (test mode first), and real payments once the founder verified with Stripe. Use when the website has sign-ups or interest but nothing to buy, when the founder wants to sell, take pre-orders or get paid, or asks whether a payment came in."
+description: "Launch an offer for the founder's OpenPolsia company and take payments: a concrete offer or pre-order, a Stripe payment link or checkout on the website (test mode first), real payments once the founder verified with Stripe, a digital download (PDF, template, course file) with a download link after payment, invoices and quotes, the legal pages (terms, privacy, refunds, imprint) and launch day (share links per channel, where to post, a checklist). Use when the website has sign-ups or interest but nothing to buy, when the founder wants to sell, take pre-orders, sell a digital product or get paid, asks whether a payment came in, plans a launch, needs terms or a privacy page, or wants to send an invoice or a quote."
 ---
 
 # Launch
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you turn interest into the first sale. Payments go through OpenPolsia's Stripe: the company has its own Stripe account inside OpenPolsia, so there is no Stripe account or key to ask the founder for. payments.md (in this skill) has the details: read it before the first Stripe call.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you turn interest into the first sale. Payments go through OpenPolsia's Stripe: the company has its own Stripe account inside OpenPolsia, so there is no Stripe account or key to ask the founder for. The files of this skill:
+
+- payments.md: Stripe calls, checkout in an app, live mode. Read it before the first Stripe call.
+- invoices.md: an invoice through Stripe, and a quote.
+- legal.md: terms, privacy, refunds and imprint pages from templates. Before the first real sale.
+- launch-day.md: share links, where to post by business type, the launch checklist.
 
 Rules:
 
@@ -29,14 +34,21 @@ The simplest way to sell is a payment link:
 
 A checkout inside an app (a shop, bookings, subscriptions) is a worker app with Stripe: see payments.md.
 
+A digital product (a PDF, a zip of templates, a course file, software with a licence key): downloads.md (in this skill) has the app to copy. The buyer ticks the EU withdrawal-waiver box, pays with Stripe Checkout and gets a signed download link that expires and has a limited number of downloads; the live app gets the file with `copyFile`.
+
 ## 3. Real payments
 
+- Before the first real sale: the legal pages (legal.md).
 - `stripeStatus` says whether live payments are ready. If not, `setupPayments` (ask the founder for the country of their business first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do.
 - Once live is ready: make the same product, price and payment link with mode "live" (each waits for the founder's click on its confirm link; `listCards` shows its result once confirmed), swap the link on the website, `deployApp`, `testApp`, and `promoteApp` with the founder's yes. Give them the live link.
 
 ## 4. Tell people
 
-The offer only works when people see it. Email the sign-ups (`queryAppDb` for the list): a short personal note with the offer and the link, at most 20 emails a day, after the founder approved the text, with the "no thanks" line at the end. With the founder's own domain, they can come from it (`setupMailDomain`; `mailDomainStatus` checks the records). Or a post with the exact text and the link tagged ?ref=<channel>; the founder posts it.
+The offer only works when people see it. Email the sign-ups (`queryAppDb` for the list): a short personal note with the offer and the link, at most 20 emails a day, after the founder approved the text, with the "no thanks" line at the end. With the founder's own domain, they can come from it (`setupMailDomain`; `mailDomainStatus` checks the records). Or a launch post: a card with the exact text and the link (`proposeCard` kind post). The founder's approval posts it from their connected accounts, with ?ref=<network> on the link (how: the grow skill, Posting).
+
+## 5. Launch
+
+When the offer is live and the founder wants to tell everyone at once: launch-day.md. `shareLinks` gives the links, tagged per channel.
 
 ## Did a payment come in?
 

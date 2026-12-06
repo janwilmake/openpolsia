@@ -65,7 +65,9 @@
 // domainSteps, setupDomain and removeDomain (the plan rule, steps, DNS,
 // share link, bare domain, "*"), setupMailDomain, mailDomainStatus and
 // removeMailDomain, listFiles, fileLink (signed, expiring, used up, owner
-// and grant checked) and deleteFile (the trash); each with its note, and
+// and grant checked), copyFile (preview files into the live app's, the
+// file it replaces in the trash) and deleteFile (the trash); each with its
+// note, and
 // another company's apps, runs, repos, domains, email and files unreachable.
 // MCP only, step 6: routine triggers (routine-triggers.ts): set by a
 // one-time link for the token (no token argument; one link for several
@@ -137,46 +139,46 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
-import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp-tools";
-import { MCP_TOOL_NAMES, toolNames } from "../src/tools";
-import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp";
-import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp-oauth";
-import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
-import { syncActiveCompanies } from "../src/plan";
-import { movedPageHTML } from "../src/pages/moved";
-import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp-upload";
-import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp-upload-files";
-import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
-import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/caps";
-import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/doc-store";
-import { decideCard } from "../src/cards";
-import { readTar, TarError } from "../src/tar";
-import { revokeGrant } from "../src/mcp-oauth";
-import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp-chatgpt";
-import { b64url } from "../src/encode";
-import { secretValues } from "../src/secrets";
-import { registerKey } from "../src/stripe-connect";
-import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/stripe-proxy";
-import { makeFileLink } from "../src/mcp-files";
-import { ScopedFiles } from "../src/files";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/repos";
-import { paymentRoutineEvent } from "../src/stripe-connect";
-import { open as openSealed } from "../src/secrets";
-import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
-import { founderCard, type FounderCardDeps } from "../src/founder-cards";
-import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
-import { askApproval, stripeCardActions, appRuleCard } from "../src/stripe-tools";
-import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/stripe-approval-link";
-import { TOOL_META } from "../src/mcp-tool-meta";
-import { STRIPE_LOCAL_SQL } from "../src/stripe-apps";
-import { ensureAnalytics } from "../src/analytics";
-import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/secrets";
-import { createCard } from "../src/cards";
-import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp-skills";
-import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp-stage";
-import { SIGNUP_WORKER_TEMPLATE } from "../src/app-runtime";
-import { linkSite, BRANDS } from "../src/brand";
-import { stopUrl } from "../src/weekly-review";
+import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
+import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
+import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
+import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp/mcp-oauth";
+import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp/mcp-account";
+import { syncActiveCompanies } from "../src/platform/plan";
+import { movedPageHTML } from "../src/platform/pages/moved";
+import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
+import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
+import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
+import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
+import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
+import { decideCard } from "../src/platform/cards";
+import { readTar, TarError } from "../src/mcp/tar";
+import { revokeGrant } from "../src/mcp/mcp-oauth";
+import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
+import { b64url } from "../src/platform/encode";
+import { secretValues } from "../src/platform/secrets";
+import { registerKey } from "../src/capabilities/payments/stripe-connect";
+import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
+import { makeFileLink } from "../src/mcp/mcp-files";
+import { ScopedFiles } from "../src/capabilities/files/files";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repos";
+import { paymentRoutineEvent } from "../src/capabilities/payments/stripe-connect";
+import { open as openSealed } from "../src/platform/secrets";
+import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/mcp/routine-triggers";
+import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
+import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
+import { askApproval, stripeCardActions, appRuleCard } from "../src/capabilities/payments/stripe-tools";
+import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { STRIPE_LOCAL_SQL } from "../src/capabilities/payments/stripe-apps";
+import { ensureAnalytics } from "../src/capabilities/analytics/analytics";
+import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/platform/secrets";
+import { createCard } from "../src/platform/cards";
+import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
+import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
+import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
+import { linkSite, BRANDS } from "../src/platform/brand";
+import { stopUrl } from "../src/platform/weekly-review";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -262,6 +264,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"))
 main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
+// The founder's social accounts (social.ts; scripts/social-test.ts checks them)
+main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -570,9 +574,9 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 
 const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
-const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "deleteFile"];
+const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
 const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
@@ -584,8 +588,10 @@ await test("the company tools are exactly the one access level: the old Build to
   assert.deepEqual(
     MCP_TOOLS,
     [
-      "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
-      "testAppWrite",
+      "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
+      "testAppWrite", "shareLinks",
+      // How a page looks (app-browser.ts)
+      "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
@@ -594,7 +600,9 @@ await test("the company tools are exactly the one access level: the old Build to
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
       // The weekly review's email to the founder (weekly-review.ts)
-      "sendWeeklyUpdate"
+      "sendWeeklyUpdate",
+      // The founder's social accounts (social.ts): posts only on their approval
+      "connectSocial", "listSocialAccounts", "disconnectSocial"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");
@@ -1438,6 +1446,7 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
   const who = toolJson(await callTool(build.access_token, "whoami"));
   assert.equal(who.connection.access, "full");
+  assert.equal(who.planSettings, ORIGIN + "/billing", "the founder's billing page");
   assert.doesNotMatch(movedPageHTML({ user: "f", grants: await listCompanyGrants(DB, "c1"), notice: null }), /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
 });
 
@@ -2699,7 +2708,7 @@ await test("switchCompany: by slug or id, for this session only; the grant's las
     l.json.companies.map((c: any) => [c.slug, c.active, c.paid, c.current]).sort(),
     [["alpha", true, true, true], ["beta", true, true, false], ["newest", false, false, false]]
   );
-  assert.deepEqual(l.json.plan, { subscribed: true, companiesCovered: 2, nextSwapAt: null });
+  assert.deepEqual(l.json.plan, { subscribed: true, companiesCovered: 2, nextSwapAt: null, settings: ORIGIN + "/billing" });
   assert.ok(doCalls.every((c) => !["c1", "c2"].includes(c.company) || c.caller.userId !== "u3"), "u3 never reached another user's DO");
 });
 
@@ -2794,6 +2803,12 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   assert.equal(init.body.userEmail, "four@example.com");
   assert.equal(await workingOn(g.access_token, s), made.id, "the session works on it");
   assert.match(r.json.next, /updateCompany/);
+  // The free plan: one short plan line, the billing page, said once the site is live
+  assert.equal(r.json.plan.name, "free");
+  assert.match(r.json.plan.means, /up to \$1 a month/);
+  assert.equal(r.json.plan.upgrade, ORIGIN + "/billing");
+  assert.match(r.json.plan.next, /Once the website is live \(not before the work\), mention the plan to the founder once/);
+  assert.equal(r.json.inactive, undefined);
   // surprise with a link; existing with text
   const sur = await sessionTool(g.access_token, s, "createCompany", { method: "surprise", link: "https://example.org/me" });
   assert.equal(q(`SELECT source_input FROM "company" WHERE id = ?`, sur.json.company.id)[0].source_input, "https://example.org/me");
@@ -2806,8 +2821,21 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   const full = await sessionTool(g3.access_token, (await initSession(g3.access_token)).sid, "createCompany", { method: "idea", text: "Third idea" });
   assert.equal(full.isError, false);
   assert.match(full.json.inactive, /activateCompany/);
+  assert.equal(full.json.plan, undefined, "inactive says it");
   assert.equal(q(`SELECT active FROM "company" WHERE id = ?`, full.json.company.id)[0].active, 0);
   main.prepare(`DELETE FROM "company" WHERE id = ?`).run(full.json.company.id);
+  // A free slot on the plan: covered
+  const slots = q(`SELECT subscribed_company_count AS n FROM user_billing WHERE user_id = 'u3'`)[0].n;
+  main.prepare(`UPDATE user_billing SET subscribed_company_count = ? WHERE user_id = 'u3'`).run(slots + 1);
+  try {
+    const covered = await sessionTool(g3.access_token, (await initSession(g3.access_token)).sid, "createCompany", { method: "idea", text: "Covered idea" });
+    assert.equal(covered.isError, false, JSON.stringify(covered.json));
+    assert.deepEqual(covered.json.plan, { name: "covered", means: "The founder's Company plan covers it." });
+    assert.equal(q(`SELECT active FROM "company" WHERE id = ?`, covered.json.company.id)[0].active, 1);
+    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(covered.json.company.id);
+  } finally {
+    main.prepare(`UPDATE user_billing SET subscribed_company_count = ? WHERE user_id = 'u3'`).run(slots);
+  }
   // At most 10 a day per user
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_new_company:u4', 10)`).run(new Date().toISOString().slice(0, 10));
   const limited = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "One more" });
@@ -2975,7 +3003,7 @@ await test("onboarding: whoami and the server instructions say to make the compa
 });
 
 await test("the company DO's /init: no setup tasks, no routines (also after a restart), a note", async () => {
-  const { CompanyDO } = await import("../src/company-do");
+  const { CompanyDO } = await import("../src/platform/company-do");
   function doStorage() {
     const kv = new Map<string, any>();
     let alarm: number | null = null;
@@ -3074,11 +3102,20 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     const sub = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count: 2 });
     assert.equal(sub.isError, false, JSON.stringify(sub.json));
     assert.equal(sub.json.url, "https://checkout.stripe.com/c/pay/cs_test_1");
+    assert.equal(sub.json.settings, ORIGIN + "/billing", "the founder's billing page, every answer");
     assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 2, ORIGIN + "/dashboard"]]);
     const portal = await sessionTool(g4.access_token, s4, "billing", { action: "portal" });
     assert.equal(portal.json.url, "https://billing.stripe.com/p/session/test_1");
     const noSub = await sessionTool(g4.access_token, s4, "billing", { action: "companies", count: 3 });
     assert.match(noSub.json.error, /No subscription yet/);
+    assert.equal(noSub.json.settings, ORIGIN + "/billing", "errors too");
+    assert.equal(portal.json.settings, ORIGIN + "/billing");
+    const desc = (((await (await rpc(g4.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": s4 })).json()) as any).result.tools as any[]).find((t) => t.name === "billing").description;
+    assert.match(desc, /When the founder asks about billing, payment, invoices, their card or the plan, give them that link/);
+    assert.ok(desc.includes("/billing") && !desc.includes("openpolsia.com/billing"), "brand-neutral billing link in the description");
+    // listCompanies: the billing page on the free plan and on a plan
+    assert.equal((await sessionTool(g4.access_token, s4, "listCompanies")).json.plan.note, `Free plan: every company is usable, within the free plan's limits. The founder's billing page: ${ORIGIN}/billing (billing subscribe gives a Checkout link).`);
+    assert.equal((await sessionTool(sw.access_token, "", "listCompanies")).json.plan.settings, ORIGIN + "/billing");
     for (const count of [0, 101, 2.5, "3"]) {
       const bad = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count });
       assert.equal(bad.isError, true, String(count));
@@ -3092,6 +3129,7 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     assert.equal(more.isError, false, JSON.stringify(more.json));
     assert.equal(more.json.url, "https://billing.stripe.com/p/session/test_2/flow");
     assert.equal(more.json.companiesCovered, 2);
+    assert.equal(more.json.settings, ORIGIN + "/billing");
     assert.match(more.json.note, /they asked for 3.*confirm there.*Nothing changes until they do/);
     assert.deepEqual(calls.at(-1), ["update", "cus_u3", "sub_u3", ORIGIN + "/dashboard"]);
     assert.ok(!calls.some((c) => c[0] === "quantity"), "no direct change");
@@ -3117,6 +3155,88 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
   }
 });
 
+await test("/billing: signed out to sign-in; a subscriber on to a fresh portal session; the free plan a page with Subscribe (same-origin POST to Checkout); never cached or framed, no referrer", async () => {
+  const calls: any[] = [];
+  const saved = { ...billingApi };
+  billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
+  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_page");
+  billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), `https://billing.stripe.com/p/session/test_${calls.length}`);
+  env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
+  const BILLING = ORIGIN + "/billing";
+  const safe = (res: Response) => {
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+  };
+  try {
+    // Signed out: Google sign-in (back to /billing afterwards); a POST is refused
+    const out = await call(BILLING);
+    assert.equal(out.status, 302);
+    assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
+    assert.equal((await call(BILLING, { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 401);
+    assert.equal(calls.length, 0);
+
+    // A subscriber (u3): straight on to Stripe's portal, a fresh session each time
+    const sub = await call(BILLING, { headers: { cookie: three } });
+    assert.equal(sub.status, 303);
+    assert.equal(sub.headers.get("location"), "https://billing.stripe.com/p/session/test_2");
+    safe(sub);
+    assert.deepEqual(calls.slice(0, 2), [["customer", "u3", "three@example.com"], ["portal", "cus_u3", ORIGIN + "/dashboard"]]);
+    const again = await call(BILLING, { headers: { cookie: three } });
+    assert.notEqual(again.headers.get("location"), sub.headers.get("location"), "a fresh session");
+
+    // The free plan (u4): the plan, its limits, Subscribe, the pricing page
+    calls.length = 0;
+    const page = await call(BILLING, { headers: { cookie: four } });
+    assert.equal(page.status, 200);
+    safe(page);
+    assert.equal(page.headers.get("x-frame-options"), "DENY");
+    const csp = page.headers.get("content-security-policy")!;
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /form-action 'self' https:\/\/checkout\.stripe\.com https:\/\/billing\.stripe\.com;/);
+    const html = await page.text();
+    assert.match(html, /<h1>Free plan<\/h1>/);
+    assert.match(html, /four@example\.com/);
+    assert.match(html, /Apps' use up to \$1 a month/);
+    assert.match(html, /<form method="post" action="\/billing"><button type="submit">Subscribe<\/button><\/form>/);
+    assert.match(html, /<a href="\/pricing">Pricing<\/a>/);
+    assert.match(html, /<meta name="referrer" content="no-referrer">/);
+    assert.doesNotMatch(html, /<script/);
+    assert.equal(calls.length, 0, "no Stripe call for the page");
+
+    // Subscribe: same-origin only; then Checkout for one company
+    for (const headers of [{ cookie: four, "sec-fetch-site": "cross-site" }, { cookie: four, "sec-fetch-site": "same-site" }, { cookie: four, origin: "https://evil.example" }]) {
+      assert.equal((await call(BILLING, { method: "POST", headers })).status, 403, JSON.stringify(headers));
+    }
+    assert.equal(calls.length, 0, "nothing made for a cross-site POST");
+    const go = await call(BILLING, { method: "POST", headers: sameSite(four) });
+    assert.equal(go.status, 303);
+    assert.equal(go.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_page");
+    safe(go);
+    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard"]]);
+    // A subscriber's POST: the portal, never a second subscription
+    calls.length = 0;
+    assert.equal((await call(BILLING, { method: "POST", headers: sameSite(three) })).status, 303);
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+
+    // Firmkit: the same page on firmkit.cc, in its brand
+    const fk = await call("https://firmkit.cc/billing", { headers: { cookie: four } });
+    assert.equal(fk.status, 200);
+    assert.match(await fk.text(), /<title>Billing — Firmkit<\/title>/);
+    // Stripe down: a message, not a crash; no Stripe at all: unavailable
+    billingApi.portal = async () => {
+      throw new Error("stripe down");
+    };
+    assert.equal((await call(BILLING, { headers: { cookie: three } })).status, 502);
+    delete env.STRIPE_SECRET_KEY;
+    assert.equal((await call(BILLING, { headers: { cookie: three } })).status, 503);
+    assert.equal((await call(BILLING, { headers: { cookie: four } })).status, 200, "the free plan's page needs no Stripe");
+    assert.equal((await call(BILLING, { method: "PUT", headers: sameSite(four) })).status, 405);
+  } finally {
+    Object.assign(billingApi, saved);
+    delete env.STRIPE_SECRET_KEY;
+  }
+});
+
 await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or billing; a call gets a short error; instructions and plan answers point to the pricing page, never to billing or checkout; Claude unchanged", async () => {
   // The rule: the grant's client first, the request's clientInfo and User-Agent as fallbacks
   assert.ok(isChatGptClient({ client_id: CHATGPT_CLIENT_ID, client_name: "Anything" }), "ChatGPT's CIMD client");
@@ -3131,7 +3251,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
   }
 
-  const HIDDEN = ["billing", "stripeRead", "stripeWrite"];
+  const HIDDEN = ["autoRecharge", "billing", "setWalletCap", "stripeRead", "stripeWrite", "topUpLink", "wallet"];
   const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
   // Tool texts: testApp and testAppWrite may say what a working checkout in
   // the founder's own app answers (a 303 to checkout.stripe.com)
@@ -3215,12 +3335,29 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.equal(swG.json.inactive, `Not covered by the founder's plan right now: activateCompany (the plans: ${PRICING}).`);
     for (const r of [made, act, swG]) assert.doesNotMatch(JSON.stringify(r.json), MENTIONS);
     main.prepare(`DELETE FROM "company" WHERE id = ?`).run(made.json.company.id);
+    // A subscriber's listCompanies: no billing page
+    const subList = await sessionTool(gpt.access_token, sid, "listCompanies");
+    assert.equal(subList.json.plan.settings, undefined);
+    assert.doesNotMatch(JSON.stringify(subList.json), MENTIONS);
     // The free plan (u4)
     const free = await sessionTool(gptName.access_token, "", "listCompanies");
     assert.equal(free.json.plan.note, `Free plan: every company is usable, within the free plan's limits. The plans: ${PRICING}.`);
+    // createCompany on the free plan: the pricing page, never the billing page
+    const freeMade = await sessionTool(gptName.access_token, "", "createCompany", { method: "idea", text: "A free ChatGPT idea" });
+    assert.equal(freeMade.isError, false, JSON.stringify(freeMade.json));
+    assert.equal(freeMade.json.plan.name, "free");
+    assert.equal(freeMade.json.plan.plans, PRICING);
+    assert.equal(freeMade.json.plan.upgrade, undefined);
+    assert.match(freeMade.json.plan.next, /mention the plan to the founder once, with the plans link/);
+    assert.doesNotMatch(JSON.stringify(freeMade.json), MENTIONS);
+    assert.ok(!JSON.stringify(freeMade.json).includes("/billing"));
+    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(freeMade.json.company.id);
     // A company tool's plan answer (the company DO): u1 on the free plan
     const gpt1 = await rawConnect(founder, CHATGPT_CLIENT_ID);
     grants.push(gpt1);
+    const gptWho = await sessionTool(gpt1.access_token, "", "whoami");
+    assert.equal(gptWho.isError, false, JSON.stringify(gptWho.json));
+    assert.equal(gptWho.json.planSettings, undefined, "whoami: no billing page on ChatGPT");
     await withPlan("none", null, async () => {
       const r = await rawCall(gpt1.access_token, "", "setupDomain", { domain: "acme-shop.com" });
       assert.equal(r.isError, true);
@@ -4184,6 +4321,41 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
   const back = await s7("restoreFromTrash", { id: del.json.trashed[0].id });
   assert.equal(back.isError, false, JSON.stringify(back.json));
   assert.ok(r2.objects.has("c1/files/reports/q3.pdf"), "restored");
+});
+
+await test("copyFile: an app's preview file into its live files on the server (promoteApp copies none), the file it replaces in the trash; folders, missing files and another company's apps refused", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.4 the guide v1");
+  const blogPreview = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "blog", env: "preview" } });
+  await blogPreview.put("products/guide.pdf", pdf, { contentType: "application/pdf" });
+  const live = "c1/apps/blog/production/products/guide.pdf";
+  assert.ok(!r2.objects.has(live));
+  const c = await s7("copyFile", { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf" });
+  assert.equal(c.isError, false, JSON.stringify(c.json));
+  assert.deepEqual(c.json.copied, { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf", bytes: pdf.byteLength, contentType: "application/pdf" });
+  assert.equal(c.json.trashed, undefined);
+  assert.match(c.json.note, /live app reads it with env\.FILES\.get\("products\/guide\.pdf"\)/);
+  assert.deepEqual(r2.objects.get(live)?.bytes, pdf);
+  assert.deepEqual(r2.objects.get("c1/apps/blog/preview/products/guide.pdf")?.bytes, pdf, "the preview's stays");
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) copied the file `apps/blog/preview/products/guide.pdf` to `apps/blog/production/products/guide.pdf`.)");
+  // A new version: the live one it replaces goes to the trash first
+  const v2 = new TextEncoder().encode("%PDF-1.4 the guide v2, longer");
+  await blogPreview.put("products/guide.pdf", v2, { contentType: "application/pdf" });
+  const again = await s7("copyFile", { from: "/apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf" });
+  assert.equal(again.isError, false, JSON.stringify(again.json));
+  assert.equal(again.json.trashed.length, 1);
+  assert.deepEqual(r2.objects.get(live)?.bytes, v2);
+  assert.deepEqual(r2.objects.get(`c1/trash/${again.json.trashed[0].id}`)?.bytes, pdf, "the earlier live file, in the trash");
+  // A company file into an app, and back out as a company file
+  const toCompany = await s7("copyFile", { from: "apps/blog/production/products/guide.pdf", to: "products/guide-copy.pdf" });
+  assert.equal(toCompany.isError, false, JSON.stringify(toCompany.json));
+  assert.deepEqual(r2.objects.get("c1/files/products/guide-copy.pdf")?.bytes, v2);
+  // Refused: no such file, a folder, the same file, a path outside the rules, another company's app
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/none.pdf", to: "apps/blog/production/products/none.pdf" })).json.error, /No file apps\/blog\/preview\/products\/none\.pdf/);
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/", to: "apps/blog/production/products/" })).json.error, /not folders/);
+  assert.match((await s7("copyFile", { from: "apps/blog/production/products/guide.pdf", to: "apps/blog/production/products/guide.pdf" })).json.error, /same file/);
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/staging/guide.pdf" })).json.error, /^to: App files are at/);
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/guide.pdf", to: "apps/c2only/production/guide.pdf" })).json.error, /No app named "c2only"/);
+  assert.ok(![...r2.objects.keys()].some((k) => k.startsWith("c2/apps/c2only/production/")), "nothing in c2's app");
 });
 
 // ---------- MCP only, steps 3 and 4: the MCP apps (mcp-apps.ts) ----------
@@ -5346,7 +5518,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["needsReply", "contentType", "weeklyReview"]);
+const NOT_TOOLS = new Set(["needsReply", "contentType", "fullPage", "printBackground", "weeklyReview"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -5404,7 +5576,9 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
       assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);
     }
-    assert.ok(total <= 40_000, `${name}: ${total} bytes`);
+    // launch holds several recipes, each file read only when needed; add-booking
+    // carries an app template (its code)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -5441,7 +5615,13 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
-    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/],
+    "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/],
+    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
+      // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
+      /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
+      /add_lines/, /\/finalize/, /hosted_invoice_url/, /Quotes API isn't available/, /noindex/, /Never write anything off, void or credit an invoice without the founder's yes/,
+      // Digital downloads (wave 3)
+      /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/],
     "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
@@ -5634,7 +5814,7 @@ await test("company argument: every company tool's schema has it (added in one p
     const tools = sid ? (await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": sid })).json() as any).result.tools : (await modern(pick.access_token, 2, "tools/list")).body.result.tools;
     for (const t of tools) {
       const prop = t.inputSchema.properties?.company;
-      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(t.name === "switchCompany" || t.name === "activateCompany" || t.name === "deleteCompany" ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
+      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(["switchCompany", "activateCompany", "deleteCompany", "setWalletCap"].includes(t.name) ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
       else {
         assert.equal(prop?.type, "string", `${t.name} takes company`);
         assert.ok(!(t.inputSchema.required ?? []).includes("company"), `${t.name}: optional`);
@@ -6089,7 +6269,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
 });
 
-await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
+await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview, shareLinks), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
   const token = await tokenOn(FK, ten);
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f2");
@@ -6102,6 +6282,14 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.match(dep.json.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--oldco\.firmkit\.cloud$/);
   const prom = await toolOn(FK, token, "promoteApp", { name: "site" });
   assert.equal(prom.json.liveUrl, "https://oldco.firmkit.cloud");
+  // shareLinks: the live address on the connection's apps domain, tagged per channel
+  const share = await toolOn(FK, token, "shareLinks", { text: "We launched", path: "/pricing", channels: ["x", "ProductHunt", "x"] });
+  assert.equal(share.isError, false, share.text);
+  const xUrl = "https://oldco.firmkit.cloud/pricing?ref=x";
+  assert.deepEqual(share.json.links, [
+    { channel: "x", url: xUrl, post: `https://twitter.com/intent/tweet?text=${encodeURIComponent(`We launched\n\n${xUrl}`)}` },
+    { channel: "producthunt", url: "https://oldco.firmkit.cloud/pricing?ref=producthunt" }
+  ], "lowercase, once each; a post link only where the network has one");
   const list = await toolOn(FK, token, "listApps");
   assert.equal(list.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.firmkit.cloud");
   assert.doesNotMatch(list.text, /openpolsia\.app/);
@@ -6112,6 +6300,29 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.equal(q(`SELECT brand FROM "company" WHERE id = 'f2'`)[0].brand, null);
   const op = await tokenOn(ORIGIN, ten);
   assert.equal((await toolOn(ORIGIN, op, "whoami")).json.addresses.website, "https://oldco.openpolsia.app");
+  const opShare = await toolOn(ORIGIN, op, "shareLinks", { text: "Hello\nMore" });
+  assert.equal(opShare.isError, false, opShare.text);
+  assert.deepEqual(opShare.json.links.map((l: any) => l.channel), ["x", "linkedin", "bluesky", "threads", "reddit", "facebook", "hackernews", "producthunt", "indiehackers", "whatsapp", "email"]);
+  assert.ok(opShare.json.links.every((l: any) => l.url === `https://oldco.openpolsia.app/?ref=${l.channel}`), "the website on openpolsia.app, tagged");
+  const posts = Object.fromEntries(opShare.json.links.map((l: any) => [l.channel, l.post]));
+  assert.equal(posts.hackernews, `https://news.ycombinator.com/submitlink?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=hackernews")}&t=Hello`, "the title is the text's first line");
+  assert.equal(posts.facebook, `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=facebook")}`);
+  assert.equal(posts.producthunt, undefined);
+  for (const [args, re] of [
+    [{ channels: ["Bad Tag!"] }, /Not a channel name: bad tag!/],
+    [{ path: "//evil.example/x" }, /path must be a page of the app/],
+    [{ path: "pricing" }, /path must be a page of the app/],
+    [{ app: "nope" }, /no app called nope/]
+  ] as const) {
+    const r = await toolOn(ORIGIN, op, "shareLinks", args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.text, re);
+  }
+  companies.f2.write("apps/shop/index.html", "<h1>Shop</h1>");
+  assert.equal((await toolOn(ORIGIN, op, "deployApp", { name: "shop" })).isError, false);
+  const notLive = await toolOn(ORIGIN, op, "shareLinks", { app: "shop" });
+  assert.equal(notLive.isError, true);
+  assert.match(notLive.text, /shop isn't live yet: promoteApp first/);
   const opList = await toolOn(ORIGIN, op, "listApps");
   assert.equal(opList.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.openpolsia.app");
   assert.doesNotMatch(opList.text, /firmkit\.cloud/);

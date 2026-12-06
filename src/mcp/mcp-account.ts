@@ -1,0 +1,622 @@
+// The founder's account over MCP (MCP only, step 1: research/mcp-only.md):
+// which company a session works on, and the tools that work on the account
+// rather than inside one company.
+//
+// Sessions. A grant is the user's (mcp-oauth.ts). The answer to initialize
+// carries Mcp-Session-Id (mcp_session, migration 0042; only its hash is
+// stored), and the session starts on the founder's latest used company that
+// is paid and active (subscribed and company.active = 1, plan.ts), else the
+// latest usable one, else none. "Used": company.last_used_at, set by the
+// dashboard and by MCP calls (markCompanyUsed). (Grants made before
+// sessions were revoked by migration 0042: their consent named one company.)
+// A request without a session id works on the grant's last company
+// (mcp_grant.company_id). A session id is no credential: the bearer token
+// is checked first, and the session must belong to that grant. On every
+// request the user must still own the company; if not (deleted, another
+// owner), the session falls back to the default choice.
+//
+// Tools here (in the worker, not the company DO): listCompanies,
+// switchCompany, createCompany (no setup tasks or routines: the founder's
+// own agent does that work), activateCompany (plan.ts rules), billing
+// (links only: Stripe Checkout, the billing portal, and the portal's page
+// to change the number of companies; the founder confirms on Stripe's own
+// page, the webhook syncs the plan), the usage wallet (wallet,
+// topUpLink, setWalletCap, autoRecharge: wallet-tools.ts), listConnections and revokeConnection
+// (the user's grants), and deleteCompany, which only makes a one-use
+// confirm link (15 minutes) for the founder: GET /mcp/delete/<token> shows
+// "Delete <name>" to the signed-in founder it was made for, and the POST
+// (same-origin only, worker.ts; the founder types the company's name, the
+// grant that made the link must still be live) does what the dashboard's
+// delete does (companies.ts). The agent can't use the link itself: it
+// needs the founder's browser session.
+//
+// /billing (handleBillingPage): the founder's stable billing address, the
+// one the agent gives when the founder asks about billing (the billing
+// tool's settings, createCompany's plan, listCompanies, whoami). Signed in:
+// a subscriber goes on to Stripe's billing portal (a fresh session each
+// time); on the free plan a page with the plan and a Subscribe button (a
+// same-origin POST: Checkout, one company). Signed out: Google sign-in,
+// then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
+import { googleSignInRedirect, type Auth } from "../platform/auth";
+import { reserveDailyLimit } from "../platform/caps";
+import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
+import { b64url, sha256Hex } from "../platform/encode";
+import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } from "./mcp-oauth";
+import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
+import { nextSkill } from "./mcp-stage";
+import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
+import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "../capabilities/payments/stripe";
+import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
+import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
+import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
+import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../capabilities/payments/pages/billing";
+import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
+import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
+import type { Company, Env } from "../platform/types";
+
+export const SESSION_HEADER = "Mcp-Session-Id";
+export const DELETE_LINK_PATH = "/mcp/delete/";
+export const DELETE_LINK_TTL_MS = 15 * 60_000;
+/** New sessions per grant and day (more: answered without a session) */
+const SESSIONS_PER_DAY = 500;
+/** createCompany per user and day */
+export const NEW_COMPANIES_PER_DAY = 10;
+/** deleteCompany links per grant and day */
+const DELETE_LINKS_PER_DAY = 20;
+const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
+const DELETE_TOKEN = /^opdl_[A-Za-z0-9_-]{43}$/;
+const hashOf = (kind: string, s: string) => sha256Hex(`mcp-${kind}:` + s);
+const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
+
+export interface McpCompany {
+  id: string;
+  name: string;
+  slug: string;
+  active: number | null;
+}
+
+/** One request's view: the grant, its session (if any) and the company it
+ *  works on (owner checked for this request). */
+export interface McpState {
+  grant: Grant;
+  /** The session's id hash, or null for a request without a session */
+  sessionHash: string | null;
+  company: McpCompany | null;
+  /** The platform origin (links point there) */
+  origin: string;
+  /** A ChatGPT connection (mcp-chatgpt.ts): no billing tool, plan answers
+   *  point to the pricing page */
+  chatgpt?: boolean;
+}
+
+// ---------- Which company ----------
+
+/** The company, if the user owns it now. */
+export async function ownedCompany(db: D1Database, userId: string, companyId: string | null | undefined): Promise<McpCompany | null> {
+  if (!companyId) return null;
+  return db.prepare(`SELECT id, name, slug, active FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first<McpCompany>();
+}
+
+/** The user's company a new session starts on: the latest used one that is
+ *  paid and active, else the latest usable one (free plan: all; on a plan:
+ *  the inactive ones last), else null. */
+export async function defaultCompany(db: D1Database, userId: string): Promise<McpCompany | null> {
+  return db
+    .prepare(
+      `SELECT c.id, c.name, c.slug, c.active FROM "company" c LEFT JOIN user_billing b ON b.user_id = c.user_id
+        WHERE c.user_id = ?
+        ORDER BY CASE WHEN b.subscription_status = 'active' THEN (CASE WHEN c.active = 1 THEN 0 ELSE 2 END) ELSE 1 END,
+                 COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id
+        LIMIT 1`
+    )
+    .bind(userId)
+    .first<McpCompany>();
+}
+
+/** SQL: the founder worked on this company now (at most once per gapMs). */
+export function companyUsedStatement(db: D1Database, companyId: string, gapMs = 0): D1PreparedStatement {
+  const now = Date.now();
+  return db
+    .prepare(`UPDATE "company" SET last_used_at = ?1 WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at < ?3)`)
+    .bind(new Date(now).toISOString(), companyId, new Date(now - gapMs).toISOString());
+}
+export async function markCompanyUsed(db: D1Database, companyId: string, gapMs = 0): Promise<void> {
+  await companyUsedStatement(db, companyId, gapMs).run();
+}
+
+/** initialize: a new session (null when the grant made too many today),
+ *  and the company it starts on. The grant's last company follows, for
+ *  requests without a session. */
+export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
+  const company = await defaultCompany(db, grant.user_id);
+  const now = new Date().toISOString();
+  let id: string | null = null;
+  if (await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY)) {
+    id = randomToken("mcps_");
+    await db
+      .prepare(`INSERT INTO mcp_session (id_hash, grant_id, company_id, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)`)
+      .bind(await hashOf("session", id), grant.id, company?.id ?? null, now, now)
+      .run();
+  }
+  if (company && company.id !== grant.company_id) {
+    await db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(company.id, grant.id).run();
+  }
+  return { id, company };
+}
+
+/** The session of a request: its id hash and company, or null when the id
+ *  is unknown, idle too long or another grant's. */
+export async function findSession(db: D1Database, id: string, grantId: string): Promise<{ hash: string; companyId: string | null } | null> {
+  if (!SESSION_ID.test(id)) return null;
+  const hash = await hashOf("session", id);
+  const row = await db
+    .prepare(`SELECT grant_id, company_id, last_used_at FROM mcp_session WHERE id_hash = ?`)
+    .bind(hash)
+    .first<{ grant_id: string; company_id: string | null; last_used_at: string }>();
+  if (!row || row.grant_id !== grantId || Date.parse(row.last_used_at) < Date.now() - SESSION_IDLE_MS) return null;
+  return { hash, companyId: row.company_id };
+}
+
+/** The company this request works on, its owner checked now. A company
+ *  the user no longer owns (deleted, another owner) falls back to the
+ *  default choice, which the session (or the grant) then keeps. */
+export async function requestCompany(db: D1Database, grant: Grant, session: { hash: string; companyId: string | null } | null): Promise<McpCompany | null> {
+  const want = session ? session.companyId : grant.company_id;
+  const owned = await ownedCompany(db, grant.user_id, want);
+  if (owned) return owned;
+  const company = await defaultCompany(db, grant.user_id);
+  if ((company?.id ?? null) !== (want ?? null)) await setCompany(db, grant, session?.hash ?? null, company?.id ?? null);
+  return company;
+}
+
+/** The session (or, without one, the grant) works on this company from now
+ *  on; the grant's last company follows (switchCompany, createCompany, or
+ *  the company was lost). */
+async function setCompany(db: D1Database, grant: Grant, sessionHash: string | null, companyId: string | null): Promise<void> {
+  const list: D1PreparedStatement[] = [db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(companyId, grant.id)];
+  if (sessionHash) list.push(db.prepare(`UPDATE mcp_session SET company_id = ? WHERE id_hash = ?`).bind(companyId, sessionHash));
+  await db.batch(list);
+  grant.company_id = companyId;
+}
+
+// ---------- Tools ----------
+
+const ACCOUNT_TOOLS: McpToolDef[] = [
+  {
+    name: "listCompanies",
+    description:
+      "The founder's companies: id, slug, name, whether each is active and paid, and which one this session works on (current). Also the plan: subscribed or free, how many companies it covers, when the next swap of active companies is possible.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "switchCompany",
+    description:
+      "Work on another of the founder's companies from now on in this session: every company tool after this acts on it. company: its slug or id (listCompanies).",
+    inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
+  },
+  {
+    name: "createCompany",
+    description:
+      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        method: { type: "string", enum: ["idea", "existing", "surprise"] },
+        text: { type: "string", description: '"idea" and "existing": the founder\'s words' },
+        link: { type: "string", description: '"surprise": a page about the founder (optional)' }
+      },
+      required: ["method"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "activateCompany",
+    description:
+      "Make one of the founder's companies active under their paid plan (it covers a number of companies; the others are inactive: their sites and apps stay online, but app crons pause and the Company plan's tools refuse). With a free slot it just becomes active. With none, replace names an active company to pause in its place: possible once a day. On the free plan every company is usable already.",
+    inputSchema: {
+      type: "object",
+      properties: { company: { type: "string", description: "Slug or id" }, replace: { type: "string", description: "Slug or id of an active company to pause" } },
+      required: ["company"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "billing",
+    description:
+      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here. Every answer has settings: the founder\'s billing page at /billing on this site (a stable link to bookmark: the plan and Subscribe, or Stripe\'s portal). When the founder asks about billing, payment, invoices, their card or the plan, give them that link (or the action\'s).',
+    inputSchema: {
+      type: "object",
+      properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
+      required: ["action"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "listConnections",
+    description:
+      "The agents connected to the founder's OpenPolsia account (this one included, marked current): id, client, when connected and last used. Each reaches all the founder's companies.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "revokeConnection",
+    description:
+      "Disconnect an agent from the founder's account (id from listConnections): its access stops at once. Only when the founder asks. Revoking this connection (current) ends your own access: the founder has to connect again.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "From listConnections" } }, required: ["id"], additionalProperties: false }
+  },
+  {
+    name: "deleteCompany",
+    description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go.`,
+    inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
+  },
+  // The usage wallet (wallet-tools.ts)
+  ...WALLET_TOOLS
+];
+
+export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
+/** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
+ *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
+export const accountTools = (chatgpt = false): McpToolDef[] =>
+  ACCOUNT_TOOLS.map((t) => (chatgpt && t.name === "createCompany" ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") } : { ...t }));
+
+/** Stripe for billing, replaced in the checks (no network there). */
+export const billingApi = {
+  customer: createOrGetCustomer,
+  checkout: createCheckoutSession,
+  portal: createPortalSession,
+  subscriptionUpdate: createSubscriptionUpdateSession
+};
+
+const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
+const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
+const companyView = (c: McpCompany) => ({ id: c.id, slug: c.slug, name: c.name });
+
+/** A tool that works inside a company, called while the user has none. */
+export const noCompanyAnswer = (): McpCallAnswer =>
+  fail("The founder has no company yet. Create one with createCompany (ask the founder for the idea first).");
+
+/** whoami without a company; with the first company the founder chose
+ *  when they connected (onboarding.ts), what to do now. */
+async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallAnswer> {
+  const user = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(state.grant.user_id).first<{ email: string | null }>();
+  const chosen = await pendingOnboarding(env.DB, state.grant.user_id);
+  return answer({
+    company: null,
+    founder: { email: user?.email ?? null },
+    connection: { client: state.grant.client_name, access: "full" },
+    ...(chosen
+      ? {
+          onboarding: { ...createCompanyArgs(chosen), chosenAt: chosen.at },
+          doNow: onboardingStep(chosen),
+          workingOn: "No company yet: make it now from onboarding (doNow)."
+        }
+      : { workingOn: "No company yet. createCompany makes one (ask the founder for the idea first); listCompanies shows companies made elsewhere." }),
+    nextSkill: nextSkill(null)
+  });
+}
+
+/** The user's company named by slug or id, or null (owner checked now). */
+export async function findCompany(db: D1Database, userId: string, ref: unknown): Promise<McpCompany | null> {
+  const s = typeof ref === "string" ? ref.trim() : "";
+  if (!s || s.length > 200) return null;
+  return db
+    .prepare(`SELECT id, name, slug, active FROM "company" WHERE user_id = ?1 AND (id = ?2 OR slug = lower(?2)) LIMIT 1`)
+    .bind(userId, s)
+    .first<McpCompany>();
+}
+export const notFound = (ref: unknown) => fail(`No company of the founder's is ${noteValue(ref, 80)}. listCompanies shows their slugs.`);
+
+/** A note in a company's chat about what the agent did to it. */
+async function note(env: Env, companyId: string, what: string): Promise<void> {
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { mcpAccountNote(what: string): Promise<void> };
+  await stub.mcpAccountNote(what).catch((e) => console.log("mcp account note failed", String(e).slice(0, 120)));
+}
+
+async function founder(env: Env, userId: string): Promise<{ id: string; email: string; name: string | null } | null> {
+  const u = await env.DB.prepare(`SELECT id, email, name FROM "user" WHERE id = ?`).bind(userId).first<{ id: string; email: string; name: string | null }>();
+  return u && u.email ? u : null;
+}
+
+/** createCompany's plan line for a usable company: on the free plan what
+ *  that means and where to upgrade (ChatGPT: the pricing page, no billing
+ *  link), said to the founder once the website is live; on a paid plan
+ *  with a free slot: covered. */
+function newCompanyPlan(subscribed: boolean, state: McpState): Record<string, string> {
+  if (subscribed) return { name: "covered", means: "The founder's Company plan covers it." };
+  const link: Record<string, string> = state.chatgpt ? { plans: pricingUrl(state.origin) } : { upgrade: billingUrl(state.origin) };
+  return {
+    name: "free",
+    means: "Free plan: a static website and app, apps' use up to $1 a month, 20 emails a day. The Company plan adds apps with code and a database, sign-ups that save, payments and an own domain.",
+    ...link,
+    next: `Once the website is live (not before the work), mention the plan to the founder once, with the ${state.chatgpt ? "plans" : "upgrade"} link. No hard sell.`
+  };
+}
+
+/** One of the account tools, or null when name isn't one (whoami without
+ *  a company is answered here too). state.company follows a switch. */
+export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
+  const db = env.DB;
+  const userId = state.grant.user_id;
+  // A plan answer: ChatGPT's points to the pricing page, never to billing
+  const planHint = (others: string, chatgpt: string) => (state.chatgpt ? chatgpt.replace("<pricing>", pricingUrl(state.origin)) : others.replace("<billing>", billingUrl(state.origin)));
+  if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
+  if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
+  const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
+  if (extra.length) return fail(`Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`);
+  if (WALLET_TOOL_NAMES.includes(name)) {
+    return runWalletTool(
+      env,
+      { userId, grantId: state.grant.id, origin: state.origin, findCompany: (ref) => findCompany(db, userId, ref), note: (companyId, what) => note(env, companyId, what) },
+      name,
+      a
+    );
+  }
+
+  switch (name) {
+    case "listCompanies": {
+      const plan = await getPlan(env, userId);
+      const { results } = await db
+        .prepare(`SELECT id, name, slug, active FROM "company" WHERE user_id = ? ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC`)
+        .bind(userId)
+        .all<McpCompany>();
+      return answer({
+        companies: (results ?? []).map((c) => ({
+          ...companyView(c),
+          active: !isInactive(plan, c),
+          paid: plan.subscribed && c.active === 1,
+          current: c.id === state.company?.id
+        })),
+        plan: plan.subscribed
+          ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan), ...(state.chatgpt ? {} : { settings: billingUrl(state.origin) }) }
+          : { subscribed: false, note: planHint("Free plan: every company is usable, within the free plan's limits. The founder's billing page: <billing> (billing subscribe gives a Checkout link).", "Free plan: every company is usable, within the free plan's limits. The plans: <pricing>.") },
+        workingOn: state.company ? state.company.slug : null
+      });
+    }
+
+    case "switchCompany": {
+      const c = await findCompany(db, userId, a.company);
+      if (!c) return notFound(a.company);
+      await setCompany(db, state.grant, state.sessionHash, c.id);
+      await markCompanyUsed(db, c.id);
+      state.company = c;
+      const plan = await getPlan(env, userId);
+      return answer({
+        company: companyView(c),
+        workingOn: `From now on this ${state.sessionHash ? "session" : "connection"} works on "${c.name}".`,
+        companyArgument: state.sessionHash
+          ? "A company tool's company argument (slug or id) still picks another company for that call only."
+          : `Other chats and scheduled tasks on this connection without a session follow this switch too. To be sure, pass company "${c.slug}" to each company tool.`,
+        ...(isInactive(plan, c) ? { inactive: planHint("Not covered by the founder's plan right now: activateCompany, or billing companies.", "Not covered by the founder's plan right now: activateCompany (the plans: <pricing>).") } : {})
+      });
+    }
+
+    case "createCompany": {
+      const method = a.method;
+      const text = typeof a.text === "string" ? a.text.trim() : "";
+      const link = typeof a.link === "string" ? a.link.trim() : "";
+      if (method !== "idea" && method !== "existing" && method !== "surprise") return fail('method: "idea", "existing" or "surprise"');
+      if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs text: the founder's words.`);
+      if (text.length > 2000 || link.length > 500) return fail("text: at most 2,000 characters; link: at most 500.");
+      if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
+      const user = await founder(env, userId);
+      if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
+      if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, NEW_COMPANIES_PER_DAY))) {
+        return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).`);
+      }
+      // Made over firmkit.cc: a Firmkit company, whatever host the founder
+      // signed up on; over openpolsia.com: the founder's brand, as before
+      const site = linkSite(state.origin).brand;
+      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
+      const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active };
+      // The first company the founder chose when they connected is made now
+      await clearOnboarding(db, userId).catch((e) => console.error("onboarding not cleared", String(e).slice(0, 120)));
+      await setCompany(db, state.grant, state.sessionHash, c.id);
+      state.company = c;
+      const plan = await getPlan(env, userId);
+      return answer({
+        company: companyView(c),
+        workingOn: `This ${state.sessionHash ? "session" : "connection"} works on it now.`,
+        next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
+        ...(isInactive(plan, c)
+          ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
+          : { plan: newCompanyPlan(plan.subscribed, state) })
+      });
+    }
+
+    case "listConnections": {
+      const grants = await listUserGrants(db, userId);
+      return answer({
+        connections: grants.map((g) => ({ id: g.id, client: g.client, connectedAt: g.createdAt, lastUsedAt: g.lastUsedAt, current: g.id === state.grant.id }))
+      });
+    }
+
+    case "revokeConnection": {
+      const id = typeof a.id === "string" ? a.id.trim() : "";
+      if (!id || id.length > 100) return fail("id: from listConnections.");
+      // Only the founder's own grants (revokeGrant checks the user)
+      if (!(await revokeGrant(db, id, userId))) return fail("No active connection of the founder's has this id. listConnections shows them.");
+      const own = id === state.grant.id;
+      return answer({ revoked: id, ...(own ? { note: "This was your own connection: it has ended. The founder connects again to use OpenPolsia here." } : {}) });
+    }
+
+    case "activateCompany": {
+      const c = await findCompany(db, userId, a.company);
+      if (!c) return notFound(a.company);
+      let replaceId: string | undefined;
+      if (a.replace !== undefined) {
+        const r = await findCompany(db, userId, a.replace);
+        if (!r) return notFound(a.replace);
+        replaceId = r.id;
+      }
+      const r = await activateCompany(env, userId, c.id, replaceId);
+      if (!r.ok) {
+        if (r.needsReplace) {
+          const { results } = await db.prepare(`SELECT slug FROM "company" WHERE user_id = ? AND active = 1`).bind(userId).all<{ slug: string }>();
+          return fail(planHint("The plan's companies are all active. Name one to pause with replace, or billing companies gives the founder a link to add one.", "The plan's companies are all active. Name one to pause with replace (the plans: <pricing>)."), { active: (results ?? []).map((x) => x.slug) });
+        }
+        return fail(r.error, r.nextSwitchAt ? { nextSwitchAt: r.nextSwitchAt } : {});
+      }
+      if (r.swapped && r.pausedCompanyId) {
+        await note(env, r.pausedCompanyId, `paused this company to make ${noteValue(c.name)} active`);
+      }
+      if (r.swapped || c.active !== 1) await note(env, c.id, "made this company active");
+      return answer({ company: companyView(c), active: true, ...(r.pausedCompanyId ? { paused: r.pausedCompanyId } : {}) });
+    }
+
+    case "billing": {
+      const action = a.action;
+      const count = a.count;
+      // Every answer: the founder's billing page, a link that stays
+      const settings = billingUrl(state.origin);
+      const ok = (v: Record<string, unknown>) => answer({ ...v, settings });
+      const no = (error: string) => fail(error, { settings });
+      if (action !== "subscribe" && action !== "portal" && action !== "companies") return no('action: "subscribe", "portal" or "companies"');
+      if (count !== undefined && !(Number.isInteger(count) && count >= 1 && count <= 100)) return no("count: a whole number from 1 to 100.");
+      if (!env.STRIPE_SECRET_KEY) return no("Billing isn't available right now.");
+      const user = await founder(env, userId);
+      if (!user) return no("The founder's account couldn't be read. Try again in a minute.");
+      const returnUrl = state.origin + "/dashboard";
+      const plan = await getPlan(env, userId);
+      if (action === "subscribe") {
+        if (plan.subscribed) return no("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
+        const customer = await billingApi.customer(env, userId, user.email);
+        const url = await billingApi.checkout(env, customer, count ?? 1, returnUrl);
+        return ok({ url, note: "Give the founder this link: Stripe's own checkout page. Nothing is charged until they pay there." });
+      }
+      if (action === "portal") {
+        const customer = await billingApi.customer(env, userId, user.email);
+        const url = await billingApi.portal(env, customer, returnUrl);
+        return ok({ url, note: "Give the founder this link: Stripe's billing portal." });
+      }
+      // companies: a link only. The founder picks the number and confirms on
+      // Stripe's page; the webhook syncs the plan (stripe.ts)
+      if (!plan.subscribed) return no("No subscription yet: billing subscribe gives the founder a link (count sets the number of companies).");
+      const sub = await db.prepare(`SELECT stripe_subscription_id FROM user_billing WHERE user_id = ?`).bind(userId).first<{ stripe_subscription_id: string | null }>();
+      if (!sub?.stripe_subscription_id) return no("No subscription found. billing portal shows the founder's billing.");
+      // A slot they add goes to this session's company when it is inactive
+      await setPreferredActivation(env, userId, state.company?.id ?? null);
+      const customer = await billingApi.customer(env, userId, user.email);
+      const url = await billingApi.subscriptionUpdate(env, customer, sub.stripe_subscription_id, returnUrl);
+      return ok({
+        url,
+        companiesCovered: plan.count,
+        note: `Give the founder this link: Stripe's own page to change the number of companies${count ? ` (they asked for ${count})` : ""}. They pick it and confirm there; Stripe charges or credits the difference. Nothing changes until they do.`
+      });
+    }
+
+    case "deleteCompany": {
+      const c = await findCompany(db, userId, a.company);
+      if (!c) return notFound(a.company);
+      if (!(await reserveDailyLimit(db, `mcp_delete_link:${state.grant.id}`, DELETE_LINKS_PER_DAY))) {
+        return fail(`Limit: ${DELETE_LINKS_PER_DAY} delete links a day. Try again tomorrow (UTC).`);
+      }
+      const token = randomToken("opdl_");
+      const now = Date.now();
+      await db
+        .prepare(`INSERT INTO mcp_delete_link (token_hash, grant_id, user_id, company_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(await hashOf("delete", token), state.grant.id, userId, c.id, new Date(now).toISOString(), now + DELETE_LINK_TTL_MS)
+        .run();
+      await note(env, c.id, `asked to delete this company: a confirm link waits for your click (${DELETE_LINK_TTL_MS / 60_000} minutes)`);
+      return answer({
+        url: state.origin + DELETE_LINK_PATH + token,
+        company: companyView(c),
+        expiresInMinutes: DELETE_LINK_TTL_MS / 60_000,
+        note: "Give the founder this link. Nothing is deleted until they open it, signed in, type the company's name and click Delete. It works once."
+      });
+    }
+  }
+  return null;
+}
+
+// ---------- The delete link ----------
+
+const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
+
+/** The company's name as the founder types it: case and outer spaces don't count. */
+const sameName = (typed: string, name: string) => typed.trim().toLowerCase() === name.trim().toLowerCase();
+
+/** GET /mcp/delete/<token>: the confirm page for the signed-in founder it
+ *  was made for. POST: the click, with the company's name typed; the link
+ *  is used then (one use). The connection that made the link must still be
+ *  live: a revoked agent's links stop. */
+export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
+  const token = url.pathname.slice(DELETE_LINK_PATH.length);
+  if (!DELETE_TOKEN.test(token)) return pageOf("Unknown link", "This delete link doesn't exist. Ask your agent for a new one.", 404);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
+    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+  }
+  const userId = session.user.id;
+  const hash = await hashOf("delete", token);
+  const now = Date.now();
+  const why = async () => {
+    const row = await env.DB.prepare(`SELECT user_id, expires_at, used_at FROM mcp_delete_link WHERE token_hash = ?`)
+      .bind(hash)
+      .first<{ user_id: string; expires_at: number; used_at: number | null }>();
+    if (!row || row.user_id !== userId) return pageOf("Unknown link", "This delete link doesn't exist, or it is for another account.", 404);
+    if (row.used_at) return pageOf("Link used", "This delete link was used already: each works once.", 410);
+    return pageOf("Link expired", `Delete links work ${DELETE_LINK_TTL_MS / 60_000} minutes. Ask your agent for a new one.`, 410);
+  };
+
+  const link = await env.DB.prepare(`SELECT grant_id, company_id FROM mcp_delete_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
+    .bind(hash, userId, now)
+    .first<{ grant_id: string; company_id: string }>();
+  if (!link) return why();
+  const grant = await liveGrant(env.DB, link.grant_id);
+  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<Company>();
+  if (!company) return pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404);
+
+  const brand = brandOfHost(url.hostname);
+  if (request.method === "GET") return new Response(deleteConfirmPageHTML(company.name, url.pathname, false, brand), { headers: CONSENT_HEADERS });
+
+  // The click: the name must be typed (the link stays usable when it is wrong)
+  const body = await request.text().catch(() => "");
+  const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
+  if (!sameName(typed, company.name)) {
+    return new Response(deleteConfirmPageHTML(company.name, url.pathname, true, brand), { status: 400, headers: CONSENT_HEADERS });
+  }
+  // Used at once (one use), only by the founder it was made for
+  const used = await env.DB.prepare(
+    `UPDATE mcp_delete_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING company_id`
+  )
+    .bind(now, hash, userId)
+    .first<{ company_id: string }>();
+  if (!used) return why();
+  await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, userId);
+  return pageOf(`Deleted ${company.name}`, "The company and everything of it are gone.");
+}
+
+// ---------- The billing page ----------
+
+const billingPage = (title: string, message: string, status: number) => new Response(billingMessageHTML(title, message), { status, headers: BILLING_PAGE_HEADERS });
+/** On to Stripe (a 303: the POST becomes a GET there), nothing cached, no referrer. */
+const toStripe = (url: string) => new Response(null, { status: 303, headers: { Location: url, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+
+/** GET and POST /billing (the same-origin check for the POST: worker.ts).
+ *  GET: a subscriber goes on to Stripe's billing portal, the free plan
+ *  gets its page; POST (Subscribe): Checkout for one company, or the
+ *  portal for a founder who subscribed meanwhile. */
+export async function handleBillingPage(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return billingPage("Not here", "Open the page in your browser.", 405);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST") return billingPage("Signed out", "Sign in, then open billing again.", 401);
+    return (await googleSignInRedirect(auth, request, BILLING_PATH)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
+  }
+  const userId = session.user.id;
+  const plan = await getPlan(env, userId);
+  if (request.method === "GET" && !plan.subscribed) {
+    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname)), { headers: BILLING_PAGE_HEADERS });
+  }
+  if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
+  const returnUrl = url.origin + "/dashboard";
+  try {
+    const customer = await billingApi.customer(env, userId, session.user.email);
+    return toStripe(plan.subscribed ? await billingApi.portal(env, customer, returnUrl) : await billingApi.checkout(env, customer, 1, returnUrl));
+  } catch (e) {
+    console.error("billing page: stripe failed", String((e as Error)?.message || e).slice(0, 200));
+    return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
+  }
+}

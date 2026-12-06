@@ -7,11 +7,11 @@
 // Loader, facets and SQLite are fakes (scripts/app-fakes.ts), not workerd.
 // Run: npm run check:app-scripts (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
-import { splitSql, forbiddenStatement, scriptPath, isScriptContent, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/app-scripts";
-import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/apps";
-import { decideCard } from "../src/cards";
-import { saveSecret } from "../src/secrets";
-import { readAppLogs } from "../src/app-logs";
+import { splitSql, forbiddenStatement, scriptPath, isScriptContent, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/capabilities/hosting/app-scripts";
+import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/capabilities/hosting/apps";
+import { decideCard } from "../src/platform/cards";
+import { saveSecret } from "../src/platform/secrets";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;

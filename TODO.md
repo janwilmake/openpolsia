@@ -1,12 +1,20 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (evening).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
 
 ## Waiting for Jan
 
+- [ ] **Usage wallet** ([#177](https://github.com/janwilmake/openpolsia/pull/177)): review and merge; apply `migrations/0055_wallet.sql` to the remote D1; on the existing Stripe webhook (`/api/webhooks/stripe`) add the events `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` (`checkout.session.completed` is there already); read the new "Usage credit" paragraph in /terms. Wallet spending only runs with `RECONCILE_OK` "true" (now "false"): until then paid companies stop at the included $50 and the wallet says "paused".
+- [ ] **PDFs and screenshots**: create a Cloudflare API token with "Browser Rendering: Edit" on the account and give it to Claude for `wrangler secret put CF_BROWSER_TOKEN --env prod`. AI in apps is live already; without the token env.BROWSER and `screenshotPage` answer "not available right now".
+- [ ] **Resend webhook**: add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret), so email from apps sees bounces and complaints.
+- [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
-- [ ] **Social posting approvals** (take weeks, in your name): X developer app, LinkedIn Community Management API, Meta business verification + app review (Threads, Instagram), TikTok audit.
+- [ ] **Social posting apps** (the code is ready and off until the keys are set; Bluesky needs no app):
+  - [ ] **X** developer app: OAuth 2.0, confidential client (Web App), scopes `tweet.read tweet.write users.read offline.access`, callback URLs `https://openpolsia.com/connect/x/callback` and `https://firmkit.cc/connect/x/callback`. Then the secrets `X_CLIENT_ID` and `X_CLIENT_SECRET`.
+  - [ ] **LinkedIn** app: products "Sign In with LinkedIn using OpenID Connect" and "Share on LinkedIn" (scopes `openid profile w_member_social`), redirect URLs `https://openpolsia.com/connect/linkedin/callback` and `https://firmkit.cc/connect/linkedin/callback`. Then the secrets `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`.
+  - [ ] **Meta** (Threads, Instagram, Facebook Pages; [#181](https://github.com/janwilmake/openpolsia/pull/181)): one Meta app with three use cases. Per use case: redirect URIs `https://openpolsia.com/connect/<threads|instagram|facebook>/callback` and the same on `https://firmkit.cc`; deauthorize URL `https://openpolsia.com/connect/meta/deauthorize`; data deletion URL `https://openpolsia.com/connect/meta/data-deletion`. Then the secrets `THREADS_APP_ID`/`THREADS_APP_SECRET`, `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET`. Business verification + app review (screencasts per permission: the PR body says what to show).
+  - [ ] Later: LinkedIn Community Management API (company pages), TikTok audit.
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
@@ -32,11 +40,13 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
-- [ ] Email from apps, phase 1 (transactional): limits 50/500 a day, preview mail to the founder, per-company caps and auto-pause so no company can push the shared Resend account over its limits.
+- [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Review and merge; then #166 and #144 rebase (their file map is in the PR). Next, its own PR: split `apps.ts`.
+- [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
+- [ ] **Billing link**: `/billing` on both brands (Stripe portal or subscribe); `createCompany` and the `billing` tool give it.
+- [ ] **Meta social posting** ([#181](https://github.com/janwilmake/openpolsia/pull/181), merged): its review fixes (expired link on the Page pick, revoke while a Page choice is open, media types, one wait limit per carousel, deletion wording) are in #182.
 Top 5, decided 6 Dec:
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
 
-- [ ] Pages per AI client (`/claude`, `/claude-code`, `/chatgpt`, `/cursor`, `/codex`, `/gemini`, `/vscode`) and `/vs/polsia`, `/vs/diy`; then deploy.
 - [ ] ChatGPT demo video (5 test cases in ChatGPT), after the reviewer login.
 - [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144)): retest support@firmkit.cc on 7 Dec (Fastmail blocks the brand-new domain for now), rebase, review, Email Routing on firmkit.cloud, Resend verify for firmkit.cloud, deploy.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank, whether Claude/ChatGPT/Perplexity name Firmkit (`research/distribution-plan.md`).
@@ -54,3 +64,7 @@ Top 5, decided 6 Dec:
 ## After a bunch more tools
 
 - Demo companies, short videos, Show HN, Reddit, Product Hunt, build in public (`research/distribution-plan.md`).
+
+## Done this week
+
+- Live: email from apps with attachments (#170), social posting with Bluesky now and LinkedIn/X once keys are set (#172), AI + PDFs/screenshots in apps (#173), booking (#171), downloads + `copyFile` (#169), wave 1 launch kit (#168), onboarding (#165), funnel per store (#161), pages per AI client (#157).

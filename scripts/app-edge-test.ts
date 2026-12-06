@@ -10,14 +10,14 @@
 // (scripts/app-fakes.ts), not workerd: no isolates, no CPU limits.
 // Run: npm run check:app-edge (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
-import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/app-edge";
-import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/app-serve";
-import { readAppLogs } from "../src/app-logs";
-import { WRAPPER_MODULE } from "../src/app-runtime";
-import { saveSecret } from "../src/secrets";
-import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
+import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
+import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { WRAPPER_MODULE } from "../src/capabilities/hosting/app-runtime";
+import { saveSecret } from "../src/platform/secrets";
+import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/capabilities/analytics/analytics";
 import { fakeCompany, fakeLoader, edgeControlOf, deleteForGood, rpcArgument } from "./app-fakes";
-import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/usage";
+import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/platform/usage";
 
 let passed = 0;
 let failed = 0;
@@ -380,7 +380,7 @@ await test("a worker app runs at the edge with the DO's code, its secrets, env.F
     assert.match(load.id, /^c1:api:production:[0-9a-f]+:paid:r\d+:s[0-9a-f]+$/);
     assert.ok(!load.id.includes("re_first"), "no secret value in the id");
     assert.equal(load.code.mainModule, WRAPPER_MODULE, "behind the same wrapper");
-    assert.deepEqual(load.code.globalOutbound, { gateway: { companyId: "c1", app: "api", tier: "paid" } }, "fetch() goes through AppGateway");
+    assert.deepEqual(load.code.globalOutbound, { gateway: { companyId: "c1", app: "api", tier: "paid", env: "production" } }, "fetch() goes through AppGateway");
     assert.deepEqual(load.code.limits, { ...APP_LIMITS });
     assert.equal(t.rpc.code, 1);
     await t.visit("api", "/env");

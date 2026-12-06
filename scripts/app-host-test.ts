@@ -12,10 +12,10 @@
 // Run: npm run check:app-host (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, deleteForGood } from "./app-fakes";
-import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/app-host";
-import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/app-serve";
-import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/app-runtime";
-import { readAppLogs } from "../src/app-logs";
+import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities/hosting/app-host";
+import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
+import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/capabilities/hosting/app-runtime";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 
 let passed = 0;
 let failed = 0;

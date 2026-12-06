@@ -1,8 +1,8 @@
 // Try the domain guide against real domains (live DNS, no Cloudflare API):
 //   npx esbuild scripts/domain-check.ts --bundle --platform=node --outfile=/tmp/domain-check.js && node /tmp/domain-check.js www.example.com
 // Prints the detected provider, what DNS shows and the diagnosis.
-import { dnsSnapshot, findZone } from "../src/domain-dns";
-import { diagnose, buildGuide, guideText } from "../src/domain-guide";
+import { dnsSnapshot, findZone } from "../src/capabilities/domains/domain-dns";
+import { diagnose, buildGuide, guideText } from "../src/capabilities/domains/domain-guide";
 
 async function main() {
   const hosts = process.argv.slice(2);

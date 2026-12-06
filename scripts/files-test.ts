@@ -37,12 +37,12 @@ import {
   FILE_DAILY_OPS,
   MAX_FILE_BYTES,
   FILES_API_PATH
-} from "../src/files";
-import { AppFiles, appFilesFor } from "../src/app-files";
-import { CompanyApps, ensureAppTables } from "../src/apps";
-import { CARD_TABLE_SQL } from "../src/cards";
-import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
-import { TRASH_SQL, addTrash } from "../src/trash";
+} from "../src/capabilities/files/files";
+import { AppFiles, appFilesFor } from "../src/capabilities/hosting/app-files";
+import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { SECRET_TABLE_SQL, saveSecret } from "../src/platform/secrets";
+import { TRASH_SQL, addTrash } from "../src/platform/trash";
 
 let failures = 0;
 function ok(cond: unknown, msg: string, detail?: unknown) {
