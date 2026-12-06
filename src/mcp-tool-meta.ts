@@ -68,6 +68,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // goLive: true puts it live
   deployApp: destructive("Deploy App", false, true),
   testApp: read("Test App Preview"),
+  // Loads the page in a browser (an app's address or any public page)
+  screenshotPage: read("Screenshot Page", true),
   // Only the preview, but a form or API call may change its data
   testAppWrite: destructive("Test App Preview (Write)", false),
   promoteApp: destructive("Put App Live", true, true),

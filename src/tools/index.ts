@@ -22,6 +22,7 @@ import { uploadLinkTool } from "../mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
 import { routineTriggerTools } from "../routine-triggers";
+import { screenshotPageTool } from "../app-browser";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
@@ -40,6 +41,7 @@ export const MCP_TOOL_NAMES = [
   "queryAppDb",
   "testApp",
   "testAppWrite",
+  "screenshotPage",
   "getAnalytics",
   "listTasks",
   "listCards",
@@ -141,6 +143,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const out: Record<string, any> = {
     whoami: whoamiTool(ctx),
     ...Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name))),
+    // How a page looks, as an image in the chat (app-browser.ts)
+    screenshotPage: screenshotPageTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),

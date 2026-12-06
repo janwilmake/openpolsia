@@ -19,6 +19,7 @@ import { DASHBOARD_NOTES } from "./mcp-dashboard";
 import { stripeRequestAlias } from "./stripe-tools";
 import type { Env } from "./types";
 import { linkSite } from "./brand";
+import { MCP_IMAGE } from "./app-browser";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -51,7 +52,12 @@ export interface McpToolDef {
 /** One tools/call: the result as MCP text content (JSON; mcp-apps.ts adds
  *  structuredContent for its views), or no such tool. */
 export type McpCallAnswer =
-  | { content: { type: "text"; text: string }[]; isError: boolean; structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> }
+  | {
+      content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+      isError: boolean;
+      structuredContent?: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }
   | { unknownTool: true };
 
 /** What the DO passes in. */
@@ -260,6 +266,15 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
     const what = mcpWriteNote(name, input ?? {}, out, failed);
     if (what) mcpNote(ctx, what);
+    // An image for the chat (screenshotPage): the rest as text first, then
+    // the image as MCP image content
+    const image = !failed && out && typeof out === "object" ? (out as Record<string, unknown>)[MCP_IMAGE] : undefined;
+    if (image && typeof image === "object" && typeof (image as any).data === "string" && typeof (image as any).mimeType === "string") {
+      const { [MCP_IMAGE]: _image, ...rest } = out as Record<string, unknown>;
+      const answer = text(rest, false);
+      if ("content" in answer) answer.content.push({ type: "image", data: (image as any).data, mimeType: (image as any).mimeType });
+      return answer;
+    }
     return text(out, failed);
   } catch (e) {
     // A thrown error may hold internal detail: only FilesError messages are

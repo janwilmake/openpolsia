@@ -98,6 +98,19 @@ export async function reserveDailyAmount(db: D1Database, key: string, amount: nu
   }
 }
 
+/** Give back part of an amount reserved today with reserveDailyAmount (the
+ *  reservation was an upper bound: app-ai.ts reserves the most a call can
+ *  cost, then returns what it didn't use). Never below 0; errors logged. */
+export async function releaseDailyAmount(db: D1Database, key: string, amount: number): Promise<void> {
+  if (!(amount > 0)) return;
+  const day = new Date().toISOString().slice(0, 10);
+  try {
+    await db.prepare(`UPDATE daily_cap SET n = MAX(0, n - ?1) WHERE day = ?2 AND kind = ?3`).bind(amount, day, key).run();
+  } catch (e) {
+    console.error("releaseDailyAmount failed", String(e).slice(0, 200));
+  }
+}
+
 /** Drop the counters of earlier days (the per-IP ones of the clone proxy add
  *  rows every day); run by the daily cron. */
 export async function pruneDailyCaps(db: D1Database, keepDays = 7): Promise<void> {

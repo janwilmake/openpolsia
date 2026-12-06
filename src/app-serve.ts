@@ -94,10 +94,18 @@ export interface AppLoader {
   get(id: string, getCode: () => AppWorkerCode | Promise<AppWorkerCode>): AppWorker;
 }
 
+/** What a version asked for in openpolsia.json beyond strings: env.AI
+ *  (app-ai.ts) and env.BROWSER (app-browser.ts). */
+export interface SandboxUses {
+  ai?: boolean;
+  browser?: boolean;
+}
+
 /** A sandbox's code without its bindings: the modules and the env strings
- *  (secrets, payment keys). The caller adds env.FILES and the fetch gateway
- *  from its own ctx.exports (sandboxBindings). */
-export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule" | "modules"> & { env: Record<string, string> };
+ *  (secrets, payment keys), and which platform bindings it asked for. The
+ *  caller adds env.FILES, those bindings and the fetch gateway from its own
+ *  ctx.exports (sandboxBindings). */
+export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule" | "modules"> & { env: Record<string, string>; uses?: SandboxUses };
 
 /** ctx.exports of the worker or the company DO (enable_ctx_exports): the
  *  entrypoints a sandbox gets as bindings. */
@@ -105,6 +113,9 @@ export interface SandboxExports {
   AppGateway?: (opts: { props: { companyId: string; app: string; tier: Tier } }) => Fetcher;
   AppFiles?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   AppObjects?: (opts: { props: ObjectsProps }) => Fetcher;
+  /** env.AI and env.BROWSER (app-ai.ts, app-browser.ts) */
+  AppAI?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
+  AppBrowser?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
   AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
 }
@@ -196,7 +207,7 @@ export function sandboxBindings(
   p: { companyId: string; app: string; env: AppEnv; tier: Tier },
   objects?: ObjectsProps,
   opts: { tail?: boolean } = {}
-): { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null; tails?: Fetcher[] } {
+): SandboxBindings {
   if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
   const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier } }) : null;
   const files: { FILES?: Fetcher; __OBJECTS?: Fetcher } = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
@@ -204,7 +215,22 @@ export function sandboxBindings(
   if (objects && objects.classes.length && exports?.AppObjects) files.__OBJECTS = exports.AppObjects({ props: objects });
   // A stateless sandbox's real CPU, from its traces (app-tail.ts)
   const tails = opts.tail && exports?.AppTail ? [exports.AppTail({ props: { companyId: p.companyId, app: p.app, env: p.env } })] : undefined;
-  return { files, gateway, ...(tails ? { tails } : {}) };
+  // env.AI and env.BROWSER: made here, given only to a sandbox whose code
+  // asks for them (withBindings, code.uses)
+  const platform = {
+    ...(exports?.AppAI ? { AI: () => exports.AppAI!({ props: p }) } : {}),
+    ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {})
+  };
+  return { files, gateway, platform, ...(tails ? { tails } : {}) };
+}
+
+/** What sandboxBindings makes for one app environment. */
+export interface SandboxBindings {
+  files: { FILES?: Fetcher; __OBJECTS?: Fetcher };
+  gateway: Fetcher | null;
+  /** env.AI and env.BROWSER, made on demand */
+  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher };
+  tails?: Fetcher[];
 }
 
 /** Whether these exports trace stateless sandboxes' CPU (AppTail): then
@@ -214,14 +240,18 @@ export function tracedCpu(exports: SandboxExports | undefined): boolean {
 }
 
 /** The full code for the Worker Loader: the sandbox's own env strings, then
- *  env.FILES (a secret named FILES never replaces it), no other bindings,
- *  fetch() through the gateway, and the per-request limits. */
-export function withBindings(code: SandboxCode, b: { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null; tails?: Fetcher[] }): AppWorkerCode {
+ *  env.FILES (a secret named FILES never replaces it), env.AI and
+ *  env.BROWSER when its openpolsia.json asked for them (code.uses), no
+ *  other bindings, fetch() through the gateway, and the per-request limits. */
+export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCode {
+  const platform: Record<string, Fetcher> = {};
+  if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
+  if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
   return {
     compatibilityDate: code.compatibilityDate,
     mainModule: code.mainModule,
     modules: code.modules,
-    env: { ...code.env, ...b.files },
+    env: { ...code.env, ...b.files, ...platform },
     globalOutbound: b.gateway,
     limits: { ...APP_LIMITS },
     ...(b.tails && b.tails.length ? { tails: b.tails } : {})

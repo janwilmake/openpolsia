@@ -82,14 +82,14 @@ Plan and numbers: [research/distribution-plan.md](research/distribution-plan.md)
 
 Founders' apps should do what a developer can do on Cloudflare, without anyone creating a Cloudflare account. The runtime is done: apps served at the edge through the Worker Loader (1 Dec 2026); every object an app uses is its own Durable Object (`AppHost`); metering per company per month, a monthly budget that stops apps, and higher limits for paid companies, checked against Cloudflare's own numbers.
 
-Apps have: code at the edge, Durable Objects with SQLite, R2 storage (`env.FILES`), secrets, payments (`env.STRIPE_KEY`), crons, custom domains. Still missing, in this order:
+Apps have: code at the edge, Durable Objects with SQLite, R2 storage (`env.FILES`), secrets, payments (`env.STRIPE_KEY`), AI models (`env.AI`: text and embeddings, Workers AI) and PDFs and screenshots (`env.BROWSER`: Browser Rendering), both billed against the budget, crons, custom domains. Still missing, in this order:
 
 | # | Missing | What it blocks today | How |
 |---|---|---|---|
 | 1 | **Email from apps** | Sign-up confirmations, password resets, order confirmations, an app's own newsletter | Now, 4 |
-| 2 | **AI for apps** (Workers AI, Vectorize) | "Chat with your documents", semantic search, transcription, without an API key from the founder | Ours, billed against the budget |
+| 2 | **AI for apps**: Workers AI done (`env.AI`, text and embeddings); Vectorize and speech-to-text still missing | Large document sets (past a few thousand passages in SQLite), transcription | An index per app, or a namespace per app in one index |
 | 3 | **Queues and Workflows** | Reliable background jobs with retries, processes that run for days | Partly possible with crons and alarms, but clumsy |
-| 4 | **Browser Rendering** | Screenshots, PDFs from HTML (invoices), scraping sites that need JavaScript | Ours, billed against the budget |
+| 4 | **Browser Rendering**: done for PDFs and screenshots (`env.BROWSER`, `screenshotPage`); page content and scraping still missing | Reading sites that need JavaScript | Quick actions /content and /markdown, billed against the budget |
 | 5 | **Apps calling each other** | Direct calls between a company's apps; now only via public https | A binding per app, scoped to the company |
 | 6 | **KV and the Cache API** | Content that must load fast worldwide | Cache API or KV per app |
 | 7 | **Turnstile** | Bot protection on forms | Keys per app from our account |
