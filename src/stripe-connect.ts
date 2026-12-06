@@ -3,12 +3,15 @@
 // platform; every company gets its own connected account per mode, and
 // every object (products, customers, payments) is made on that account with
 // a direct charge (the Stripe-Account header), so each company's data lives
-// on its own account. OpenPolsia's fee (20%) comes from the Platform pricing
-// tool in the Stripe dashboard: it applies to payments without an
+// on its own account. Stripe takes OpenPolsia's fee (20%) with the Platform
+// pricing tool in the Stripe dashboard: it applies to payments without an
 // application fee in the request, which is why stripe-proxy.ts strips those.
 // On a refund the fee on the refunded part goes back (refund_application_fee
 // through the API, the webhook for refunds made elsewhere; see "OpenPolsia's
-// fee on refunds" below).
+// fee on refunds" below). The fee itself goes by the month's revenue
+// (fee-tiers.ts): after each month, what Stripe took above the brackets is
+// refunded (stripe-fee-rebates.ts), and refunds of that month's payments
+// are left to that monthly check.
 //
 // - Accounts (this file, D1 stripe_account): the TEST account is made by
 //   OpenPolsia on first use (a custom-like account the platform onboards
@@ -42,6 +45,7 @@ import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 import { activeOwnDomains, websiteAddress } from "./app-address";
 import { companyAddress } from "./hosts";
+import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, type TierView } from "./fee-tiers";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -898,6 +902,13 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // an event seen before; when it fails Stripe sends the event again
   try {
     await addRevenue(env.DB, acct.company_id, mode, event);
+    // A payment of a month that is over changed (a refund, a late capture):
+    // the month's fee is checked again (stripe-fee-rebates.ts)
+    const o = event.data?.object;
+    if (FEE_MONTH_EVENTS.includes(event.type) && o?.object === "charge") {
+      const month = settledMonth(env, Number(o.created));
+      if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
+    }
   } catch (e) {
     console.log("stripe revenue not counted", String(e).slice(0, 200));
     return Response.json({ error: "Try again" }, { status: 500 });
@@ -931,8 +942,11 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
 // ---------- Revenue (the founder's dashboard) ----------
 
 /** OpenPolsia's share of a payment when Stripe doesn't say it on the
- *  charge (the Platform pricing tool's scheme): shown as "about". */
+ *  charge (the Platform pricing tool's scheme): shown as "about". What
+ *  Stripe takes; after the month, the brackets (fee-tiers.ts) apply. */
 export const PLATFORM_FEE_SHARE = 0.2;
+/** Events about a payment that change its month's revenue */
+export const FEE_MONTH_EVENTS = ["charge.succeeded", "charge.captured", "charge.refunded"];
 
 /** A payment, capture, refund or lost dispute: the charge's row brought up
  *  to what Stripe says now. Each amount only goes up (MAX), so an event
@@ -993,6 +1007,10 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
 // ---------- OpenPolsia's fee on refunds ----------
 // When a company refunds a payment, OpenPolsia's fee on the refunded part
 // goes back to it (terms 2b). Two ways, never both for one refund:
+// Payments from a month that is over and goes by the brackets (fee-tiers.ts:
+// settledMonth) are left out of both: a refund there changes the month's
+// fee, which the monthly check (stripe-fee-rebates.ts) works out again; the
+// month is marked due here.
 // - Refunds through the API (stripe-proxy.ts) on a charge with a fee ask
 //   Stripe for it themselves (refund_application_fee=true) and carry the
 //   marker metadata[openpolsia_fee]=stripe (FEE_BY_STRIPE), which callers
@@ -1122,6 +1140,9 @@ export interface FeeReturnResult {
   returns: FeeReturn[];
   /** Refunds before the start whose fee isn't returned (the webhook leaves them) */
   skipped: FeeReturn[];
+  /** The payment's month is over and goes by the brackets: nothing returned
+   *  here, the month is checked again (stripe-fee-rebates.ts) */
+  feeMonth?: string;
 }
 
 /** A fee return that failed part way: what went back before it. */
@@ -1223,6 +1244,23 @@ export async function returnRefundedFees(
   const { ch, feeId, refunds, returned } = st;
   let fee = st.fee;
   const captured = Number.isInteger(ch.amount_captured) && ch.amount_captured > 0 ? ch.amount_captured : Number(ch.amount) || 0;
+  // A payment of a month that is over: the monthly check returns what the
+  // refund changes of the month's fee, never 20% of it here
+  const feeMonth = settledMonth(env, Number(ch.created));
+  if (feeMonth) {
+    if (opts.apply) await markFeeMonthDue(env.DB, companyId, mode, feeMonth);
+    return {
+      charge: ch.id,
+      currency: String(fee.currency || ch.currency || "").toLowerCase(),
+      captured,
+      refunded: Number(ch.amount_refunded) || 0,
+      fee: fee.amount,
+      feeRefunded: Number(fee.amount_refunded) || 0,
+      returns: [],
+      skipped: [],
+      feeMonth
+    };
+  }
   const plan = planFeeReturns({ fee: fee.amount, feeRefunded: Number(fee.amount_refunded) || 0, captured, refunds, returned, since: opts.since });
   const done: FeeReturn[] = [];
   if (opts.apply) {
@@ -1464,10 +1502,39 @@ export interface RecentPayment {
   at: string;
   refunded: number;
 }
+/** This month so far, per currency: what the fee comes to by the brackets
+ *  (fee-tiers.ts). Stripe takes 20% of each payment now; the rest of it
+ *  comes back early next month. */
+export interface MonthLine {
+  /** "2026-12" (UTC) */
+  month: string;
+  currency: string;
+  /** Paid less refunded this month */
+  revenue: number;
+  /** In euros: where the month stands in the brackets (amounts in cents) */
+  tier?: TierView;
+  /** Not in euros: converted when the month is over */
+  note?: string;
+}
+/** A month that is over: the fee by the brackets and what came back for it */
+export interface FeeMonthLine {
+  month: string;
+  currency: string;
+  revenue: number;
+  /** The fee by the brackets */
+  fee: number;
+  /** Refunded of Stripe's 20% for the brackets */
+  refunded: number;
+}
+
 export interface PaymentsSummary {
   test: AccountView;
   live: AccountView;
   revenue: Record<StripeMode, RevenueLine[]>;
+  /** This month so far (empty while the fee isn't by monthly revenue) */
+  thisMonth: Record<StripeMode, MonthLine[]>;
+  /** The last months that are over, newest first */
+  pastMonths: Record<StripeMode, FeeMonthLine[]>;
   recent: RecentPayment[];
   /** Kinds of live requests the founder allowed for apps (revocable) */
   rules: AppRule[];
@@ -1544,11 +1611,13 @@ export async function syncRecentCharges(
           // A refund no event told about, or one whose fee is still owed (a
           // return that failed before): the fee goes back too. One unit of
           // rounding (Stripe's own share on API refunds) isn't owed
+          // (A payment of a month that is over owes nothing here: the
+          // refund marks its month for the monthly check)
           const owed =
             now.refunded > 0 &&
             chargeHasFee(ch) &&
             (now.refunded > (was?.refunded || 0) ||
-              (Number(ch.created) >= since && was?.fee != null && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
+              (Number(ch.created) >= since && !settledMonth(env, Number(ch.created)) && was?.fee != null && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
           const unchanged = was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee);
           if (!unchanged) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
           if (owed) {
@@ -1638,7 +1707,42 @@ export async function paymentsSummary(
     .bind(companyId)
     .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; description: string | null; created_at: string }>();
   const recent = charges.map((c) => ({ mode: c.mode, amount: c.captured, currency: c.currency, description: c.description, at: c.created_at, refunded: c.refunded }));
-  return { test: accountView(test), live: accountView(live), revenue, recent, ...(await appRules(env.DB, companyId)) };
+  return { test: accountView(test), live: accountView(live), revenue, recent, ...(await feeMonths(env, companyId)), ...(await appRules(env.DB, companyId)) };
+}
+
+/** This month's revenue and where it stands in the brackets, and the last
+ *  months' checks (stripe-fee-rebates.ts). Nothing while FEE_TIERS_FROM
+ *  isn't set or this month is before it. */
+async function feeMonths(env: Env, companyId: string, nowMs = Date.now()): Promise<Pick<PaymentsSummary, "thisMonth" | "pastMonths">> {
+  const thisMonth: Record<StripeMode, MonthLine[]> = { test: [], live: [] };
+  const pastMonths: Record<StripeMode, FeeMonthLine[]> = { test: [], live: [] };
+  const from = feeTiersFrom(env);
+  const month = monthOf(nowMs / 1000);
+  if (!from || month < from) return { thisMonth, pastMonths };
+  const { results } = await env.DB.prepare(
+    `SELECT mode, currency, SUM(MAX(0, captured - refunded)) AS revenue FROM stripe_charge
+     WHERE company_id = ? AND captured > 0 AND created_at >= ? GROUP BY mode, currency ORDER BY revenue DESC`
+  )
+    .bind(companyId, `${month}-01T00:00:00.000Z`)
+    .all<{ mode: StripeMode; currency: string; revenue: number }>();
+  for (const r of results || []) {
+    const revenue = Number(r.revenue) || 0;
+    thisMonth[r.mode === "live" ? "live" : "test"].push(
+      r.currency === "eur"
+        ? { month, currency: r.currency, revenue, tier: tierView(revenue) }
+        : { month, currency: r.currency, revenue, note: "The brackets are in euros: converted at Stripe's rate when the month is over." }
+    );
+  }
+  const past = await env.DB.prepare(
+    "SELECT mode, month, currency, revenue, target, rebated FROM stripe_fee_rebate WHERE company_id = ? AND skipped IS NULL ORDER BY month DESC LIMIT 6"
+  )
+    .bind(companyId)
+    .all<{ mode: StripeMode; month: string; currency: string; revenue: number; target: number; rebated: number }>()
+    .catch(() => ({ results: [] as { mode: StripeMode; month: string; currency: string; revenue: number; target: number; rebated: number }[] }));
+  for (const r of past.results || []) {
+    pastMonths[r.mode === "live" ? "live" : "test"].push({ month: r.month, currency: r.currency, revenue: r.revenue, fee: r.target, refunded: r.rebated });
+  }
+  return { thisMonth, pastMonths };
 }
 
 export interface AppRule {

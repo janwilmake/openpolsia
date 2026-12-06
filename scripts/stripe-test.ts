@@ -8,7 +8,9 @@
 // events to the right company and app (preview for test, production for
 // live), replays, retries; the marker key before onboarding; the reserved "stripe" label;
 // the AI's $STRIPE_KEY in bash; OpenPolsia's fee returned on refunds (through the
-// API, the webhook, charges read from Stripe, the admin route for past ones).
+// API, the webhook, charges read from Stripe, the admin route for past ones);
+// the fee by monthly revenue (the brackets, the monthly refund: idempotent,
+// safe to stop half way, never more than was kept, per currency).
 // Stripe is faked (no network); Node's SQLite stands in for D1 and the
 // company DO; app code really runs (scripts/app-fakes.ts).
 // Run: npm run check:stripe (scripts/check.mjs bundles it).
@@ -61,8 +63,10 @@ import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, ST
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
 import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/stripe-connect";
-import { feeReturnWarningsHTML } from "../src/pages/admin-metrics";
-import { askApproval, liveModeText } from "../src/stripe-tools";
+import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/pages/admin-metrics";
+import { askApproval, liveModeText, monthText } from "../src/stripe-tools";
+import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/fee-tiers";
+import { planRebate, rebateMonth, runFeeRebates, feeRebateProblems, REBATE_LIMITS, RebateBudgetError } from "../src/stripe-fee-rebates";
 import { paymentsHTML } from "../src/pages/payments-panel";
 import { webhookWarningsHTML } from "../src/pages/admin-metrics";
 
@@ -113,6 +117,7 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8")
 d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0035_stripe_fee_refunded.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0041_stripe_fee_tiers.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -2270,7 +2275,7 @@ await test("synthetic test events: checkout.session.completed built from the app
 
 await test("the prompt says what is true: test mode, live payments after the founder verifies, what waits for approval, refund limits, emails", () => {
   const on = paymentsPromptSection(env, true);
-  for (const s of ["$STRIPE_KEY", `https://${STRIPE_API_HOST}`, 'curl -sS', '-u "$STRIPE_KEY:"', "never use requestSecret", "4242 4242 4242 4242", '"stripe": true', "env.STRIPE_API_HOST", "constructEventAsync", "createSubtleCryptoProvider", "about 20%", "$STRIPE_LIVE_KEY", "setupPayments", "approval", "approval_required", `${LIVE_REFUND_CAP.count} a day`, "email for every live refund and dispute", "An app's live key waits for approval too for refunds"]) {
+  for (const s of ["$STRIPE_KEY", `https://${STRIPE_API_HOST}`, 'curl -sS', '-u "$STRIPE_KEY:"', "never use requestSecret", "4242 4242 4242 4242", '"stripe": true', "env.STRIPE_API_HOST", "constructEventAsync", "createSubtleCryptoProvider", "Stripe takes 20% of each payment", "20% of the first €100 a month", "$STRIPE_LIVE_KEY", "setupPayments", "approval", "approval_required", `${LIVE_REFUND_CAP.count} a day`, "email for every live refund and dispute", "An app's live key waits for approval too for refunds"]) {
     assert.ok(on.includes(s), s);
   }
   assert.equal(paymentsPromptSection(env, false), "");
@@ -2987,6 +2992,345 @@ await test("connected accounts' website address after the move to openpolsia.app
   assert.equal(calls.filter((c) => c.method === "POST" && c.body.get("business_profile[url]") === "https://acme.openpolsia.app").length >= 1, true);
   const again = await updateBusinessUrls(env, "live", { apply: true });
   assert.equal(again.accounts.find((x) => x.company_id === "c1")!.status, "already right");
+});
+
+// ---------- OpenPolsia's fee by monthly revenue (fee-tiers.ts, stripe-fee-rebates.ts) ----------
+
+const THIS_MONTH = monthOf(Date.now() / 1000);
+const LAST_MONTH = previousMonth(THIS_MONTH);
+const M2 = previousMonth(LAST_MONTH);
+const M3 = previousMonth(M2);
+/** The cron two days into this month (a day after the grace), and a week later */
+const JOB_NOW = (monthRange(THIS_MONTH).start + 2 * 86400) * 1000;
+const JOB_LATER = (monthRange(THIS_MONTH).start + 9 * 86400) * 1000;
+const ALL_MONTHS = { ...REBATE_LIMITS, monthsPerRun: 500, callsPerRun: 2000 };
+let nTier = 0;
+/** A payment on c9's account in a past month (Stripe's 20% taken), listed by the fake's charge list */
+function tierCharge(amount: number, o: { mode?: "test" | "live"; month?: string; created?: number; fee?: number | null; currency?: string; feeCurrency?: string; bt?: any; feeBt?: any } = {}) {
+  const mode = o.mode || "live";
+  const id = `ch_tier${String(++nTier).padStart(3, "0")}`;
+  const ch = feeCharge(id, amount, o.fee ?? Math.round(amount * 0.2), mode, o.currency || "eur", o.feeCurrency || o.currency || "eur");
+  ch.created = o.created ?? monthRange(o.month || LAST_MONTH).start + 3600 * nTier;
+  if (o.fee === null) {
+    ch.application_fee = null;
+    ch.application_fee_amount = null;
+    appFees.delete(`fee_${id}`);
+  }
+  if (o.bt) ch.balance_transaction = o.bt;
+  if (o.feeBt) appFees.get(`fee_${id}`).balance_transaction = o.feeBt;
+  listedCharges.push({ account: ch._account, mode, charge: ch });
+  return ch;
+}
+/** What OpenPolsia still has of these payments' fees */
+const keptOf = (...chs: any[]) => chs.reduce((n, ch) => n + (feeOf(ch) ? feeOf(ch).amount - feeOf(ch).amount_refunded : 0), 0);
+const rebatePosts = () => feePosts().filter((c) => c.body.get("metadata[openpolsia_rebate]"));
+const monthRow = (mode: string, month: string) => d1db.prepare("SELECT * FROM stripe_fee_month WHERE company_id = 'c9' AND mode = ? AND month = ?").get(mode, month) as any;
+const rebateRows = (mode: string, month: string) =>
+  (d1db.prepare("SELECT currency, payments, revenue, kept, target, rebated, skipped FROM stripe_fee_rebate WHERE company_id = 'c9' AND mode = ? AND month = ? ORDER BY currency").all(mode, month) as any[]).map((r) => ({ ...r }));
+/** Other companies' accounts are checked too; their noise is not these tests' */
+async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+  const e = console.error;
+  console.error = () => {};
+  try {
+    return await fn();
+  } finally {
+    console.error = e;
+  }
+}
+
+await test("the brackets: 20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above (like tax brackets); where a month stands", () => {
+  const cases: [number, number][] = [
+    [0, 0],
+    [-500, 0],
+    [1, 1], // 0.2 cent: rounded up, never below
+    [100_00, 20_00],
+    [150_00, 25_00], // the founder's example: 20% × 100 + 10% × 50
+    [1_000_00, 110_00],
+    [10_000_00, 785_00],
+    [20_000_00, 1_285_00]
+  ];
+  for (const [revenue, fee] of cases) assert.equal(bracketFee(revenue), fee, `€${revenue / 100}`);
+  // Never more than Stripe's 20%, and it only goes up with revenue
+  let last = 0;
+  for (let r = 0; r <= 2_000_000; r += 777) {
+    const f = bracketFee(r);
+    assert.ok(f >= last && f <= Math.ceil(r * 0.2), String(r));
+    last = f;
+  }
+  // Another currency: the brackets move with its rate to euros
+  assert.equal(bracketFee(150_00, 0.9), 2612, "$150 at 0.90 €/$ = €135: €23.50 = $26.11, rounded up");
+  assert.equal(bracketFee(20_000, 0.6), 3667, "¥20,000 at 0.6 euro cent per yen = €120: €22 = ¥3,666.67");
+  assert.equal(bracketFee(100_00, 1e-6), 20_00, "a tiny rate: never more than 20%");
+  assert.deepEqual(tierView(150_00), { revenue: 150_00, fee: 25_00, effectivePercent: 16.7, ratePercent: 10, next: { at: 1_000_00, ratePercent: 7.5 } });
+  assert.deepEqual(tierView(0), { revenue: 0, fee: 0, effectivePercent: 20, ratePercent: 20, next: { at: 100_00, ratePercent: 10 } });
+  assert.deepEqual(tierView(100_00).next, { at: 1_000_00, ratePercent: 7.5 }, "at €100 the next euro is at 10%");
+  assert.deepEqual(tierView(20_000_00), { revenue: 20_000_00, fee: 1_285_00, effectivePercent: 6.4, ratePercent: 5, next: null });
+  // Months in UTC
+  assert.equal(monthOf(Date.UTC(2026, 11, 31, 23, 59, 59) / 1000), "2026-12");
+  assert.equal(monthOf(Date.UTC(2027, 0, 1) / 1000), "2027-01");
+  assert.equal(previousMonth("2027-01"), "2026-12");
+  assert.deepEqual(monthRange("2026-12"), { start: Date.UTC(2026, 11, 1) / 1000, end: Date.UTC(2027, 0, 1) / 1000 });
+  // A payment's month is the monthly check's once it is over, from FEE_TIERS_FROM on
+  const dec = Date.UTC(2026, 11, 15) / 1000;
+  const inJan = Date.UTC(2027, 0, 3);
+  assert.equal(settledMonth({ FEE_TIERS_FROM: "2026-12" }, dec, inJan), "2026-12");
+  assert.equal(settledMonth({ FEE_TIERS_FROM: "2026-12" }, dec, Date.UTC(2026, 11, 20)), null, "this month: not yet");
+  assert.equal(settledMonth({ FEE_TIERS_FROM: "2027-01" }, dec, inJan), null, "before the brackets");
+  assert.equal(settledMonth({ FEE_TIERS_FROM: undefined }, dec, inJan), null, "off");
+  assert.equal(settledMonth({ FEE_TIERS_FROM: "soon" }, dec, inJan), null, "not a month: off");
+});
+
+await test("the plan for a month: what was kept less the bracket fee, from the fees with the most left; never more than was kept, never below the bracket fee", () => {
+  const p = planRebate({ revenue: 150_00, eurPerUnit: 1, fees: [
+    { id: "fee_b", charge: "ch_b", remaining: 10_00, refunded: 0 },
+    { id: "fee_a", charge: "ch_a", remaining: 20_00, refunded: 0 }
+  ] });
+  assert.deepEqual(p, { kept: 30_00, target: 25_00, owed: 5_00, refunds: [{ fee: "fee_a", charge: "ch_a", amount: 5_00, refundedBefore: 0 }] });
+  // Refunds lower the revenue: €150 paid, €50 refunded (its 20% went back already)
+  assert.equal(planRebate({ revenue: 100_00, eurPerUnit: 1, fees: [{ id: "fee_a", charge: "ch_a", remaining: 20_00, refunded: 0 }, { id: "fee_b", charge: "ch_b", remaining: 0, refunded: 10_00 }] }).owed, 0);
+  // Kept less than the bracket fee (fees refunded by hand): nothing, never a charge
+  assert.equal(planRebate({ revenue: 1_000_00, eurPerUnit: 1, fees: [{ id: "fee_a", charge: "ch_a", remaining: 50_00, refunded: 150_00 }] }).owed, 0);
+  // Everything refunded, the fee kept: all of it, and not a cent more
+  assert.deepEqual(planRebate({ revenue: 0, eurPerUnit: 1, fees: [{ id: "fee_a", charge: "ch_a", remaining: 20_00, refunded: 0 }] }).refunds.map((r) => r.amount), [20_00]);
+  let seed = 11;
+  const rnd = (n: number) => ((seed = (seed * 48271) % 2147483647), seed % n);
+  for (let i = 0; i < 500; i++) {
+    const fees = Array.from({ length: 1 + rnd(8) }, (_, j) => ({ id: `fee_${j}`, charge: `ch_${j}`, remaining: rnd(50_000), refunded: rnd(1000) }));
+    const revenue = rnd(5_000_000);
+    const q = planRebate({ revenue, eurPerUnit: 1, fees });
+    const sum = q.refunds.reduce((n, r) => n + r.amount, 0);
+    assert.equal(sum, Math.max(0, q.kept - bracketFee(revenue)));
+    assert.ok(sum <= q.kept);
+    for (const r of q.refunds) assert.ok(r.amount > 0 && r.amount <= fees.find((f) => f.id === r.fee)!.remaining);
+  }
+});
+
+await test("the monthly refund: a dry run, then once per month (a second look a week later), as the platform, marked and idempotent; a refund later redoes the month (not 20% of it), Stripe failing is tried again", async () => {
+  const saved = env.FEE_TIERS_FROM;
+  env.FEE_TIERS_FROM = LAST_MONTH;
+  try {
+    const t1 = tierCharge(100_00); // €100, Stripe took €20
+    const t2 = tierCharge(50_00); // €50, Stripe took €10
+    tierCharge(70_00, { created: NOW_S }); // this month: not counted
+    tierCharge(50_00, { mode: "test" }); // test mode: its own month, €50 is all at 20%
+    const n = rebatePosts().length;
+    const dry = await rebateMonth(env, "live", "c9", LAST_MONTH, { apply: false, nowMs: JOB_NOW });
+    assert.deepEqual(
+      dry.currencies.map((c) => ({ currency: c.currency, payments: c.payments, revenue: c.revenue, kept: c.kept, target: c.target, owed: c.owed, refunds: c.refunds })),
+      [{ currency: "eur", payments: 2, revenue: 150_00, kept: 30_00, target: 25_00, owed: 5_00, refunds: [{ fee: `fee_${t1.id}`, charge: t1.id, amount: 5_00, refundedBefore: 0 }] }]
+    );
+    assert.equal(rebatePosts().length, n, "a dry run refunds nothing");
+    await assert.rejects(rebateMonth(env, "live", "c9", THIS_MONTH, { apply: false }), /isn't over/);
+    await assert.rejects(rebateMonth(env, "live", "c9", M2, { apply: false, nowMs: JOB_NOW }), /doesn't go by the brackets/);
+
+    // Not before the month is over for a day
+    await quietly(() => runFeeRebates(env, (monthRange(THIS_MONTH).start + 3600) * 1000, ALL_MONTHS));
+    assert.equal(monthRow("live", LAST_MONTH), undefined);
+    await quietly(() => runFeeRebates(env, JOB_NOW, ALL_MONTHS));
+    const posts = rebatePosts().slice(n);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, `/v1/application_fees/fee_${t1.id}/refunds`);
+    assert.equal(posts[0].body.get("amount"), "500");
+    assert.equal(posts[0].body.get("metadata[openpolsia_rebate]"), LAST_MONTH);
+    assert.equal(posts[0].body.get("metadata[openpolsia_company]"), "c9");
+    assert.equal(posts[0].body.get("metadata[openpolsia_refund]"), null, "never taken for a refund's return");
+    assert.equal(posts[0].headers["idempotency-key"], `openpolsia-fee-rebate-fee_${t1.id}-0`);
+    assert.equal(posts[0].headers["stripe-account"], undefined, "as the platform");
+    assert.equal(posts[0].headers.authorization, "Bearer sk_live_platform");
+    assert.equal(keptOf(t1, t2), 25_00, "€25 for €150");
+    assert.deepEqual(rebateRows("live", LAST_MONTH), [{ currency: "eur", payments: 2, revenue: 150_00, kept: 25_00, target: 25_00, rebated: 5_00, skipped: null }]);
+    assert.deepEqual(rebateRows("test", LAST_MONTH), [{ currency: "eur", payments: 1, revenue: 50_00, kept: 10_00, target: 10_00, rebated: 0, skipped: null }]);
+    let row = monthRow("live", LAST_MONTH);
+    assert.equal(row.state, "due");
+    assert.equal(row.runs, 1);
+    assert.equal(row.due_at, new Date((monthRange(LAST_MONTH).end + 8 * 86400) * 1000).toISOString(), "a second look a week after the month");
+    // Again the same day: not due; a week later: nothing owed, done
+    await quietly(() => runFeeRebates(env, JOB_NOW + 3600_000, ALL_MONTHS));
+    await quietly(() => runFeeRebates(env, JOB_LATER, ALL_MONTHS));
+    assert.equal(rebatePosts().length, n + 1);
+    row = monthRow("live", LAST_MONTH);
+    assert.deepEqual([row.state, row.runs], ["done", 2]);
+    // Even when Stripe forgot the Idempotency-Keys and the table is gone: what is owed is read from Stripe
+    feeIdem.clear();
+    const again = await rebateMonth(env, "live", "c9", LAST_MONTH, { apply: true, nowMs: JOB_LATER });
+    assert.deepEqual(again.currencies.map((c) => [c.kept, c.owed, c.rebatedBefore, c.done.length]), [[25_00, 0, 5_00, 0]]);
+    assert.equal(rebatePosts().length, n + 1);
+
+    // The founder refunds the €50 payment in their dashboard after the month: no 20% of it here, the month is checked again
+    const nReturns = feePosts().length;
+    const r = dashRefund(t2, 50_00);
+    assert.equal((await feeEv("evt_tier_r1", "refund.created", r, "live")).status, 200);
+    assert.equal((await feeEv("evt_tier_r1c", "charge.refunded", t2, "live")).status, 200);
+    assert.equal(feePosts().length, nReturns, "nothing returned for the refund itself");
+    row = monthRow("live", LAST_MONTH);
+    assert.equal(row.state, "due");
+    assert.ok(row.marks >= 1);
+    // Stripe fails: the month waits 6 hours, /admin/metrics says so
+    feeRefundFail = 500;
+    await quietly(() => runFeeRebates(env, JOB_LATER + 3600_000, ALL_MONTHS));
+    feeRefundFail = null;
+    row = monthRow("live", LAST_MONTH);
+    assert.equal(row.state, "error");
+    assert.match(row.error, /Stripe answered 500/);
+    assert.equal(row.due_at, new Date(JOB_LATER + 3600_000 + REBATE_LIMITS.retryMs).toISOString());
+    assert.ok((await feeRebateProblems(DB)).some((p) => p.company_id === "c9" && p.month === LAST_MONTH && p.mode === "live"));
+    assert.match(feeRebateWarningsHTML(await feeRebateProblems(DB)), new RegExp(`Monthly fee refunds that failed.*live · ${LAST_MONTH} · company c9`));
+    await quietly(() => runFeeRebates(env, JOB_LATER + 2 * 3600_000, ALL_MONTHS));
+    assert.equal(keptOf(t1, t2), 25_00, "not again before 6 hours");
+    await quietly(() => runFeeRebates(env, JOB_LATER + 7 * 3600_000, ALL_MONTHS));
+    assert.equal(keptOf(t1, t2), 20_00, "€100 left in the month: €20");
+    assert.deepEqual(rebateRows("live", LAST_MONTH), [{ currency: "eur", payments: 2, revenue: 100_00, kept: 20_00, target: 20_00, rebated: 10_00, skipped: null }]);
+    assert.equal(monthRow("live", LAST_MONTH).state, "done");
+    assert.ok(!(await feeRebateProblems(DB)).some((p) => p.company_id === "c9" && p.month === LAST_MONTH && p.mode === "live"));
+    // The dashboard's fee: less the monthly refunds
+    assert.equal((d1db.prepare("SELECT fee_refunded FROM stripe_charge WHERE charge_id = ?").get(t1.id) as any)?.fee_refunded, 10_00);
+
+    // Through the API: a payment of last month gets no refund_application_fee (its month is checked
+    // again); one of this month still does
+    const old = tierCharge(40_00, { mode: "test" });
+    let res = await api("POST", "/v1/refunds", { key: c9Key, body: `charge=${old.id}&amount=1000`, companyId: "c9" });
+    assert.equal(res.status, 200);
+    let sent = lastCall();
+    assert.equal(sent.body.get("refund_application_fee"), null);
+    assert.equal(sent.body.get("metadata[openpolsia_fee]"), null);
+    assert.equal(feeOf(old).amount_refunded, 0);
+    const fresh = tierCharge(40_00, { mode: "test", created: NOW_S });
+    res = await api("POST", "/v1/refunds", { key: c9Key, body: `charge=${fresh.id}&amount=1000`, companyId: "c9" });
+    sent = lastCall();
+    assert.equal(sent.body.get("refund_application_fee"), "true");
+    assert.equal(feeOf(fresh).amount_refunded, 200, "20% of this month's refund, by Stripe");
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
+});
+
+await test("a check that stops half way (Stripe fails, a crash, forgotten Idempotency-Keys) refunds only the rest when run again, never more than was kept", async () => {
+  const saved = env.FEE_TIERS_FROM;
+  env.FEE_TIERS_FROM = M3;
+  try {
+    // €3,000 in the month: €20 + €90 + €150 = €260; Stripe took €600
+    const chs = [tierCharge(1_000_00, { month: M2 }), tierCharge(1_000_00, { month: M2 }), tierCharge(1_000_00, { month: M2 })];
+    const plan = await rebateMonth(env, "live", "c9", M2, { apply: false, nowMs: JOB_NOW });
+    assert.deepEqual(plan.currencies.map((c) => [c.revenue, c.kept, c.target, c.owed]), [[3_000_00, 600_00, 260_00, 340_00]]);
+    assert.deepEqual(plan.currencies[0].refunds.map((r) => r.amount), [200_00, 140_00]);
+    const n = rebatePosts().length;
+    // The second refund fails: the first went through
+    feeRefundFail = 500;
+    feeRefundFailFees.add(plan.currencies[0].refunds[1].fee);
+    const first = await rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW });
+    feeRefundFail = null;
+    feeRefundFailFees.clear();
+    assert.match(first.error!, /Stripe answered 500/);
+    assert.deepEqual(first.currencies[0].done.map((r) => r.amount), [200_00]);
+    assert.equal(keptOf(...chs), 400_00);
+    // A crash after the refund, before anything was written, and Stripe forgot the keys
+    d1db.prepare("DELETE FROM stripe_fee_rebate WHERE company_id = 'c9' AND month = ?").run(M2);
+    feeIdem.clear();
+    const second = await rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW });
+    assert.equal(second.error, undefined);
+    assert.deepEqual(second.currencies.map((c) => [c.kept, c.owed, c.rebatedBefore]), [[400_00, 140_00, 200_00]]);
+    assert.equal(keptOf(...chs), 260_00, "exactly the bracket fee");
+    assert.deepEqual(rebateRows("live", M2), [{ currency: "eur", payments: 3, revenue: 3_000_00, kept: 260_00, target: 260_00, rebated: 340_00, skipped: null }]);
+    // Run again and again: nothing more
+    await rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW });
+    await rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW });
+    // (The one that failed, then it again)
+    assert.deepEqual(rebatePosts().slice(n).map((p) => Number(p.body.get("amount"))), [200_00, 140_00, 140_00]);
+    // Two checks at the same moment: the same plan, the same keys, one refund each
+    const c4 = tierCharge(1_000_00, { month: M2 });
+    await Promise.all([rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW }), rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW })]);
+    assert.equal(keptOf(...chs, c4), bracketFee(4_000_00), "€4,000: €335");
+    // Everything refunded to customers, the fees not: all of the fees go back, not a cent more
+    for (const ch of [...chs, c4]) dashRefund(ch, ch.amount_captured - ch.amount_refunded);
+    await rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW });
+    assert.equal(keptOf(...chs, c4), 0);
+    for (const ch of [...chs, c4]) assert.ok(feeOf(ch).amount_refunded <= feeOf(ch).amount);
+    const k = rebatePosts().length;
+    await rebateMonth(env, "live", "c9", M2, { apply: true, nowMs: JOB_NOW });
+    assert.equal(rebatePosts().length, k);
+    // Out of Stripe calls for this cron run after one refund: the rest next time
+    const more = [tierCharge(1_000_00, { month: M3 }), tierCharge(1_000_00, { month: M3 }), tierCharge(1_000_00, { month: M3 })];
+    await assert.rejects(rebateMonth(env, "live", "c9", M3, { apply: true, nowMs: JOB_NOW, budget: { calls: 5 } }), RebateBudgetError);
+    assert.equal(keptOf(...more), 400_00, "the list, three fees and one refund");
+    await rebateMonth(env, "live", "c9", M3, { apply: true, nowMs: JOB_NOW });
+    assert.equal(keptOf(...more), 260_00);
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+    feeRefundFail = null;
+    feeRefundFailFees.clear();
+  }
+});
+
+await test("currencies: counted per currency payments settle in; euros exact, others at the rate Stripe converted OpenPolsia's fees at, none without a rate; a fee in another currency is left out", async () => {
+  const saved = env.FEE_TIERS_FROM;
+  env.FEE_TIERS_FROM = M3;
+  try {
+    const o = { mode: "test" as const, month: M3 };
+    const eur = tierCharge(150_00, o); // €30 taken
+    const usdInEur = tierCharge(100_00, { ...o, currency: "usd", feeCurrency: "eur", fee: 18_00, bt: { object: "balance_transaction", currency: "eur", amount: 90_00 } });
+    tierCharge(50_00, { ...o, fee: null }); // no fee: its revenue still counts
+    const usd = tierCharge(150_00, { ...o, currency: "usd", feeBt: { object: "balance_transaction", currency: "eur", amount: 27_00 } }); // $30 taken = €27
+    const gbp = tierCharge(150_00, { ...o, currency: "gbp", feeBt: { object: "balance_transaction", currency: "gbp", amount: 30_00 } });
+    const odd = tierCharge(80_00, { ...o, feeCurrency: "usd" });
+    const r = await rebateMonth(env, "test", "c9", M3, { apply: true, nowMs: JOB_NOW });
+    const view = r.currencies.map((c) => ({ currency: c.currency, payments: c.payments, revenue: c.revenue, kept: c.kept, target: c.target, owed: c.owed, eurPerUnit: c.eurPerUnit, leftOut: c.leftOut, skipped: c.skipped || null }));
+    assert.deepEqual(view, [
+      // €150 + $100 settled as €90 + €50 = €290: €20 + €19 = €39; kept €30 + €18
+      { currency: "eur", payments: 3, revenue: 290_00, kept: 48_00, target: 39_00, owed: 9_00, eurPerUnit: 1, leftOut: 1, skipped: null },
+      { currency: "gbp", payments: 1, revenue: 150_00, kept: 30_00, target: 30_00, owed: 0, eurPerUnit: null, leftOut: 0, skipped: "no exchange rate to euros for this currency: Stripe's 20% stands" },
+      // $150 at 0.9: $26.12
+      { currency: "usd", payments: 1, revenue: 150_00, kept: 30_00, target: 26_12, owed: 3_88, eurPerUnit: 0.9, leftOut: 0, skipped: null }
+    ]);
+    assert.equal(keptOf(eur, usdInEur), 39_00);
+    assert.equal(keptOf(usd), 26_12);
+    assert.equal(keptOf(gbp), 30_00, "no rate: untouched");
+    assert.equal(keptOf(odd), 16_00, "left out: untouched");
+    assert.deepEqual(rebateRows("test", M3).map((x) => [x.currency, x.rebated, x.skipped]), [
+      ["eur", 9_00, null],
+      ["gbp", 0, "no exchange rate to euros for this currency: Stripe's 20% stands"],
+      ["usd", 3_88, null]
+    ]);
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
+});
+
+await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old payments get 20% back as before; the founder and the AI see the brackets", async () => {
+  const saved = env.FEE_TIERS_FROM;
+  try {
+    env.FEE_TIERS_FROM = undefined;
+    const k = calls.length;
+    assert.deepEqual(await runFeeRebates(env, JOB_LATER, ALL_MONTHS), { checked: 0, refunded: 0, errors: 0 });
+    assert.equal(calls.length, k);
+    await assert.rejects(rebateMonth(env, "live", "c9", LAST_MONTH, { apply: true, nowMs: JOB_NOW }), /FEE_TIERS_FROM is not set/);
+    // A refund of last month's payment: its 20% goes back by itself
+    const ch = tierCharge(100_00, { month: LAST_MONTH });
+    const r = dashRefund(ch, 50_00);
+    await feeEv("evt_tier_off", "refund.created", r, "live");
+    assert.equal(feeOf(ch).amount_refunded, 10_00);
+    const s = await paymentsSummary(env, "c9");
+    assert.deepEqual([s.thisMonth, s.pastMonths], [{ test: [], live: [] }, { test: [], live: [] }]);
+
+    env.FEE_TIERS_FROM = M3;
+    const on = await paymentsSummary(env, "c9");
+    for (const l of [...on.thisMonth.live, ...on.thisMonth.test]) {
+      assert.equal(l.month, THIS_MONTH);
+      if (l.currency === "eur") assert.deepEqual(l.tier, tierView(l.revenue));
+      else assert.match(l.note!, /converted at Stripe's rate/);
+    }
+    assert.ok(on.thisMonth.test.some((l) => l.currency === "eur" && l.revenue > 0), "this month's test payments");
+    assert.deepEqual(
+      on.pastMonths.live.find((l) => l.month === LAST_MONTH),
+      { month: LAST_MONTH, currency: "eur", revenue: 100_00, fee: 20_00, refunded: 10_00 }
+    );
+    assert.equal(
+      monthText("live", { month: "2026-12", currency: "eur", revenue: 150_00, tier: tierView(150_00) }),
+      "live: €150.00 this month (2026-12): fee €25.00 by the brackets (16.7%); 10% until €1,000.00, then 7.5%. Stripe took 20%; the difference comes back early next month."
+    );
+    assert.match(monthText("test", { month: "2026-12", currency: "usd", revenue: 100, note: "The brackets are in euros: converted at Stripe's rate when the month is over." }), /^test \(no real money\): \$1\.00 this month \(2026-12\)\. The brackets are in euros/);
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
 });
 
 cleanup();

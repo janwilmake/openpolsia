@@ -55,6 +55,7 @@ import {
   allowRefusedAppKind
 } from "./stripe-connect";
 import { handleStripeApi } from "./stripe-proxy";
+import { runFeeRebates } from "./stripe-fee-rebates";
 import { reconcileUsage } from "./usage-reconcile";
 import { handleMcp, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
@@ -203,6 +204,8 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
 export default {
   // Monitoring: daily report at 07:00 UTC, AI health check every hour;
   // custom domains that aren't live yet are checked every 15 minutes.
+  // Hourly too: the monthly refund of OpenPolsia's fee above the brackets
+  // (stripe-fee-rebates.ts), a few companies per run.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
@@ -239,6 +242,7 @@ export default {
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(checkHealth(env));
+      ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
     }
   },
 

@@ -40,9 +40,13 @@ import {
   allowAppKind,
   refuseAppKind,
   appKindRefusedUntil,
+  moneyText,
   type StripeMode,
-  type PaymentsSummary
+  type PaymentsSummary,
+  type MonthLine,
+  type FeeMonthLine
 } from "./stripe-connect";
+import { FEE_TEXT } from "./fee-tiers";
 import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "./images";
 import { filePathError } from "./files";
@@ -66,7 +70,7 @@ export function paymentsPromptSection(env: Env | undefined, available: boolean):
 - In justBash, $STRIPE_KEY is this company's Stripe key in test mode, for https://${STRIPE_API_HOST} only. It is Stripe's own API (same paths and parameters as Stripe's docs): curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_KEY:" -d name="Workshop". Never ask the founder for a Stripe key; never use requestSecret for one.
 - Test payments: card 4242 4242 4242 4242, any future date, any CVC.
 - A worker app takes payments with "stripe": true in apps/<app>/openpolsia.json, or {"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}} to get Stripe's events. It gets env.STRIPE_KEY and env.STRIPE_API_HOST: fetch("https://" + env.STRIPE_API_HOST + "/v1/checkout/sessions", {method: "POST", headers: {Authorization: "Bearer " + env.STRIPE_KEY, "Content-Type": "application/x-www-form-urlencoded"}, body: new URLSearchParams({...})}), or the stripe library (an esm.sh bundle): new Stripe(env.STRIPE_KEY, {host: env.STRIPE_API_HOST, httpClient: Stripe.createFetchHttpClient()}). Check events with await stripe.webhooks.constructEventAsync(body, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET, undefined, Stripe.createSubtleCryptoProvider()) (or the same HMAC with crypto.subtle).
-- There: products, prices, customers, Checkout, payment links, payment and setup intents, subscriptions, invoices, coupons, promotion codes, refunds, the billing portal, events. Not: accounts, transfers, payouts, application fees, credit notes, webhook endpoints (use openpolsia.json). OpenPolsia keeps about 20% of each payment by itself: never set an application fee. When a payment is refunded, OpenPolsia's fee on the refunded part goes back to the founder by itself.
+- There: products, prices, customers, Checkout, payment links, payment and setup intents, subscriptions, invoices, coupons, promotion codes, refunds, the billing portal, events. Not: accounts, transfers, payouts, application fees, credit notes, webhook endpoints (use openpolsia.json). OpenPolsia takes its fee by itself: never set an application fee. The fee goes by the company's revenue in a calendar month: ${FEE_TEXT}. Stripe takes 20% of each payment, and early the next month the difference goes back to the founder by itself. When a payment is refunded, the fee on it goes back by itself too.
 - Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key, reads and making products, prices, payment links and Checkout Sessions go straight through (no card, no approval: create a payment link yourself when the founder wants one), as long as they give nothing away: no discount, coupon or promotion code (allow_promotion_codes too), no trial over 30 days, no price's own trial (trial_from_plan) and no billing anchor without proration. So do customers (without a balance, coupon, discount or default card), billing portal sessions, setup intents and tax calculations. Everything else, and those with a giveaway, waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" saying what approving would allow; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Longer trials are approved by bucket (up to 60, 90, 180 or 365 days, or longer); trial_period_days and trial_end must be whole numbers (trial_end may be "now"). After a "no" that kind isn't asked about for 7 days; stripeStatus lists what is allowed and refused. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.
 - Did a payment come in? Check before you answer, never say you can't see it: stripeStatus reads the latest charges straight from Stripe (recentPayments, with OpenPolsia's fee), also when no webhook event arrived. In justBash: curl -sS "https://${STRIPE_API_HOST}/v1/charges?limit=10" -u "$STRIPE_LIVE_KEY:" for payments (live; $STRIPE_KEY for test mode), and "https://${STRIPE_API_HOST}/v1/checkout/sessions?status=complete&limit=10" for completed checkouts and payment links (payment_link says which).
 - stripeStatus shows where payments stand and the revenue; stripeEvents and stripeTestEvent help test an app's webhook.`;
@@ -488,6 +492,20 @@ export function stripeRequestTool(c: StripeToolsContext) {
   });
 }
 
+/** This month in the brackets, in one line ("live: €150.00 this month ...") */
+export function monthText(mode: StripeMode, l: MonthLine): string {
+  const m = (n: number) => moneyText(n, l.currency);
+  const head = `${mode}${mode === "test" ? " (no real money)" : ""}: ${m(l.revenue)} this month (${l.month})`;
+  if (!l.tier) return `${head}. ${l.note || ""}`.trim();
+  const t = l.tier;
+  const next = t.next ? `; ${t.ratePercent}% until ${m(t.next.at)}, then ${t.next.ratePercent}%` : `; ${t.ratePercent}% from here on`;
+  return `${head}: fee ${m(t.fee)} by the brackets (${t.effectivePercent}%)${next}. Stripe took 20%; the difference comes back early next month.`;
+}
+function pastMonthText(mode: StripeMode, l: FeeMonthLine): string {
+  const m = (n: number) => moneyText(n, l.currency);
+  return `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} by the brackets, ${m(l.refunded)} of Stripe's 20% came back`;
+}
+
 export function stripeTools(c: StripeToolsContext) {
   const ready = () => !!(c.env && c.apps?.stripe?.available());
   const off = { error: "Payments aren't available here." };
@@ -515,7 +533,13 @@ export function stripeTools(c: StripeToolsContext) {
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
-          feeNote: "fee: OpenPolsia's share (read from Stripe where it says so, else about 20%), less what went back on refunds; net is what goes to the founder.",
+          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else about 20%), less what went back on refunds and in the monthly refunds; net is what goes to the founder. OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${FEE_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`,
+          ...(s.thisMonth.live.length || s.thisMonth.test.length
+            ? { feeThisMonth: [...s.thisMonth.live.map((l) => monthText("live", l)), ...s.thisMonth.test.map((l) => monthText("test", l))] }
+            : {}),
+          ...(s.pastMonths.live.length || s.pastMonths.test.length
+            ? { feeLastMonths: [...s.pastMonths.live.map((l) => pastMonthText("live", l)), ...s.pastMonths.test.map((l) => pastMonthText("test", l))] }
+            : {}),
           recentPayments: s.recent,
           paymentsCheckedAtStripe: fromStripe.checked.length ? `now (${fromStripe.checked.join(", ")} mode${fromStripe.checked.length === 1 ? "" : "s"})` : "not now",
           ...(fromStripe.errors.length ? { paymentsCheckError: fromStripe.errors.join("; ") } : {}),
@@ -552,7 +576,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: "Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia keeps about 20% of each payment; the rest goes to your bank.",
+            body: "Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is 20% of the first €100 a month, less above (down to 5%); the rest goes to your bank.",
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",

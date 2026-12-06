@@ -20,6 +20,7 @@ import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
+import { rebateMonth } from "./stripe-fee-rebates";
 import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
@@ -596,6 +597,23 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       try {
         const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true, after, limit });
         return json(out, "charges" in out ? (out.error ? 502 : 200) : 400);
+      } catch (e) {
+        return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
+      }
+    }
+
+    // POST /admin/api/company/:id/stripe/fee-rebate {month: "2026-12", mode?: "live"|"test", apply?: true}:
+    // the monthly refund of OpenPolsia's fee above the brackets for one
+    // month that is over (stripe-fee-rebates.ts): per currency the revenue,
+    // what OpenPolsia kept, the bracket fee and the refunds. A dry run by
+    // default; apply: true makes them (what is owed is read from Stripe
+    // first, so the cron and this never refund twice).
+    if (sub === "/stripe/fee-rebate" && method === "POST") {
+      const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
+      if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
+      try {
+        const out = await rebateMonth(env, mode, company.id, String(body?.month || ""), { apply: body?.apply === true });
+        return json(out, out.error ? 502 : 200);
       } catch (e) {
         return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
       }
