@@ -91,6 +91,10 @@ export interface Env {
    *  zones live in), never the platform's: a leaked registrar token can't
    *  touch openpolsia.com. Required; there is no fallback. */
   CF_REGISTRAR_ACCOUNT_ID?: string;
+  /** "1": Stripe Tax on our own checkouts (domain-sales.ts: Checkout with
+   *  automatic tax, renewals through the Tax Calculation API); prices are
+   *  then excl. VAT */
+  STRIPE_TAX?: string;
   /** Secret: API token scoped to CF_REGISTRAR_ACCOUNT_ID only, with
    *  Registrar (edit), Zone (edit) and DNS (edit) */
   CF_REGISTRAR_TOKEN?: string;

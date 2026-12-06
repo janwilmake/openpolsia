@@ -314,13 +314,16 @@ export async function companyReg(db: D1Database, companyId: string, domain: stri
     .first<RegRow>();
 }
 
-async function addPayment(db: D1Database, p: { reg: RegRow; kind: "purchase" | "renewal" | "refund"; state: "succeeded" | "failed"; cents: number; cost?: number | null; pi?: string | null; forExpiry?: string | null; note?: string }) {
+async function addPayment(
+  db: D1Database,
+  p: { reg: RegRow; kind: "purchase" | "renewal" | "refund"; state: "succeeded" | "failed"; cents: number; cost?: number | null; pi?: string | null; forExpiry?: string | null; note?: string; taxCents?: number | null; taxTransaction?: string | null }
+) {
   await db
     .prepare(
-      `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+      `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, note, tax_cents, tax_transaction_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
     )
-    .bind(`dp_${crypto.randomUUID()}`, p.reg.id, p.kind, p.state, p.cents, p.cost ?? null, p.pi ?? null, p.forExpiry ?? null, (p.note || "").slice(0, 200) || null, nowIso())
+    .bind(`dp_${crypto.randomUUID()}`, p.reg.id, p.kind, p.state, p.cents, p.cost ?? null, p.pi ?? null, p.forExpiry ?? null, (p.note || "").slice(0, 200) || null, p.taxCents ?? null, p.taxTransaction ?? null, nowIso())
     .run();
 }
 
@@ -406,6 +409,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
     years,
     priceUsd: q.priceCents / 100,
     renewalPerYearUsd: q.renewalPriceCents / 100,
+    ...(taxOn(env) ? { vat: "Prices are excl. VAT: VAT is added at checkout where due (a business can enter its VAT id: EU reverse charge)." } : {}),
     registrar: "Cloudflare, Inc. (in the founder's name; OpenPolsia resells it)"
   };
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
@@ -444,28 +448,56 @@ export function cleanContact(f: Record<string, unknown>): { contact: RegistrantC
   return { contact: { name, email, phone, street, city, postalCode, countryCode, ...(organization ? { organization } : {}), ...(state ? { state } : {}) } };
 }
 
+export interface CheckoutInput {
+  customer: string;
+  cents: number;
+  name: string;
+  description: string;
+  metadata: Record<string, string>;
+  successUrl: string;
+  cancelUrl: string;
+  brand: Brand;
+}
+
+/** The Checkout Session of a purchase or a renewal by hand: card only, the
+ *  card saved for renewals, an invoice. With STRIPE_TAX=1, Stripe Tax: the
+ *  price excl. VAT (tax_behavior exclusive), automatic tax, the billing
+ *  address required and saved on the customer (customer_update: the
+ *  off-session renewals are taxed from it), and a VAT id (EU reverse charge). */
+export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
+  const tax = taxOn(env);
+  return {
+    mode: "payment" as const,
+    customer: o.customer,
+    payment_method_types: ["card"],
+    line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.cents, product_data: { name: o.name }, ...(tax ? { tax_behavior: "exclusive" as const } : {}) } }],
+    ...(tax
+      ? {
+          automatic_tax: { enabled: true },
+          billing_address_collection: "required" as const,
+          tax_id_collection: { enabled: true },
+          customer_update: { address: "auto" as const, name: "auto" as const }
+        }
+      : {}),
+    payment_intent_data: { metadata: o.metadata, description: o.description, setup_future_usage: "off_session" as const },
+    metadata: o.metadata,
+    invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
+    custom_text: { submit: { message: "Registered at Cloudflare in your name right after payment. Not refundable once registered; refunded at once if registration fails." } },
+    expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
+    success_url: o.successUrl,
+    cancel_url: o.cancelUrl
+  };
+}
+
 /** What Stripe does for domains, replaced in the checks (no network there). */
 export const domainStripe = {
   customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
-  /** A Checkout Session (card only, the card saved for renewals): id and URL. */
-  async checkout(
-    env: Env,
-    o: { customer: string; cents: number; name: string; description: string; metadata: Record<string, string>; successUrl: string; cancelUrl: string; brand: Brand }
-  ): Promise<{ id: string; url: string }> {
-    const stripe = getStripe(env);
-    const s = await stripe.checkout.sessions.create({
-      mode: "payment",
-      customer: o.customer,
-      payment_method_types: ["card"],
-      line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.cents, product_data: { name: o.name } } }],
-      payment_intent_data: { metadata: o.metadata, description: o.description, setup_future_usage: "off_session" },
-      metadata: o.metadata,
-      invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
-      custom_text: { submit: { message: "Registered at Cloudflare in your name right after payment. Not refundable once registered; refunded at once if registration fails." } },
-      expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
-      success_url: o.successUrl,
-      cancel_url: o.cancelUrl
-    });
+  /** A Checkout Session (card only, the card saved for renewals): id and URL.
+   *  With STRIPE_TAX=1, Stripe Tax: the price excl. VAT (tax_behavior
+   *  exclusive), the billing address required and saved on the customer
+   *  (renewals are taxed from it), a VAT id for EU reverse charge. */
+  async checkout(env: Env, o: CheckoutInput): Promise<{ id: string; url: string }> {
+    const s = await getStripe(env).checkout.sessions.create(checkoutParams(env, o) as any);
     return { id: s.id, url: s.url! };
   },
   async expire(env: Env, sessionId: string): Promise<void> {
@@ -486,8 +518,36 @@ export const domainStripe = {
   async refund(env: Env, o: { paymentIntent: string; key: string }): Promise<{ id: string; status: string | null }> {
     const r = await getStripe(env).refunds.create({ payment_intent: o.paymentIntent, metadata: { op_kind: "domain_refund" } }, { idempotencyKey: o.key });
     return { id: r.id, status: r.status };
+  },
+  // Stripe Tax for the off-session renewal charge ("Tax API for custom
+  // payment flows": a calculation from the customer's saved address, the
+  // PaymentIntent for its amount_total, then a tax transaction from the
+  // calculation once paid; a refund reverses it)
+  /** The tax on `cents` (excl. VAT) for this customer: the total to charge. */
+  async taxQuote(env: Env, o: { customer: string; cents: number; reference: string }): Promise<{ calculation: string; totalCents: number; taxCents: number }> {
+    const c = await getStripe(env).tax.calculations.create({
+      currency: "usd",
+      customer: o.customer,
+      line_items: [{ amount: o.cents, reference: o.reference.slice(0, 200), tax_behavior: "exclusive" }]
+    });
+    return { calculation: c.id!, totalCents: c.amount_total, taxCents: c.tax_amount_exclusive };
+  },
+  /** Record the paid calculation as a tax transaction (reported for filing). */
+  async taxRecord(env: Env, o: { calculation: string; paymentIntent: string }): Promise<string> {
+    const t = await getStripe(env).tax.transactions.createFromCalculation({ calculation: o.calculation, reference: o.paymentIntent });
+    return t.id;
+  },
+  /** A full reversal of a tax transaction (its payment refunded). */
+  async taxReverse(env: Env, o: { transaction: string; reference: string }): Promise<string> {
+    const t = await getStripe(env).tax.transactions.createReversal({ mode: "full", original_transaction: o.transaction, reference: o.reference });
+    return t.id;
   }
 };
+
+/** Stripe Tax on domain payments (STRIPE_TAX=1, the same flag as the plans'). */
+export function taxOn(env: Pick<Env, "STRIPE_TAX">): boolean {
+  return env.STRIPE_TAX === "1";
+}
 
 export interface StripePayment {
   id: string;
@@ -1048,6 +1108,14 @@ async function refundRenewal(env: Env, row: RegRow | null, pi: StripePayment, wh
   } catch (e) {
     console.error("domain renewal refund failed", String((e as Error)?.message || e).slice(0, 200));
   }
+  // A recorded tax transaction (an off-session renewal that counted, then
+  // was refunded): reversed in full. Checkout's own tax Stripe handles.
+  const recorded = ok ? await env.DB.prepare(`SELECT tax_transaction_id FROM domain_payment WHERE payment_intent_id = ? AND kind = 'renewal' AND tax_transaction_id IS NOT NULL LIMIT 1`).bind(pi.id).first<{ tax_transaction_id: string }>() : null;
+  if (recorded) {
+    await domainStripe.taxReverse(env, { transaction: recorded.tax_transaction_id, reference: `refund-${pi.id}` }).catch(async (e) => {
+      await alertOwner(env, `domain_tax_reverse:${pi.id}`, `Domain ${row?.domain || "?"}: renewal tax not reversed`, `<p>Reverse Stripe Tax transaction ${escapeHtml(recorded.tax_transaction_id)} by hand (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}).</p>`, 60_000);
+    });
+  }
   await alertOwner(
     env,
     `domain_renew_refund:${pi.id}`,
@@ -1083,7 +1151,26 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
     .bind(forExpiry, pm, now, row.id)
     .first<RegRow>();
   if (!paid) return refundRenewal(env, row, pi, "this year's renewal was paid already");
-  await addPayment(env.DB, { reg: row, kind: "renewal", state: "succeeded", cents: pi.amount_received, cost: row.renewal_cost_cents, pi: pi.id, forExpiry });
+  // The off-session charge's tax (Stripe Tax): its calculation becomes a tax transaction now it is paid
+  let taxTransaction: string | null = null;
+  if (pi.metadata?.tax_calculation) {
+    try {
+      taxTransaction = await domainStripe.taxRecord(env, { calculation: pi.metadata.tax_calculation, paymentIntent: pi.id });
+    } catch (e) {
+      await alertOwner(env, `domain_tax_record:${pi.id}`, `Domain ${row.domain}: renewal tax not recorded`, `<p>${escapeHtml(pi.id)}: Stripe Tax didn't record calculation ${escapeHtml(pi.metadata.tax_calculation)} (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}). Record it by hand for the VAT return.</p>`, 60_000);
+    }
+  }
+  await addPayment(env.DB, {
+    reg: row,
+    kind: "renewal",
+    state: "succeeded",
+    cents: pi.amount_received,
+    cost: row.renewal_cost_cents,
+    pi: pi.id,
+    forExpiry,
+    taxCents: pi.metadata?.tax_cents ? Number(pi.metadata.tax_cents) : null,
+    taxTransaction
+  });
   if (paid.auto_renew !== 1) {
     const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
     if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1 WHERE id = ?`).bind(paid.id).run();
@@ -1183,14 +1270,37 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       failed++;
       continue;
     }
+    // Stripe Tax: the VAT on the renewal from the customer's saved billing
+    // address (the purchase's Checkout saved it). Can't be calculated: the
+    // renewal is still charged, without tax, and the owner told (losing the
+    // founder's domain over our tax setup would be worse)
+    let tax: { calculation: string; totalCents: number; taxCents: number } | null = null;
+    if (taxOn(env)) {
+      try {
+        tax = await domainStripe.taxQuote(env, { customer: row.stripe_customer_id, cents, reference: `domain-renewal-${row.id}` });
+      } catch (e) {
+        await alertOwner(env, `domain_tax_calc:${row.id}:${row.expires_at}`, `Domain ${row.domain}: no tax on its renewal`, `<p>Stripe Tax couldn't calculate the renewal's tax (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}); it is charged without tax.</p>`, DAY);
+      }
+    }
     try {
+      const total = tax ? tax.totalCents : cents;
       const pi = await domainStripe.charge(env, {
         customer: row.stripe_customer_id,
         paymentMethod: row.payment_method_id,
-        cents,
+        cents: total,
         description: `Renewal of ${row.domain} for 1 year (registrar: Cloudflare, Inc.)`,
-        metadata: { op_kind: RENEWAL_CHARGE_KIND, registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: row.user_id },
-        key: `domain-renew-${row.id}-${row.expires_at}`
+        metadata: {
+          op_kind: RENEWAL_CHARGE_KIND,
+          registration_id: row.id,
+          for_expiry: row.expires_at!,
+          domain: row.domain,
+          user_id: row.user_id,
+          ...(tax ? { tax_calculation: tax.calculation, tax_cents: String(tax.taxCents) } : {})
+        },
+        // The amount in the key: a retry with the same amount is the same
+        // charge; another amount (the tax changed) is a new one, and a
+        // second payment for the year would be refunded (settleRenewal)
+        key: `domain-renew-${row.id}-${row.expires_at}-${total}`
       });
       if (pi.status === "succeeded") {
         await settleRenewal(env, row.id, pi.id, row.expires_at!);

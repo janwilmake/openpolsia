@@ -24,6 +24,8 @@ export interface BuyView {
   /** Why this company can't buy (the plan), or null */
   refusal: string | null;
   sandbox: boolean;
+  /** Stripe Tax on (STRIPE_TAX=1): prices are excl. VAT */
+  tax?: boolean;
   /** The form as typed (an error shows it again) */
   form: Record<string, string>;
 }
@@ -38,7 +40,7 @@ export interface SalesPageInput {
   brand?: Brand;
   notice?: { ok: boolean; text: string } | null;
   buy?: BuyView | null;
-  renew?: { domain: string; cents: number; expiresAt: string | null } | null;
+  renew?: { domain: string; cents: number; expiresAt: string | null; tax?: boolean } | null;
   regs: RegItem[];
 }
 
@@ -70,12 +72,13 @@ function buySection(companyId: string, b: BuyView): string {
   if (!q.available) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>Not available: ${e(q.reason)}.</p></div>`;
   if (b.refusal) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>${e(b.refusal)}</p></div>`;
   const f = (k: string) => e(b.form[k] || "");
+  const vat = b.tax ? " excl. VAT" : "";
   const options = Array.from({ length: DOMAIN_SALES.maxYears }, (_, i) => i + 1)
-    .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}</option>`)
+    .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}${vat}</option>`)
     .join("");
   const margin = usd(DOMAIN_SALES.marginCents);
   return `<div class="box"><h2>Buy ${e(q.domain)}</h2>
-<p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
+<p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
 <input type="hidden" name="domain" value="${e(q.domain)}">
 <div class="row one"><label>Term<select name="years">${options}</select></label></div>
@@ -87,7 +90,7 @@ function buySection(companyId: string, b: BuyView): string {
 <div class="row"><label>State or province (optional)<input name="state" maxlength="100" autocomplete="address-level1" value="${f("state")}"></label><label>Country code<input name="country" required maxlength="2" autocomplete="country" placeholder="NL" value="${f("country")}"></label></div>
 <ul class="terms">
 <li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in your name. We resell it; we aren't a registrar.</li>
-<li>Price: Cloudflare's + ${margin} a year. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
+<li>Price: Cloudflare's + ${margin} a year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
 <li>WHOIS privacy where the registry allows it. The registrar emails you to confirm your address: click its link within 15 days.</li>
@@ -98,7 +101,7 @@ function buySection(companyId: string, b: BuyView): string {
 }
 
 function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>): string {
-  return `<div class="box"><h2>Renew ${e(r.domain)}</h2><p class="muted">1 year, ${usd(r.cents)}${r.expiresAt ? `; it ends ${e(r.expiresAt.slice(0, 10))} otherwise` : ""}</p>
+  return `<div class="box"><h2>Renew ${e(r.domain)}</h2><p class="muted">1 year, ${usd(r.cents)}${r.tax ? " excl. VAT" : ""}${r.expiresAt ? `; it ends ${e(r.expiresAt.slice(0, 10))} otherwise` : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(r.domain)}/renew"><button type="submit">Pay on Stripe</button></form></div>`;
 }
 

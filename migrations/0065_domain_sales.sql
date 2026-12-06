@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS domain_payment (
   payment_intent_id TEXT,
   for_expiry TEXT,                        -- renewal: the expires_at it renews
   note TEXT,
+  tax_cents INTEGER,                      -- Stripe Tax on an off-session renewal (STRIPE_TAX=1)
+  tax_transaction_id TEXT,                -- its Stripe Tax transaction (reversed when refunded)
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS domain_payment_registration ON domain_payment (registration_id);

@@ -30,6 +30,7 @@ import {
   requestTransferOut,
   startPurchase,
   startRenewal,
+  taxOn,
   type Quote
 } from "./domain-sales";
 import { registrarConfigured, salesOn, sandboxOn } from "./registrar";
@@ -149,12 +150,13 @@ async function render(
       quote: q,
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
+      tax: taxOn(env),
       form: o.form || { email: user.email }
     };
   }
   const renewName = url.searchParams.get("renew");
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;
-  const renew = renewRow ? { domain: renewRow.domain, cents: renewRow.renewal_cost_cents + DOMAIN_SALES.marginCents, expiresAt: renewRow.expires_at } : null;
+  const renew = renewRow ? { domain: renewRow.domain, cents: renewRow.renewal_cost_cents + DOMAIN_SALES.marginCents, expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
   const items = await Promise.all(
     regs.map(async (r) => ({ view: regView(r), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
   );
