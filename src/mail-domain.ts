@@ -41,7 +41,7 @@ import { escapeHtml, type Env } from "./types";
 import { normalizeHostname } from "./domains";
 import { findZone, mxHosts } from "./domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "./domain-guide";
-import { reserveDailyCap } from "./caps";
+import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { mailIdentity, sendPlatformEmail } from "./mail";
 import { alertOwner } from "./owner-alert";
 
@@ -52,6 +52,8 @@ export const VERIFY_WINDOW_MS = 72 * HOUR;
 /** The daily report warns at this many domains at Resend (Pro plan: 10) */
 export const MAIL_DOMAIN_WARN_AT = 8;
 export const DEFAULT_LOCAL_PART = "hello";
+/** createMailDomain per company and UTC day */
+export const MAIL_DOMAIN_SETUPS_PER_DAY = 10;
 export const UNAVAILABLE = "Email on your own domain is temporarily unavailable, we've been notified.";
 
 export type MailDomainStatus = "pending" | "verified" | "failed";
@@ -408,6 +410,12 @@ export async function createMailDomain(
     }
   }
   if (mine) await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND status = 'failed'`).bind(companyId).run();
+
+  // Each set-up reaches Resend (the platform's shared rate limit): a limit
+  // per company and day, for the dashboard and MCP alike
+  if (!(await reserveDailyLimit(env.DB, `mail_domain_setup:${companyId}`, MAIL_DOMAIN_SETUPS_PER_DAY))) {
+    return { ok: false, error: `This company set up email domains ${MAIL_DOMAIN_SETUPS_PER_DAY} times today. Try again tomorrow (UTC).`, status: 429 };
+  }
 
   // Receiving only on a domain without any mail of its own; when DNS gives
   // no clear answer, the domain is left alone too

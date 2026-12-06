@@ -611,7 +611,7 @@ const rfc5987 = (s: string) => encodeURIComponent(s).replace(/['()*!]/g, (c) => 
 /** A file as a response (HEAD: f without a body). attachment: the
  *  founder's download (no other site, *.openpolsia.app or another
  *  *.openpolsia.com host, may embed or read it). */
-function download(f: FileInfo & { body?: ReadableStream }, opts: { attachment?: boolean }): Response {
+export function download(f: FileInfo & { body?: ReadableStream }, opts: { attachment?: boolean }): Response {
   const headers = new Headers({
     "Content-Type": f.contentType,
     "Content-Length": String(f.size),

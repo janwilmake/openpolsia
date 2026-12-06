@@ -107,7 +107,17 @@ export function imagesThisMonth(sql: any): number {
 }
 
 export async function generateImage(
-  ctx: { ai?: Ai; sql: any; db: D1Database; companyId: string; companySlug: string; supportRun?: unknown; ownDomains?: OwnDomains },
+  ctx: {
+    ai?: Ai;
+    sql: any;
+    db: D1Database;
+    companyId: string;
+    companySlug: string;
+    supportRun?: unknown;
+    ownDomains?: OwnDomains;
+    /** Keep the image it replaces (MCP: keepEditVersion); an error stops the replace */
+    keepVersion?: (existing: { id: string; title: string; content: string; created_at: string }) => Promise<{ error: string } | { trashId: string }>;
+  },
   input: { prompt: string; name: string }
 ): Promise<Record<string, unknown>> {
   const { sql } = ctx;
@@ -149,9 +159,20 @@ export async function generateImage(
   const title = `${SITE_FOLDER}images/${name}.jpg`;
   let id: string;
   let existing: any;
+  let keptId: string | undefined;
   try {
     await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL, { admin: !!ctx.supportRun });
-    existing = [...sql.exec("SELECT id FROM document WHERE title = ? LIMIT 1", title)][0];
+    existing = [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? LIMIT 1", title)][0];
+    if (existing && ctx.keepVersion) {
+      // An outside agent (MCP): the earlier image goes to the trash first,
+      // as writeFile does (restoreFromTrash puts it back)
+      const kept = await ctx.keepVersion(existing);
+      if ("error" in kept) {
+        release();
+        return { error: `Not replaced: ${kept.error}` };
+      }
+      keptId = kept.trashId;
+    }
     if (existing) {
       id = existing.id;
       sql.exec("UPDATE document SET content = ? WHERE id = ?", image, id);
@@ -179,6 +200,7 @@ export async function generateImage(
     note: "Use it on the website as <img src=\"/images/" + name + ".jpg\">; it is online after the next deployApp of \"site\".",
     bytes: base64Bytes(image),
     replaced: !!existing,
+    ...(keptId ? { earlierVersion: { trashId: keptId, note: "The image it replaced is in the trash: restoreFromTrash puts it back." } } : {}),
     imagesLeftThisMonth: MONTHLY_IMAGE_LIMIT - used - 1
   };
 }

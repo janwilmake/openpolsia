@@ -43,6 +43,15 @@
 // answer is lost;
 // the value in no answer, log line, note or page; setSecret gone (an old
 // client's value still masked in the log).
+// MCP only, step 7: the company AI's generateImage (its document and
+// monthly limit), restoreAppDb (still a founder card) and deleteRepo (the
+// trash, the day's budget); what the dashboard did: setAppEnabled (the
+// founder's own off and on; OpenPolsia's kill switch stays), listRepos,
+// domainSteps, setupDomain and removeDomain (the plan rule, steps, DNS,
+// share link, bare domain, "*"), setupMailDomain, mailDomainStatus and
+// removeMailDomain, listFiles, fileLink (signed, expiring, used up, owner
+// and grant checked) and deleteFile (the trash); each with its note, and
+// another company's apps, runs, repos, domains, email and files unreachable.
 // MCP only, step 6: routine triggers (routine-triggers.ts): set by a
 // one-time link for the token (no token argument; one link for several
 // events; the page, curl and the form; a bad token doesn't spend it), list,
@@ -84,6 +93,9 @@ import { b64url } from "../src/encode";
 import { secretValues } from "../src/secrets";
 import { registerKey } from "../src/stripe-connect";
 import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/stripe-proxy";
+import { makeFileLink } from "../src/mcp-files";
+import { ScopedFiles } from "../src/files";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/repos";
 import { paymentRoutineEvent } from "../src/stripe-connect";
 import { open as openSealed } from "../src/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
@@ -163,6 +175,10 @@ main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+// Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
+for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain"]) {
+  main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+}
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -223,6 +239,9 @@ class FakeR2 {
   }
 }
 const r2 = new FakeR2();
+/** Workers AI for generateImage: a tiny "JPEG" per prompt */
+const aiRuns: { model: string; input: any }[] = [];
+const fakeAI = { run: async (model: string, input: any) => (aiRuns.push({ model, input }), { image: btoa("jpeg:" + String(input?.prompt).slice(0, 20)) }) };
 
 const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
 function fakeDO(id: string, slug: string, name: string) {
@@ -254,7 +273,7 @@ function depsOf(id: string) {
     sql: co.sql,
     db: DB,
     // Stripe's platform keys: only stripeRequest's checks reach Stripe (faked)
-    env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform" } as any,
+    env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI } as any,
     apps: co.apps,
     companyId: id,
     companySlug: (co as any).meta.slug,
@@ -297,6 +316,7 @@ const COMPANY_DO = {
 
 const env: any = {
   DB,
+  FILES: r2,
   COMPANY_DO,
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
@@ -420,6 +440,8 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 }
 
 const MCP_TOOLS = [...TOOL_SCOPES.mcp].sort();
+// MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
+const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS].sort();
@@ -436,15 +458,17 @@ await test("the mcp scope is exactly the one access level: the old Build tools, 
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRequest", "stripeBranding",
+      // MCP only, step 7: the company AI's last tools, and what the dashboard did
+      "generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
     ].sort()
   );
   assert.deepEqual(toolNamesFor("mcp"), MCP_TOOLS);
   const all = toolNamesFor();
-  const mcpOnly = ["whoami", "uploadLink", "uploadSecretLink", "deleteSecret", "stripeRequest", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"];
+  const mcpOnly = ["whoami", "uploadLink", "uploadSecretLink", "deleteSecret", "stripeRequest", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger", ...STEP7_TOOLS];
   for (const t of MCP_TOOLS.filter((t) => !mcpOnly.includes(t))) assert.ok(all.includes(t), `${t} is a real tool`);
   for (const t of mcpOnly) assert.ok(!all.includes(t), `${t} is for MCP only, not the company AI`);
-  for (const t of ["decideCard", "createTask", "editTask", "requestSecret", "setSecret", "restoreAppDb", "deleteRepo", "justBash", "webFetch", "webSearch", "generateImage"]) {
+  for (const t of ["decideCard", "createTask", "editTask", "requestSecret", "setSecret", "justBash", "webFetch", "webSearch"]) {
     assert.ok(!MCP_TOOLS.includes(t), `never ${t}`);
   }
 });
@@ -589,7 +613,7 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
 
 await test("never over MCP: decideCard, createTask, editTask, requestSecret, justBash, webFetch; a customer's clone link is refused", async () => {
   const client = sdk!.client;
-  for (const name of ["decideCard", "createTask", "editTask", "requestSecret", "restoreAppDb", "justBash", "webFetch", "webSearch", "generateImage"]) {
+  for (const name of ["decideCard", "createTask", "editTask", "requestSecret", "justBash", "webFetch", "webSearch"]) {
     await assert.rejects(client.callTool({ name, arguments: { id: "x", title: "t", command: "ls", url: "https://x.example" } }), /Unknown tool/, name);
   }
   const link = await client.callTool({ name: "repoCloneLink", arguments: { repo: "x", for: "customer" } });
@@ -3269,6 +3293,331 @@ await test("the routine token is in no answer, log line, call log or chat note",
   const hay = [...routineAnswers, ...consoleLines, ...q(`SELECT args FROM mcp_call`).map((r: any) => r.args), ...c1Notes().map((n) => n.content)];
   assert.ok(routineAnswers.length > 10);
   for (const h of hay) assert.ok(!h.includes(ROUTINE_TOKEN) && !h.includes("RoutineTokenValue"), h.slice(0, 200));
+});
+
+// ---------- MCP only, step 7: the tools the dashboard had (mcp-dashboard.ts, mcp-files.ts) ----------
+
+/** One tools/call on build's connection (c1): isError and the parsed answer */
+async function s7(name: string, args: Record<string, unknown> = {}) {
+  freshMinute();
+  const r = await callTool(build.access_token, name, args);
+  assert.ok(r.result, JSON.stringify(r).slice(0, 300));
+  return { isError: r.result.isError as boolean, json: JSON.parse(r.result.content[0].text) };
+}
+const lastC1Note = () => c1Notes().at(-1)?.content as string | undefined;
+const c2Ctx = () => mcpContext(depsOf("c2"), { userId: "u2", grantId: "g-c2", client: "c2 agent" });
+/** u1's plan and c1's active flag, put back after a check that changes them */
+async function withPlan(status: string, active: number | null, fn: () => Promise<void>) {
+  const billing = q(`SELECT * FROM user_billing WHERE user_id = 'u1'`)[0];
+  const was = q(`SELECT active FROM "company" WHERE id = 'c1'`)[0].active;
+  main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', ?) ON CONFLICT(user_id) DO UPDATE SET subscription_status = excluded.subscription_status`).run(status);
+  main.prepare(`UPDATE "company" SET active = ? WHERE id = 'c1'`).run(active);
+  try {
+    await fn();
+  } finally {
+    main.prepare(`DELETE FROM user_billing WHERE user_id = 'u1'`).run();
+    if (billing) main.prepare(`INSERT INTO user_billing (${Object.keys(billing).join(", ")}) VALUES (${Object.keys(billing).map(() => "?").join(", ")})`).run(...Object.values(billing));
+    main.prepare(`UPDATE "company" SET active = ? WHERE id = 'c1'`).run(was);
+  }
+}
+/** DNS: zones only (at Cloudflare), Resend is faked; the rest as before */
+const resendCalls: { method: string; path: string; body: any }[] = [];
+async function withNet(fn: () => Promise<void>) {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") {
+      // Every two-label name is a zone at Cloudflare; nothing else is in DNS
+      const name = String(u.searchParams.get("name")).replace(/\.$/, "");
+      const zone = u.searchParams.get("type") === "NS" && name.split(".").length === 2;
+      return Response.json({ Status: 0, Answer: zone ? [{ name: name + ".", type: 2, data: "ada.ns.cloudflare.com." }] : [] });
+    }
+    if (u.hostname === "api.resend.com") {
+      const body = req.method === "POST" ? await req.json().catch(() => null) : null;
+      resendCalls.push({ method: req.method, path: u.pathname, body });
+      const records = [{ record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=KEY", status: "not_started" }];
+      if (req.method === "POST" && u.pathname === "/domains") return Response.json({ id: "rd_1", name: body?.name, status: "not_started", records });
+      if (req.method === "GET" && u.pathname === "/domains/rd_1") return Response.json({ id: "rd_1", status: "not_started", records });
+      return Response.json({});
+    }
+    return real(input, init);
+  }) as typeof fetch;
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+await test("step 7: the connection works on c1; every new tool is listed", async () => {
+  assert.equal((await s7("whoami")).json.company.id, "c1");
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+  const names = list.result.tools.map((t: any) => t.name);
+  for (const t of ["generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS]) assert.ok(names.includes(t), t);
+});
+
+await test("generateImage: the company AI's tool (same document, monthly limit), with a note; a replaced image is kept in the trash", async () => {
+  const before = aiRuns.length;
+  const r = await s7("generateImage", { prompt: "A calm blue hero", name: "Hero Shot" });
+  assert.equal(r.isError, false, JSON.stringify(r.json));
+  assert.equal(aiRuns.length, before + 1, "Workers AI ran once");
+  assert.equal(r.json.title, "apps/site/images/hero-shot.jpg");
+  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A calm blue hero"));
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) created the image `Hero Shot`.)");
+  // The same name again: the earlier image goes to the trash first (as writeFile), restoreFromTrash puts it back
+  const again = await s7("generateImage", { prompt: "A warm red hero", name: "hero-shot" });
+  assert.equal(again.isError, false, JSON.stringify(again.json));
+  assert.equal(again.json.replaced, true);
+  assert.ok(again.json.earlierVersion?.trashId, "the earlier version is kept");
+  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A warm red hero"));
+  const undo = await s7("restoreFromTrash", { id: again.json.earlierVersion.trashId });
+  assert.equal(undo.isError, false, JSON.stringify(undo.json));
+  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A calm blue hero"), "restored");
+  const month = new Date().toISOString().slice(0, 7);
+  const used = ([...companies.c1.sql.exec("SELECT count FROM image_usage WHERE month = ?", month)][0] as any).count;
+  companies.c1.sql.exec("UPDATE image_usage SET count = 30 WHERE month = ?", month);
+  try {
+    const over = await s7("generateImage", { prompt: "Another", name: "again" });
+    assert.equal(over.isError, true);
+    assert.match(over.json.error, /30 images this month/);
+    assert.equal(aiRuns.length, before + 2, "no AI run past the limit");
+  } finally {
+    companies.c1.sql.exec("UPDATE image_usage SET count = ? WHERE month = ?", used, month);
+  }
+});
+
+await test("restoreAppDb: still only a founder card (as for the AI), once per run, with a note; another company's run isn't found", async () => {
+  const sql = companies.c1.sql;
+  sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, backup_id) VALUES ('run-0123456789', 'blog', 'production', 'scripts/fix.sql', 'h', ?, ?, 1, 'b1')", new Date().toISOString(), new Date().toISOString());
+  const r = await s7("restoreAppDb", { app: "blog", run: "run-0123456789" });
+  assert.equal(r.isError, false, JSON.stringify(r.json));
+  const card = [...sql.exec("SELECT kind, status, payload FROM card WHERE id = ?", r.json.cardId)][0] as any;
+  assert.equal(card.kind, "decision");
+  assert.equal(card.status, "pending", "nothing restored: the founder decides");
+  assert.equal(JSON.parse(card.payload).run, "run-0123456789");
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) asked you to put the live database of `blog` back to before run `run-0123456…` (a card).)");
+  const again = await s7("restoreAppDb", { app: "blog", run: "run-0123456789" });
+  assert.match(again.json.error, /already waiting/);
+  companies.c2.sql.exec("INSERT INTO app_script_run (id, app, env, path, hash, started_at, finished_at, ok, backup_id) VALUES ('run-c2c2c2c2c2', 'blog', 'production', 'scripts/x.sql', 'h', ?, ?, 1, 'b2')", new Date().toISOString(), new Date().toISOString());
+  assert.match((await s7("restoreAppDb", { app: "blog", run: "run-c2c2c2c2c2" })).json.error, /No script run/);
+});
+
+await test("listRepos and deleteRepo: c1's repos only; into the trash, one a day per connection (the AI's budget), with a note", async () => {
+  for (const id of ["c1", "c2"]) {
+    companies[id].sql.exec(REPO_TABLE_SQL);
+    companies[id].sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
+  }
+  const add = (id: string, name: string) =>
+    companies[id].sql.exec("INSERT INTO repo (name, artifact_name, folder, created_at) VALUES (?, ?, ?, ?)", name, `${id}--${name}`, `apps/${name}`, new Date().toISOString());
+  add("c1", "shop-code");
+  add("c1", "blog-code");
+  add("c2", "secret-code");
+  const list = await s7("listRepos");
+  assert.deepEqual(list.json.repos.map((r: any) => r.name), ["shop-code", "blog-code"]);
+  assert.equal(list.json.repos[0].page, "https://acme-repos.openpolsia.com/shop-code");
+  assert.match((await s7("deleteRepo", { repo: "secret-code" })).json.error, /No repo named/, "another company's repo isn't found");
+  const del = await s7("deleteRepo", { repo: "shop-code" });
+  assert.equal(del.isError, false, JSON.stringify(del.json));
+  assert.ok(del.json.trashId, "in the trash");
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) deleted the repo `shop-code` (in the trash).)");
+  assert.ok(JSON.stringify((await s7("listTrash")).json).includes(del.json.trashId), "listTrash shows it");
+  const second = await s7("deleteRepo", { repo: "blog-code" });
+  assert.equal(second.isError, true, "one repo a day per connection");
+  assert.equal([...companies.c1.sql.exec("SELECT name FROM repo")].length, 1, "blog-code stays");
+  assert.equal([...companies.c2.sql.exec("SELECT name FROM repo")].length, 1, "c2's repo untouched");
+});
+
+await test("setAppEnabled: the founder turns an app off and on; one OpenPolsia turned off stays off; another company's app isn't found", async () => {
+  const apps = () => (companies.c1.apps as any).list("acme") as any[];
+  const off = await s7("setAppEnabled", { app: "blog", enabled: false });
+  assert.equal(off.isError, false, JSON.stringify(off.json));
+  assert.equal(apps().find((a) => a.name === "blog").disabled.by, "founder");
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) turned `blog` off.)");
+  const n = c1Notes().length;
+  assert.equal((await s7("setAppEnabled", { app: "blog", enabled: false })).json.unchanged, true);
+  assert.equal(c1Notes().length, n, "no note when nothing changed");
+  assert.match((await s7("deployApp", { name: "blog" })).json.error, /turned off by the founder \(setAppEnabled turns it back on\)/);
+  const on = await s7("setAppEnabled", { app: "blog", enabled: true });
+  assert.equal(on.isError, false);
+  assert.equal(apps().find((a) => a.name === "blog").disabled, null);
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) turned `blog` back on.)");
+  // OpenPolsia's kill switch (admin API): the founder can't undo it, either way
+  (companies.c1.apps as any).setDisabled("blog", true, "abuse report");
+  try {
+    for (const enabled of [true, false]) {
+      const r = await s7("setAppEnabled", { app: "blog", enabled });
+      assert.equal(r.isError, true);
+      assert.match(r.json.error, /turned off by OpenPolsia \(abuse report\)\. Only OpenPolsia can turn it back on/);
+    }
+  } finally {
+    (companies.c1.apps as any).setDisabled("blog", false);
+  }
+  // c2's own app: not reachable from c1
+  const c2 = c2Ctx();
+  await mcpRunTool(c2, "writeFile", { title: "apps/c2only/index.html", content: "<h1>c2</h1>" });
+  assert.equal((await mcpRunTool(c2, "deployApp", { name: "c2only" })).isError, false);
+  assert.match((await s7("setAppEnabled", { app: "c2only", enabled: false })).json.error, /No app named/);
+  assert.equal(((companies.c2.apps as any).list("other") as any[]).find((a) => a.name === "c2only").disabled, null);
+});
+
+await test("domains: setupDomain and setupMailDomain need the Company plan and an active company (the routes' words); unknown apps refused", async () => {
+  await withPlan("none", null, async () => {
+    for (const [tool, args] of [["setupDomain", { domain: "acme-shop.com" }], ["setupMailDomain", { domain: "acme-shop.com" }]] as const) {
+      const r = await s7(tool, args);
+      assert.equal(r.isError, true);
+      assert.match(r.json.error, /come with the Company plan/);
+    }
+  });
+  await withPlan("active", 0, async () => {
+    assert.match((await s7("setupDomain", { domain: "acme-shop.com" })).json.error, /isn't covered by the founder's plan.*activateCompany/);
+  });
+  await withPlan("active", 1, async () => {
+    assert.match((await s7("setupDomain", { app: "c2only", domain: "acme-shop.com" })).json.error, /There is no app called c2only/, "c2's app");
+    assert.match((await s7("setupDomain", { domain: "not a domain" })).json.error, /./);
+  });
+  assert.equal(q(`SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 0, "nothing connected");
+});
+
+await test("domainSteps and removeDomain: c1's addresses with the steps, DNS, \"*\" and Cloudflare link; another company's domain is never shown or removed", async () => {
+  const at = new Date().toISOString();
+  const addRow = (host: string, company: string, app = "site", env = "production") =>
+    main
+      .prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, zone, provider, created_at, updated_at) VALUES (?, ?, 'tok', ?, ?, ?, 'cloudflare', ?, ?)`)
+      .run(host, company, app, env, host.replace(/^(www|preview)\./, ""), at, at);
+  addRow("www.acme-shop.com", "c1");
+  addRow("preview.acme-shop.com", "c1", "site", "preview");
+  main.prepare(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('acme-shop.com', 'www.acme-shop.com', 'c1', ?, ?)`).run(at, at);
+  main.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('acme-shop.com', 'c1', 'wtok', ?, ?)`).run(at, at);
+  addRow("www.other-co.com", "c2");
+  main.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('other-co.com', 'c2', 'wtok2', ?, ?)`).run(at, at);
+  await withNet(async () => {
+    await withPlan("active", 1, async () => {
+      const r = await s7("domainSteps", { domain: "https://Acme-Shop.com/path" });
+      assert.equal(r.isError, false, JSON.stringify(r.json));
+      assert.deepEqual(r.json.addresses.map((a: any) => `${a.hostname} ${a.env}`).sort(), ["preview.acme-shop.com preview", "www.acme-shop.com production"]);
+      const www = r.json.addresses.find((a: any) => a.hostname === "www.acme-shop.com");
+      assert.equal(www.live, false);
+      assert.match(www.steps, /Connect www\.acme-shop\.com/);
+      assert.match(www.steps, /fallback\.openpolsia\.com/);
+      assert.equal(www.bareDomain.hostname, "acme-shop.com");
+      assert.equal(www.bareDomain.added, true);
+      assert.equal(r.json.wildcard[0].name, "*.acme-shop.com");
+      assert.equal(www.shareLink, undefined, "a share link only when asked");
+      const shared = await s7("domainSteps", { domain: "www.acme-shop.com", share: true });
+      const link = shared.json.addresses.find((a: any) => a.hostname === "www.acme-shop.com").shareLink;
+      assert.match(link, /^https:\/\/openpolsia\.com\/domain-steps\/[A-Za-z0-9_-]{32}$/);
+      const page = await call(link);
+      assert.equal(page.status, 200, "the share page the dashboard's Share makes");
+      // c2's domain: not c1's
+      const other = await s7("domainSteps", { domain: "www.other-co.com" });
+      assert.equal(other.json.connected, false);
+      assert.deepEqual(other.json.companyDomains.sort(), ["preview.acme-shop.com", "www.acme-shop.com"]);
+      assert.equal(other.json.addresses, undefined, "no steps of c2's domain");
+      assert.match((await s7("removeDomain", { hostname: "www.other-co.com" })).json.error, /isn't one of this company's domains/);
+      assert.match((await s7("removeDomain", { hostname: "*.other-co.com" })).json.error, /isn't set up on other-co\.com for this company/);
+      // Remove: the bare domain only, then "*", then the preview address
+      const bare = await s7("removeDomain", { hostname: "acme-shop.com" });
+      assert.equal(bare.json.what, "bare domain");
+      assert.equal(q(`SELECT COUNT(*) AS n FROM domain_alias`)[0].n, 0);
+      assert.equal(q(`SELECT COUNT(*) AS n FROM custom_domain WHERE hostname = 'www.acme-shop.com'`)[0].n, 1, "www stays");
+      assert.equal(lastC1Note(), "(Note: An outside agent (MCP) removed `acme-shop.com` (bare domain).)");
+      assert.equal((await s7("removeDomain", { hostname: "*.acme-shop.com" })).json.what, '"*"');
+      const prev = await s7("removeDomain", { hostname: "preview.acme-shop.com" });
+      assert.deepEqual([prev.json.app, prev.json.env], ["site", "preview"]);
+      assert.deepEqual(q(`SELECT hostname FROM custom_domain ORDER BY hostname`).map((r) => r.hostname), ["www.acme-shop.com", "www.other-co.com"]);
+      assert.deepEqual(q(`SELECT zone FROM domain_wildcard`).map((r) => r.zone), ["other-co.com"], "c2's \"*\" stays");
+    });
+  });
+  main.prepare(`DELETE FROM custom_domain`).run();
+  main.prepare(`DELETE FROM domain_wildcard`).run();
+});
+
+await test("email on the company's domain: set up (records), change the address, status, remove; another company's domain refused and never shown", async () => {
+  const at = new Date().toISOString();
+  main.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, status, receiving, created_at, resend_domain_id) VALUES ('c2', 'other-co.com', 'hi', 'verified', 1, ?, 'rd_c2')`).run(at);
+  await withNet(async () => {
+    await withPlan("active", 1, async () => {
+      assert.equal((await s7("mailDomainStatus")).json.set, false);
+      const taken = await s7("setupMailDomain", { domain: "other-co.com" });
+      assert.match(taken.json.error, /already used for email by another company/);
+      const r = await s7("setupMailDomain", { domain: "acme-shop.com" });
+      assert.equal(r.isError, false, JSON.stringify(r.json));
+      assert.equal(r.json.address, "hello@acme-shop.com");
+      assert.deepEqual(r.json.records.map((x: any) => x.type), ["TXT"]);
+      assert.equal(lastC1Note(), "(Note: An outside agent (MCP) set up email on `acme-shop.com`.)");
+      assert.match((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.error, /already set up/);
+      const lp = await s7("setupMailDomain", { domain: "acme-shop.com", localPart: "team" });
+      assert.equal(lp.json.address, "team@acme-shop.com");
+      assert.equal(lastC1Note(), "(Note: An outside agent (MCP) changed the company's email address to `team@acme-shop.com`.)");
+      const before = resendCalls.length;
+      const st = await s7("mailDomainStatus");
+      assert.equal(st.json.set, true);
+      assert.equal(st.json.domain, "acme-shop.com");
+      assert.ok(resendCalls.slice(before).some((c) => c.method === "GET" && c.path === "/domains/rd_1"), "checked at Resend");
+      const n = resendCalls.length;
+      await s7("mailDomainStatus");
+      assert.equal(resendCalls.length, n, "at most every 20 seconds");
+      assert.doesNotMatch(JSON.stringify(st.json), /other-co/);
+      const rm = await s7("removeMailDomain");
+      assert.equal(rm.json.removed, "acme-shop.com");
+      assert.ok(resendCalls.some((c) => c.method === "DELETE" && c.path === "/domains/rd_1"));
+      assert.equal(lastC1Note(), "(Note: An outside agent (MCP) removed email on `acme-shop.com`.)");
+      assert.deepEqual(q(`SELECT company_id FROM mail_domain`).map((r) => r.company_id), ["c2"], "c2's stays");
+      assert.match((await s7("removeMailDomain")).json.error, /no email domain/);
+      // Resend's shared rate limit: set-ups a company a day
+      main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mail_domain_setup:c1', 10) ON CONFLICT(day, kind) DO UPDATE SET n = 10`).run(new Date().toISOString().slice(0, 10));
+      assert.match((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.error, /10 times today/);
+      main.prepare(`DELETE FROM daily_cap WHERE kind = 'mail_domain_setup:c1'`).run();
+    });
+  });
+  main.prepare(`DELETE FROM mail_domain`).run();
+});
+
+await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner and grant checked), deleteFile into the trash; another company's files unreachable", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.4 quarter three");
+  await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("reports/q3.pdf", pdf, { contentType: "application/pdf" });
+  await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c2", tier: "paid", scope: { kind: "company" } }).put("private/c2.pdf", pdf, { contentType: "application/pdf" });
+  const list = await s7("listFiles", { folder: "reports" });
+  assert.equal(list.isError, false, JSON.stringify(list.json));
+  assert.deepEqual(list.json.files.map((f: any) => f.path), ["reports/q3.pdf"]);
+  assert.ok(list.json.quotaBytes > 0);
+  assert.equal((await s7("listFiles", { folder: "private/" })).json.files.length, 0, "c2's folder isn't c1's");
+  assert.match((await s7("listFiles", { folder: "apps/c2only/production/" })).json.error, /No app named/);
+  assert.match((await s7("fileLink", { path: "private/c2.pdf" })).json.error, /No file/);
+  const l = await s7("fileLink", { path: "reports/q3.pdf" });
+  assert.equal(l.isError, false, JSON.stringify(l.json));
+  assert.match(l.json.url, /^https:\/\/openpolsia\.com\/mcp\/file\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+  for (let i = 0; i < 5; i++) assert.equal((await call(l.json.url, { method: "HEAD" })).status, 200, "HEAD answers headers, uncounted");
+  const sig = l.json.url.split(".").pop();
+  for (let i = 0; i < 3; i++) {
+    const res = await call(l.json.url);
+    assert.equal(res.status, 200, `download ${i + 1}`);
+    assert.match(res.headers.get("content-disposition") || "", /attachment; filename="q3.pdf"/);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+    assert.equal(await res.text(), "%PDF-1.4 quarter three");
+  }
+  assert.equal((await call(l.json.url)).status, 410, "used up after 3");
+  const made = new Date(Date.parse(l.json.expiresAt) - 15 * 60_000).toISOString().slice(0, 10);
+  assert.deepEqual(q(`SELECT day, n FROM daily_cap WHERE kind = ?`, `mcp_file_link:${sig}`), [{ day: made, n: 3 }], "counted under the day the link was made (no fresh uses after midnight)");
+  const tampered = l.json.url.slice(0, -1) + (l.json.url.endsWith("A") ? "B" : "A");
+  assert.equal((await call(tampered)).status, 404);
+  const soon = Date.now() + 60_000;
+  assert.equal((await call(await makeFileLink(SECRET, ORIGIN, { c: "c1", g: build.grant, p: "reports/q3.pdf", e: Date.now() - 1 }))).status, 410, "expired");
+  assert.equal((await call(await makeFileLink(SECRET, ORIGIN, { c: "c2", g: build.grant, p: "private/c2.pdf", e: soon }))).status, 404, "a company the grant's user doesn't own");
+  assert.equal((await call(await makeFileLink(SECRET, ORIGIN, { c: "c1", g: "no-such-grant", p: "reports/q3.pdf", e: soon }))).status, 404, "a grant that isn't live");
+  assert.equal((await call(await makeFileLink("another-secret-0123456789abcdef0123", ORIGIN, { c: "c1", g: build.grant, p: "reports/q3.pdf", e: soon }))).status, 404, "signed with another key");
+  assert.equal((await call(l.json.url, { method: "POST" })).status, 405);
+  // deleteFile: into the trash, restoreFromTrash puts it back
+  const del = await s7("deleteFile", { path: "reports/q3.pdf" });
+  assert.equal(del.isError, false, JSON.stringify(del.json));
+  assert.ok(!r2.objects.has("c1/files/reports/q3.pdf"));
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) deleted the file `reports/q3.pdf` (in the trash).)");
+  assert.match((await s7("deleteFile", { path: "private/c2.pdf" })).json.error, /No file/);
+  assert.ok(r2.objects.has("c2/files/private/c2.pdf"), "c2's file stays");
+  const back = await s7("restoreFromTrash", { id: del.json.trashed[0].id });
+  assert.equal(back.isError, false, JSON.stringify(back.json));
+  assert.ok(r2.objects.has("c1/files/reports/q3.pdf"), "restored");
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

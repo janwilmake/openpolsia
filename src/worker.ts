@@ -58,6 +58,7 @@ import { reconcileUsage } from "./usage-reconcile";
 import { handleMcp, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
+import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listCompanyGrants, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 import { handleDeleteLink, markCompanyUsed, DELETE_LINK_PATH } from "./mcp-account";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
@@ -311,6 +312,8 @@ export default {
     if (url.pathname === MCP_PATH) return handleMcp(request, env, ctx, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
+    // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
+    if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
 
     const auth = createAuth(env);
 

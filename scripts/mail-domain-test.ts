@@ -18,6 +18,7 @@ import {
   checkMailDomains,
   companiesForRecipients,
   createMailDomain,
+  MAIL_DOMAIN_SETUPS_PER_DAY,
   evaluate,
   getMailDomain,
   isDomainLimitError,
@@ -319,6 +320,21 @@ await test("create: refused for subdomains, a second domain, another company's d
   const off = await createMailDomain(env, "c3", { domain: "beta.io" });
   assert.ok(!off.ok && off.status === 403, JSON.stringify(off));
   assert.equal(calls.filter((c) => c.method === "POST" && c.url === "https://api.resend.com/domains").length, 1, "Resend only asked once");
+});
+
+await test("create: at most MAIL_DOMAIN_SETUPS_PER_DAY set-ups a company a day (Resend's shared rate limit); refusals before Resend don't count", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  const day = new Date().toISOString().slice(0, 10);
+  assert.ok(!(await createMailDomain(env, "c1", { domain: "mail.acme.com" })).ok);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM daily_cap WHERE kind = 'mail_domain_setup:c1'`).get()!.n, 0, "a subdomain refused: not counted");
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mail_domain_setup:c1', ?)`).run(day, MAIL_DOMAIN_SETUPS_PER_DAY);
+  const r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status === 429 && new RegExp(`${MAIL_DOMAIN_SETUPS_PER_DAY} times today`).test(r.error), JSON.stringify(r));
+  assert.equal(calls.filter((c) => c.url.startsWith("https://api.resend.com")).length, 0, "Resend not asked");
+  assert.equal(await getMailDomain(env.DB, "c1"), null);
+  assert.ok((await createMailDomain(env, "c2", { domain: "beta.io" })).ok !== undefined, "another company has its own count");
 });
 
 await test("check: pending -> verified emails the founder once; 72 h without -> deleted at Resend, failed, emailed", async () => {

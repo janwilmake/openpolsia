@@ -536,6 +536,8 @@ export function ensureAppTables(sql: any) {
     ["app", "preview_token", "TEXT"],
     ["app", "disabled_at", "TEXT"],
     ["app", "disabled_reason", "TEXT"],
+    // Who turned it off: "founder" (setAppEnabled over MCP), else OpenPolsia
+    ["app", "disabled_by", "TEXT"],
     ["app", "db_bytes_preview", "INTEGER NOT NULL DEFAULT 0"],
     ["app", "db_bytes_production", "INTEGER NOT NULL DEFAULT 0"],
     // The name of the app's databases (Durable Object facets) when it isn't
@@ -616,10 +618,19 @@ interface AppRow {
   preview_token: string | null;
   disabled_at: string | null;
   disabled_reason: string | null;
+  /** "founder": the founder turned it off (setAppEnabled); NULL: OpenPolsia */
+  disabled_by: string | null;
   db_bytes_preview: number;
   db_bytes_production: number;
   facet_key: string | null;
 }
+/** Why a turned-off app refuses: who turned it off, in one line. */
+function offLine(a: Pick<AppRow, "name" | "disabled_by" | "disabled_reason">): string {
+  return a.disabled_by === "founder"
+    ? `${a.name} is turned off by the founder (setAppEnabled turns it back on)`
+    : `${a.name} was turned off by OpenPolsia${a.disabled_reason ? ` (${a.disabled_reason})` : ""}`;
+}
+
 interface VersionRow {
   id: string;
   app: string;
@@ -1592,7 +1603,7 @@ export class CompanyApps {
         previewAhead: !!p && (!l || (l.source_version || l.id) !== p.id),
         canRollback: earlier,
         databaseBytes: { preview: a.db_bytes_preview || 0, production: a.db_bytes_production || 0 },
-        disabled: a.disabled_at ? { at: a.disabled_at, reason: a.disabled_reason } : null,
+        disabled: a.disabled_at ? { at: a.disabled_at, reason: a.disabled_reason, by: a.disabled_by === "founder" ? "founder" : "openpolsia" } : null,
         lastError: a.last_error ? { env: a.last_error_env, at: a.last_error_at, message: a.last_error } : null,
         scriptRuns: this.recentRuns(a.name),
         crons: this.cronViews(a),
@@ -1674,7 +1685,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     await this.ownDomains();
     const main = name === MAIN_APP;
     const existing = this.app(name);
-    if (existing?.disabled_at) return { error: `${name} was turned off by OpenPolsia${existing.disabled_reason ? ` (${existing.disabled_reason})` : ""}. It can't be deployed.` };
+    if (existing?.disabled_at) return { error: `${offLine(existing)}. It can't be deployed.` };
     let folder = String(input.folder || existing?.folder || (main ? MAIN_APP_FOLDER : `apps/${name}`)).trim().replace(/^\.?\/+/, "").replace(/\/+$/, "");
     if (!folder || folder.split("/").some((s) => !s || s === "." || s === "..")) {
       return { error: `Invalid folder "${input.folder}": give a folder of documents, e.g. "apps/${name}".` };
@@ -1971,7 +1982,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   promote(name: string, slug: string): Record<string, unknown> {
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
-    if (a.disabled_at) return { error: `${name} was turned off by OpenPolsia, so it can't go live.` };
+    if (a.disabled_at) return { error: `${offLine(a)}, so it can't go live.` };
     const v = this.version(a.preview_version);
     if (!v) return { error: "This app has no preview. Deploy it first with deployApp." };
     const liveUrl = this.address(name, slug, "production");
@@ -2260,13 +2271,20 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   }
 
   /** Admin kill switch: a turned-off app answers 503 on both addresses. */
-  setDisabled(name: string, disabled: boolean, reason?: string): Record<string, unknown> {
+  setDisabled(name: string, disabled: boolean, reason?: string, by: "openpolsia" | "founder" = "openpolsia"): Record<string, unknown> {
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}".` };
+    // The founder turns off and on only their own: an app OpenPolsia turned
+    // off stays off until OpenPolsia turns it on (the admin kill switch)
+    if (by === "founder") {
+      if (a.disabled_at && a.disabled_by !== "founder") return { error: `${offLine(a)}. Only OpenPolsia can turn it back on: write to support.` };
+      if (!!a.disabled_at === disabled) return { name, disabled, unchanged: true };
+    }
     this.sql.exec(
-      "UPDATE app SET disabled_at = ?, disabled_reason = ? WHERE name = ?",
+      "UPDATE app SET disabled_at = ?, disabled_reason = ?, disabled_by = ? WHERE name = ?",
       disabled ? new Date().toISOString() : null,
       disabled ? String(reason || "").slice(0, 300) || null : null,
+      disabled && by === "founder" ? "founder" : null,
       name
     );
     if (!disabled && a.disabled_at) {
@@ -3165,7 +3183,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (bad) return { error: bad };
     const a = this.app(String(input.name || ""));
     if (!a) return { error: `No app named "${input.name}".` };
-    if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live, so it has no live database yet.` : `${a.name} has no preview.` };
     const obj = this.objectOf(a, env, v, input.className, input.objectName);
@@ -3204,7 +3222,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = this.app(String(input.app || ""));
     if (!a) return { error: `No app named "${input.app}".` };
-    if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
     if ((await this.usageStatus()).reached) return { error: "The company's monthly budget for apps is reached: scripts wait until next month." };
     const p = scriptPath(input.script, a.folder);
     if ("error" in p) return p;
@@ -3596,7 +3614,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const name = String(payload.app || "");
     const a = this.app(name);
     if (!a) return { error: "This app doesn't exist anymore.", close: true };
-    if (a.disabled_at) return { error: "This app was turned off by OpenPolsia." };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
     const run = this.restorableRun(a.name, String(payload.run || ""));
     if ("refused" in run) return { error: run.refused, close: run.close };
     const v = this.version(a.production_version);
@@ -3945,7 +3963,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = this.app(String(input.app || ""));
     if (!a) return { error: `No app named "${input.app}".` };
-    if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
+    if (a.disabled_at) return { error: `${offLine(a)}.` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live, so it has no live crons.` : `${a.name} has no preview. Deploy it first (deployApp).` };
     if (v.kind !== "worker") return { error: `The ${env} version of ${a.name} is a static app: only worker apps (index.js) have crons.` };
