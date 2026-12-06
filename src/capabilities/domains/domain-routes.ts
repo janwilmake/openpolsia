@@ -243,7 +243,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!company) return back();
     const plan = await getPlan(env, session.user.id);
     if (!available || !plan.subscribed || isInactive(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
-    const row = await getMailDomain(env.DB, company.id);
+    const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
     if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company.id, "expired"), 302);
     if (!(await usesCloudflare(row.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
     return startMailConnect(env, session.user.id, company.id, row.domain);
@@ -314,8 +314,10 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   let mail: string | null = null;
   let emailTick = false;
   if (app === MAIN_APP) {
-    const row = await getMailDomain(env.DB, company.id).catch(() => null);
-    emailTick = !row || row.status === "failed";
+    // The website's domain's, else the default one (the panel shows one)
+    const own = production?.zone ? await getMailDomain(env.DB, company.id, production.zone).catch(() => null) : null;
+    const row = own || (await getMailDomain(env.DB, company.id).catch(() => null));
+    emailTick = !own || own.status === "failed";
     mail = mailPanelHTML({
       companyId: company.id,
       slug: company.slug,

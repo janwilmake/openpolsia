@@ -76,6 +76,7 @@ import { landingHTML } from "./platform/pages/landing";
 const LANDING_HTML = landingHTML(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
+import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
 export { CompanyDO } from "./platform/company-do";
@@ -446,6 +447,12 @@ export default {
     // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
     if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleUnsubscribe(request, env);
+    }
+    // --- An outside address confirms it takes a company's forwarded mail
+    // (a page with a button; the token from our email, no session;
+    // mail-routes.ts) ---
+    if (url.pathname === FORWARD_CONFIRM_PATH && (request.method === "GET" || request.method === "POST")) {
+      return handleForwardConfirm(request, env);
     }
     // --- A company's newsletter: the confirm link of a sign-up (double
     // opt-in) and the unsubscribe link (one-click POST); signed, no session

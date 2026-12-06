@@ -272,7 +272,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
-for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain"]) {
+for (const m of ["0008_usage_metrics", "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -575,7 +575,7 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 
 const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
-const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "copyFile", "deleteFile"];
+const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
@@ -4352,6 +4352,74 @@ await test("email on the company's domain: set up (records), change the address,
     });
   });
   main.prepare(`DELETE FROM mail_domain`).run();
+});
+
+await test("several email domains: any address on a verified one (sendMail from), never on a shared domain; routing rules; removeMailDomain asks which", async () => {
+  const at = new Date().toISOString();
+  const ins = main.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at, verified_at, resend_domain_id) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`);
+  ins.run("c1", "acme-shop.com", "hello", 1, "verified", at, at, "rd_a");
+  ins.run("c1", "acme-two.com", "team", 0, "verified", at, at, "rd_b");
+  ins.run("c2", "other-co.com", "hi", 1, "verified", at, at, "rd_c2");
+  await withNet(async () => {
+    await withPlan("active", 1, async () => {
+      const st = await s7("mailDomainStatus");
+      assert.deepEqual(st.json.domains.map((d: any) => [d.domain, d.default]), [["acme-shop.com", true], ["acme-two.com", false]]);
+      assert.equal(st.json.sendsFrom, "hello@acme-shop.com");
+      assert.doesNotMatch(JSON.stringify(st.json), /other-co/);
+      // Any address on a verified own domain; the default without from (the
+      // check's companies are dry runs: the email is stored with its From)
+      const sentFroms = () => [...companies.c1.sql.exec("SELECT from_addr FROM email WHERE origin = 'sent' ORDER BY rowid")].map((r: any) => r.from_addr);
+      const n0 = sentFroms().length;
+      assert.equal((await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello", from: "Sales@Acme-Two.com" })).isError, false);
+      await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello" });
+      assert.deepEqual(sentFroms().slice(n0), ["sales@acme-two.com", "hello@acme-shop.com"]);
+      // Never another company's domain, a shared domain, or a reserved part
+      let before = resendCalls.length;
+      for (const [from, why] of [
+        ["sales@other-co.com", /isn't a verified email domain of this company/],
+        ["support@openpolsia.app", /sends only from/],
+        ["someone@firmkit.cloud", /sends only from/],
+        ["postmaster@acme-shop.com", /reserved/],
+        ["saleѕ@acme-shop.com", /plain email address/]
+      ] as const) {
+        const r = await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello", from });
+        assert.match(String(r.json.error), why, from);
+      }
+      assert.equal(sentFroms().length, n0 + 2, "nothing sent");
+      // The default domain changes
+      const d = await s7("setupMailDomain", { domain: "acme-two.com", makeDefault: true });
+      assert.equal(d.json.default, true);
+      assert.equal(lastC1Note(), "(Note: An outside agent (MCP) made `acme-two.com` the company's email domain (`team@acme-two.com`).)");
+      assert.equal((await s7("mailDomainStatus")).json.sendsFrom, "team@acme-two.com");
+      // Routing rules: drop one address, the catch-all forwards (waits for the confirmation)
+      const drop = await s7("setMailRoute", { domain: "acme-shop.com", address: "spam", action: "drop" });
+      assert.equal(drop.json.rule, "spam@acme-shop.com");
+      assert.equal(lastC1Note(), "(Note: An outside agent (MCP) set mail to `spam@acme-shop.com` to `drop`.)");
+      before = resendCalls.length;
+      const fw = await s7("setMailRoute", { domain: "acme-shop.com", address: "*", action: "forward", forwardTo: "me@gmail.example" });
+      assert.match(fw.json.confirmation, /confirmation email went to me@gmail\.example/);
+      assert.equal(resendCalls.slice(before).filter((c) => c.path === "/emails" && c.body.to?.[0] === "me@gmail.example").length, 1);
+      assert.match((await s7("setMailRoute", { domain: "other-co.com", address: "x", action: "drop" })).json.error, /isn't one of this company's email domains/);
+      assert.match((await s7("setMailRoute", { domain: "acme-shop.com", address: "x", action: "forward", forwardTo: "loop@acme-two.com" })).json.error, /own email domains/);
+      const list = await s7("listMailRoutes");
+      const shop = list.json.domains.find((x: any) => x.domain === "acme-shop.com");
+      assert.equal(shop.catchAll.action, "forward");
+      assert.deepEqual(shop.rules.map((r: any) => [r.address, r.action]), [["spam@acme-shop.com", "drop"]]);
+      assert.deepEqual(list.json.forwardAddresses, [{ address: "me@gmail.example", confirmed: false }]);
+      assert.equal((await s7("removeMailRoute", { domain: "acme-shop.com", address: "*" })).json.removed, "*@acme-shop.com");
+      assert.equal(q(`SELECT COUNT(*) AS n FROM mail_forward_dest`)[0].n, 0, "an unused destination is forgotten");
+      // Which one to remove
+      assert.match((await s7("removeMailDomain")).json.error, /Say which domain/);
+      const rm = await s7("removeMailDomain", { domain: "acme-two.com" });
+      assert.equal(rm.json.removed, "acme-two.com");
+      assert.equal(rm.json.sendsFrom, "hello@acme-shop.com", "the other one is the default now");
+      assert.equal(q(`SELECT is_default FROM mail_domain WHERE domain = 'acme-shop.com'`)[0].is_default, 1);
+      assert.equal(q(`SELECT COUNT(*) AS n FROM mail_route WHERE domain = 'acme-shop.com'`)[0].n, 1, "acme-shop.com's rule stays");
+    });
+  });
+  main.prepare(`DELETE FROM mail_domain`).run();
+  main.prepare(`DELETE FROM mail_route`).run();
+  main.prepare(`DELETE FROM mail_forward_dest`).run();
 });
 
 await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner and grant checked), deleteFile into the trash; another company's files unreachable", async () => {

@@ -3,7 +3,7 @@ import { escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
 import { subscriptionStats } from "../../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "../evals";
-import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../../capabilities/email/mail-domain";
+import { mailDomainCount } from "../../capabilities/email/mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../../capabilities/payments/stripe-connect";
@@ -271,7 +271,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
         GROUP BY month ORDER BY month DESC`
     )
     .all<any>();
-  const mail = await mailDomainCount(db).catch(() => null);
+  const mail = await mailDomainCount(env).catch(() => null);
   const webhooks = await connectWebhookHealth(env).catch((e) => {
     console.error("stripe webhook health failed", String(e).slice(0, 200));
     return [] as WebhookHealth[];
@@ -377,7 +377,7 @@ ${subs ? `<div class="kpis">
 <div class="kpi">of which admin &amp; evals<b>${usd(totals?.adm)}</b></div>
 <div class="kpi">Margin<b>${usd(margin)}</b></div>
 <div class="kpi">Payments<b>${totals?.payments ?? 0}</b></div>
-${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="border-color:#b00020;color:#b00020"' : ""}>Email domains at Resend<b>${mail.atResend}</b><small>${mail.verified} verified${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ", near the plan limit" : ""}</small></div>` : ""}
+${mail ? `<div class="kpi"${mail.warn ? ' style="border-color:#b00020;color:#b00020"' : ""}>Email domains at Resend<b>${mail.used} / ${mail.limit}</b><small>${mail.atResend} of companies, ${mail.verified} verified${mail.warn ? ", near the plan limit" : ""}</small></div>` : ""}
 </div>
 <h2>Per week</h2>
 <p class="note">Cost and sign-ups are customers' only. "Admin &amp; evals": admin runs and everything eval companies cost; it counts in the margin.</p>

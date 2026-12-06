@@ -262,8 +262,8 @@ export async function setupDomain(
   if (ticks.preview) note(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
   if (ticks.wildcard) note(await addWildcard(env, companyId, zone));
   if (ticks.email) {
-    const mine = await getMailDomain(env.DB, companyId);
-    if (!mine || mine.domain !== zone || mine.status === "failed") note(await createMailDomain(env, companyId, { domain: zone }));
+    const mine = await getMailDomain(env.DB, companyId, zone);
+    if (!mine || mine.status === "failed") note(await createMailDomain(env, companyId, { domain: zone }));
   }
   return { ok: true, zone, errors };
 }
@@ -488,8 +488,8 @@ export async function extrasFor(db: D1Database, row: DomainRow): Promise<Extras>
     out.records.push({ type: "CNAME", name: nameField(pv.hostname, row.zone, p), value: targetValue(p), fqdn: pv.hostname });
     if (!pv.verified_at) out.records.push({ type: "TXT", name: nameField(txtName(pv.hostname), row.zone, p), value: txtValue(pv.token), fqdn: txtName(pv.hostname) });
   }
-  const mail = await getMailDomain(db, row.company_id).catch(() => null);
-  if (mail && mail.domain === row.zone && mail.status === "pending") out.email = true;
+  const mail = await getMailDomain(db, row.company_id, row.zone).catch(() => null);
+  if (mail && mail.status === "pending") out.email = true;
   const w = await getWildcard(db, row.zone, row.company_id);
   if (w && !wildcardLive(w)) {
     out.wildcard = wildcardName(w.zone);

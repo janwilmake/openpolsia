@@ -18,7 +18,7 @@ Rules:
 
 ## Steps
 
-1. `listMail` with needsReply: true lists the customer emails waiting for a reply, oldest first.
+1. `listMail` with needsReply: true lists the customer emails waiting for a reply, oldest first. Each shows the address it was sent to (to_addr): the reply goes out from that address when it is on the company's own domain, so a mail to sales@ is answered from sales@.
 2. For each one, `readMail`, and look up what you need: the website's pages (apps/site/...) and the documents, by id from `whoami`.
 3. Decide:
    - It needs no answer (spam, a newsletter, a receipt, a notification): `markNoReply`.

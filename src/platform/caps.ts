@@ -30,6 +30,9 @@ export const DAILY_CAPS = {
   /** Emails to founders whose apps' email was paused (app-mail.ts; once
    *  per pause) */
   app_mail_email: 500,
+  /** Emails asking an outside address to confirm it takes forwarded mail
+   *  (mail-routes.ts; also FORWARD_CONFIRMS_PER_DAY per company) */
+  mail_forward_confirm: 500,
   /** New OAuth clients registered for MCP (dynamic client registration, see
    *  mcp-oauth.ts; also REGISTER_PER_IP per IP address or IPv6 /64; the same
    *  public client registered again counts nothing) */

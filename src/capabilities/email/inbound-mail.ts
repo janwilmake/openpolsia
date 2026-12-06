@@ -31,7 +31,8 @@
 //    (routine-triggers.ts: the email id and a customer's address, never
 //    the subject or body).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
-//    addresses: <slug>@openpolsia.app and its own-domain address) starts
+//    addresses: <slug>@openpolsia.app and the default address of each of
+//    its own domains) starts
 //    no routine and never waits for a reply, so nothing can loop.
 //
 // The webhook: the Svix-style signature (svix-id, svix-timestamp,
@@ -45,7 +46,13 @@
 // (To and Cc are written by the sender too: what makes it safe is that the
 // domain must be ours). received_for is ignored (Resend takes it from
 // Received headers), and so is Bcc: mail that reaches us only by Bcc or a
-// mailing list isn't delivered. Each company gets the email once. Resend retries webhooks: the
+// mailing list isn't delivered. Each company gets the email once, tagged
+// with the address it was sent to (to_addr; any address on the domain
+// arrives, and a reply goes out from it, mail.ts replyFromFor). The
+// company's routing rules (mail-routes.ts) decide first: drop (not kept),
+// forward to a confirmed outside address (forwardInbound, guarded there),
+// or the inbox (the default, and whenever a forward can't go). Resend
+// retries webhooks: the
 // email id is claimed in D1 (mail_inbound_seen) first, so it's handled once;
 // when something fails before it's stored, the claim is given back and the
 // webhook answers 5xx, so Resend tries again.
@@ -53,11 +60,13 @@
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
 import { isAutomatedEmail } from "../../platform/cards";
-import { addressIn, decodeMimeWords } from "./mail";
-import { companiesForRecipients } from "./mail-domain";
+import { reserveDailyLimit } from "../../platform/caps";
+import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
+import { companiesForRecipients, listMailDomains } from "./mail-domain";
+import { FORWARD_KIND, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { companyAddress } from "../../platform/hosts";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
-import { OUTBOUND_EVENT_TYPES, handleOutboundEvent } from "./app-mail";
+import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -261,17 +270,96 @@ export function isFromOwner(
   return cloudflareFounderAuth(mail.cloudflareAuth, owner.split("@")[1]);
 }
 
-/** The company's own addresses: <slug>@openpolsia.app, and the one on its
- *  own domain when it has one (any state: mail from it is ours too). */
+/** The company's own addresses: <slug>@openpolsia.app, the default one on
+ *  each of its own domains (any state: mail from it is ours too), and every
+ *  other address on them it really sent from (mail_sent_from: sendMail,
+ *  replies, app email, forwards). Mail from these is never answered or
+ *  forwarded, so a forward or auto-reply that comes back can't loop. Only
+ *  addresses it used: not the whole domain (a colleague's own mailbox on
+ *  it is a person). */
 export async function ownAddresses(db: D1Database, company: Pick<Company, "id" | "slug">): Promise<string[]> {
   const own = [companyAddress(company.slug)];
-  const row = await db
-    .prepare(`SELECT domain, local_part FROM mail_domain WHERE company_id = ?`)
+  const { results } = await db
+    .prepare(`SELECT domain, local_part FROM mail_domain WHERE company_id = ? LIMIT 20`)
     .bind(company.id)
-    .first<{ domain: string; local_part: string }>()
-    .catch(() => null);
-  if (row?.domain && row.local_part) own.push(`${row.local_part}@${row.domain}`);
+    .all<{ domain: string; local_part: string }>()
+    .catch(() => ({ results: [] as { domain: string; local_part: string }[] }));
+  for (const row of results || []) if (row?.domain && row.local_part) own.push(`${row.local_part}@${row.domain}`);
+  const { results: sent } = await db
+    .prepare(`SELECT address FROM mail_sent_from WHERE company_id = ? ORDER BY last_at DESC LIMIT 500`)
+    .bind(company.id)
+    .all<{ address: string }>()
+    .catch(() => ({ results: [] as { address: string }[] }));
+  for (const r of sent || []) if (r?.address && !own.includes(r.address)) own.push(r.address);
   return own;
+}
+
+/** Forward one inbound email to a confirmed outside address (mail-routes.ts
+ *  says when). Sent only when it is safe for the shared sending account:
+ *  not automated (auto-replies, bounces, lists: no loops), not from one of
+ *  the company's own domains, SPF or DKIM passed and DMARC didn't fail
+ *  (Resend's results: the received email's `authentication`, computed by
+ *  Resend's receiving server, so the sender can't set them; dkim "pass"
+ *  means signed by the From domain. resend.com/docs/api-reference/emails/
+ *  retrieve-received-email), within FORWARDS_PER_DAY, and never while the
+ *  shared account's breaker is tripped or APP_MAIL_OFF is set (app-mail.ts).
+ *  It goes out from the address it was sent to (else the default), as plain
+ *  text with the original's From, To and Subject on top, Reply-To the
+ *  original sender. false (with why): it goes to the inbox instead. */
+export async function forwardInbound(
+  env: Pick<Env, "DB" | "RESEND_API_KEY"> & Partial<Pick<Env, "APP_MAIL_OFF">>,
+  company: Pick<Company, "id" | "slug">,
+  mail: InboundMail,
+  dest: string,
+  resendEmailId: string
+): Promise<{ forwarded: true; id: string } | { forwarded: false; why: string }> {
+  const sender = addressIn(mail.from) || mail.envelopeFrom || "";
+  if (!sender) return { forwarded: false, why: "no sender" };
+  if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? sender, await ownAddresses(env.DB, company), mail.subject)) return { forwarded: false, why: "automated" };
+  const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
+  const domains = await listMailDomains(env.DB, company.id).catch(() => []);
+  if (domains.some((d) => d.domain === senderDomain || (mail.envelopeFrom || "").endsWith("@" + d.domain))) return { forwarded: false, why: "from an own domain" };
+  const auth = mail.authentication || {};
+  if (auth.dmarc === "fail" || !(auth.spf === "pass" || auth.dkim === "pass")) return { forwarded: false, why: "not authenticated" };
+  // The shared account's bounce or complaint rate is too high: nothing more goes out
+  if (appMailOff(env) || (await breakerTripped(env.DB))) return { forwarded: false, why: "breaker" };
+  if (!(await reserveDailyLimit(env.DB, `mail_forward:${company.id}`, FORWARDS_PER_DAY))) return { forwarded: false, why: "daily limit" };
+  const rows = await verifiedMailDomains(env.DB, company.id);
+  let from = resolveFrom(company.slug, rows, mail.to);
+  if ("error" in from) from = resolveFrom(company.slug, rows);
+  if ("error" in from) return { forwarded: false, why: "no address" };
+  const clean = (s: string, n: number) => s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, n);
+  const name = clean(`${sender.replace("@", " at ")} via ${mail.to.slice(mail.to.lastIndexOf("@") + 1)}`, 64).replace(/["<>\\,;:@]/g, " ");
+  const text = [
+    "---------- Forwarded message ----------",
+    `From: ${clean(mail.from || sender, 300)}`,
+    `To: ${clean(mail.to, 300)}`,
+    `Subject: ${clean(mail.subject, 300)}`,
+    "",
+    mail.text || "(empty)"
+  ].join("\n");
+  const r = await resendSend(
+    env.RESEND_API_KEY,
+    {
+      from: `"${name}" <${from.address}>`,
+      to: [dest],
+      subject: clean(mail.subject, 300) || "(no subject)",
+      text: text.slice(0, 200_000),
+      reply_to: sender,
+      headers: { "Auto-Submitted": "auto-forwarded" },
+      tags: [
+        { name: "op_company", value: company.id },
+        { name: "op_kind", value: FORWARD_KIND }
+      ]
+    },
+    `fwd-${resendEmailId}-${company.id}`
+  );
+  if (!r.ok) {
+    console.log("mail forward failed", r.status, r.message.slice(0, 120));
+    return { forwarded: false, why: "send failed" };
+  }
+  if (from.custom) await recordSentFrom(env.DB, company.id, from.address);
+  return { forwarded: true, id: r.id };
 }
 
 /** Store the email in the company's inbox and, when the founder wrote it,
@@ -545,7 +633,19 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
     try {
       const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(t.company_id).first<Company>();
       if (!company) continue;
-      await handleInboundMail(env, company, fromResend(email, t.address), { background: true, waitUntil });
+      const mail = fromResend(email, t.address);
+      // The company's routing rules: drop, forward, or the inbox
+      const route = await routeFor(env.DB, company.id, t.address).catch((e) => {
+        console.log("mail route lookup failed, to the inbox", String(e).slice(0, 120));
+        return null;
+      });
+      if (route?.action === "drop") continue;
+      if (route?.action === "forward" && route.forwardTo && route.confirmed) {
+        const fw = await forwardInbound(env, company, mail, route.forwardTo, id);
+        if (fw.forwarded) continue;
+        console.log("mail forward skipped, to the inbox:", fw.why);
+      }
+      await handleInboundMail(env, company, mail, { background: true, waitUntil });
     } catch (e) {
       console.log("resend inbound failed", String(e).slice(0, 120));
       await unclaim(t.company_id);

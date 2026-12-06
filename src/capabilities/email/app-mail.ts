@@ -44,9 +44,17 @@
 //   scheduling, at most 256 KB of html and text, at most 3 attachments of
 //   2 MB together (base64 content only, allowed types, clean names), a subject
 //   and names without line breaks, only the X-Entity-Ref-ID header. The
-//   From address is always the company's (mailIdentity: <slug>@openpolsia.app
-//   for every brand, or its verified own domain); only the display name is
-//   the app's. Tags are OpenPolsia's.
+//   From address is always one of the company's (resolveFrom in mail.ts):
+//   the app's own `from` address when it is on one of the company's
+//   verified own domains (any part before the @ checkLocalPart allows, e.g.
+//   receipts@acme.com) or is <slug>@openpolsia.app; any other address
+//   (none, another company's, one on a shared domain, Resend's
+//   onboarding@resend.dev) is replaced by the company's default address
+//   (<slug>@openpolsia.app for every brand, or its default own domain) and
+//   "from" is in OpenPolsia-Rewritten. The display name is the app's.
+//   Every cap, the pause and the suppression list are the company's,
+//   whatever address it sends from; app_email logs the address used.
+//   Tags are OpenPolsia's.
 //
 // Preview: never to the real recipient. One copy goes to the founder's own
 // address ("[Preview → visitor@x.com] ..."), at most 20 a day, and its
@@ -60,7 +68,8 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
-import { singleAddress, mailIdentity, verifiedMailDomain, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { FORWARD_KIND, forwardBounced } from "./mail-routes";
 import { reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
@@ -181,8 +190,11 @@ export interface AppEmail {
   html?: string;
   text?: string;
   replyTo?: string;
-  /** The display name of the app's from (the address is always ours) */
+  /** The display name of the app's from */
   fromName?: string;
+  /** The address of the app's from, as asked (used only when the company
+   *  may send from it: resolveFrom) */
+  fromAddress?: string;
   entityRefId?: string;
   /** Checked attachments (base64 content, an allowed type) */
   attachments?: AppAttachment[];
@@ -370,6 +382,8 @@ export function parseAppEmail(j: unknown): { email: AppEmail } | { error: string
   if (b.from !== undefined && b.from !== null && typeof b.from !== "string") return { error: "`from` must be a string, like \"Acme <hello@acme.com>\"." };
   const fromName = typeof b.from === "string" ? displayName(b.from) : "";
   if (fromName && namesBrand(fromName)) return { error: "The from name can't be or contain OpenPolsia's or Firmkit's name: use your company's or app's own name." };
+  if (typeof b.from === "string" && CONTROL.test(b.from)) return { error: "`from` can't contain line breaks or control characters." };
+  const fromAddress = typeof b.from === "string" && b.from.length <= 400 ? addressIn(b.from) : "";
 
   let replyTo: string | undefined;
   const rt = b.reply_to ?? b.replyTo;
@@ -399,6 +413,7 @@ export function parseAppEmail(j: unknown): { email: AppEmail } | { error: string
       ...(text ? { text } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(fromName ? { fromName } : {}),
+      ...(fromAddress ? { fromAddress } : {}),
       ...(entityRefId ? { entityRefId } : {}),
       ...(att.attachments.length ? { attachments: att.attachments } : {}),
       rewritten
@@ -509,6 +524,16 @@ export async function globalMail(db: D1Database, now: number): Promise<GlobalMai
     accountSent: Number(row?.account_sent) || 0,
     appsSent: Number(row?.apps_sent) || 0
   };
+}
+
+/** The breaker is tripped (or D1 can't say: then as tripped). Forwards of
+ *  inbound mail (inbound-mail.ts forwardInbound) stop for it too. */
+export async function breakerTripped(db: D1Database): Promise<boolean> {
+  try {
+    return !!(await db.prepare(`SELECT 1 AS t FROM app_mail_breaker WHERE id = 1`).first());
+  } catch {
+    return true;
+  }
 }
 
 /** One company's live app email a day: its share of the account's volume. */
@@ -663,6 +688,18 @@ export function eventTags(tags: unknown): { companyId: string; app: string; env:
   return { companyId, app, env, ...(map.op_kind === NEWSLETTER_KIND ? { newsletter: true as const } : {}) };
 }
 
+/** The company of a forwarded inbound email (tags op_company and op_kind
+ *  forward, mail-routes.ts), or null. */
+export function forwardTag(tags: unknown): string | null {
+  const map: Record<string, string> = {};
+  if (Array.isArray(tags)) {
+    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
+  } else if (tags && typeof tags === "object") {
+    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
+  }
+  return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
+}
+
 /** An outbound event of the shared account (email.sent, .bounced, ...),
  *  after the webhook's signature was checked. Handled once per svix-id:
  *  the company's DO first (when one of our app emails), then the
@@ -706,6 +743,16 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       console.log("app mail event failed", String(e).slice(0, 120));
       await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
       return json({ error: "failed" }, 500);
+    }
+  }
+  // A forward of inbound mail (mail-routes.ts) bounced hard or was marked
+  // as spam: its destination has to confirm again
+  // (Suppressed too: Resend won't deliver to it, so it can't stay confirmed)
+  if (hardBounce || complaint || type === "email.suppressed") {
+    const fwd = forwardTag(d.tags);
+    if (fwd) {
+      const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+      if (to) await forwardBounced(env.DB, fwd, to).catch((e) => console.log("forward bounce not recorded", String(e).slice(0, 120)));
     }
   }
   // The account's counts (every email, ours or not) and the breaker
@@ -791,7 +838,8 @@ export const APP_MAIL_SQL = `
     error TEXT,
     resend_id TEXT,
     idem TEXT,
-    body TEXT
+    body TEXT,
+    from_addr TEXT
   );
   CREATE INDEX IF NOT EXISTS app_email_by_app ON app_email (app, env, at);
   CREATE INDEX IF NOT EXISTS app_email_by_resend ON app_email (resend_id);
@@ -864,6 +912,8 @@ interface EmailRow {
   error: string | null;
   resend_id: string | null;
   body?: string | null;
+  /** The address it went out from (null: refused before one was chosen) */
+  from_addr?: string | null;
 }
 
 /** How far a status is along (a later event never moves it back). */
@@ -941,7 +991,7 @@ export class CompanyAppMail {
   private record(row: Omit<EmailRow, "id"> & { idem?: string | null }): string {
     const id = crypto.randomUUID();
     this.sql.exec(
-      "INSERT INTO app_email (id, app, env, at, to_addr, sent_to, subject, status, error, resend_id, idem, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_email (id, app, env, at, to_addr, sent_to, subject, status, error, resend_id, idem, body, from_addr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       row.app,
       row.env,
@@ -953,7 +1003,8 @@ export class CompanyAppMail {
       row.error ? row.error.slice(0, 500) : null,
       row.resend_id,
       row.idem ?? null,
-      row.body ? row.body.slice(0, APP_MAIL_LIMITS.keptBodyChars) : null
+      row.body ? row.body.slice(0, APP_MAIL_LIMITS.keptBodyChars) : null,
+      row.from_addr ?? null
     );
     // A ring per app and environment
     this.sql.exec(
@@ -1136,9 +1187,19 @@ export class CompanyAppMail {
     const text = email.text ? (env === "preview" ? `${note}\n\n${email.text}` : email.text) : undefined;
     const kept = env === "preview" ? email.text || email.html || "" : null;
 
+    // The app's own address when the company may send from it, else the
+    // company's default (and "from" stays in OpenPolsia-Rewritten)
+    const rows = await verifiedMailDomains(this.h.env.DB, companyId);
+    const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress) : null;
+    // (With no address asked for, resolveFrom always has the default)
+    const identity = asked && !("error" in asked) ? asked : (resolveFrom(facts.slug, rows) as { address: string; replyTo: string | null; custom: boolean });
+    const rewritten = identity.custom ? email.rewritten.filter((r) => r !== "from") : email.rewritten;
+    // Mail from this address is the company's own from now on (no loops)
+    if (identity.custom) await recordSentFrom(this.h.env.DB, companyId, identity.address);
+
     if (await this.h.evalCompany?.().catch(() => false)) {
       const id = `dry-run-${crypto.randomUUID()}`;
-      this.record({ ...base, sent_to: sentTo, status: "dry-run", error: null, resend_id: id, idem, body: email.text || email.html || "" });
+      this.record({ ...base, sent_to: sentTo, from_addr: identity.address, status: "dry-run", error: null, resend_id: id, idem, body: email.text || email.html || "" });
       return { status: 200, body: { id } };
     }
     // All companies' app email: a slot in this second (D1; refused when D1 fails)
@@ -1147,7 +1208,6 @@ export class CompanyAppMail {
       return refuse(fail(429, "rate_limit_exceeded", "OpenPolsia's app email is busy right now. Try again in a minute.", { "retry-after": "60" }));
     }
 
-    const identity = mailIdentity(facts.slug, await verifiedMailDomain(this.h.env.DB, companyId));
     const name = (email.fromName || displayName(`${facts.name} <x@x.x>`) || facts.slug).replace(/"/g, "");
     const headers: Record<string, string> = {};
     if (email.entityRefId) headers["X-Entity-Ref-ID"] = email.entityRefId;
@@ -1198,12 +1258,13 @@ export class CompanyAppMail {
       if (this.h.waitUntil) this.h.waitUntil(p);
       else await p;
     }
-    this.record({ ...base, sent_to: sentTo, status: env === "preview" ? "preview" : "sent", error: null, resend_id: r.id || null, idem, body: kept });
+    this.record({ ...base, sent_to: sentTo, from_addr: identity.address, status: env === "preview" ? "preview" : "sent", error: null, resend_id: r.id || null, idem, body: kept });
     return {
       status: 200,
       body: { id: r.id },
       headers: {
-        "OpenPolsia-Rewritten": email.rewritten.join(", "),
+        ...(rewritten.length ? { "OpenPolsia-Rewritten": rewritten.join(", ") } : {}),
+        "OpenPolsia-From": identity.address,
         ...(env === "preview" ? { "OpenPolsia-Preview": `sent to the founder, not to ${email.to}` } : {})
       }
     };
@@ -1262,7 +1323,7 @@ export class CompanyAppMail {
 
   /** The emails of one app environment since a time (testApp). */
   since(app: string, env: AppEnv, at: number): EmailRow[] {
-    return [...this.sql.exec("SELECT id, app, env, at, to_addr, sent_to, subject, status, error, resend_id FROM app_email WHERE app = ? AND env = ? AND at >= ? ORDER BY at, rowid", app, env, at)] as EmailRow[];
+    return [...this.sql.exec("SELECT id, app, env, at, to_addr, sent_to, from_addr, subject, status, error, resend_id FROM app_email WHERE app = ? AND env = ? AND at >= ? ORDER BY at, rowid", app, env, at)] as EmailRow[];
   }
 
   /** appEmailLog: the last emails of one app environment, or one in full. */
@@ -1277,7 +1338,7 @@ export class CompanyAppMail {
       };
     }
     const limit = Math.min(Math.max(Math.floor(Number(input.limit) || 20), 1), 100);
-    const rows = [...this.sql.exec("SELECT id, app, env, at, to_addr, sent_to, subject, status, error, resend_id, body IS NOT NULL AS has_body FROM app_email WHERE app = ? AND env = ? ORDER BY at DESC, rowid DESC LIMIT ?", input.app, env, limit)] as (EmailRow & { has_body: number })[];
+    const rows = [...this.sql.exec("SELECT id, app, env, at, to_addr, sent_to, from_addr, subject, status, error, resend_id, body IS NOT NULL AS has_body FROM app_email WHERE app = ? AND env = ? ORDER BY at DESC, rowid DESC LIMIT ?", input.app, env, limit)] as (EmailRow & { has_body: number })[];
     return {
       app: input.app,
       env,
@@ -1302,6 +1363,7 @@ function emailView(r: EmailRow) {
     at: new Date(r.at).toISOString(),
     to: wrapUntrusted(`recipient of an email the app ${r.app} sent`, r.to_addr),
     ...(r.sent_to && r.sent_to !== r.to_addr ? { sentTo: r.sent_to } : {}),
+    ...(r.from_addr ? { from: r.from_addr } : {}),
     subject: wrapUntrusted(`subject of an email the app ${r.app} sent`, r.subject),
     status: r.status,
     ...(r.error ? { error: wrapUntrusted(`why an email of the app ${r.app} wasn't sent`, r.error) } : {}),
@@ -1316,6 +1378,7 @@ function formatEmailLine(r: EmailRow & { has_body?: number }): string {
     `to ${r.to_addr}`,
     r.sent_to && r.sent_to !== r.to_addr ? `(copy to the founder)` : "",
     JSON.stringify(r.subject) + (r.error ? `: ${r.error}` : ""),
+    r.from_addr ? `(from ${r.from_addr})` : "",
     `[id ${r.id}${r.has_body ? ", body kept" : ""}]`
   ]
     .filter(Boolean)

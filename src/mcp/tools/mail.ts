@@ -3,7 +3,7 @@
 // markers (cards.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { sendCompanyEmail } from "../../capabilities/email/mail";
+import { replyFromFor, resolveFrom, sendCompanyEmail, verifiedMailDomains } from "../../capabilities/email/mail";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
@@ -15,14 +15,16 @@ export function mailTools(ctx: ToolContext) {
   const site = () => siteOf(ctx);
   return {
     sendMail: tool({
-      description: "Send an email from the company's email address",
+      description:
+        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address.",
       inputSchema: z.object({
         to: z.string().describe("Recipient email address"),
         subject: z.string().describe("Email subject"),
-        body: z.string().describe("Email body (plain text)")
+        body: z.string().describe("Email body (plain text)"),
+        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address")
       }),
-      execute: async ({ to, subject, body }) => {
-        const out = await sendCompanyEmail(ctx, { to, subject, body });
+      execute: async ({ to, subject, body, from }) => {
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)
@@ -185,7 +187,7 @@ export function mailTools(ctx: ToolContext) {
 
     draftReply: tool({
       description:
-        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in pendingApprovals; the founder edits and sends it.",
+        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in pendingApprovals; the founder edits and sends it. It goes out from the address the customer wrote to when that is on one of the company's verified own email domains, else from the default address.",
       inputSchema: z.object({
         emailId: z.string().describe("Id of the email you answer"),
         body: z.string().describe("The full draft reply (plain text). Leave a clear placeholder for anything you can't answer from the website or documents."),
@@ -195,8 +197,14 @@ export function mailTools(ctx: ToolContext) {
       }),
       execute: async ({ emailId, body, subject, to, note }) => {
         const out = draftReply(sql, site(), { emailId, body, subject, to, note });
-        if ("card" in out) ctx.onDataChange?.("card");
-        return out;
+        if (!("card" in out)) return out;
+        ctx.onDataChange?.("card");
+        // The address it will go out from (as approving it decides)
+        const original = [...sql.exec("SELECT to_addr FROM email WHERE id = ?", emailId)][0] as { to_addr?: string } | undefined;
+        const rows = await verifiedMailDomains(ctx.db, ctx.companyId);
+        const asked = resolveFrom(ctx.companySlug, rows, replyFromFor(original?.to_addr));
+        const from = "error" in asked ? resolveFrom(ctx.companySlug, rows) : asked;
+        return { ...out, ...("address" in from ? { from: from.address } : {}) };
       }
     }),
 

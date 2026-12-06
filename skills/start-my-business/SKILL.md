@@ -63,7 +63,7 @@ With the profile done, propose the improved page in six lines: the design direct
 
 ## 5. The email address
 
-The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, the profile, the plan) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainSteps` gives the records to add at their provider and what is still missing, and `setupMailDomain` moves the company's email to it (hello@their domain; `mailDomainStatus` checks the records).
+The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the live page with its link, the profile, the plan) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainSteps` gives the records to add at their provider and what is still missing, and `setupMailDomain` moves the company's email to it (hello@their domain by default; once verified, any address there works for `sendMail` from and for apps, and mail to any address there arrives; `mailDomainStatus` checks the records, `setMailRoute` forwards or drops mail per address).
 
 ## 6. The first customers
 

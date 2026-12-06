@@ -93,7 +93,7 @@ import { z } from "zod/v4";
 import type { Env } from "../../platform/types";
 import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
-import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomain } from "../email/mail";
+import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
 import {
   CompanyUsage,
@@ -1277,16 +1277,20 @@ export class CompanyApps {
   /** deployApp's note for an app with "email": true. */
   private async emailDeployNote(): Promise<Record<string, unknown>> {
     let from: string | null = null;
+    let fromDomains: string[] = [];
     try {
       const companyId = await this.o.companyId();
       const row = await this.o.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
-      if (row?.slug) from = mailIdentity(row.slug, await verifiedMailDomain(this.o.env.DB, companyId)).address;
+      const rows = await verifiedMailDomains(this.o.env.DB, companyId);
+      if (row?.slug) from = mailIdentity(row.slug, rows[0] || null).address;
+      fromDomains = rows.map((r) => r.domain);
     } catch {}
     return {
       ...(from ? { from } : {}),
+      ...(fromDomains.length ? { fromDomains } : {}),
       preview: "to the founder's own address only (subject [Preview → recipient])",
       production: "sent to the recipient",
-      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <any@address>", to, subject, html})}): one recipient per email, the From address is always the company\'s.',
+      how: 'fetch("https://api.resend.com/emails", {method: "POST", headers: {Authorization: `Bearer ${env.RESEND_KEY}`, "Content-Type": "application/json"}, body: JSON.stringify({from: "Name <receipts@your-domain>", to, subject, html})}): one recipient per email. `from` may be any address on one of the company\'s verified own email domains (fromDomains); any other address goes out from the company\'s default address (from).',
       check: "appEmailLog shows what was sent (preview: with the body)."
     };
   }
