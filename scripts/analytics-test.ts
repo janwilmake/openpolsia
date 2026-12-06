@@ -1,10 +1,8 @@
 // Tests for src/analytics.ts (classification, aggregation, retention), with
 // Node's built-in SQLite (Node 22.5+) standing in for the Durable Object's.
 // Run: npm run check:analytics (scripts/check.mjs bundles this).
-// The panel's place in the dashboard is checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { ANALYTICS_PANEL_SCRIPT } from "../src/pages/analytics-panel";
 import {
   classifyAgent,
   hitFrom,
@@ -394,36 +392,6 @@ test("retention: 90 days, today's visitor hashes, no hourly table", () => {
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_day WHERE day = '2020-01-01'").c, 0);
   clearAnalytics(sql, "site");
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_day").c, 0);
-});
-
-test("panel from stored data: escapes visitor-made strings, empty state, switches, N+", () => {
-  // The card's line and its Details fold, together
-  const r = new Function(ANALYTICS_PANEL_SCRIPT + "; return [renderAnalyticsPanel, renderAnalyticsDetails];")() as ((d: any) => string)[];
-  const render = (d: any) => r[0](d) + r[1](d);
-  const { sql } = db();
-  ensureAnalytics(sql);
-  const evil = '/"><img src=x onerror=alert(1)>';
-  applyHits(
-    sql,
-    [
-      { ...SITE, path: evil, status: 200, agent: "human", view: true, visitor: "ab", source: "<b>x</b>" },
-      { ...SITE, path: evil, status: 404, agent: "ai", name: "<svg/onload=1>" },
-      { ...SITE, path: evil, status: 200, agent: "human", api: true, method: "POST" }
-    ],
-    NOW
-  );
-  const out = render(analyticsSummary(sql, "site", "production", 7, NOW));
-  assert.ok(!out.includes("<img"), "no raw img tag");
-  assert.ok(!out.includes("<b>x"), "no raw b tag");
-  assert.ok(!out.includes("<svg/"), "no raw svg from a name");
-  assert.ok(out.includes("&lt;img src=x onerror=alert(1)&gt;"));
-  assert.ok(out.includes('data-an-set="days"') && !out.includes('data-an-set="env"') && out.includes("Visitors per day") && out.includes("API calls"));
-  const capped = render({ ...analyticsSummary(sql, "site", "production", 7, NOW), totals: { ...analyticsSummary(sql, "site", "production", 7, NOW).totals, visitors: 20000 }, visitorsCapped: true });
-  assert.ok(capped.includes("20,000+"));
-  const fresh = db().sql;
-  ensureAnalytics(fresh);
-  const empty = render(analyticsSummary(fresh, "site", "production", 7, NOW));
-  assert.ok(empty.includes("No visits") && !empty.includes('data-an-set="env"'));
 });
 
 console.log(`\n${passed} tests passed`);

@@ -67,7 +67,6 @@ import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/pages/admin
 import { askApproval, liveModeText, monthText } from "../src/stripe-tools";
 import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/fee-tiers";
 import { planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/stripe-fee-rebates";
-import { paymentsHTML } from "../src/pages/payments-panel";
 import { webhookWarningsHTML } from "../src/pages/admin-metrics";
 
 let passed = 0;
@@ -1491,46 +1490,21 @@ await test("revenue per charge: captured only, refunds by the increase (any orde
   assert.equal((await ev("evt_pay4", "charge.succeeded", charge("ch_4", { amount: 700, amount_captured: 700 }))).status, 200);
   s = await paymentsSummary(env, "c1");
   assert.equal(s.revenue.test[0].gross, 5100);
-  // The dashboard's Payments section
   d1db.prepare("DELETE FROM stripe_charge WHERE charge_id = 'ch_4'").run();
-  const html = paymentsHTML(await paymentsSummary(env, "c1"), "c1");
-  assert.match(html, /Test mode<\/span><span>Ready/);
-  assert.match(html, /€44\.00 paid \(3\) · €12\.00 refunded · €10\.00 lost in disputes · €6\.40 OpenPolsia fee \(about 20%\) · <strong>€15\.60 for you<\/strong>/);
 });
 
-await test("Payments panel: no country chosen beforehand, and the selector only when it matters", async () => {
-  const base = await paymentsSummary(env, "c1");
-  const view = (state: "none" | "setting_up" | "ready", detailsSubmitted = false, due: string[] = base.live.due) =>
-    paymentsHTML({ ...base, live: { ...base.live, state, detailsSubmitted, due } }, "c1");
-  const fresh = view("none");
-  assert.match(fresh, /<select id="pay-country"[^>]*><option value="">Choose your country<\/option>/);
-  assert.ok(!/selected/.test(fresh));
-  assert.match(fresh, /can't change later/);
-  assert.match(fresh, /Take payments live/);
-  const halfway = view("setting_up");
-  assert.ok(!halfway.includes("pay-country") && halfway.includes("Continue with Stripe"));
-  assert.ok(!view("setting_up", true).includes("pay-start"), "Stripe is checking: nothing to click");
-  assert.ok(!view("ready", true, []).includes("pay-start"));
-  // Taking payments while Stripe wants more: the one thing to click
-  const due = view("ready", true, ["individual.verification.document"]);
-  assert.ok(due.includes("Live · Stripe needs details") && due.includes("Continue with Stripe") && !due.includes("pay-country"));
-});
-
-await test("stripeStatus and the dashboard agree: taking payments, but Stripe needs details or payouts are paused", async () => {
+await test("stripeStatus: taking payments, but Stripe needs details or payouts are paused", async () => {
   const base = await paymentsSummary(env, "c1");
   const at = (live: Partial<typeof base.live>) => {
     const p = { ...base, live: { ...base.live, state: "ready" as const, detailsSubmitted: true, payoutsEnabled: true, due: [] as string[], disabledReason: null, ...live } };
-    return { html: paymentsHTML(p, "c1"), ai: liveModeText(p) };
+    return { ai: liveModeText(p) };
   };
   const ok = at({});
-  assert.match(ok.html, /<span>Payments<\/span><span>Live<\/span>/);
   assert.equal(ok.ai, "taking real payments");
   const due = at({ due: ["individual.verification.document"] });
-  assert.ok(due.html.includes("Live · Stripe needs details"));
   assert.match(due.ai, /^taking real payments, but Stripe needs details: individual\.verification\.document\./);
   assert.match(due.ai, /Continue with Stripe" in the Payments section/);
   const paused = at({ payoutsEnabled: false, disabledReason: "requirements.past_due" });
-  assert.ok(paused.html.includes("Live · Payouts paused"));
   assert.match(paused.ai, /^taking real payments, but payouts are paused \(requirements past due\)/);
   const both = at({ due: ["external_account"], payoutsEnabled: false });
   assert.ok(both.ai.includes("Stripe needs details: external_account") && both.ai.includes("payouts are paused") && both.ai.includes("adding the details above lifts it"), both.ai);
@@ -1778,12 +1752,11 @@ await test("live approval for apps: a kind of request, not each visitor's: 50 re
   const refund = pending().find((c) => /refund/.test(c.title))!;
   assert.equal(refund.title, "Your app shop wants to refund any payment, in full or in part, up to the daily refund limit");
   assert.match(JSON.parse(refund.payload).example, /Refund €10\.00 of payment pi_2/);
-  // The Payments section shows the rule, with Revoke
+  // stripeStatus lists the rule
   const s = await paymentsSummary(env, "c1");
   const rule = s.rules.find((r) => r.app === "shop")!;
   assert.equal(rule.allows, "give free trials of up to 60 days");
   assert.equal(rule.request, "POST /v1/checkout/sessions");
-  assert.match(paymentsHTML(s, "c1"), /Allowed for apps[\s\S]*<strong>shop<\/strong> may give free trials of up to 60 days <span class="pay-sub">POST \/v1\/checkout\/sessions<\/span>[\s\S]*Revoke/);
   // Revoked: that kind asks again (a new card)
   assert.equal(await revokeAppRules(DB, "c1", { id: rule.id }), 1);
   assert.equal((await trial(53)).status, 403);
@@ -1900,10 +1873,9 @@ await test("live approval for apps: after a no the kind isn't asked again for 7 
   assert.match(msg, new RegExp(`said no to this kind of request; it isn't asked about again until ${until}`));
   assert.match(msg, /allow it in the Payments section/);
   assert.equal(ruleCards().length, n, "no new card");
-  // Payments section and stripeStatus
+  // The summary and stripeStatus
   const s = await paymentsSummary(env, "c1");
   assert.equal(s.refused.length, 1);
-  assert.match(paymentsHTML(s, "c1"), new RegExp(`Refused for apps[\\s\\S]*<strong>shop</strong> may not give free trials of up to 60 days \\(until ${until}\\)[\\s\\S]*paymentsAllow[\\s\\S]*>Allow<`));
   const st = await run(tools().stripeStatus);
   assert.match(st.appApprovals.refused[0], new RegExp(`^shop may not give free trials of up to 60 days \\(POST /v1/checkout/sessions\\); not asked again until ${until}`));
   // A rejection hook can't be approved as a card of its own
@@ -2439,7 +2411,7 @@ await test("payments without webhook events: stripeStatus reads the latest charg
     const none = await stripeTools({ sql: c1.sql, env, companyId: "c2", slug: () => "beta", apps: c1.apps }).stripeEvents.execute!({}, { toolCallId: "t", messages: [] } as any) as any;
     if (!none.events.length) assert.match(none.note, /stripeStatus/);
 
-    // The dashboard: only for a mode without its Connect webhook endpoint
+    // Read from Stripe: only for a mode without its Connect webhook endpoint
     d1db.prepare("DELETE FROM stripe_charge WHERE charge_id = 'ch_live_dollar'").run();
     forgetChargeReads();
     let m = calls.length;
@@ -2453,9 +2425,6 @@ await test("payments without webhook events: stripeStatus reads the latest charg
       p = await paymentsSummary(env, "c1", { fromStripe: true });
       assert.ok(calls.slice(m).some((x) => x.path === "/v1/charges" && x.headers["stripe-account"] === live!.account_id), "read from Stripe");
       assert.ok(p.recent.some((r) => r.mode === "live" && r.amount === 100), JSON.stringify(p.recent));
-      const html = paymentsHTML(p, "c1");
-      assert.match(html, /Recent payments/);
-      assert.match(html, /\$1\.00/);
       // A later webhook event for the same charge changes nothing (amounts only go up)
       p = await paymentsSummary(env, "c1");
       assert.equal(p.revenue.live[0].gross, 100);
@@ -2467,7 +2436,7 @@ await test("payments without webhook events: stripeStatus reads the latest charg
   }
 });
 
-await test("Payments panel once the live account takes payments: live only (many newer test payments don't hide the live one), test mode in a closed fold", async () => {
+await test("payments once the live account takes payments: many newer test payments don't hide the live one", async () => {
   const was = d1db.prepare("SELECT charges_enabled, payouts_enabled, details_submitted, requirements_due, updated_at FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").get() as any;
   assert.ok(was, "c1 has a live account");
   // c1's payments so far, put back afterwards
@@ -2483,25 +2452,11 @@ await test("Payments panel once the live account takes payments: live only (many
     let s = await paymentsSummary(env, "c1");
     assert.equal(s.recent.filter((r) => r.mode === "test").length, 10, "the latest 10 test payments");
     assert.deepEqual(s.recent.filter((r) => r.mode === "live").map((r) => r.description), ["Bike day"], "the older live payment is kept");
-    let html = paymentsHTML(s, "c1");
-    assert.match(html, /Test mode<\/span><span>Ready[\s\S]*Live payments<\/span><span>Stripe is checking/);
-    assert.match(html, /Test revenue \(no real money\)/);
-    assert.ok(!html.includes("<details"), "no fold before live takes payments");
-    assert.ok(!html.includes("Bike day"), "10 newest payments, mixed, as before");
-    // Taking payments: one status line, live revenue and payments only
+    // Taking payments: the live one still there
     d1db.prepare("UPDATE stripe_account SET charges_enabled = 1, payouts_enabled = 1, requirements_due = '[]', updated_at = ? WHERE company_id = 'c1' AND mode = 'live'").run(new Date().toISOString());
     s = await paymentsSummary(env, "c1");
-    html = paymentsHTML(s, "c1");
-    const [main, fold] = html.split('<details class="section-item pay-test">');
-    assert.match(main, /<span>Payments<\/span><span>Live<\/span>/);
-    assert.match(main, />Revenue<\/div><div class="pay-line">€25\.00 paid \(1\)/);
-    assert.match(main, /Recent payments<\/div><div class="pay-line">€25\.00 · Bike day · /);
-    assert.ok(!/Test mode|Try \d|no real money|\$1\.00/.test(main), main);
-    assert.ok(fold && fold.startsWith("<summary>Test mode</summary>"), "a closed fold at the bottom");
-    assert.match(fold, /Revenue \(no real money\)<\/div><div class="pay-line">\$12\.00 paid \(12\)/);
-    assert.equal((fold.match(/ · Try \d+ · /g) || []).length, 10);
-    assert.ok(!fold.includes("Bike day"));
-    // The AI still sees both modes
+    assert.deepEqual(s.recent.filter((r) => r.mode === "live").map((r) => r.description), ["Bike day"]);
+    // stripeStatus sees both modes
     const st = await run(tools().stripeStatus);
     assert.ok(st.recentPayments.some((r: any) => r.mode === "test") && st.recentPayments.some((r: any) => r.mode === "live"));
     assert.equal(st.revenue.test[0].gross, 1200);
@@ -2759,7 +2714,6 @@ await test("a refund in the Stripe dashboard: the fee on it goes back once (part
   // Fully refunded: nothing for anyone
   const s = await paymentsSummary(env, "c9");
   assert.deepEqual(s.revenue.test, [{ currency: "eur", payments: 1, gross: 1000, refunds: 1000, disputes: 0, fee: 0, feeEstimated: false, net: 0 }]);
-  assert.match(paymentsHTML(s, "c9"), /€10\.00 paid \(1\) · €10\.00 refunded · €0\.00 OpenPolsia fee · <strong>€0\.00 for you<\/strong>/);
   // A charge without a fee costs no call
   const k = calls.length;
   await feeEv("evt_f_nofee", "charge.refunded", { id: "ch_nofee", object: "charge", amount: 500, amount_captured: 500, amount_refunded: 500, currency: "eur", created: NOW_S });

@@ -16,7 +16,7 @@
 //   step with its trash row; a deploy that raced a delete deploys nothing;
 //   no delete during a database move; per-run delete limits; a Git
 //   restore's Undo
-// - no delete card is left; the chat shows a deletion as one line with Undo
+// - no delete card is left
 // Runs against fakes: Node's SQLite for the Durable Objects and D1, an
 // in-memory R2 and Artifacts, the fake Worker Loader and AppHosts
 // (scripts/app-fakes.ts).
@@ -31,8 +31,6 @@ import { appTools } from "../src/apps";
 import { createCompanyBash, DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/bash-routes";
 import { CARD_TABLE_SQL, createCard } from "../src/cards";
 import { SECRET_TABLE_SQL } from "../src/secrets";
-import { TRASH_SCRIPT, trashBoxHTML } from "../src/pages/trash-box";
-import { CHAT_ITEMS_SCRIPT } from "../src/pages/chat-items";
 import { sqlShim, fakeCompany } from "./app-fakes";
 
 let passed = 0;
@@ -809,7 +807,7 @@ await test("isolation: a company can't restore or purge another company's delete
   assert.deepEqual(r1.fa.deleted, [], "c1's repository isn't deleted");
 });
 
-// ---------- No delete cards; the chat line ----------
+// ---------- No delete cards ----------
 
 await test("no card approves a deletion: deleteApp and deleteRepo make none, and the AI can't make an app card itself", async () => {
   const sql = doSql();
@@ -821,45 +819,6 @@ await test("no card approves a deletion: deleteApp and deleteRepo make none, and
   } finally {
     c.cleanup();
   }
-});
-
-await test("the chat shows a deletion as one chat item: one line with Undo for a delete tool, the line after the item for other tools; the Trash box", async () => {
-  const page = (withUndo: boolean) =>
-    new Function(
-      "COMPANY_ID",
-      "refreshDashboard",
-      `function cardEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }\n${CHAT_ITEMS_SCRIPT}\n${withUndo ? TRASH_SCRIPT : ""}\nreturn { chatItems: chatItems, chatToolHTML: chatToolHTML, CHAT_UNDONE: CHAT_UNDONE${withUndo ? ", renderTrashBox: renderTrashBox" : ""} };`
-    )("c1", () => {});
-  const chat = page(true);
-  const t = { id: "11111111-2222-3333-4444-555555555555", line: "Deleted app <shop>" };
-  const row = (id: string, type: string, content: unknown) => ({ id, type, role: "assistant", content: JSON.stringify(content), run_id: "run1" });
-  const call = row("c1", "tool_call", { tool: "deleteApp", input: { name: "shop" }, callId: "k1" });
-  // While it runs: the usual item (spinner)
-  const [pending] = chat.chatItems([call]);
-  assert.match(chat.chatToolHTML(pending, true), /chat-tool-pending[\s\S]*Delete shop/);
-  // Done: one item, and it is the single line
-  const items = chat.chatItems([call, row("r1", "tool_result", { tool: "deleteApp", callId: "k1", result: { deleted: "shop", trashed: [t] } })]);
-  assert.equal(items.length, 1, "one item per call");
-  const html = chat.chatToolHTML(items[0], false);
-  assert.ok(!html.includes("<details"), "no tool box");
-  assert.match(html, /^<div class="chat-trash"><span>Deleted app &lt;shop&gt;<\/span><span>·<\/span><button[^>]*data-trash-id="11111111-2222-3333-4444-555555555555"[^>]*>Undo<\/button><\/div>$/);
-  // A failed delete shows as usual
-  const failedItem = chat.chatItems([call, row("r1", "tool_result", { tool: "deleteApp", callId: "k1", result: { error: "No app" } })])[0];
-  assert.match(chat.chatToolHTML(failedItem, false), /chat-tool-failed/);
-  // Another tool (bash deleting files): its item, then the line
-  const bash = chat.chatItems([row("c2", "tool_call", { tool: "justBash", input: { command: "curl" }, callId: "k2" }), row("r2", "tool_result", { tool: "justBash", callId: "k2", result: { stdout: "{}", trashed: [t] } })])[0];
-  assert.match(chat.chatToolHTML(bash, false), /<\/details><div class="chat-trash">.*Undo/);
-  // After Undo the line says so, also when the chat paints again
-  chat.CHAT_UNDONE[t.id] = "Restored app shop";
-  assert.match(chat.chatToolHTML(items[0], false), /Deleted app &lt;shop&gt;<\/span><span>·<\/span><span>Restored app shop<\/span>/);
-  // The Tasks page (no Undo there): the line without a button
-  const tasks = page(false);
-  const titem = tasks.chatItems([call, row("r1", "tool_result", { tool: "deleteApp", callId: "k1", result: { trashed: [t] } })])[0];
-  assert.equal(tasks.chatToolHTML(titem, false), '<div class="chat-trash"><span>Deleted app &lt;shop&gt;</span></div>');
-  const box = [{ id: t.id, kind: "app", name: "<shop>", line: t.line, deletedAt: "2026-12-01T10:00:00Z", deletedBy: "ai", purgeAt: "2026-12-08T10:00:00Z" }];
-  assert.equal(chat.renderTrashBox(box), trashBoxHTML(box), "server and browser render the same");
-  assert.ok(!trashBoxHTML(box).includes("<shop>"), "escaped");
-  assert.equal(trashBoxHTML([]), "");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

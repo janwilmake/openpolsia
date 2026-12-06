@@ -108,7 +108,7 @@ import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STAR
 import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER } from "../src/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
 import { syncActiveCompanies } from "../src/plan";
-import { agentsHTML, AGENTS_SCRIPT } from "../src/pages/agents-panel";
+import { movedPageHTML } from "../src/pages/moved";
 import { receiveUpload, planEntry, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/caps";
@@ -1157,19 +1157,6 @@ await test("a tool that throws: the agent gets a plain line, the real error only
   assert.match(JSON.stringify(logged), /internal_thing/);
 });
 
-await test("Connected agents: server and browser render the same HTML, escaped", () => {
-  const render = new Function(AGENTS_SCRIPT + "; return renderAgents;")() as (g: unknown) => string;
-  const grants = [
-    { id: "g1", client: 'Claude <script>"x"', createdAt: now, lastUsedAt: now },
-    { id: "g2", client: "Cursor", createdAt: now, lastUsedAt: null }
-  ];
-  for (const g of [grants, []]) assert.equal(render(g), agentsHTML(g));
-  assert.doesNotMatch(agentsHTML(grants), /<script>/);
-  assert.match(agentsHTML([]), /claude mcp add --transport http openpolsia https:\/\/openpolsia\.com\/mcp/);
-  assert.match(agentsHTML(grants), /<a href="\/mcp"[^>]*>How to connect<\/a>/);
-  assert.equal(agentsHTML(undefined), "");
-});
-
 // ---------- Step 2: Build ----------
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -1295,7 +1282,7 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
   const who = toolJson(await callTool(build.access_token, "whoami"));
   assert.equal(who.connection.access, "full");
-  assert.doesNotMatch(agentsHTML(await listCompanyGrants(DB, "c1")), /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
+  assert.doesNotMatch(movedPageHTML({ user: "f", grants: await listCompanyGrants(DB, "c1"), notice: null }), /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
 });
 
 let blogLink = "";

@@ -15,7 +15,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, RECONCILE_FRESH_MS, raiseAllowed, lastReconciledAt, usageCost } from "../src/usage";
 import { RECONCILE, dayDrift, daysBetween, graphql, isFlagged, parseHostName, reconcileReport, reconcileUsage, runDays, settledThrough } from "../src/usage-reconcile";
-import { usageHTML } from "../src/pages/usage-panel";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
 let passed = 0;
@@ -380,9 +379,6 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     assert.ok(!("error" in out), String((out as any).error));
     assert.equal((out as any).status.cap, 100);
     assert.equal((out as any).status.capMax, 500);
-    // The founder sees the budget in one line, with nothing to set
-    const html = usageHTML((out as any).status);
-    assert.ok(html.includes("Usage this month: <strong>$0.00</strong> of $100") && !/<input|budget/i.test(html), html);
     // The AI hears it, and that nobody changes it from the chat
     assert.match(String((await c.apps.usageReport()).note), /The budget is \$100 a month, the plan's: neither the founder nor you can change it/);
     // Never told by a run (no usage to reconcile): the raise holds as long
@@ -610,9 +606,6 @@ await test("run: no stop on Cloudflare's numbers while RECONCILE_ENFORCE is off;
     assert.equal(s.reached, true, `$${s.cost.toFixed(2)} by Cloudflare's numbers, of $2`);
     assert.ok(t.told.includes("reached"), "the owner hears of it");
     assert.ok((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, "no app code runs");
-    // The panel: one red line with the cost counted, and paused
-    const html = usageHTML(s);
-    assert.ok(html.includes('<div class="use-line use-full">Usage this month: <strong>$3.00</strong> of $2.00</div>') && html.includes("Paused for this month"), html);
     // A wrong stop: the admin sets the month's Cloudflare numbers aside
     const lifted = await atTime(NOW, () => t.c.apps.ignoreCloud("2026-12"));
     assert.equal(lifted.reached, false);
