@@ -4165,7 +4165,7 @@ await test("the app tools without a company answer that one is needed", async ()
 // ---------- MCP only, step 5: skills over MCP (mcp-skills.ts, mcp-stage.ts) ----------
 
 const SKILLS_DIR = join(ROOT, "skills");
-const MCP_TOOL_SET = new Set([...toolNamesFor("mcp"), ...ACCOUNT_TOOL_NAMES]);
+const MCP_TOOL_SET = new Set([...toolNamesFor("mcp"), ...ACCOUNT_TOOL_NAMES, ...APP_TOOL_NAMES]);
 const sha256 = (text: string) => "sha256:" + createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
 const filesOnDisk = (name: string): string[] =>
   (readdirSync(join(SKILLS_DIR, name), { recursive: true, withFileTypes: true }) as any[])
@@ -4218,7 +4218,7 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
   assert.equal(parseFrontmatter("no frontmatter"), null);
 });
 
-await test("skills: they name only tools of the mcp scope and the account, and only skills and files that exist", () => {
+await test("skills: they name only tools of the mcp scope, the account and the apps, and only skills and files that exist", () => {
   for (const name of SKILL_NAMES) {
     const files = SKILL_SOURCES[name];
     const used = new Set<string>();
@@ -4246,11 +4246,11 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
     "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 emails a day/i, /reply "no thanks"/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/],
-    "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/],
+    "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
-    "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/],
+    "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
     launch: [/moves real money/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/],
-    "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/]
+    "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
   // The sign-up recipe is the one the company AI gets, word for word
