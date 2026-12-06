@@ -72,6 +72,7 @@ import {
   registrationStatus,
   sandboxOn,
   salesOn,
+  salesOnFor as salesOnForCompany,
   setAutoRenew,
   zoneFor,
   type DnsRecord,
@@ -283,6 +284,13 @@ export async function anyRegistrations(env: Env): Promise<boolean> {
   return !!r;
 }
 
+/** This company may buy (DOMAIN_SALES "1", or a list naming its id or slug). */
+async function salesOnForId(env: Env, companyId: string): Promise<boolean> {
+  if (!salesOn(env)) return false;
+  const co = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`).bind(companyId).first<{ id: string; slug: string | null }>();
+  return !!co && salesOnForCompany(env, co);
+}
+
 /** The crons and the page run: selling, or something was bought before. */
 export async function domainSalesActive(env: Env): Promise<boolean> {
   return salesOn(env) || (await anyRegistrations(env));
@@ -387,7 +395,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
   const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
   if (mine) return { boughtHere: regView(mine), page, note: "The founder sees the same on the page: dates, renewal, DNS records, transfer out." };
-  if (!salesOn(env)) return { error: "Buying domains isn't available yet." };
+  if (!(await salesOnForId(env, o.companyId))) return { error: "Buying domains isn't available yet." };
   const c = cleanBuyName(o.name);
   if ("error" in c) return { error: c.error };
   const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years) || 1)));
@@ -585,7 +593,7 @@ export async function startPurchase(
   env: Env,
   o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null }
 ): Promise<PurchaseResult> {
-  if (!salesOn(env)) return { ok: false, error: "Buying domains isn't available yet." };
+  if (!(await salesOnForId(env, o.companyId))) return { ok: false, error: "Buying domains isn't available yet." };
   const el = await eligibility(env, o.companyId);
   if (!el.ok) return el;
   const c = cleanBuyName(o.form.domain);

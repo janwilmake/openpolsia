@@ -82,7 +82,9 @@ export interface Env {
   /** Domains bought here (domain-sales.ts): "1" sells new ones (off by
    *  default). Renewals and status of domains already bought run whenever
    *  CF_REGISTRAR_TOKEN and CF_REGISTRAR_ACCOUNT_ID are set and something
-   *  was bought, flag or not; the token alone changes nothing. */
+   *  was bought, flag or not; the token alone changes nothing. Or a
+   *  comma-separated list of company ids or slugs: only those sell (a test
+   *  in prod); every other company is exactly as with it off. */
   DOMAIN_SALES?: string;
   /** "1": the Registrar's sandbox (registrar-sandbox endpoints: fake
    *  domains, nothing billed) and no Stripe payment (a confirm button) */

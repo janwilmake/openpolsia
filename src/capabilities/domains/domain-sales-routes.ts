@@ -33,7 +33,7 @@ import {
   taxOn,
   type Quote
 } from "./domain-sales";
-import { registrarConfigured, salesOn, sandboxOn } from "./registrar";
+import { registrarConfigured, salesOn, salesOnFor, sandboxOn } from "./registrar";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
 import { reserveDailyLimit } from "../../platform/caps";
 
@@ -67,7 +67,7 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
   if (!company) return page ? Response.redirect(url.origin + "/dashboard", 302) : json({ error: "Not found" }, 404);
   // Not selling: only a company that bought domains here sees their page
-  if (!salesOn(env) && !(await companyRegs(env.DB, company.id)).length) return null;
+  if (!salesOnFor(env, company) && !(await companyRegs(env.DB, company.id)).length) return null;
   const user = { id: session.user.id, email: String(session.user.email || "") };
   const back = (done: string) => Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}/domains?done=${done}`, 303);
 
@@ -135,7 +135,7 @@ async function render(
   }
   const buyName = o.buyName ?? url.searchParams.get("buy");
   let buy: BuyView | null = null;
-  if (buyName && salesOn(env)) {
+  if (buyName && salesOnFor(env, company)) {
     const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
     const c = cleanBuyName(buyName);
     let q: Quote;

@@ -1007,6 +1007,38 @@ await test("transfer out after this year's renewal was charged, before Cloudflar
   assert.ok(emails.some((m) => m.to === "ada@acme.example" && /renewal payment refunded/.test(m.subject) && /moved to another registrar/.test(m.text)));
 });
 
+// ---------- DOMAIN_SALES as a list of companies ----------
+
+await test("DOMAIN_SALES as a list of company ids or slugs: only those see and can buy; every other company is exactly as with it off", async () => {
+  for (const flag of ["acme", " C1 , someone-else", "c1"]) {
+    resetCf();
+    stripeCalls.length = 0;
+    const { db, d1 } = freshDb();
+    const env = envOf(d1, { DOMAIN_SALES: flag });
+    cf.prices.set("mybakery.com", { registrable: true });
+    const tool = (companyId: string, slug: string) => companyInfoTools({ db: d1, env, companyId, companySlug: slug, sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
+    assert.ok(Object.keys(tool("c1", "acme").inputSchema.shape).includes("name"), flag);
+    assert.deepEqual(Object.keys(tool("c2", "free").inputSchema.shape).sort(), ["app", "env"], flag);
+    assert.equal(((await checkNameForAi(env, { companyId: "c1", name: "mybakery.com", origin: ORIGIN })) as any).available, true);
+    assert.match(((await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN })) as any).error, /isn't available yet/);
+    // The other company: no page, no purchase (the routes don't answer at all)
+    assert.equal(await route(env, "GET", "/dashboard/c2/domains?buy=mybakery.com", undefined, "u2"), null);
+    assert.equal(await route(env, "POST", "/api/company/c2/registrations/checkout", FORM, "u2"), null);
+    // The listed one buys
+    assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text(), /Pay on Stripe/);
+    assert.equal((await route(env, "POST", "/api/company/c1/registrations/checkout", FORM))!.status, 303, flag);
+    await pay(env, db, "mybakery.com");
+    assert.equal(reg(db, "mybakery.com")!.state, "registered");
+    // The crons run (something sells, and something was bought)
+    assert.equal(await domainSalesActive(env), true);
+  }
+  // A list naming nobody known: as if off for everyone
+  const { d1 } = freshDb();
+  const nobody = envOf(d1, { DOMAIN_SALES: "unknown-co" });
+  assert.match(((await checkNameForAi(nobody, { companyId: "c1", name: "mybakery.com", origin: ORIGIN })) as any).error, /isn't available yet/);
+  assert.equal(await route(nobody, "GET", "/dashboard/c1/domains"), null);
+});
+
 // ---------- Stripe Tax (STRIPE_TAX=1) ----------
 
 await test("Stripe Tax: Checkout with automatic tax, billing address, VAT id and exclusive prices; nothing of it without the flag; the page says excl. VAT", async () => {

@@ -6,7 +6,7 @@ import { listSecrets, deleteSecret } from "../../platform/secrets";
 import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
 import { checkNameForAi } from "../../capabilities/domains/domain-sales";
-import { salesOn } from "../../capabilities/domains/registrar";
+import { salesOnFor } from "../../capabilities/domains/registrar";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { wrapUntrusted } from "../../platform/cards";
@@ -91,7 +91,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     // With DOMAIN_SALES on (domain-sales.ts), also a name to buy: the tool
     // list stays the same, only this tool's text and schema grow
-    checkDomain: ctx.env && salesOn(ctx.env)
+    checkDomain: ctx.env && salesOnFor(ctx.env, { id: ctx.companyId, slug: ctx.companySlug })
       ? tool({
           description:
             "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
