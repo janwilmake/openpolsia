@@ -14,6 +14,7 @@ import { websiteAddress } from "../app-address";
 import { chatAt } from "../chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../stripe-connect";
+import { billingUrl } from "../mcp-chatgpt";
 import { sitesDomainOf, type ToolContext } from "./context";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
@@ -311,6 +312,8 @@ export function whoamiTool(ctx: ToolContext) {
         stage,
         nextSkill: nextSkill(stage),
         plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
+        // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
+        ...(ctx.mcp && !ctx.mcp.chatgpt ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
           email: ctx.mailFrom || companyAddress(ctx.companySlug)

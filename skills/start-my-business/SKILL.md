@@ -56,7 +56,7 @@ Then the document "30-Day Growth Plan": for each week, 3 concrete actions of abo
 With the profile done, propose the improved page in five lines: the headline, who it's for, what they get, the call to action, and what you leave out on purpose. Build it after the founder says yes.
 
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
-- Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, and show the founder the preview address.
+- Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, look at the preview with `screenshotPage` on a phone and a desktop and fix what looks broken, and show the founder the preview address.
 - A confirmation email to each new sign-up (worker apps): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appEmailLog` env preview shows it after `testAppWrite` on /signup; in the preview it goes to the founder only.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.
 
@@ -76,6 +76,10 @@ The grow skill runs the weekly experiments from here.
 ## 7. Payments
 
 Once there are sign-ups or clear interest, make a concrete pre-order offer: what the buyer gets, when, for how much. The launch skill builds it (a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.
+
+## Apps that need AI, PDFs or screenshots
+
+When the product itself needs AI (answers from the company's documents, summaries, a support chat), read ai-in-apps.md (in this skill). When it makes files (invoices, quotes, tickets, certificates), or to see how any page looks, read screenshots-and-pdfs.md. No API keys: the costs come from the company's monthly budget.
 
 ## Done
 

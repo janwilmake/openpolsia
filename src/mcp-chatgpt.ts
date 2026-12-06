@@ -54,5 +54,10 @@ export function isChatGptClient(grant: Pick<Grant, "client_id" | "client_name">,
 /** The brand's pricing page (origin: the platform origin, the brand's host). */
 export const pricingUrl = (origin: string) => `${origin}/pricing`;
 
+/** The founder's billing page (pages/billing.ts): every client but
+ *  ChatGPT's gets it (ChatGPT's get pricingUrl). */
+export const BILLING_PATH = "/billing";
+export const billingUrl = (origin: string) => `${origin}${BILLING_PATH}`;
+
 /** A ChatGPT connection's answer for a hidden tool. */
 export const chatGptRefusal = (origin: string) => `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;

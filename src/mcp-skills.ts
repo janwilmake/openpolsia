@@ -26,6 +26,8 @@ import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "./brand";
 import { SKILL_NAMES, type SkillName } from "./mcp-stage";
 import startSkill from "../skills/start-my-business/SKILL.md";
 import startSignupForm from "../skills/start-my-business/signup-form.md";
+import startAiInApps from "../skills/start-my-business/ai-in-apps.md";
+import startScreenshotsAndPdfs from "../skills/start-my-business/screenshots-and-pdfs.md";
 import weeklySkill from "../skills/weekly-review/SKILL.md";
 import growSkill from "../skills/grow/SKILL.md";
 import emailSkill from "../skills/answer-email/SKILL.md";
@@ -49,7 +51,7 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 
 /** Each skill's files: path in the skill -> text (SKILL.md first). */
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
-  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm },
+  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs },
   "weekly-review": { "SKILL.md": weeklySkill },
   grow: { "SKILL.md": growSkill },
   "answer-email": { "SKILL.md": emailSkill },

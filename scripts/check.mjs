@@ -19,6 +19,7 @@ const TESTS = {
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test"],
+  "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-scripts": ["app-scripts-test"],
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   domains: ["domain-flow-test"], // real DNS, so it needs internet
