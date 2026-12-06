@@ -7,7 +7,8 @@
 // run and untrusted markers), the founder's secrets (uploadSecretLink: the
 // value comes by a one-time link, never through the chat, see
 // mcp-secret.ts; deleteSecret), domains, updateCompany, and Stripe's API
-// in test and live mode without approval cards (stripeRequest; the live
+// in test and live mode (stripeRequest: a live write waits for the
+// founder's click on a confirm link, stripe-approval-link.ts; the live
 // refund caps still apply). repoCloneLink for the founder only; testApp
 // with every method. Each tool's own plan checks apply (a free company
 // deploys static apps only). Never here: deciding a card (the MCP has its
@@ -16,6 +17,7 @@ import { appTools } from "../apps";
 import { repoTools } from "../repos";
 import { trashTools, newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../trash";
 import { stripeTools, stripeRequestTool } from "../stripe-tools";
+import { makeApprovalLink } from "../stripe-approval-link";
 import { uploadLinkTool } from "../mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
@@ -130,7 +132,15 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),
-    stripeRequest: stripeRequestTool({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange }),
+    stripeRequest: stripeRequestTool({
+      sql,
+      env: ctx.env,
+      companyId: ctx.companyId,
+      slug: () => ctx.companySlug,
+      apps: ctx.apps,
+      onDataChange: ctx.onDataChange,
+      approvalLink: (cardId) => makeApprovalLink(ctx.db, { grantId: ctx.mcp?.grantId || "", userId: ctx.mcp?.userId || "", origin: ctx.mcp?.origin || "", companyId: ctx.companyId, cardId })
+    }),
     // Events start the founder's Claude routines (routine-triggers.ts)
     ...routineTriggerTools(ctx),
     ...mcpDashboardTools(ctx)

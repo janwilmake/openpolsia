@@ -56,7 +56,7 @@ import {
   WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
 import { sha256Hex } from "../src/encode";
-import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
+import { handleStripeApi, checkParams, isStripeApiUrl, stripeError, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
 import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
@@ -2171,6 +2171,28 @@ await test("the AI's live key makes a payment link without a card; one with a pr
   assert.equal(((await promo.json()) as any).error.code, "approval_required");
   assert.equal(calls.length, n + 1, "not sent");
   assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore + 1);
+});
+
+await test("holdLiveWrites (stripeRequest over MCP): every live write is held, even one the AI's key sends freely; live reads and test mode aren't", async () => {
+  const live = (await c1.apps.stripe.aiLiveKey(true))!;
+  const test = (await c1.apps.stripe.aiKey(true))!;
+  const held: { method: string; path: string; body: string }[] = [];
+  const send = (key: string, method: string, path: string, body?: string) =>
+    handleStripeApi(
+      new Request(`https://${STRIPE_API_HOST}${path}`, { method, headers: { authorization: `Bearer ${key}`, ...(body !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : {}) }, body }),
+      env,
+      { via: "ai", companyId: "c1", holdLiveWrites: true, approve: async (h) => (held.push(h), stripeError(403, "held", { code: "approval_required" })) }
+    );
+  const n = calls.length;
+  assert.equal(liveApprovalNeeded("ai_live", "POST", "/v1/payment_links", [new URLSearchParams("line_items[0][price]=price_1&line_items[0][quantity]=1")]), false, "free for the AI's key");
+  assert.equal((await send(live, "POST", "/v1/payment_links", "line_items[0][price]=price_1&line_items[0][quantity]=1")).status, 403);
+  assert.equal((await send(live, "DELETE", "/v1/coupons/SPRING")).status, 403);
+  assert.deepEqual(held.map((h) => `${h.method} ${h.path} ${h.body}`), ["POST /v1/payment_links line_items%5B0%5D%5Bprice%5D=price_1&line_items%5B0%5D%5Bquantity%5D=1", "DELETE /v1/coupons/SPRING "]);
+  assert.equal(calls.length, n, "nothing sent");
+  assert.equal((await send(live, "GET", "/v1/charges?limit=1")).status, 200, "a live read goes through");
+  assert.equal((await send(test, "POST", "/v1/products", "name=Box")).status, 200, "test mode goes through");
+  assert.equal(held.length, 2);
+  assert.equal(calls.length, n + 2);
 });
 
 await test("live refund limits per currency, checked before a card is made", async () => {

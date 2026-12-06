@@ -5,8 +5,10 @@
 //   (approve, edit, reject; swipe on touch). decideCard decides one, for
 //   clients without apps and for the app itself, through founderCard
 //   (founder-cards.ts): the same code the dashboard's decide and edit run,
-//   with the founder-only actions (a live Stripe request is sent once, an
-//   app's kind of request is allowed, Stripe's verification opens).
+//   with the founder-only actions (an app's kind of request is allowed,
+//   Stripe's verification opens). A live Stripe request isn't run from
+//   here: approving gives the founder a confirm link, and only their click
+//   in the browser sends it (stripe-approval-link.ts).
 // - stripeRule: allow or revoke a kind of live Stripe request for apps, as
 //   the Payments section does (changeAppRule, stripe-connect.ts).
 // - overview: one view of the session's company: apps, visitors, sign-ups,
@@ -45,18 +47,20 @@ import { SECRET_REQUEST_ACTION } from "./secrets";
 import { REPO_CLONE_LINK_ACTION } from "./repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "./apps";
 import type { Env } from "./types";
+import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-3.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-4.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-3.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
   "ui://openpolsia/approvals-2.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-3.html": APPROVALS_URI,
   "ui://openpolsia/overview-2.html": OVERVIEW_URI
 };
 
@@ -113,7 +117,7 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals as the founder does on the dashboard (the same checks and effects). decision "approve" does what the card says (sends the email, sends a live Stripe request once, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it means the founder posted it), "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers or move real money: only on the founder\'s clear word for this card.',
+      'Decide one card from pendingApprovals as the founder does on the dashboard (the same checks and effects). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it means the founder posted it), except a live Stripe request: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends it once. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers or move real money: only on the founder\'s clear word for this card.',
     inputSchema: {
       type: "object",
       properties: {
@@ -357,7 +361,7 @@ export function cardView(c: Card): CardView {
     });
     switch (action) {
       case STRIPE_LIVE_REQUEST_ACTION:
-        return a("Live Stripe", "Approve", "Sends this request to the live Stripe account, once: real money or real prices.", { confirm: true, money: true });
+        return a("Live Stripe", "Approve", "Opens a confirm page on openpolsia.com (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.", { money: true });
       case STRIPE_APP_RULE_ACTION:
         return a("Live Stripe rule", "Allow", `Lets ${p._app} ${p.allows || "send this kind of request"}, for every customer, until revoked (stripeRule).`, {
           confirm: true,
@@ -450,6 +454,10 @@ export interface AppToolContext {
   env: Env;
   waitUntil: (p: Promise<unknown>) => void;
   userId: string;
+  /** The connection (a live Stripe request's confirm link is made for it) */
+  grantId: string;
+  /** The platform origin (links point there) */
+  origin: string;
   company: McpCompany;
   stub: McpAppStub;
 }
@@ -501,6 +509,18 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (reply && !plain) return fail("answer is for decision and other cards; this card's text goes in text.");
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
     return fail(`This card closes when the key is added: uploadSecretLink {"name": "${String((card.payload as any)?.name || "")}"} gives the founder a one-time link to paste it.`);
+  }
+  // A live Stripe request: only the founder's click on a confirm link runs
+  // it (stripe-approval-link.ts). A tool call can't tell the founder's tap in
+  // the view from the model's own call, so approving here gives a link
+  if (decision === "approve" && LINK_ONLY_ACTIONS.includes(action)) {
+    const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
+    if ("error" in link) return fail(link.error);
+    const view = cardView(card);
+    return answer(
+      `Not approved here: a live Stripe request runs only after the founder confirms it in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to OpenPolsia, check what is sent and click Confirm; then it runs once. The card still waits: ${view.title} (id ${id}).`,
+      { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+    );
   }
   const edits =
     text === undefined || decision === "reject"

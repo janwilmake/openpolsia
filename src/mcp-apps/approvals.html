@@ -310,6 +310,14 @@
       var s = r.structuredContent || {};
       var reply = s.reply || {};
       keepStored(r);
+      // A live Stripe request: only the founder's click on openpolsia.com sends it; the card stays
+      if (s.approvalUrl) {
+        confirmUntil = 0;
+        note = { text: "Confirm it on openpolsia.com (one use, " + (s.expiresInMinutes || 15) + " minutes):", url: s.approvalUrl };
+        openLink(s.approvalUrl);
+        render();
+        return;
+      }
       if (decision === "edit") {
         if (s.card) cards[at % cards.length] = s.card;
         delete texts[c.id];

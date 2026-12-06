@@ -3,7 +3,8 @@
 // only to the signed-in founder, who just allows it or not: no company is
 // picked here (each MCP session works on one, see mcp-account.ts). There is
 // one access level (full, decision of 6 December 2026), said in one line.
-// The confirm page of deleteCompany is here too. No script; the form
+// The confirm pages of deleteCompany and of a live Stripe request
+// (stripe-approval-link.ts) are here too. No script; the form
 // posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
 // worker.ts). Everything from the client (its name, where it sends people
 // back) is escaped, and a name the app chose itself is marked as unchecked:
@@ -58,13 +59,13 @@ export const ACCESS_ITEMS = [
   "Start companies and switch between them",
   "Build, deploy and run websites and apps, with databases and scheduled jobs",
   "Read and send email from your company's address",
-  "Take payments with Stripe, and refund them (real money)",
+  "Take payments with Stripe, and refund them",
   "Put your sites and email on your own domain",
   "Keep documents, files and Git repos",
   "Store keys your apps use, without seeing them",
   "Show your numbers and what waits for your approval"
 ];
-export const ACCESS_NOTE = "Paying OpenPolsia, changing your plan and deleting a company always take your click.";
+export const ACCESS_NOTE = "Live payments and refunds wait for your approval. Paying OpenPolsia, changing your plan and deleting a company always take your click.";
 
 export interface ConsentView {
   clientName: string;
@@ -129,6 +130,37 @@ ${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was delet
 /** A plain message page of the delete link (done, used, expired, ...). */
 export function deleteMessagePageHTML(title: string, message: string): string {
   return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/dashboard">Dashboard</a></p>`);
+}
+
+/** What a live Stripe request's confirm page shows (stripe-approval-link.ts). */
+export interface LiveApprovalView {
+  companyName: string;
+  /** "POST /v1/refunds" (with its query string, if any) */
+  request: string;
+  /** Amounts with their currency ("€5.00"), when the request names one */
+  amounts: string[];
+  /** Stripe ids the request names (customer, charge, payment, ...) */
+  ids: string[];
+  /** What it does, in plain lines (describeHeld: a refund's payment, each parameter) */
+  what: string[];
+}
+
+/** The confirm page of a live Stripe request: exactly what is sent, then
+ *  Confirm or Reject (a POST to the same address, decision=...). */
+export function liveApprovalPageHTML(v: LiveApprovalView, action: string): string {
+  const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
+  return page(
+    "Approve a live Stripe request",
+    `<h1>Send this to your live Stripe account?</h1>
+<p class="muted">Your agent asked for it, for ${escapeHtml(v.companyName)}. It moves real money or changes what customers pay.</p>
+<ul class="gone">${row("Request", v.request)}${v.amounts.length ? row("Amount", v.amounts.join(", ")) : ""}${v.ids.length ? row("Ids", v.ids.join(", ")) : ""}</ul>
+<p class="can">What it does:</p>
+<ul class="gone">${v.what.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
+<div class="box">Confirm sends it to Stripe once.</div>
+<form method="post" action="${escapeHtml(action)}">
+<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`
+  );
 }
 
 /** A request we can't send back to the client (unknown client, wrong

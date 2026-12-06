@@ -9,7 +9,8 @@
 //   stripeBranding (name, icon, logo, colours, statement descriptor: test
 //   directly, live through a founder card; directly for an outside agent
 //   over MCP, which the founder drives), stripeRequest (MCP only: Stripe's
-//   API in test or live mode with the AI's keys, no approval cards).
+//   API in test or live mode with the AI's keys; a live write waits for
+//   the founder's click on a confirm link, stripe-approval-link.ts).
 // - Live approval (which requests: liveApprovalNeeded in stripe-proxy.ts,
 //   for the AI's live key and for apps' production keys): the request
 //   becomes a founder-only card with the exact request and what it does in
@@ -136,6 +137,25 @@ export async function askApproval(c: ApprovalContext, held: HeldRequest, holder:
   // An app's request: never a card per request (every visitor would make
   // one); its kind is asked about once
   if (holder.startsWith("app:")) return askKindApproval(c, held, holder, kind || { kind: `${held.method} ${held.path}: this request`, reasons: ["this request"] });
+  const out = await holdLiveRequest(c, held, holder, "ai");
+  if ("error" in out) return stripeError(out.status, out.error, out.status === 429 ? { code: "approval_required" } : {});
+  return stripeError(
+    403,
+    `This live request needs the founder's approval: it is waiting on a card (${out.cardId}) and runs once when they approve. Don't send it again.`,
+    { code: "approval_required" }
+  );
+}
+
+/** A live request held for the founder: its card (one per identical
+ *  request and key; an open one is reused). via "mcp": a connected agent's
+ *  stripeRequest, approved only by the founder's confirm link
+ *  (stripe-approval-link.ts). */
+export async function holdLiveRequest(
+  c: ApprovalContext,
+  held: HeldRequest,
+  holder: string,
+  via: "ai" | "mcp"
+): Promise<{ cardId: string; existing: boolean } | { error: string; status: number }> {
   const same = ([...c.sql.exec(`SELECT id, payload FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_LIVE_REQUEST_ACTION)] as any[]).find((row) => {
     try {
       const p = JSON.parse(row.payload);
@@ -144,32 +164,34 @@ export async function askApproval(c: ApprovalContext, held: HeldRequest, holder:
       return false;
     }
   });
-  const waiting = (id: string) =>
-    stripeError(
-      403,
-      `This live request needs the founder's approval: it is waiting on a card (${id}) and runs once when they approve. Don't send it again.`,
-      { code: "approval_required" }
-    );
-  if (same) return waiting(same.id);
-  if (held.body.length + held.query.length > 3000) return stripeError(400, "This live request is too large to ask the founder about. Split it up.");
+  if (same) return { cardId: same.id, existing: true };
+  if (held.body.length + held.query.length > 3000) return { error: "This live request is too large to ask the founder about. Split it up.", status: 400 };
   const live = await getAccount(c.env.DB, c.companyId, "live");
   const what = await describeHeld(c.env, live?.account_id || null, held);
-  const who = holder.startsWith("app:") ? `Your app ${holder.split(":")[1]}` : "The AI";
+  const who = via === "mcp" ? "Your connected agent" : holder.startsWith("app:") ? `Your app ${holder.split(":")[1]}` : "The AI";
   const out = createCard(
     c.sql,
     c.slug,
     {
       kind: "decision",
       title: `Live payments: approve ${held.method} ${held.path}`.slice(0, 120),
-      body: `${who} wants to send this to your live Stripe account (real money or real prices). It runs once when you approve.`,
-      payload: { request: `${held.method} ${held.path}${held.query}`, what: what.join("\n"), _action: STRIPE_LIVE_REQUEST_ACTION, _req: held, _holder: holder, _ref: crypto.randomUUID() }
+      body: `${who} wants to send this to your live Stripe account (real money or real prices). It runs once when you ${via === "mcp" ? "confirm it on openpolsia.com" : "approve"}.`,
+      payload: {
+        request: `${held.method} ${held.path}${held.query}`,
+        what: what.join("\n"),
+        _action: STRIPE_LIVE_REQUEST_ACTION,
+        _req: held,
+        _holder: holder,
+        _ref: crypto.randomUUID(),
+        ...(via === "mcp" ? { _via: "mcp" } : {})
+      }
     },
-    "operator",
+    via === "mcp" ? "mcp" : "operator",
     { allowAction: true }
   );
-  if ("error" in out) return stripeError(429, `This live request needs the founder's approval, but no card can be added now: ${out.error}`, { code: "approval_required" });
+  if ("error" in out) return { error: `This live request needs the founder's approval, but no card can be added now: ${out.error}`, status: 429 };
   c.onCard?.();
-  return waiting(out.card.id);
+  return { cardId: out.card.id, existing: false };
 }
 
 /** After a "no", the same kind isn't asked about again for this long. */
@@ -271,7 +293,7 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
           body: h.method === "POST" ? h.body : undefined
         }),
         o.env,
-        { via: holder.startsWith("app:") ? "app" : "ai", companyId, approved: true }
+        { via: holder.startsWith("app:") ? "app" : "ai", companyId, approved: true, ...(p._via === "mcp" ? { logAs: "mcp_live" } : {}) }
       );
       const j = (await res.json().catch(() => ({}))) as any;
       if (!res.ok) return { error: `Not done: ${String(j?.error?.message || res.status).slice(0, 300)}`, close: true };
@@ -408,21 +430,27 @@ export interface StripeToolsContext {
   onDataChange?: (type: string) => void;
   /** An outside agent over MCP: the founder drives it, so what would wait
    *  for the founder's approval card is done directly (decision of 6
-   *  December 2026) */
+   *  December 2026), except live Stripe writes (stripeRequest) */
   founderDriving?: boolean;
+  /** stripeRequest over MCP: a confirm link for a held live request's card
+   *  (stripe-approval-link.ts makeApprovalLink), for the founder only */
+  approvalLink?: (cardId: string) => Promise<{ url: string; expiresInMinutes: number } | { error: string }>;
 }
 
 /** stripeRequest (MCP only): Stripe's own API for this company, test or
  *  live, through the same proxy and keys as the AI's $STRIPE_KEY and
  *  $STRIPE_LIVE_KEY in justBash (same allowlist, stripped and refused
- *  parameters, rate limits and log). The founder drives the agent, so a
- *  live request that would wait for an approval card is sent at once
- *  (approved); the live refund caps still apply, and the founder still
- *  gets an email for every live refund (the webhook). */
+ *  parameters, rate limits and log). Test mode and live reads (GET) are
+ *  sent at once. Every live write (POST, DELETE) waits for the founder
+ *  (decision of 6 December 2026, for the connector directories): after the
+ *  proxy's own checks (and the live refund cap) it becomes a card holding
+ *  the exact request, and the answer has a one-use confirm link that only
+ *  the founder, signed in, can use (stripe-approval-link.ts). The model
+ *  can't approve it (decideCard gives a link too, mcp-apps.ts). */
 export function stripeRequestTool(c: StripeToolsContext) {
   return tool({
     description:
-      `Call Stripe's API for this company: the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), on the company's own Stripe account. mode "test" uses test mode; "live" moves real money at once, with no card for the founder (connected agents act for the founder). Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself. Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body).`,
+      `Call Stripe's API for this company: the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), on the company's own Stripe account. mode "test" runs at once (no real money), and so do live reads (GET). A live POST or DELETE doesn't run here: it waits for the founder's approval, and the answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (pendingApprovals shows it; decideCard approve gives a fresh link). Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself. Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body).`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
       method: z.enum(["GET", "POST", "DELETE"]),
@@ -441,6 +469,9 @@ export function stripeRequestTool(c: StripeToolsContext) {
       const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
       if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
       const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
+      // A live write: held for the founder (a card), never sent from here
+      const holds = mode === "live" && method !== "GET";
+      let held: { cardId: string; existing: boolean } | null = null;
       const res = await handleStripeApi(
         new Request(`https://${STRIPE_API_HOST}${path}`, {
           method,
@@ -452,8 +483,36 @@ export function stripeRequestTool(c: StripeToolsContext) {
           body: method === "POST" ? form : undefined
         }),
         c.env,
-        { via: "ai", companyId: c.companyId, approved: true, logAs: `mcp_${mode}` }
+        holds
+          ? {
+              via: "ai",
+              companyId: c.companyId,
+              logAs: "mcp_live",
+              holdLiveWrites: true,
+              approve: async (h, holder) => {
+                const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card") }, h, holder, "mcp");
+                if ("error" in out) return stripeError(out.status, out.error);
+                held = out;
+                return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
+              }
+            }
+          : { via: "ai", companyId: c.companyId, logAs: `mcp_${mode}` }
       );
+      if (held) {
+        const { cardId, existing } = held as { cardId: string; existing: boolean };
+        const link = c.approvalLink ? await c.approvalLink(cardId).catch(() => ({ error: "No confirm link could be made now." })) : { error: "No confirm link from here." };
+        return {
+          waitingForFounder: true,
+          cardId,
+          ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
+          request: `${method} ${path.split("?")[0]}`,
+          note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
+            "url" in link
+              ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to OpenPolsia, check exactly what is sent and click Confirm; then it runs once.`
+              : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
+          } Say in one line what it does (amount and currency, who). Don't send it again; listCards shows its result once the founder confirmed it.`
+        };
+      }
       const text = await res.text();
       let json: unknown = text;
       try {

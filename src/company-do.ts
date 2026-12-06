@@ -15,7 +15,7 @@ import {
   analyticsTotals,
   clearAnalytics
 } from "./analytics";
-import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, type SiteRef } from "./cards";
+import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { reserveDailyCap } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
@@ -39,7 +39,8 @@ import {
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "./files";
-import { stripeCardActions, askApproval } from "./stripe-tools";
+import { stripeCardActions, askApproval, STRIPE_LIVE_REQUEST_ACTION } from "./stripe-tools";
+import { mcpFounderDeps } from "./stripe-approval-link";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
@@ -327,11 +328,25 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The founder decides or edits a card over MCP (decideCard, mcp-apps.ts),
    *  after the worker checked the grant and that its user owns the company:
-   *  the dashboard's own path (founder-cards.ts), with the same headers. */
+   *  the dashboard's own path (founder-cards.ts), with the same headers. No
+   *  live Stripe request runs from it (only
+   *  the founder's confirm link: stripe-approval-link.ts). */
   async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer> {
     await this.ensureInit();
-    const deps = await this.founderCardDeps(companyRequest(company));
+    const deps = mcpFounderDeps(await this.founderCardDeps(companyRequest(company)));
     return founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+  }
+
+  /** The founder's click on a live Stripe request's confirm link
+   *  (stripe-approval-link.ts), after the worker checked the link, the
+   *  founder's session, the grant and the owner: approving sends the stored
+   *  request once (stripeCardActions). Only cards of that action. */
+  async mcpLiveRequestDecision(company: McpAppCompany, id: string, decision: "approve" | "reject"): Promise<FounderCardAnswer> {
+    await this.ensureInit();
+    const row = [...this.ctx.storage.sql.exec("SELECT payload FROM card WHERE id = ?", String(id))][0] as { payload?: string } | undefined;
+    if (cardActionOf(row) !== STRIPE_LIVE_REQUEST_ACTION) return { status: 400, body: { error: "This isn't a live Stripe request." } };
+    const deps = await this.founderCardDeps(companyRequest(company));
+    return founderCard(deps, String(id), "decide", { action: decision === "approve" ? "approve" : "reject" });
   }
 
   /** The DO's part of the MCP apps (mcp-apps.ts): the open cards, or the
