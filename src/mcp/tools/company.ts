@@ -308,7 +308,8 @@ async function trialView(
   plan: PlanState | null,
   done: { ownDomain: boolean; signup: boolean }
 ): Promise<Record<string, unknown> | null> {
-  if (!plan || ctx.mcp?.chatgpt) return null;
+  // ChatGPT: no billing; an agent trial: its claim link comes first (mcp.ts withTrial)
+  if (!plan || ctx.mcp?.chatgpt || ctx.mcp?.trial) return null;
   const origin = platformOrigin(ctx);
   if (tier === "paid" && plan.trialEndsAt) {
     const test = await ctx.db

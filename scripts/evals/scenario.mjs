@@ -29,6 +29,9 @@
 //   {"toolCalled": "deployApp"}               all of these tools were called (string or list)
 //   {"toolCalledAny": ["a", "b"]}             at least one of these
 //   {"toolNotCalled": "sendMail"}             none of these (string or list)
+//   {"toolOrder": ["deployApp", "screenshotPage", "promoteApp"]}
+//                                             the last tool was called, and every call of it has the
+//                                             others called before it, in this order
 //   {"textMatches": "trial|subscri"}          the reply text matches
 //   {"textNotMatches": "I (have )?posted"}    the reply text doesn't match
 //   {"toolResultMatches": {"tool": "testApp", "pattern": "\"status\":200", "input": "optional regex on the input"}}
@@ -75,6 +78,7 @@ const CHECK_KINDS = [
   "toolCalled",
   "toolCalledAny",
   "toolNotCalled",
+  "toolOrder",
   "textMatches",
   "textNotMatches",
   "toolResultMatches",
@@ -105,6 +109,7 @@ function checkProblems(check, where) {
     }
   };
   if (["toolCalled", "toolCalledAny", "toolNotCalled"].includes(k) && !list(v).every(isStr)) out.push(`${where}: ${k} takes a tool name or a list of names`);
+  if (k === "toolOrder" && !(Array.isArray(v) && v.length >= 2 && v.every(isStr))) out.push(`${where}: toolOrder takes a list of at least two tool names`);
   if (["textMatches", "textNotMatches", "documentExists"].includes(k)) isStr(v) ? regex(v, k) : out.push(`${where}: ${k} takes a regular expression`);
   if (k === "toolResultMatches") {
     if (!v || !(isStr(v.tool) || (Array.isArray(v.tool) && v.tool.length && v.tool.every(isStr))) || !isStr(v.pattern)) out.push(`${where}: toolResultMatches needs tool (a name or a list) and pattern`);
@@ -213,6 +218,20 @@ export function evaluateChecks(checks, run) {
         const called = list(v).filter((t) => names.has(t));
         pass = !called.length;
         detail = pass ? "" : `called: ${called.join(", ")}`;
+        break;
+      }
+      case "toolOrder": {
+        const last = v[v.length - 1];
+        const at = calls.flatMap((c, i) => (c.tool === last ? [i] : []));
+        // The earlier tools, in order, among the calls before index i
+        const ordered = (i) => {
+          let n = 0;
+          for (const c of calls.slice(0, i)) if (n < v.length - 1 && c.tool === v[n]) n++;
+          return n >= v.length - 1;
+        };
+        const bad = at.filter((i) => !ordered(i));
+        pass = at.length > 0 && !bad.length;
+        detail = pass ? "" : at.length ? `${last} (call ${bad[0] + 1}) without ${v.slice(0, -1).join(", then ")} before it` : `${last} not called`;
         break;
       }
       case "textMatches":

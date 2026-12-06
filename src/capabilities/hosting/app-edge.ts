@@ -105,9 +105,13 @@ import {
   NotTheApp,
   MAIN_CLASS,
   MAIN_OBJECT,
-  isNoindex
+  isNoindex,
+  withTrialGuard,
+  trialInterstitial
 } from "./app-serve";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
+import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
+import { onTrialSitesDomain } from "../../platform/hosts";
 import { hostStub, withSpec } from "./app-host";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
@@ -494,6 +498,12 @@ export class AppEdge {
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token, noindex: target.noindex });
     if ("response" in gate) return gate.response;
+    // An unclaimed agent trial's preview (its token checked): the
+    // platform's interstitial before the first page view on this host
+    if (target.trial) {
+      const stop = await trialInterstitial(request, onTrialSitesDomain(url.hostname) ? BRANDS.firmkit.name : (appsBrandOf(url.hostname) || DEFAULT_BRAND).name, env.BETTER_AUTH_SECRET || "");
+      if (stop) return stop;
+    }
     // The secret preview link of an app with an active preview domain: one
     // preview address, so it goes there (after the token was checked, so a
     // wrong token still looks like no app at all)
@@ -540,6 +550,8 @@ export class AppEdge {
     // Another address of a live app (the other brand's host, a request not
     // sent on to the own domain): which one counts
     if (target.env === "production" && !noindex) response = withCanonical(response, target.canonical, url);
+    // An unclaimed agent trial's preview: its strict policy (app-serve.ts)
+    if (target.trial) response = withTrialGuard(response);
     const country = String((request as any).cf?.country || "");
     // CPU: a stateless worker's real CPU comes from its trace (AppTail);
     // without a tail, its wall time to the end of its body, charged at most

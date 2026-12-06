@@ -20,7 +20,8 @@ The rules:
 - **Next: two recipe batches.** Support, waitlist with referrals, short links + QR and forms first; then CRM views, shop, bookkeeping and the brand kit. Each is a skill section, a template and an eval: about half a day, so they batch.
 - **Moved to recipe**, because no platform test holds: short links + QR, the customer list (CRM), A/B tests, webhooks. Forms, waitlist, shop and support already were.
 - **Then platform by score:** VAT (Stripe Tax), Google login for apps, domain purchase. The rest of social posting II waits on approvals, not code.
-- **Not now:** phone and voice, ads, WhatsApp, affiliates, A/B tests.
+- **Not now:** phone and voice, ads (Meta ads after the Meta block), WhatsApp, affiliates, A/B tests, image and video generation for posts.
+- **From the Polsia comparison** ([polsia-comparison.md](polsia-comparison.md), Jan, 6 Dec 2026): cold outreach as a recipe on the platform's caps; Google Business Profile API access applied for now, built later; every post approved, no autopilot; no media generation for now (store review risk and cost).
 
 ## How we score
 
@@ -88,6 +89,7 @@ A skill section, a tested template, an eval. Sorted by batch, then value.
 
 | Tool | Wall | Who, and the 2-week effect | Built on | Value | Days | Batch |
 |---|---|---|---|---|---|---|
+| **Landing page design + visual QA** (matches Polsia's "Better Landing Page Design", 15 Oct 2026): a design direction picked from the idea (editorial, bold product, warm local, minimal SaaS, playful), a small starting page with CSS motion that respects reduced motion, and `screenshotPage` on desktop and phone before every promote, at most 3 rounds of fixes | T | Every new founder: the first page looks made for them, not generic | `screenshotPage`, the sign-up recipe | 5 | 0.25 | In review (#214) |
 | **Support**: contact form → the company inbox (routed by topic, answered with `draftReply`); an AI chat widget that answers only from the site | D | Once there are customers | Inbound email, email from apps, AI in apps, the email trigger | 3 | 0.5 | A |
 | **Waitlist with referrals**: a code per sign-up, "move up the list", share links | T | Pre-launch; rarely viral at small scale | Database, email from apps, `?ref=` | 3 | 0.5 | A |
 | **Short links + QR**: `<site>/go/<code>` with `?ref=`, QR as SVG; only to the company's own pages (no open redirect) | T | Local, print, podcasts | Database, `?ref=` | 3 | 0.25 | A |
@@ -96,6 +98,7 @@ A skill section, a tested template, an eval. Sorted by batch, then value.
 | **Shop**: catalogue, cart, checkout, orders table, order email, shipping options | P | Physical sellers (few, no stock tools) | Stripe proxy, the downloads recipe, email from apps | 3 | 0.5 | B |
 | **Bookkeeping pack**: monthly CSV and PDFs from Stripe for the accountant, by cron | P | Everyone with sales; not in week 1 | Stripe proxy, `env.BROWSER`, crons, email from apps | 3 | 0.5 | B |
 | **Brand kit**: Claude-drawn SVG logo, palette, favicon, OG image | D | Everyone; small effect on sales | Files, screenshots (no AI image generation: directory) | 2 | 0.25 | B |
+| **Cold outreach** (Polsia's "Cold Outreach"; Jan, 6 Dec 2026: yes): the founder's own AI finds prospects (web search, the founder's own lists), writes each email personally, the founder sees the drafts; at most 20 a day per company, an opt-out ("no thanks") line, never again after a no, replies to the company inbox. A prospects table and a "said no" list in the app | T, P | B2B and services: the first conversations | `sendMail` and the platform's daily caps, inbound email, the email trigger, cards | 5 | 0.5 | C |
 | **A/B tests**: a split in the app, variants in analytics | T | Nobody in 2 weeks: too few visitors | Analytics | 1 | 0.5 | Later |
 | **Webhooks / integrations** (Zapier, n8n) | — | Rarely: Claude builds the integration in the app instead | Routine triggers, outgoing fetch | 1 | 0.25 | Later |
 
@@ -104,12 +107,12 @@ A skill section, a tested template, an eval. Sorted by batch, then value.
 | Tool | Kind | Wall | Who, and the 2-week effect | Days / lines | Cost and risk | What we hold | Value | Fric. | Score |
 |---|---|---|---|---|---|---|---|---|---|
 | **Marketplace kit**: Etsy, bol.com, Amazon, Gumroad listings drafted; the founder pastes them into their seller account | R, X | T, P | Digital and physical sellers | 1 / 150 | Seller accounts need ID checks | Nothing | 4 | 0.5 | 2 |
-| **Google Business Profile kit**: profile text, photos, posts; the founder verifies the place | R, X | T | Local businesses only | 0.5 / 100 | Postcard or video verification | Nothing | 3 | 0.3 | 1.8 |
+| **Google Business Profile**: kit now (profile text, photos, posts; the founder verifies the place). Then the API (Jan, 6 Dec 2026: apply for access now, build later): reviews and replies, posts, insights, turned into the weekly actions | R, X (API: P 1, 3) | T | Local businesses only | 0.5 / 100 kit; API 3 / 700 | Postcard or video verification; Google's API access request (weeks); replies to reviews speak in public, so cards | Google Business Profile API access (applied 6 Dec) | 3 | 0.3 | 1.8 |
 | **Accounting sync** (Moneybird, Xero) | X | P | Some, later; the bookkeeping pack covers week 1 | 2 / 400 | OAuth per package | Partner apps | 2 | 0.5 | 0.5 |
 | **Shipping** (Sendcloud) | X | D | Physical sellers | 2 / 400 | Carrier contracts | Partner app | 2 | 0.5 | 0.5 |
 | **Google Ads** in the founder's own account, linked to our manager account | X (P 3) | T | Paid traffic, fast; needs budget | 4 / 900 | Spends money; caps and kill switch; our developer token needs weeks of approval | Manager account | 6 | 0.3 | 0.45 |
 | **WhatsApp Business** (Twilio Tech Provider) | X (P 2) | T, D | EU local B2C | 4 / 900 + Meta verification | Meta sign-in and business verification per company | Twilio, Meta | 5 | 0.3 | 0.4 |
-| **Meta ads** | X (P 3) | T | B2C with budget | 5 / 1,000 | App review, business verification, spend | Meta app | 5 | 0.3 | 0.3 |
+| **Meta ads** (after the Meta block, Jan, 6 Dec 2026) | X (P 3) | T | B2C with budget | 5 / 1,000 | App review, business verification, spend | Meta app | 5 | 0.3 | 0.3 |
 | **Banking for agents** (e.g. Natural): an account and cards per company; the agent pays hosting, ads and suppliers within limits the founder sets; ACH/wire in and out; revenue share on payments | X (P 3) | P, D | Founders who spend from day 1 (ads, suppliers); Stripe already covers money in | 4 / 900 | KYC and a legal entity per company, US rails (EU coverage unverified); money out needs strict limits and the founder's confirm | Partner (none yet; Natural reached out 6 Dec 2026) | 4 | 0.3 | 0.3 |
 
 Reddit: AI-written posts are banned in many subreddits; posting is built (#191) but waits on API approval, and the launch kit keeps a share link. Calendar: part of booking (ICS), not a tool of its own.
@@ -157,7 +160,7 @@ Platform items by score, then by what unlocks what. Recipes in batches: one PR p
 | **16.** Sign in with Google for apps | P | 1.5 | | … let your app's users sign in with Google |
 | **17.** Domain purchase | P | 4 | | … buy your domain here |
 
-After that: print-on-demand; the marketplace and Google Business kits; the rest at the founder's own accounts elsewhere.
+After that: recipe batch C (cold outreach); print-on-demand; the marketplace and Google Business kits, then the Google Business Profile API once Google grants access; the rest at the founder's own accounts elsewhere.
 
 ## Start now (lead times)
 
@@ -167,3 +170,4 @@ After that: print-on-demand; the marketplace and Google Business kits; the rest 
 - **LinkedIn**: "Share on LinkedIn" and "Sign In with LinkedIn using OpenID Connect" (self-serve); Community Management API for company pages (review).
 - **Resend**: a sending subdomain for app email and lists, and the plan for the volume.
 - **Cloudflare**: Browser Rendering and Turnstile on our account; ask about registering domains for customers (Registrar API).
+- **Google**: Business Profile API access (Jan, applying 6 Dec 2026).

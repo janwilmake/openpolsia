@@ -46,6 +46,16 @@ export const PLATFORM_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => b.siteD
 export const SITES_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => b.appsDomain);
 /** wrangler dev: <slug>.localhost.localhost:8787 and so on */
 export const LOCAL_SITES_DOMAIN = "localhost.localhost";
+/** Where an agent trial nobody claimed yet shows its previews, and nowhere
+ *  else (mcp-trial.ts): <app>--preview-<token>--co-<id>.firmkit.dev. A
+ *  registrable domain of its own, so phishing on an anonymous trial can't
+ *  get openpolsia.app or firmkit.cloud (every founder's sites) flagged;
+ *  it can be dropped if it is. Not one of SITES_DOMAINS: no company's
+ *  website or live app is ever served there, and the apex and any other
+ *  name are 404. HSTS-preloaded (.dev): https only. No cookie is ever set
+ *  on the parent firmkit.dev (the interstitial's is host-only, app-serve.ts;
+ *  apps' Domain= cookies are dropped, adjustHeaders). */
+export const TRIAL_SITES_DOMAIN = "firmkit.dev";
 
 /** Companies made before this had their addresses on openpolsia.com (the AI
  *  is told the old ones no longer work, apps.ts promptSection). Set a few
@@ -67,9 +77,24 @@ export function isPlatformApex(hostname: string): boolean {
   return PLATFORM_DOMAINS.includes(clean(hostname));
 }
 
-/** openpolsia.app, firmkit.cloud or a host under either. */
+/** openpolsia.app, firmkit.cloud, the trials' firmkit.dev, or a host under
+ *  one: where companies' content is (never a founder's own domain, an
+ *  outbound fetch target or a bash target). */
 export function onSitesDomain(hostname: string): boolean {
-  return onAny(clean(hostname), SITES_DOMAINS);
+  return onAny(clean(hostname), [...SITES_DOMAINS, TRIAL_SITES_DOMAIN]);
+}
+
+/** firmkit.dev or a host under it (TRIAL_SITES_DOMAIN). */
+export function onTrialSitesDomain(hostname: string): boolean {
+  return onAny(clean(hostname), [TRIAL_SITES_DOMAIN]);
+}
+
+/** The one label of a trial preview host, <label>.firmkit.dev, else null. */
+export function trialSiteLabel(hostname: string): string | null {
+  const h = clean(hostname);
+  if (!h.endsWith("." + TRIAL_SITES_DOMAIN)) return null;
+  const label = h.slice(0, -TRIAL_SITES_DOMAIN.length - 1);
+  return /^[a-z0-9_-]+$/.test(label) ? label : null;
 }
 
 /** OpenPolsia's own: openpolsia.com, openpolsia.app or a host under

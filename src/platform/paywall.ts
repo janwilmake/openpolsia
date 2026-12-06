@@ -26,7 +26,9 @@
 // - a subscriber whose plan doesn't cover this company: activateCompany or
 //   billing companies;
 // - ChatGPT (mcp-chatgpt.ts): the why and the pricing page only, no link
-//   to pay and no sales instruction (OpenAI's review rules).
+//   to pay and no sales instruction (OpenAI's review rules);
+// - an unclaimed agent trial (mcp-trial.ts): its claim link first; billing
+//   is locked until the founder keeps the company.
 // The text is the same on both brands (no brand name in it; links on the
 // connection's own host).
 import type { McpCallAnswer } from "../mcp/mcp-tools";
@@ -133,8 +135,12 @@ export async function planState(db: D1Database, userId: string, companyId: strin
 }
 
 /** The hint for one paywall, for this founder and connection. */
-export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origin: string; chatgpt?: boolean }): Record<string, unknown> {
+export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origin: string; chatgpt?: boolean; claimUrl?: string }): Record<string, unknown> {
   const why = PAYWALL_WHY[feature];
+  // An agent trial nobody claimed yet: keeping the company comes first
+  if (o.claimUrl) {
+    return { feature, why, claim: { link: o.claimUrl, note: "An agent trial: the founder keeps the company first with this link (sign in with Google, one click). After that, the Company plan can be started. Give them the link now." } };
+  }
   if (o.chatgpt) return { feature, why, plans: pricingUrl(o.origin) };
   if (plan.status === "active") {
     return { feature, why, inactive: "The founder's plan doesn't cover this company now: activateCompany (with replace), or billing companies to add it." };
@@ -170,7 +176,7 @@ export function paywallOf(out: unknown): PaywallFeature | null {
  *  back as they are. */
 export async function expandPaywall(
   answer: McpCallAnswer,
-  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean }
+  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string }
 ): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
   if ("unknownTool" in answer) return { answer, feature: null };
   const first = answer.content[0];

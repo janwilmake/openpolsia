@@ -31,8 +31,11 @@ const ids = Object.values(EVAL_USER_IDS)
   .map((id) => `'${id}'`)
   .join(", ");
 
-/** SQL: true when the user id in `col` is not an eval user. */
-export const notEvalUser = (col: string) => `${col} NOT IN (${ids})`;
+/** SQL: true when the user id in `col` is not an eval user, nor an agent
+ *  trial's placeholder user (mcp-trial.ts: trial-<id>@trial.invalid, gone
+ *  once the trial is claimed or ends), so reports and funnels count founders
+ *  only. */
+export const notEvalUser = (col: string) => `(${col} NOT IN (${ids}) AND ${col} NOT IN (SELECT id FROM "user" WHERE email LIKE '%@trial.invalid'))`;
 
 /** SQL: true when the company id in `col` is not (and never was) an eval
  *  company. NULL company ids count as customers' (as before). */

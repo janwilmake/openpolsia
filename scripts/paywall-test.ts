@@ -272,6 +272,9 @@ await test("whoami on the free plan: the trial offer (link, days, price, what it
     assert.equal(who.trial.link, `${ORIGIN}/billing?start=trial`);
     assert.match(who.trial.when, /^Once the website is live, propose the next step the business needs/);
     assert.equal(textOf(await mcpRunTool(ctx(true), "whoami", {})).trial, undefined);
+    // An agent trial: no plan offer (mcp.ts adds the trial's claim link as whoami's trial)
+    const trialCtx = mcpContext({ sql: co.sql, db: d1(main), apps: co.apps, companyId: "c6", companySlug: "free", companyName: "Free", paid: false }, { userId: "u6", grantId: "g6", client: "x", origin: ORIGIN, trial: true });
+    assert.equal(textOf(await mcpRunTool(trialCtx, "whoami", {})).trial, undefined);
     // One trial per founder: a cancelled plan gets the plan itself
     main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u6', 'cancelled')`).run();
     const again = textOf(await mcpRunTool(ctx(), "whoami", {})).trial;

@@ -9,6 +9,7 @@ import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../../capabilities/payments/stripe-connect";
 import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/payments/stripe-fee-rebates";
 import { mcpMetrics } from "../../mcp/mcp";
+import { trialMetrics, trialOn } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
@@ -159,6 +160,18 @@ function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
 <div class="box"><table><thead><tr><th>Day</th><th>Grants made</th><th>Revoked</th></tr></thead><tbody>${grants || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
 }
 
+/** Agent trials (mcp-trial.ts): started, claimed and expired a day, and by
+ *  ref and client (last 30 days). */
+function trialSection(m: Awaited<ReturnType<typeof trialMetrics>> | null, on: boolean): string {
+  const head = `<h2>Agent trials (last 30 days)</h2><p class="note">AGENT_TRIAL is ${on ? "on" : "off"}.</p>`;
+  if (!m) return head + '<p class="note">Not available (migration 0061 not applied, or the query failed).</p>';
+  const days = m.days.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.started}</td><td>${d.claimed}</td><td>${d.expired}</td></tr>`).join("");
+  const sources = m.sources.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(s.client)}</td><td>${s.started}</td><td>${s.claimed}</td></tr>`).join("");
+  return `${head}
+<div class="box"><table><thead><tr><th>Day</th><th>Started</th><th>Claimed</th><th>Expired</th></tr></thead><tbody>${days || '<tr><td colspan="4">None yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Ref</th><th>Client</th><th>Started</th><th>Claimed</th></tr></thead><tbody>${sources || '<tr><td colspan="4">None yet</td></tr>'}</tbody></table></div>`;
+}
+
 /** Sign-ups per source (signup-source.ts): the last 30 days in all, then
  *  per day. */
 export function signupSourcesSection(r: SignupSourceReport | null): string {
@@ -303,6 +316,13 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     return null;
   });
   const mcpHtml = mcpSection(mcp);
+  const trialHtml = trialSection(
+    await trialMetrics(db).catch((e) => {
+      console.error("trial metrics failed", String(e).slice(0, 200));
+      return null;
+    }),
+    trialOn(env)
+  );
   const walletHtml = walletSection(
     await walletOverview(db).catch((e) => {
       console.error("wallet overview failed", String(e).slice(0, 200));
@@ -401,6 +421,7 @@ ${signupSourcesSection(sources)}
 ${reconcileHtml}
 ${walletHtml}
 ${mcpHtml}
+${trialHtml}
 <h2>Funnel by sign-up month</h2>
 <p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
 <div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>

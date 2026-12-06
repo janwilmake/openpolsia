@@ -46,7 +46,7 @@ export interface ToolContext {
    *  and what the DO does after a secret is deleted (deleteSecret); userId:
    *  the grant's founder (stripeWrite's confirm links are for them only);
    *  chatgpt: a ChatGPT connection (mcp-chatgpt.ts) */
-  mcp?: { grantId: string; userId?: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean; chatgpt?: boolean };
+  mcp?: { grantId: string; userId?: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean; chatgpt?: boolean; trial?: boolean };
 }
 
 /** The company's trash with each kind's handler (trash.ts): documents here,

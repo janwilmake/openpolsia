@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (agent-first trial).
 
 ## URGENT (Jan)
 
@@ -8,8 +8,30 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Google Business Profile API access**: Jan applies (Google's access request form; Claude fills it in Jan's browser, 6 Dec). Decided 6 Dec: apply now, build later (`research/polsia-comparison.md`). Once granted: the API in the Google Cloud project, then Claude builds it.
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
+- [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205), off until `AGENT_TRIAL` is `1`; plan: `research/agent-first-trial.md`). Security review fixes are in. Decided 6 Dec:
+  - unclaimed trials only on **firmkit.dev** (built);
+  - the limits;
+  - revoking the trial token at claim.
+
+  To go live:
+  - [ ] Review, merge.
+  - [x] **DNS for firmkit.dev:** two proxied AAAA `100::` records, `*` and `@` (done 6 Dec; the zone is in the worker's account).
+  - [ ] Apply `migrations/0061_agent_trial.sql`, deploy (the `*.firmkit.dev/*` routes come with it), check that `https://x.firmkit.dev/` answers 404.
+  - [ ] Set `AGENT_TRIAL` to `1`.
+
+  Still to decide: worker apps (database, AI) for trials, a fourth tier yes or no.
+  - [ ] **Public Suffix List** (prepared, not filed: `research/psl-submission.md`, for `openpolsia.app`, `firmkit.cloud` and `firmkit.dev`):
+    - extend each domain's registration to 2 years or more;
+    - pick the contact address;
+    - open the PR at github.com/publicsuffix/list;
+    - add the three `_psl` TXT records with its URL, and keep them.
+  - Follow-ups:
+    - [ ] **Stripe Provisioning**: email provider-request@stripe.com (hosting is a priority category).
+    - [ ] **Stripe Directory**: a public Stripe profile, and the MCP listing preview (docs.stripe.com/directory).
+    - [ ] Next sign-in route: Link agent identity (beta) or AgentID.
 - [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; read aloud (Aura 2 en/es) is built but off (`AI_TTS` = `1` turns it on; see "Later" below); Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
 - [ ] **Frontier models in apps** (live 6 Dec: [#206](https://github.com/janwilmake/openpolsia/pull/206), [#207](https://github.com/janwilmake/openpolsia/pull/207); docs and skill mention them). Claude Haiku/Sonnet 5.5, GPT-6 Luna/GPT-5.5, Gemini 3.5 Flash-Lite/3.1 Pro through the gateway `firmkit-apps` on the "Firmkit AI" account; privacy page names the providers. Spike on the Firmkit company: 6 models, our metered cost matched list price + 5% exactly ($0.0192 in all), token counts reported by every provider (Gemini's thinking counted as output), 1.3 to 8 s an answer; Claude's temperature/top_p refused, max_tokens at least 1024 so a small one leaves room for the thinking. Credits: about $24.98 of $25 left. Optional for Jan: a daily spend cap under the gateway's Policies; Account / AI Gateway / Read on the token (else the per-call check against the gateway's own cost, the `ai_gateway_cost` log lines, is skipped); top up before the credits run out (calls fail then).
 - [ ] **Free → trial → paid** (PR: trial offer at every paywall, the funnel in /admin/metrics, sign-ups that save on free; decided 6 Dec): review, then **apply `migrations/0063_trial_funnel.sql`** (0061 is #205's, 0062 #211's), deploy, and once `POST /admin/api/trial-funnel/backfill` (trials and their ends from Stripe, live sites from the company DOs, paid from revenue_event). One trial per founder (decided 6 Dec, built). The day-1 trial emails (part 3) wait for your OK on the texts.
@@ -47,6 +69,12 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] Later: Microsoft Copilot Studio (Partner Center), awesome-copilot (needs a root plugin.json in firmkit-agent; Claude can add it)
 
 ## In progress (Claude)
+
+- [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205)): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; its previews are only on firmkit.dev; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
+  - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
+  - an OAuth "Try without an account" button for claude.ai and ChatGPT;
+  - the trial tier for worker apps.
+- [ ] **Landing page design + visual QA** (recipe, [#214](https://github.com/janwilmake/openpolsia/pull/214); our answer to Polsia's "Better Landing Page Design"): start-my-business picks a design direction from the idea, starts from a small template with CSS motion (`landing-page.md`), and screenshots the preview on desktop and phone before every `promoteApp` (at most 3 rounds of fixes); launch does the same. Skill text only, no new tool. After merge: run the evals `skill-start-my-business` and `skill-start-my-business-landing`.
 
 - [ ] **/agents: logo grid** (PR open): "Pick your AI" is logo + name tiles only; the table below keeps the details. Done before it: landing page's Other AI clients, Also works in, /features (#195); client pages, capability pages, /agents, sitemap (#194).
 
@@ -86,6 +114,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).
 - 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
 - 6 Dec (night): weekly review reminders live (#166, first run 07:00 UTC), SEO basics live (#187), new post card (#185), upload link fix (#184), TikTok demo video + review submitted.
 - 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
