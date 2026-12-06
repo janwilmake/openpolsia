@@ -1,24 +1,22 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 7 Dec 2026 (paid ads research).
+What waits on whom. Updated by Claude at the end of every work session; last update 7 Dec 2026 (paid ads: scale to thousands).
 
 ## ADS (top priority, Jan)
 
 First-party paid ads: the founder's AI runs ads on **our** ad accounts (the BV resells an "ad management service"), paid from the Firmkit wallet, each campaign approved on a card, with caps and a kill switch. The founder never signs up at an ad network. Research, sources and the legal points: [`research/ads.md`](research/ads.md). In order:
 
 1. [ ] **Entity**: decide with the accountant: W (the existing BV) or a new BV; also the VAT on ad resale and on wallet top-ups. Open **every ad account in the BV's name** from day one (moving verified ad accounts later is painful).
-2. [ ] **Meta**: a new Business portfolio for the BV with a clean admin profile (**not** your restricted personal account: a restricted admin taints the portfolio), Business Verification, App Review for `ads_management` Advanced access, and ask Meta about the 2-tier model (child portfolios; the API creates only 5 ad accounts).
-3. [ ] **TikTok**: a Business Center for the BV, verify it, register as a developer for TikTok API for Business, plan the prepaid Business Center balance.
-4. [ ] **Snapchat**: a Business Manager organization, a card, an OAuth app (self-serve).
-5. [ ] **Google**: a manager account and payments profile for the BV, agency verification, brand verification of the Cloud project, then apply for **Basic** API access describing the approval flow (AI proposes, Firmkit checks, founder approves, Firmkit calls Google: our own agency tool, not a "programmatic proxy").
-6. [ ] **Microsoft**: open a customer for the BV, then ask sales or the Partner Program for the Aggregator role and invoicing.
-7. [ ] **Reddit**: a Business Manager for the BV (ad accounts per founder are then created by hand: an ops step of about 10 minutes).
-8. [ ] **LinkedIn**: ask LinkedIn whether a platform may manage many advertisers' accounts; only then the Advertising API access form.
-9. [ ] **Fee**: confirm 10% of ad spend (the same as the sales fee).
+2. [ ] **TikTok**: API for Business access; ask the account manager for the Business Center's ad-account limit (unpublished) and the prepaid balance.
+3. [ ] **Snapchat**: ask Snap for the Public Profile API allowlist (or whether one shared Firmkit profile is fine) and the ad-account cap.
+4. [ ] **Meta**: Business Verification of the BV (a new Business portfolio with a clean admin profile, **not** your restricted personal account), then ask the Meta rep for 2-tier access, a credit line and Page creation.
+5. [ ] **Microsoft**: ask for the Aggregator role, and whether client identity verification can be done by the client (a link) or inherited.
+6. [ ] **Google**: create the manager account (MCC) now so spend history builds (client-account creation needs >$1,000 spend); the rest later.
+7. [ ] **Fee**: confirm 10% of ad spend (the same as the sales fee).
 
-Later: X, Pinterest, Paved.
+The rule: ads must scale programmatically to thousands of founders on our accounts; a step the founder can do is fine, a step only we can do by hand is not ([`research/ads.md`](research/ads.md), "Scale to thousands"). Dropped: Reddit, LinkedIn, X, Pinterest. Later: Paved.
 
-**Claude builds** phase 1, the network-agnostic core (advertiser profile, ads wallet rules, campaign card, adapter interface, spend sync and monthly report, kill switch, DSA fields; `research/ads.md`, "Build plan"), then the Snapchat and Reddit adapters as pilots once the BV's accounts exist.
+**Claude builds** phase 1, the network-agnostic core (advertiser profile, ads wallet rules, campaign card, adapter interface, spend sync and monthly report, kill switch, DSA fields; `research/ads.md`, "Build plan"), then the TikTok adapter as the first pilot if its access comes fastest, Snapchat second, once the BV's accounts exist. The company identity record (being built for domain purchases) gets a documents section (registration extract, ID) for the networks that need them.
 
 ## URGENT (Jan)
 
@@ -147,6 +145,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 7 Dec: paid ads, scale to thousands (`research/ads.md`): only networks that scale programmatically to thousands of founders; TikTok, Snapchat, Meta 2-tier, Microsoft, Google in that order; Reddit, LinkedIn, X, Pinterest dropped.
 - 7 Dec: paid ads research (`research/ads.md`): first-party through our own ad accounts in a BV, the legal and VAT points, 10 networks ranked, the build plan; ADS on top of this file, ads first in ROADMAP.
 - 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).
 - 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
