@@ -32,7 +32,7 @@ Risks to know (not blockers):
 
 ## The listing
 
-Paste these. Character counts are the stores' limits.
+Paste these. Character counts are the stores' limits. Every field of the registry, Claude and ChatGPT forms, with what we don't meet yet: `submissions.md`.
 
 **Name:** Firmkit
 
@@ -85,7 +85,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 
 **Pricing:** Free plan. Company plan US$50 per company per month, 3-day trial. A fee on sales: 20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
 
-**URLs:** website `https://firmkit.cc` · MCP `https://firmkit.cc/mcp` · privacy `https://firmkit.cc/privacy` · terms `https://firmkit.cc/terms` · pricing `https://firmkit.cc/pricing` · docs: to make (Fix first 7) · support: to choose (Fix first 4) · GitHub `https://github.com/janwilmake/openpolsia` (becomes `firmkit-ai/firmkit`).
+**URLs:** website `https://firmkit.cc` · MCP `https://firmkit.cc/mcp` · privacy `https://firmkit.cc/privacy` · terms `https://firmkit.cc/terms` · pricing `https://firmkit.cc/pricing` · docs `https://firmkit.cc/docs` (`public/docs.html`) · support `support@firmkit.cc` · GitHub `https://github.com/janwilmake/openpolsia` (becomes `firmkit-ai/firmkit`).
 
 **Logo:** the "open box" mark, `src/brand.ts` (`FAVICON_SVG`, square, 100×100 viewBox, served at `/favicon.svg`). PNG exports still to make (Fix first 8).
 

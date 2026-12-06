@@ -330,9 +330,11 @@ await test('"/" is the landing page (public/mcp.html), /mcp too for browsers; /n
   assert.ok(mcpHtml.includes('<a href="/dashboard">Sign in</a>'));
 });
 
-await test("the public pages: no start or chat on the dashboard, no AI credits; pricing keeps the fee brackets and the subscription", async () => {
-  for (const name of ["", "pricing", "terms", "privacy"]) {
-    const html = await (await call("/" + name)).text();
+await test("the public pages (docs too): no start or chat on the dashboard, no AI credits; pricing keeps the fee brackets and the subscription", async () => {
+  for (const name of ["", "pricing", "terms", "privacy", "docs"]) {
+    const res = await call("/" + name);
+    assert.equal(res.status, 200, name);
+    const html = await res.text();
     assert.ok(html.length > 500, name);
     assert.ok(!/href="\/new"/.test(html), `${name}: no link to the old start page`);
     assert.ok(!/href="\/about"/.test(html), `${name}: no link to the About page`);
