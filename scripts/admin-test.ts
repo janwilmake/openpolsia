@@ -12,6 +12,8 @@
 // - weekly active founders (retention.ts): doing vs read tools, the weeks
 //   from the call log and the rollup, WAF, cohorts, this week's founders
 //   (masked), paid companies, the rollup and its endpoints, the daily report
+// - founders by country (founder-country.ts): first seen wins, sign-ups,
+//   WAF and paid companies per country, the section and the endpoint
 // - the eval scenario format of the skill evals: every scenario in
 //   scripts/evals parses, bad ones are refused with reasons, the checks,
 //   and the .xlsx fixture
@@ -25,7 +27,8 @@ import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
 import { signupSources, sourceGroup } from "../src/platform/signup-source";
-import { retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
+import { countrySection, retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
+import { countryOf, countryReport, recordCountry } from "../src/platform/founder-country";
 import { isDoingTool, maskEmail, retentionReport, rollupFounderActivity } from "../src/platform/retention";
 import { funnelEmailHTML, wafEmailHTML } from "../src/platform/monitor";
 import { companyFunnelFacts, sourceFunnel, sourceOf, weekOf } from "../src/platform/source-funnel";
@@ -396,7 +399,7 @@ async function main() {
     ok(!["whoami", "listApps", "readFile", "overview", "stripeStatus", "switchCompany", "pendingApprovals", "nope"].some(isDoingTool), "not doing: reads, switching company, unknown tools");
 
     const wdb = mainDb();
-    for (const m of ["0063_trial_funnel", "0067_founder_activity"]) wdb.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+    for (const m of ["0063_trial_funnel", "0067_founder_activity", "0068_user_country"]) wdb.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
     const WDB = d1(wdb);
     // Wednesday; this week from Monday 7 Dec, the call log read from 12 Nov
     const NOW = Date.parse("2026-12-09T12:00:00.000Z");
@@ -479,6 +482,37 @@ async function main() {
     ok(mail.includes("2 made a change") && mail.includes("+1 vs 1") && mail.includes("Paid companies: 1") && !/example\.com|Co\b/.test(mail), "the daily report: WAF this week vs last, counts only", mail);
     ok(wafEmailHTML(null) === "", "the daily report without the report: nothing");
 
+    // Founders by country (founder-country.ts): first seen wins, WAF and paid from retention.ts
+    console.log("founders by country");
+    const cf = (country: unknown) => ({ cf: { country } }) as unknown as Request;
+    ok(countryOf(cf("nl")) === "NL" && countryOf(cf("XX")) === null && countryOf(cf("T1")) === null && countryOf(cf(undefined)) === null && countryOf(new Request("https://x.test")) === null && countryOf(null) === null, "countryOf: two letters, not unknown (XX) or Tor (T1), nothing outside Cloudflare");
+    await recordCountry(WDB, "w1", cf("NL"));
+    await recordCountry(WDB, "w1", cf("US"));
+    await recordCountry(WDB, "w2", cf("XX"));
+    await recordCountry(WDB, "w3", cf("us"));
+    await recordCountry(WDB, "wo", cf("NL"));
+    await recordCountry(WDB, "nobody", cf("FR"));
+    user.run("w5", "W5", "w5@example.com");
+    wdb.prepare(`UPDATE "user" SET createdAt = '2026-12-01T10:00:00.000Z' WHERE id = 'w5'`).run();
+    await recordCountry(WDB, "w5", cf("de"));
+    const stored5 = wdb.prepare(`SELECT id, country FROM "user" ORDER BY id`).all() as any[];
+    ok(stored5.find((u) => u.id === "w1").country === "NL" && stored5.find((u) => u.id === "w2").country === null && stored5.find((u) => u.id === "w5").country === "DE", "recordCountry: first seen wins, unknown not stored", stored5);
+    const cr = await countryReport(wenv, { now: NOW });
+    const c0 = { signups: 0, signupsAll: 0, waf: 0, paid: 0, onTrial: 0 };
+    ok(
+      eq(cr.byCountry, [
+        { country: "NL", ...c0, signupsAll: 1, waf: 1, paid: 1 },
+        { country: "US", ...c0, signupsAll: 1, waf: 1, onTrial: 1 },
+        { country: "DE", ...c0, signups: 1, signupsAll: 1 }
+      ]),
+      "by country: sign-ups (30 days, all time), WAF, paid and on trial; most active first; not the owner, evals or trials",
+      cr.byCountry
+    );
+    ok(eq(cr.unknown, { ...c0, signupsAll: 2 }) && eq(cr.total, { signups: 1, signupsAll: 5, waf: 2, paid: 1, onTrial: 1 }), "unknown apart, and the totals (WAF as retention's last 7 days)", [cr.unknown, cr.total]);
+    const chtml = countrySection(cr);
+    ok(chtml.includes("Founders by country") && chtml.includes("Netherlands") && chtml.includes("+1 trial") && chtml.includes("3 of 5 founders") && !/example\.com/.test(chtml), "the metrics section: names, counts only", chtml);
+    ok(countrySection(null).includes("migration 0068"), "the metrics section when the report failed");
+
     // The rollup: complete days the call log holds, eval and trial users never written; twice the same
     const roll = await rollupFounderActivity(WDB, { now: NOW });
     ok(roll.from === "2026-11-10" && roll.to === "2026-12-08", "rollup: the last 29 complete days", roll);
@@ -509,6 +543,9 @@ async function main() {
       const bf = await call("POST", "/admin/api/retention/backfill");
       ok(bf.status === 200 && typeof bf.data.rows === "number", "POST /admin/api/retention/backfill", bf.data);
       ok((await call("POST", "/admin/api/retention/backfill", { token: null })).status === 403 && (await call("POST", "/admin/api/retention/backfill", { origin: "https://evil.openpolsia.com" })).status === 403, "the backfill needs the admin, from the admin's origin");
+      const countries = await call("GET", "/admin/api/countries");
+      ok(countries.status === 200 && countries.data.byCountry[0]?.country === "NL" && countries.data.total.signupsAll === 5 && countries.data.days === 30, "GET /admin/api/countries", countries.data);
+      ok((await call("GET", "/admin/api/countries", { token: null })).status === 401, "GET /admin/api/countries needs the admin");
     } finally {
       Object.assign(env, saved);
     }

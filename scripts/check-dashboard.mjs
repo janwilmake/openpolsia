@@ -220,6 +220,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     "privacy page: says we store the referring site and landing page at sign-up, and the cookie that holds them",
     privacy.includes("one first-party cookie (op_src, 30 days) remembers the referring site") && privacy.includes("the landing page") && privacy.includes("When you sign up we store it with your account")
   );
+  // founder-country.ts: the country only, from the connection
+  check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
 }
 
 // ---------- Terms and privacy: who runs it, for the MCP-only product ----------

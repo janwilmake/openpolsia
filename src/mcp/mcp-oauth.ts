@@ -57,6 +57,7 @@ import { escapeHtml } from "../platform/types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
+import { recordCountry } from "../platform/founder-country";
 import { clearOnboarding, hasNoCompany, onboardingFromForm, pendingOnboarding, saveOnboarding, type OnboardingInput } from "../platform/onboarding";
 
 export const MCP_PATH = "/mcp";
@@ -872,6 +873,9 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     await store?.catch((e) => console.error("onboarding not stored", String(e).slice(0, 120)));
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
+  // The founder's own browser: their country, when none is stored yet
+  // (founder-country.ts; the token exchange may come from the client's servers)
+  await recordCountry(env.DB, session.user.id, request);
   const code = randomToken("opac_");
   await env.DB.prepare(
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at)
