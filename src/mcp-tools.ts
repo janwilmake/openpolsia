@@ -85,7 +85,6 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
   return {
     sql: d.sql,
     db: d.db,
-    // generateImage (design assets, Workers AI)
     ai: d.env?.AI,
     artifacts: d.artifacts,
     env: d.env,
@@ -179,12 +178,20 @@ export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange">, what: st
   if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
+/** Tools taken out of the MCP, with the answer a call from a cached tool
+ *  list gets. generateImage (6 December 2026): Claude's directory takes no
+ *  AI image generation. */
+export const REMOVED_TOOLS: Record<string, string> = {
+  generateImage: "This tool was removed: upload images with uploadFiles or uploadLink."
+};
+
 /** Tools that left tools/list (or changed) but still answer tools/call,
  *  for chats with a cached tool list: the tool and arguments to run
  *  instead. testApp took every method before testAppWrite (6 December
  *  2026): a write method goes there. */
-export function toolAlias(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown> } {
+export function toolAlias(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown>; removed?: string } {
   if (name === "stripeRequest") return stripeRequestAlias(args);
+  if (Object.prototype.hasOwnProperty.call(REMOVED_TOOLS, name)) return { name, args, removed: REMOVED_TOOLS[name] };
   if (name === "testApp" && typeof args.method === "string" && !["GET", "HEAD"].includes(args.method.toUpperCase())) {
     return { name: "testAppWrite", args: { ...args, method: args.method.toUpperCase() } };
   }

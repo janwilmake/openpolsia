@@ -404,7 +404,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // A tool gone from tools/list that a chat's cached list may still call
       // (stripeRequest: stripeRead or stripeWrite; testApp with a write method:
       // testAppWrite); the log keeps the name asked
-      const { name, args } = toolAlias(asked, askedArgs);
+      const { name, args, removed } = toolAlias(asked, askedArgs);
       const minute = new Date().toISOString().slice(11, 16);
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, MCP_CALLS_PER_MINUTE))) {
         return done({ content: [{ type: "text", text: `Limit: ${MCP_CALLS_PER_MINUTE} calls a minute. Wait a minute.` }], isError: true });
@@ -414,6 +414,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       }
       const started = Date.now();
       let answer: McpCallAnswer;
+      // A tool taken out (REMOVED_TOOLS): a short error, no call
+      if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // A company tool's company argument: this call's company (else the request's)
       let named: McpCompany | null = null;
       try {

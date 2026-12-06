@@ -79,7 +79,6 @@ export const MCP_TOOL_NAMES = [
   "stripeRead",
   "stripeWrite",
   "stripeBranding",
-  "generateImage",
   "restoreAppDb",
   "deleteRepo",
   ...MCP_DASHBOARD_TOOLS,
@@ -104,7 +103,6 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       readFile: docs.readFile,
       writeFile: docs.writeFile,
       listSecrets: info.listSecrets,
-      generateImage: docs.generateImage,
       listTasks: info.listTasks,
       // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply
       ...mailTools(ctx),

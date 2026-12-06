@@ -245,7 +245,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: names only real tools", named.length > 50 && named.every((n) => real.has(n)), named.filter((n) => !real.has(n)).join(", "));
   check("docs: names every tool, stripeRead and stripeWrite too", ["stripeRead", "stripeWrite"].every((n) => real.has(n)) && [...real].every((n) => named.includes(n)), [...real].filter((n) => !named.includes(n)).join(", "));
   check("docs: no tool named twice, not the old stripeRequest", new Set(named).size === named.length && !docs.includes("stripeRequest"));
-  check("docs: generateImage as design assets for the company's site and apps", docs.includes("design assets (logos, icons, hero images, illustrations) for the company's site and apps"));
+  check("docs: no image generation (generateImage left the MCP)", !docs.includes("generateImage") && !docs.includes("design assets"));
   check(
     "docs: Stripe, safety, troubleshooting and support",
     docs.includes("Read and write the company's Stripe account; live writes wait for the founder's confirmation link") &&

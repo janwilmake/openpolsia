@@ -33,7 +33,7 @@
 // DELETE): test mode and live reads at once, every live write a card with a
 // confirm link and nothing sent (the live refund cap and the proxy's rules
 // refuse first; titles and annotations); the old stripeRequest unlisted but
-// still taken from cached tool lists; generateImage for design assets; branding live at
+// still taken from cached tool lists; generateImage removed (a short error); branding live at
 // once; domains and updateCompany directly; decideCard, createTask,
 // editTask, requestSecret, justBash and the web tools never.
 // Live Stripe approval (stripe-approval-link.ts): the model's decideCard
@@ -53,8 +53,7 @@
 // answer is lost;
 // the value in no answer, log line, note or page; setSecret gone (an old
 // client's value still masked in the log).
-// MCP only, step 7: the company AI's generateImage (its document and
-// monthly limit), restoreAppDb (still a founder card) and deleteRepo (the
+// MCP only, step 7: restoreAppDb (still a founder card) and deleteRepo (the
 // trash, the day's budget); what the dashboard did: setAppEnabled (the
 // founder's own off and on; OpenPolsia's kill switch stays), listRepos,
 // domainSteps, setupDomain and removeDomain (the plan rule, steps, DNS,
@@ -319,7 +318,7 @@ class FakeR2 {
   }
 }
 const r2 = new FakeR2();
-/** Workers AI for generateImage: a tiny "JPEG" per prompt */
+/** Workers AI (generateImage is gone: nothing may run it) */
 const aiRuns: { model: string; input: any }[] = [];
 const fakeAI = { run: async (model: string, input: any) => (aiRuns.push({ model, input }), { image: btoa("jpeg:" + String(input?.prompt).slice(0, 20)) }) };
 
@@ -578,7 +577,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
-      "generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
+      "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
     ].sort()
   );
@@ -3629,46 +3628,21 @@ await test("step 7: the connection works on c1; every new tool is listed", async
   assert.equal((await s7("whoami")).json.company.id, "c1");
   const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
   const names = list.result.tools.map((t: any) => t.name);
-  for (const t of ["generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS]) assert.ok(names.includes(t), t);
+  for (const t of ["restoreAppDb", "deleteRepo", ...STEP7_TOOLS]) assert.ok(names.includes(t), t);
 });
 
-await test("generateImage is for design assets of the company's own apps (Claude's policy §4.B): title, description", async () => {
+await test("generateImage is gone (Claude's directory takes no AI image generation): not listed; a call from a cached list gets a short error, nothing runs", async () => {
   const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
-  const t = list.result.tools.find((x: any) => x.name === "generateImage");
-  assert.equal(t.title, "Generate Design Asset");
-  assert.match(t.description, /^Make a design asset for the company's own website and apps: a logo, icon, hero or section image, illustration, social or Open Graph \(OG\) image, or UI mockup\./);
-  assert.match(t.description, /not photos of real people, and not images for their own sake/);
-  assert.match(t.description, /saved as a document for the company's apps/);
-});
-
-await test("generateImage: the company AI's tool (same document, monthly limit), with a note; a replaced image is kept in the trash", async () => {
+  assert.ok(!list.result.tools.some((x: any) => x.name === "generateImage"));
+  assert.ok(!MCP_TOOL_NAMES.includes("generateImage" as any));
   const before = aiRuns.length;
-  const r = await s7("generateImage", { prompt: "A calm blue hero", name: "Hero Shot" });
-  assert.equal(r.isError, false, JSON.stringify(r.json));
-  assert.equal(aiRuns.length, before + 1, "Workers AI ran once");
-  assert.equal(r.json.title, "apps/site/images/hero-shot.jpg");
-  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A calm blue hero"));
-  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) created the image `Hero Shot`.)");
-  // The same name again: the earlier image goes to the trash first (as writeFile), restoreFromTrash puts it back
-  const again = await s7("generateImage", { prompt: "A warm red hero", name: "hero-shot" });
-  assert.equal(again.isError, false, JSON.stringify(again.json));
-  assert.equal(again.json.replaced, true);
-  assert.ok(again.json.earlierVersion?.trashId, "the earlier version is kept");
-  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A warm red hero"));
-  const undo = await s7("restoreFromTrash", { id: again.json.earlierVersion.trashId });
-  assert.equal(undo.isError, false, JSON.stringify(undo.json));
-  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A calm blue hero"), "restored");
-  const month = new Date().toISOString().slice(0, 7);
-  const used = ([...companies.c1.sql.exec("SELECT count FROM image_usage WHERE month = ?", month)][0] as any).count;
-  companies.c1.sql.exec("UPDATE image_usage SET count = 30 WHERE month = ?", month);
-  try {
-    const over = await s7("generateImage", { prompt: "Another", name: "again" });
-    assert.equal(over.isError, true);
-    assert.match(over.json.error, /30 images this month/);
-    assert.equal(aiRuns.length, before + 2, "no AI run past the limit");
-  } finally {
-    companies.c1.sql.exec("UPDATE image_usage SET count = ? WHERE month = ?", used, month);
-  }
+  const r = await callTool(build.access_token, "generateImage", { prompt: "A calm blue hero", name: "hero" });
+  assert.equal(r.result.isError, true);
+  assert.equal(r.result.content[0].text, "This tool was removed: upload images with uploadFiles or uploadLink.");
+  assert.equal(aiRuns.length, before, "no AI run");
+  assert.equal(c1Doc("apps/site/images/hero.jpg"), undefined);
+  // writeFile on an image points to the uploads
+  assert.match((await s7("writeFile", { title: "apps/site/images/x.jpg", content: "x" })).json.error, /uploadFiles or uploadLink/);
 });
 
 await test("restoreAppDb: still only a founder card (as for the AI), once per run, with a note; another company's run isn't found", async () => {

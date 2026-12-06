@@ -10,7 +10,7 @@ Everything below assumes Firmkit at `https://firmkit.cc/mcp`. On 6 Dec `firmkit.
 |---|---|---|---|
 | 1 | `firmkit.cc` doesn't resolve (checked 6 Dec). The registry wants the remote "publicly accessible", and both directories connect to it | All three | #139, then deploy |
 | 2 | ~~`stripeRequest` is one tool for safe and unsafe methods.~~ **Done in #141 (merged):** Claude: "A single tool that accepts both safe HTTP methods … and unsafe methods … is rejected" | Claude | `stripeRead` (read-only) and `stripeWrite` (POST or DELETE, destructive) replace it; both name and link the Stripe API |
-| 3 | `generateImage`, **reframed in #141 (merged)**. Claude doesn't accept connectors that "generate images, video, or audio through AI models"; design tools for "diagrams, charts, or UI mockups" are allowed, and the Compliance step has an "AI media generation" acknowledgement | Claude | Now titled "Generate Design Asset", for design assets for the company's site and apps only. Still a review risk: a reviewer may read it as image generation. Leaving it out of the listed server is the safe choice |
+| 3 | `generateImage`, **reframed in #141 (merged)**. Claude doesn't accept connectors that "generate images, video, or audio through AI models"; design tools for "diagrams, charts, or UI mockups" are allowed, and the Compliance step has an "AI media generation" acknowledgement | Claude | **Removed** (6 Dec, #148): `generateImage` is out of tools/list on both brands; a call from a cached tool list answers that images are uploaded with `uploadFiles` or `uploadLink` |
 | 4 | Docs page | Claude ("Public documentation: required by your publish date"), ChatGPT (support) | This PR: `/docs`. Live after deploy, at `https://firmkit.cc/docs` once #139 is live |
 | 5 | PNG icons. Only `/favicon.svg` exists today | Registry (works with the SVG, PNG is better), Claude (icon upload), ChatGPT (logo) | Another PR adds `/logo-512.png` and `/logo-1024.png`. Its branch wasn't found on 6 Dec, so these names are assumed. Check them before publishing |
 | 6 | Tool texts that still say "the dashboard" or "the company AI" (store-kit Fix first 6 lists them; a dozen or so lines in `src/tools/`, `mcp-account.ts` and others). Both directories want descriptions to match what the tool does | Claude, ChatGPT | Text fixes, not started |
@@ -199,7 +199,7 @@ Check the box only after running every tool on `https://firmkit.cc/mcp` as a cus
 | Directory guidelines | Every tool has a title and hints, names under 64 characters, descriptions describe the tool. Known gap: Not met yet 6 |
 | First-party API usage | Our own service; the MCP domain matches it (firmkit.cc) |
 | Financial transactions | Live Stripe writes wait for the founder's click on a one-use confirm link, signed in, in the browser; the model can't approve it (#135). Live refunds capped at 3 a day and about €500 a day per currency. Test mode runs at once. Risk: Not met yet 10 |
-| AI media generation | `generateImage` ("Generate Design Asset") makes design assets for the company's own site and apps only. Risk: Not met yet 3 |
+| AI media generation | None: the server generates no images, video or audio (`generateImage` removed, #148) |
 | Prompt injection | Outside text (email, app logs, database rows, downloaded documents) comes between untrusted markers. Descriptions don't send Claude to other servers |
 | Conversation data collection | Only tool arguments; the call log masks them and keeps them 30 days |
 | Public documentation | https://firmkit.cc/docs |
@@ -214,7 +214,7 @@ Look at the quality warnings the portal shows (very short answers), then submit.
 |---|---|
 | Companies | list, switch, create, rename, delete (by the founder's click), billing links, connected apps |
 | Apps | preview, test, put live, roll back, turn off, delete; logs, usage, database reads, scripts, scheduled jobs |
-| Files and repos | documents, uploads, download links, design assets; Git repos with history and restore |
+| Files and repos | documents, uploads, download links; Git repos with history and restore |
 | Email | read, send, draft replies; email on your own domain |
 | Domains | connect, check, put apps on subdomains, remove |
 | Stripe | read and write the company's Stripe account (live writes wait for the founder's confirm link); status, events, test events, live set-up, branding, app payment rules |

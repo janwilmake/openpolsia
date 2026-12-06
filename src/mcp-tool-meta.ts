@@ -62,8 +62,6 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // Overwrites a document (the earlier version goes to the trash)
   writeFile: destructive("Write Document", true),
   listSecrets: read("List Secrets"),
-  // Replaces an image of the same name
-  generateImage: destructive("Generate Design Asset", false),
   listTasks: read("List Tasks"),
 
   listApps: read("List Apps"),

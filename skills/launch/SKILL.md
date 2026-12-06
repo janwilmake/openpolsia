@@ -24,7 +24,7 @@ Agree on one concrete offer with the founder, in three lines: what the buyer get
 The simplest way to sell is a payment link:
 
 1. `stripeWrite` mode "test": create the product, its price (amounts in cents) and a payment link (payments.md has the calls).
-2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, and show the founder the preview. A product image, if the page needs one: `generateImage` (a design asset) (the image it replaces stays in the trash).
+2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, and show the founder the preview. A product image, if the page needs one: the founder's own, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/.
 3. The founder (or you, in a browser) pays once in test mode: card 4242 4242 4242 4242, any future date, any CVC. `stripeStatus` shows the test payment.
 
 A checkout inside an app (a shop, bookings, subscriptions) is a worker app with Stripe: see payments.md.
