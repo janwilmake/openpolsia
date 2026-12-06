@@ -38,6 +38,9 @@
 // curl's PUT from stdin; stored as the dashboard stores it, with the same
 // step after and a chat note; a second use, an expired link, a revoked
 // grant and a cross-site post refused; a bad value doesn't spend the link;
+// the page and its form only for the owner, signed in (else no form and the
+// link unused); a save that worked keeps the link used, also when the DO's
+// answer is lost;
 // the value in no answer, log line, note or page; setSecret gone (an old
 // client's value still masked in the log).
 import assert from "node:assert/strict";
@@ -56,7 +59,7 @@ import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS } from ".
 import { listCompanyGrants, revokeCompanyGrants, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_COMPANY } from "../src/mcp-oauth";
 import { agentsHTML, AGENTS_SCRIPT } from "../src/pages/agents-panel";
 import { receiveUpload, planEntry, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
-import { receiveSecret, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
+import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/caps";
 import { MAX_SAVED_DOC_BYTES } from "../src/bash-sandbox";
 import { buildChatHistory } from "../src/admin-run";
@@ -212,6 +215,8 @@ for (const [id, slug, name] of [["c1", "acme", "Acme"], ["c2", "other", "Other C
   (co as any).meta = { slug, name };
 }
 const doCalls: { company: string; caller: McpCaller; name?: string }[] = [];
+/** The DO's secret save throws after it saved (a lost RPC answer) */
+let secretSaveThrows = false;
 /** What the DO was told after a secret changed: company, name, saved */
 const secretHooks: [string, string, boolean][] = [];
 function depsOf(id: string) {
@@ -248,7 +253,9 @@ const COMPANY_DO = {
     },
     mcpSecret: async (name: string, value: string) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(secret)" });
-      return receiveSecret(depsOf(id), name, value);
+      const out = await receiveSecret(depsOf(id), name, value);
+      if (secretSaveThrows) throw new Error("connection lost after the save");
+      return out;
     },
     fetch: async () => Response.json({})
   })
@@ -1702,7 +1709,9 @@ async function answerText(res: Response) {
 const putValue = (url: string, value: string, headers: Record<string, string> = {}) =>
   call(url, { method: "PUT", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: value });
 const postForm = (url: string, value: string, headers: Record<string, string> = {}) =>
-  call(url, { method: "POST", headers: { ...FORM, "sec-fetch-site": "same-origin", ...headers }, body: form({ value }) });
+  call(url, { method: "POST", headers: { ...FORM, "sec-fetch-site": "same-origin", cookie: founder, ...headers }, body: form({ value }) });
+/** The page, as the founder signed in */
+const openPage = (url: string, init: RequestInit = {}) => call(url, { ...init, headers: { cookie: founder, ...((init.headers as Record<string, string>) || {}) } });
 const c1Secret = async (name: string) => (await secretValues(companies.c1.sql, SECRET, "c1", [name]))[name];
 const linkRows = () => q(`SELECT * FROM mcp_secret_link`);
 /** Fill c1 up to the most secrets (rows only), and take them out again */
@@ -1756,7 +1765,7 @@ await test("the page: GET shows name and company and spends nothing, with strict
   freshMinute();
   const link = await secretLink(build.access_token, "RESEND_KEY");
   for (const method of ["GET", "GET", "HEAD"]) {
-    const page = await call(link.url, { method, headers: { accept: "text/html" } });
+    const page = await openPage(link.url, { method, headers: { accept: "text/html" } });
     assert.equal(page.status, 200, method);
     assert.equal(page.headers.get("cache-control"), "no-store");
     assert.equal(page.headers.get("referrer-policy"), "no-referrer");
@@ -1766,7 +1775,7 @@ await test("the page: GET shows name and company and spends nothing, with strict
     if (method === "GET") {
       const html = await answerText(page);
       assert.match(html, /<h1 class="name">RESEND_KEY<\/h1>/);
-      assert.match(html, /A secret for Acme/);
+      assert.match(html, /A secret for Acme \(founder@example\.com\)/);
       assert.match(html, /<form method="post">\n<input type="password" name="value"/);
       assert.match(html, /<button type="submit">Save<\/button>/);
       assert.doesNotMatch(html, /<script|https?:\/\//, "no script, nothing from elsewhere");
@@ -1803,7 +1812,7 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   freshMinute();
   const link = await secretLink(build.access_token, "RESEND_KEY");
   assert.equal(link.replaces, true);
-  assert.match(await answerText(await call(link.url)), /Saving replaces its current value/);
+  assert.match(await answerText(await openPage(link.url)), /Saving replaces its current value/);
   for (const [value, status, why] of [
     ["abc", 400, /too short/],
     [SECRET_VALUE + "\nmore", 400, /printable ASCII/],
@@ -1856,7 +1865,7 @@ await test("refused: an expired link, an unknown one, a cross-site post, other m
   const cross = await postForm(link.url, SECRET_VALUE, { "sec-fetch-site": "cross-site" });
   assert.equal(cross.status, 403);
   assert.equal((await call(link.url, { method: "DELETE" })).status, 405);
-  assert.equal((await call(link.url)).status, 200, "still usable");
+  assert.equal((await openPage(link.url)).status, 200, "still usable");
 
   const other = await rawConnect(founder);
   const revokedLink = await secretLink(other.access_token, "REVOKED_KEY");
@@ -1885,6 +1894,113 @@ await test("refused: an expired link, an unknown one, a cross-site post, other m
   assert.equal((await putValue(room.url, SECRET_VALUE)).status, 200);
   assert.equal(await c1Secret("ROOM_KEY"), SECRET_VALUE);
 });
+
+await test("the page only for the owner, signed in: not signed in or another user gets no form and the link stays unused; curl needs only the link", async () => {
+  freshMinute();
+  const link = await secretLink(build.access_token, "OWNER_KEY");
+  const unused = () => q(`SELECT used_at FROM mcp_secret_link WHERE name = 'OWNER_KEY' ORDER BY created_at DESC LIMIT 1`)[0].used_at;
+  // Not signed in
+  const anon = await call(link.url);
+  assert.equal(anon.status, 401);
+  assert.equal(anon.headers.get("cache-control"), "no-store");
+  const anonHtml = await answerText(anon);
+  assert.match(anonHtml, /Sign in as the owner of Acme to add this secret\./);
+  assert.match(anonHtml, /<a href="\?signin=1">Sign in with Google<\/a>/);
+  assert.doesNotMatch(anonHtml, /<form|<input type="password"|founder@example\.com/, "no form, no owner address");
+  const signIn = await call(link.url + "?signin=1");
+  assert.equal(signIn.status, 302);
+  assert.equal(new URL(signIn.headers.get("location")!).host, "accounts.google.com");
+  const anonPost = await call(link.url, { method: "POST", headers: { ...FORM, "sec-fetch-site": "same-origin" }, body: form({ value: SECRET_VALUE }) });
+  assert.equal(anonPost.status, 401);
+  assert.doesNotMatch(await answerText(anonPost), /<form/);
+  // Another user (the owner of another company)
+  const other = await sessionCookie("u2");
+  const otherPage = await call(link.url, { headers: { cookie: other } });
+  assert.equal(otherPage.status, 403);
+  const otherHtml = await answerText(otherPage);
+  assert.match(otherHtml, /Sign in as the owner of Acme.*You're signed in as other@example\.com\./s);
+  assert.doesNotMatch(otherHtml, /<form|<input type="password"/);
+  assert.equal((await postForm(link.url, SECRET_VALUE, { cookie: other })).status, 403);
+  assert.equal(unused(), null, "the link isn't used");
+  assert.equal(await c1Secret("OWNER_KEY"), undefined, "nothing saved");
+  // The owner
+  const mine = await openPage(link.url);
+  assert.equal(mine.status, 200);
+  assert.match(await answerText(mine), /<input type="password"/);
+  assert.equal((await postForm(link.url, SECRET_VALUE)).status, 200);
+  assert.equal(await c1Secret("OWNER_KEY"), SECRET_VALUE);
+  // curl: the link alone, no session
+  const viaCurl = await secretLink(build.access_token, "CURL_KEY");
+  assert.equal((await putValue(viaCurl.url, SECRET_VALUE)).status, 200);
+  assert.equal(await c1Secret("CURL_KEY"), SECRET_VALUE);
+  for (const name of ["OWNER_KEY", "CURL_KEY"]) await callTool(build.access_token, "deleteSecret", { name });
+});
+
+await test("a save that worked keeps the link used: the step after failing still answers ok, and a lost DO answer doesn't give the link back", async () => {
+  freshMinute();
+  // In the DO: the note and live updates fail after the value is stored
+  const deps = { ...depsOf("c1"), onDataChange: () => { throw new Error("SSE down"); } };
+  const r = await receiveSecret(deps as any, "AFTER_KEY", SECRET_VALUE);
+  assert.equal(r.ok, true);
+  assert.equal(await c1Secret("AFTER_KEY"), SECRET_VALUE);
+  // In the worker: the DO saved, then its answer was lost
+  const link = await secretLink(build.access_token, "LOST_ANSWER_KEY");
+  secretSaveThrows = true;
+  let res: Response;
+  try {
+    res = await putValue(link.url, SECRET_VALUE);
+  } finally {
+    secretSaveThrows = false;
+  }
+  assert.equal(res.status, 500);
+  assert.doesNotMatch(await answerText(res), /SuperSecretValue|connection lost/);
+  assert.equal(await c1Secret("LOST_ANSWER_KEY"), SECRET_VALUE, "it was saved");
+  assert.ok(q(`SELECT used_at FROM mcp_secret_link WHERE name = 'LOST_ANSWER_KEY'`)[0].used_at, "the link stays used");
+  assert.equal((await putValue(link.url, SECRET_VALUE + "X")).status, 410, "not a second time");
+  assert.equal(await c1Secret("LOST_ANSWER_KEY"), SECRET_VALUE);
+  for (const name of ["AFTER_KEY", "LOST_ANSWER_KEY"]) await callTool(build.access_token, "deleteSecret", { name });
+});
+
+await test("the body: a slow one is cut off after the time limit; a link that expires or is revoked while it arrives isn't used", async () => {
+  // readCapped's own limit
+  const slow = new ReadableStream<Uint8Array>({ pull: () => new Promise((r) => setTimeout(r, 1000)) });
+  const t0 = Date.now();
+  const cut = await readCapped(new Request("https://x.example/", { method: "PUT", body: slow, duplex: "half" } as any), 1000, 50);
+  assert.deepEqual(cut, { error: "timeout" });
+  assert.ok(Date.now() - t0 < 900, "not waited for");
+  // Expired while the body arrived
+  freshMinute();
+  const link = await secretLink(build.access_token, "SLOW_KEY");
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull: (c) => {
+      if (sent) return c.close();
+      sent = true;
+      main.prepare(`UPDATE mcp_secret_link SET expires_at = ? WHERE name = 'SLOW_KEY'`).run(Date.now() - 1);
+      c.enqueue(enc(SECRET_VALUE));
+    }
+  });
+  const late = await call(link.url, { method: "PUT", body, duplex: "half" } as any);
+  assert.equal(late.status, 410);
+  assert.match(((await late.json()) as any).error, /expired/);
+  assert.equal(await c1Secret("SLOW_KEY"), undefined);
+  // Revoked while the body arrived: refused, and the link given back (dead anyway)
+  const other = await rawConnect(founder);
+  const link2 = await secretLink(other.access_token, "SLOW_KEY");
+  let sent2 = false;
+  const body2 = new ReadableStream<Uint8Array>({
+    pull: async (c) => {
+      if (sent2) return c.close();
+      sent2 = true;
+      await revokeGrant(DB, other.grant);
+      c.enqueue(enc(SECRET_VALUE));
+    }
+  });
+  const gone = await call(link2.url, { method: "PUT", body: body2, duplex: "half" } as any);
+  assert.equal(gone.status, 403);
+  assert.equal(await c1Secret("SLOW_KEY"), undefined);
+});
+
 
 await test("the value is in no answer, log line, chat note or tool list; setSecret is gone (an old client's value is still masked in the log); deleteSecret", async () => {
   freshMinute();

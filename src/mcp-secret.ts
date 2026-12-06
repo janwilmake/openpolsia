@@ -2,8 +2,10 @@
 // goes through the chat. uploadSecretLink {name} gives a URL on the
 // platform host; then either
 //
-//   the founder opens it in a browser and pastes the value (a page with one
-//   password field, pages/mcp-secret.ts), or
+//   the founder opens it in a browser, signed in to OpenPolsia as the
+//   company's owner, and pastes the value (a page with one password field,
+//   pages/mcp-secret.ts; anyone else gets a page that asks them to sign in
+//   as the owner, and the link stays unused), or
 //   the agent's shell sends it, reading the value from stdin (never in a
 //   command line or the shell's history):
 //     printf %s "$RESEND_KEY" | curl -sS -X PUT --data-binary @- '<url>'
@@ -13,12 +15,14 @@
 // valid 15 minutes, used once. Opening it (GET) uses nothing, so a link
 // preview can't spend it. A save is checked in the worker
 // (handleMcpSecretLink: the link, the grant still live and its user still
-// the company's owner, the value's own checks), the link is taken, and the
+// the company's owner, the page's session, the value's own checks; the
+// body within 30 seconds), the link is taken, the grant checked again, and
+// the
 // company DO stores the value as the dashboard's Secrets card does
 // (saveSecret: names, checks, encryption, MAX_SECRETS) and runs the same
 // step after (apps that get it restart, "Add key" cards close). When the
 // value isn't saved, the link is given back for another try while it is
-// valid. A value is never logged, never in an answer, a chat note or an
+// valid (not when the DO failed: it may have been saved). A value is never logged, never in an answer, a chat note or an
 // error, and never put back into the page. The call log gets one line
 // ("secretLink", the name only); the company chat one note.
 import { tool } from "ai";
@@ -28,9 +32,10 @@ import { b64url, sha256Hex } from "./encode";
 import { chatNote } from "./chat-log";
 import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "./secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
+import { googleSignInRedirect, type Auth } from "./auth";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpDeps } from "./mcp-tools";
-import { SECRET_PAGE_HEADERS, secretFormHTML, secretStateHTML } from "./pages/mcp-secret";
+import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML } from "./pages/mcp-secret";
 import type { OperatorContext } from "./llm-operator";
 import type { Env } from "./types";
 
@@ -40,6 +45,8 @@ export const SECRET_LINK_TTL_MS = 15 * 60_000;
 export const SECRET_LINKS_PER_DAY = 50;
 /** What a save may send: a value (MAX_SECRET_VALUE), form-encoded */
 const BODY_MAX = 16 * 1024;
+/** ... and how long it may take to arrive */
+const BODY_READ_MS = 30_000;
 const TOKEN = /^opsl_[A-Za-z0-9_-]{43}$/;
 const hashOf = (token: string) => sha256Hex("mcp-secret-link:" + token);
 const MINUTES = SECRET_LINK_TTL_MS / 60_000;
@@ -51,7 +58,7 @@ export function uploadSecretLinkTool(ctx: OperatorContext) {
   return tool({
     description:
       "Get a one-time URL to add a secret (an API key) for the company, or replace its value; never ask for a value in the chat or put one in a tool call. " +
-      "The founder opens the URL in a browser and pastes the value, or your shell sends it with the curl command in the answer, which reads the value from stdin (e.g. `printf %s \"$RESEND_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
+      "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$RESEND_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
       `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you.`,
     inputSchema: z.object({ name: z.string().describe("Capital letters, digits and _, e.g. RESEND_KEY") }),
     execute: async ({ name: raw }) => {
@@ -79,7 +86,7 @@ export function uploadSecretLinkTool(ctx: OperatorContext) {
         replaces: exists,
         expiresAt: new Date(expires).toISOString(),
         curl: `curl -sS -X PUT --data-binary @- '${url}'`,
-        note: `Give the founder the URL to open in a browser, or send the value from your shell with curl (it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; it answers {"ok":true} when saved.`
+        note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
       };
     }
   });
@@ -106,26 +113,36 @@ const json = (body: Record<string, unknown>, status = 200, extra: Record<string,
   Response.json(body, { status, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", ...extra } });
 const html = (body: string, status = 200) => new Response(body, { status, headers: SECRET_PAGE_HEADERS });
 
-/** The body, as text, or null when it is larger than max. */
-async function readCapped(request: Request, max: number): Promise<string | null> {
+/** The body as text; or too large, or not all there within ms. */
+export async function readCapped(request: Request, max: number, ms = BODY_READ_MS): Promise<{ text: string } | { error: "tooLarge" | "timeout" }> {
   const length = request.headers.get("content-length");
   if (length !== null && Number(length) > max) {
     request.body?.cancel().catch(() => {});
-    return null;
+    return { error: "tooLarge" };
   }
-  if (!request.body) return "";
+  if (!request.body) return { text: "" };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.byteLength;
-    if (n > max) {
-      reader.cancel().catch(() => {});
-      return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"timeout">((r) => (timer = setTimeout(() => r("timeout"), ms)));
+  try {
+    for (;;) {
+      const step = await Promise.race([reader.read(), late]);
+      if (step === "timeout") {
+        reader.cancel().catch(() => {});
+        return { error: "timeout" };
+      }
+      if (step.done) break;
+      n += step.value.byteLength;
+      if (n > max) {
+        reader.cancel().catch(() => {});
+        return { error: "tooLarge" };
+      }
+      chunks.push(step.value);
     }
-    chunks.push(value);
+  } finally {
+    clearTimeout(timer);
   }
   const all = new Uint8Array(n);
   let at = 0;
@@ -133,28 +150,42 @@ async function readCapped(request: Request, max: number): Promise<string | null>
     all.set(c, at);
     at += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return { text: new TextDecoder().decode(all) };
+}
+
+interface LinkOwner {
+  grant: Grant;
+  ownerId: string;
+  ownerEmail: string;
+  companyName: string;
 }
 
 /** The grant behind a link, if it may still be used: live, and its user
- *  still owns the link's company. With the company's name. */
-async function linkOwner(db: D1Database, link: LinkRow): Promise<{ grant: Grant; companyName: string } | null> {
+ *  still owns the link's company. With the company's name and owner. */
+async function linkOwner(db: D1Database, link: LinkRow): Promise<LinkOwner | null> {
   const grant = await liveGrant(db, link.grant_id);
   if (!grant) return null;
-  const co = await db.prepare(`SELECT user_id, name FROM "company" WHERE id = ?`).bind(link.company_id).first<{ user_id: string; name: string }>();
+  const co = await db
+    .prepare(`SELECT c.user_id, c.name, u.email FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
+    .bind(link.company_id)
+    .first<{ user_id: string; name: string; email: string | null }>();
   if (!co || co.user_id !== grant.user_id) return null;
-  return { grant, companyName: String(co.name) };
+  return { grant, ownerId: co.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
 }
 
 /** /mcp/secret/<token> on the platform host: GET the page, POST its form,
- *  or PUT (or POST another content type) the raw value. */
-export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
+ *  or PUT (or POST another content type) the raw value. The page and its
+ *  form only for the company's owner, signed in (else a page that says so,
+ *  and the link stays unused): a link made for someone's own company can't
+ *  collect another person's key on openpolsia.com. curl needs only the
+ *  link, which only the agent that made it has. */
+export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
   const method = request.method;
   const drop = () => request.body?.cancel().catch(() => {});
   const read = method === "GET" || method === "HEAD";
   if (!read && method !== "PUT" && method !== "POST") {
     drop();
-    return json({ error: "Open this link in a browser, or send the value with: curl -sS -X PUT --data-binary @- '<this url>'" }, 405, { Allow: "GET, PUT, POST" });
+    return json({ error: "Open this link in a browser, signed in to OpenPolsia, or send the value with: curl -sS -X PUT --data-binary @- '<this url>'" }, 405, { Allow: "GET, PUT, POST" });
   }
   const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   // The page's form; everything else that writes is curl (JSON answers)
@@ -178,49 +209,84 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     .bind(hash)
     .first<LinkRow>();
   if (!link) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
-  const now = Date.now();
   const used = () => refuse(410, "Link used", "This link was used already: each works once. Ask your agent for a new one (uploadSecretLink).");
+  const expired = () => refuse(410, "Link expired", `This link expired (they work ${MINUTES} minutes). Ask your agent for a new one (uploadSecretLink).`);
+  const revoked = () => refuse(403, "Link revoked", "The connection that made this link was revoked, or it lost access to the company.");
   if (link.used_at) return used();
-  if (Number(link.expires_at) <= now) return refuse(410, "Link expired", `This link expired (they work ${MINUTES} minutes). Ask your agent for a new one (uploadSecretLink).`);
+  if (Number(link.expires_at) <= Date.now()) return expired();
   const owner = await linkOwner(env.DB, link);
-  if (!owner) return refuse(403, "Link revoked", "The connection that made this link was revoked, or it lost access to the company.");
+  if (!owner) return revoked();
+
+  // The page and its form: the owner, signed in
+  if (page) {
+    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    const isOwner = !!session && session.user.id === owner.ownerId;
+    if (!isOwner) {
+      drop();
+      if (read && url.searchParams.get("signin") === "1") {
+        const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
+        if (go) return go;
+      }
+      return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
+    }
+  }
   const form = (status: number, error?: string) =>
     html(
-      secretFormHTML({ name: link.name, companyName: owner.companyName, replaces: link.replace === 1, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error }),
+      secretFormHTML({
+        name: link.name,
+        companyName: owner.companyName,
+        ownerEmail: owner.ownerEmail,
+        replaces: link.replace === 1,
+        minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000),
+        error
+      }),
       status
     );
   if (read) return form(200);
 
-  // The value: checked before the link is taken (a typo doesn't spend it)
+  // The value, read within BODY_READ_MS and checked before the link is
+  // taken (a typo doesn't spend it)
   const body = await readCapped(request, BODY_MAX);
-  const tooLarge = `A value can be at most ${MAX_SECRET_VALUE} characters.`;
-  if (body === null) return page ? form(413, tooLarge) : json({ error: tooLarge }, 413);
-  const value = (isForm ? (new URLSearchParams(body).get("value") ?? "") : body).trim();
+  if ("error" in body) {
+    const line = body.error === "tooLarge" ? `A value can be at most ${MAX_SECRET_VALUE} characters.` : "The value took too long to arrive. Try again.";
+    const status = body.error === "tooLarge" ? 413 : 408;
+    return page ? form(status, line) : json({ error: line }, status);
+  }
+  const value = (isForm ? (new URLSearchParams(body.text).get("value") ?? "") : body.text).trim();
   const bad = secretValueError(value);
   if (bad) {
     const hint = !page && !value ? " Send it as the body: printf %s \"$VALUE\" | curl -sS -X PUT --data-binary @- '<this url>'." : "";
     return page ? form(400, bad) : json({ error: bad + hint }, 400);
   }
 
-  // Taken at once: a second request with the same link is refused, also
-  // while this one runs
+  // Taken at once, as it is now (the body may have been slow): a second
+  // request with the same link is refused, also while this one runs
+  const now = Date.now();
   const taken = await env.DB.prepare(`UPDATE mcp_secret_link SET used_at = ?1 WHERE token_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING name`)
     .bind(now, hash)
     .first<{ name: string }>();
-  if (!taken) return used();
-  const { grant } = owner;
+  if (!taken) return Number(link.expires_at) <= now ? expired() : used();
+  const giveBack = () => env.DB.prepare(`UPDATE mcp_secret_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(hash, now).run().catch(() => {});
+  // The grant and the owner again, as they are now
+  const still = await linkOwner(env.DB, link);
+  if (!still || (isForm && still.ownerId !== owner.ownerId)) {
+    await giveBack();
+    return revoked();
+  }
+  const { grant } = still;
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as SecretStub;
   let out: SecretSaveAnswer;
-  let failed = false;
+  let threw = false;
   try {
     out = await stub.mcpSecret(link.name, value);
   } catch (e) {
-    failed = true;
+    // It may have been saved: the link stays used
+    threw = true;
     console.error("mcp secret link failed", String((e as Error)?.name || "error").slice(0, 60));
-    out = { ok: false, error: "Something went wrong on our side. Try again in a minute." };
+    out = { ok: false, error: "Something went wrong on our side. Ask your agent for a new link and try again in a minute." };
   }
-  // Not saved: the link can be tried again while it is valid
-  if (!out.ok) await env.DB.prepare(`UPDATE mcp_secret_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(hash, now).run().catch(() => {});
+  // Refused by the company (nothing saved): the link can be tried again while it is valid
+  if (!out.ok && !threw) await giveBack();
   // In the call log like a tool call: the name only
   ctx.waitUntil(
     env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -229,8 +295,9 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
       .catch((e) => console.error("mcp secret link log failed", String(e).slice(0, 200)))
   );
   if (!out.ok) {
-    const status = failed ? 500 : 400;
-    return page ? form(status, out.error) : json({ error: out.error }, status);
+    const status = threw ? 500 : 400;
+    if (!page) return json({ error: out.error }, status);
+    return threw ? html(secretStateHTML("Not saved", out.error), status) : form(status, out.error);
   }
   return page ? html(secretStateHTML("Saved", `${out.name} is saved. You can close this tab.`)) : json({ ok: true, name: out.name });
 }
@@ -244,16 +311,17 @@ export async function pruneMcpSecretLinks(db: D1Database): Promise<void> {
 
 /** Store a value that came by link (the worker checked the link and the
  *  grant): as the dashboard and the old setSecret did, then the same step
- *  after, and one note in the company chat (the name only). */
+ *  after, and one note in the company chat (the name only). Once saved it
+ *  answers ok, whatever fails after (the worker would give the link back). */
 export async function receiveSecret(d: McpDeps, name: string, value: string): Promise<SecretSaveAnswer> {
   const out = await saveSecret(d.sql, d.env?.BETTER_AUTH_SECRET || "", d.companyId, { name, value });
   if ("error" in out) return { ok: false, error: out.error };
   try {
     await d.onSecretChange?.(out.secret.name, true);
+    d.onDataChange?.("secrets");
+    if (chatNote(d.sql, `${MCP_NOTE_LABEL} set the secret ${noteValue(out.secret.name)} through a one-time link.`, "mcp")) d.onDataChange?.("chat");
   } catch (e) {
-    console.error("secret change hook failed", String((e as Error)?.message || e).slice(0, 200));
+    console.error("secret saved, the step after failed", String((e as Error)?.message || e).slice(0, 200));
   }
-  d.onDataChange?.("secrets");
-  if (chatNote(d.sql, `${MCP_NOTE_LABEL} set the secret ${noteValue(out.secret.name)} through a one-time link.`, "mcp")) d.onDataChange?.("chat");
   return { ok: true, name: out.secret.name, setAt: out.secret.setAt };
 }

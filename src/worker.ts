@@ -308,10 +308,12 @@ export default {
     if (url.pathname === MCP_PATH) return handleMcp(request, env, ctx, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
-    // ... and its one-time secret links (uploadSecretLink; the link is the key, mcp-secret.ts)
-    if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url);
 
     const auth = createAuth(env);
+
+    // ... its one-time secret links (uploadSecretLink; the link is the key
+    // for curl, the page needs the owner signed in: mcp-secret.ts)
+    if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
     const mcpAuth = await handleMcpOAuth(request, env, url, auth);

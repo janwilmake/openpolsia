@@ -20,6 +20,7 @@ const STYLE = `
   .can { color: var(--muted); font-size: 14px; margin: 16px 0 0; }
   input[type="password"] { width: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; margin: 0 0 12px; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--fg); border-radius: 6px; background: var(--fg); color: var(--bg); cursor: pointer; }
+  a { color: inherit; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }`;
 
 /** Headers of every page here: the consent page's, and the form may only
@@ -44,6 +45,8 @@ function page(title: string, body: string): string {
 export interface SecretFormView {
   name: string;
   companyName: string;
+  /** The owner's address (the one signed in) */
+  ownerEmail: string;
   /** The secret exists: saving replaces its value */
   replaces: boolean;
   minutesLeft: number;
@@ -56,13 +59,24 @@ export function secretFormHTML(v: SecretFormView): string {
   return page(
     `Secret ${v.name}`,
     `<h1 class="name">${name}</h1>
-<p class="muted">A secret for ${escapeHtml(v.companyName)}${v.replaces ? ". Saving replaces its current value" : ""}</p>
+<p class="muted">A secret for ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)})${v.replaces ? ". Saving replaces its current value" : ""}</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="password" name="value" aria-label="Value of ${name}" placeholder="Value" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
 <button type="submit">Save</button>
 </form>
 <p class="can">Works once, for ${left} more minute${left === 1 ? "" : "s"}. Nobody can read it back: apps and agents use it by name.</p>`
+  );
+}
+
+/** Not signed in, or not as the owner: no form, a sign-in link that comes
+ *  back here (?signin=1 starts Google's sign-in). */
+export function secretSignInHTML(v: { companyName: string; signedInAs?: string }): string {
+  return page(
+    "Sign in",
+    `<h1>Sign in</h1>
+<p class="can">Sign in as the owner of ${escapeHtml(v.companyName)} to add this secret.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
+<p class="can"><a href="?signin=1">Sign in with Google</a></p>`
   );
 }
 

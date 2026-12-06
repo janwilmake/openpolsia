@@ -221,13 +221,15 @@ export async function saveSecret(
   const badValue = secretValueError(value);
   if (badValue) return { error: badValue };
   if (!authSecret) return { error: "Secrets aren't available right now." };
+  // Sealed first: from the count check to the INSERT nothing awaits, so
+  // two saves at once can't pass MAX_SECRETS
+  const sealed = await seal(authSecret, companyId, name, value);
   const exists = [...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
   if (!exists) {
     const n = ([...sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n as number;
     if (n >= MAX_SECRETS) return { error: `At most ${MAX_SECRETS} secrets per company. Delete one first.` };
   }
   const now = new Date().toISOString();
-  const sealed = await seal(authSecret, companyId, name, value);
   if (exists) retire(sql, name, now);
   sql.exec(
     `INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?)
