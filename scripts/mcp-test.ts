@@ -274,7 +274,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"))
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 // The platform's suppression list (cold outreach, outreach.ts)
-main.exec(readFileSync(join(ROOT, "migrations/0065_outreach.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));

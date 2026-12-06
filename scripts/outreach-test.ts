@@ -102,7 +102,7 @@ function setup(env: Record<string, string> = {}) {
   main.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   main.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
   main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
-  main.exec(readFileSync(join(ROOT, "migrations/0065_outreach.sql"), "utf8"));
+  main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
   main.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Founder')`).run();
   main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', '2026-01-01T00:00:00Z')`).run();
   const co = new DatabaseSync(":memory:");
@@ -170,6 +170,40 @@ await test("detection: a stranger is a first contact; someone who wrote, the fou
   assert.equal(((await t.send("customer@shop.example", { outreach: false })) as any).error, undefined, "false can't make a stranger known, nor block a reply");
 });
 
+await test("never outreach, not even with outreach: true: the company's own domains and address, the founder, colleagues who confirmed from the invite email; what the agent alone made doesn't count", async () => {
+  const t = setup();
+  const firstContact = async (to: string, extra: Record<string, unknown> = {}) => {
+    t.co.exec(`DELETE FROM mail_quota`);
+    const out = (await t.send(to, extra)) as any;
+    assert.ok(out.sent, `${to}: ${out.error}`);
+    return out.outreach?.firstContact === true;
+  };
+  // Own domains: verified only, this company's only
+  const ins = t.main.prepare(`INSERT INTO mail_domain (domain, company_id, local_part, status, created_at) VALUES (?, ?, 'hello', ?, '2026-11-01')`);
+  ins.run("acme.com", "c1", "verified");
+  ins.run("pending.example", "c1", "pending");
+  ins.run("beta.example", "c2", "verified");
+  assert.equal(await firstContact("sales@acme.com", { outreach: true }), false);
+  assert.equal(await firstContact("ceo@pending.example"), true, "an unverified domain is anyone's");
+  assert.equal(await firstContact("ceo@beta.example"), true, "another company's domain");
+  // The company's own address on the apps domain; another company's slug isn't
+  assert.equal(await firstContact("acme@openpolsia.app", { outreach: true }), false);
+  assert.equal(await firstContact("beta@openpolsia.app"), true);
+  // The founder (the owner: the company's only member)
+  assert.equal(await firstContact("Founder+x@acme.example", { outreach: true }), false);
+  // Colleagues: only an address they confirmed from our invite email
+  t.main.exec(`CREATE TABLE social_invite (id TEXT, company_id TEXT, email TEXT, email_verified_at INTEGER, revoked_at INTEGER)`);
+  t.main.exec(`CREATE TABLE social_account (company_id TEXT, owner_kind TEXT, owner_email TEXT, email_verified_at INTEGER)`);
+  t.main.prepare(`INSERT INTO social_invite VALUES ('i1', 'c1', 'typed@colleague.example', NULL, NULL), ('i2', 'c1', 'Sam@Colleague.example', 1, NULL), ('i3', 'c1', 'gone@colleague.example', 1, 5), ('i4', 'c2', 'other@colleague.example', 1, NULL)`).run();
+  t.main.prepare(`INSERT INTO social_account VALUES ('c1', 'colleague', 'kim@colleague.example', 1), ('c1', 'colleague', 'unproven@colleague.example', NULL)`).run();
+  assert.equal(await firstContact("typed@colleague.example"), true, "an invite the agent made, not confirmed");
+  assert.equal(await firstContact("sam@colleague.example", { outreach: true }), false);
+  assert.equal(await firstContact("gone@colleague.example"), true, "a revoked invite");
+  assert.equal(await firstContact("other@colleague.example"), true, "another company's colleague");
+  assert.equal(await firstContact("kim@colleague.example"), false);
+  assert.equal(await firstContact("unproven@colleague.example"), true);
+});
+
 await test("a first contact goes out with the opt-out line, List-Unsubscribe one-click and the outreach tags; one recipient, plain text", async () => {
   const t = setup();
   await t.send("prospect@business.example");
@@ -225,7 +259,7 @@ await test("never to the company's suppression list or the platform's; a refused
   t.main.exec(`DROP TABLE mail_suppression`);
   assert.match(String(((await t.send("p@business.example")) as any).error), /couldn't check this address/);
   assert.equal(resend.calls.length, 0);
-  t.main.exec(readFileSync(join(ROOT, "migrations/0065_outreach.sql"), "utf8"));
+  t.main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
   // Resend refuses: the day's places and the address come back
   resend.status = 422;
   assert.match(String(((await t.send("p@business.example")) as any).error), /Failed to send/);

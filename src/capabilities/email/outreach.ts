@@ -6,12 +6,16 @@
 // Every email the company sends (sendCompanyEmail in mail.ts: sendMail and
 // approved email_reply cards) goes through outreachGate first:
 //
+// - Never outreach: the company's own and its team's addresses (ownOrTeam:
+//   its verified own email domains, its <slug>@ address, the founder,
+//   colleagues who confirmed their address from the inviteSocial email),
+//   all from what the platform verified, never from what the agent says.
 // - A first contact: sendMail's `outreach: true` (or a card's
 //   payload.outreach), OR, whatever the AI says, a recipient this company
-//   doesn't know: never wrote to it (the inbox), isn't the founder, isn't a
-//   confirmed newsletter subscriber, and got no live email from its apps
-//   (sign-up confirmations, receipts). The automatic check is the
-//   guarantee; the flag can only make a mail count as outreach.
+//   doesn't know: never wrote to it (the inbox), isn't a confirmed
+//   newsletter subscriber, and got no live email from its apps (sign-up
+//   confirmations, receipts). The automatic check is the guarantee; the
+//   flag can only make a mail count as outreach.
 // - Never to an address that said no to this company: a reply "no",
 //   "stop" or "unsubscribe" to its outreach (outreachInbound), the opt-out
 //   link, or a bounce or spam complaint of its outreach (outreachEvent).
@@ -47,7 +51,7 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
-import { PLATFORM_DOMAIN } from "../../platform/hosts";
+import { PLATFORM_DOMAIN, SITES_DOMAINS } from "../../platform/hosts";
 import { addressKey, releaseDailyCount, reserveDailyCount, singleAddress } from "./mail";
 
 export const OUTREACH_LIMITS = {
@@ -124,6 +128,7 @@ export interface OutreachSender {
   sql: any;
   db?: D1Database;
   companyId?: string;
+  companySlug?: string;
   userEmail?: string;
   env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_DAILY_LIMIT">>;
 }
@@ -164,15 +169,51 @@ async function founderEmail(s: OutreachSender): Promise<string> {
   return singleAddress(String(row?.email || ""));
 }
 
+/** Whether this is the company's own or its team's address, which is
+ *  never outreach (not even with outreach: true): its own addresses (any
+ *  address on one of its verified own email domains, its <slug>@ address
+ *  on the apps domains), the founder (the company's owner: the only member
+ *  a company has today), and colleagues who proved their address through
+ *  the inviteSocial email (a confirmed invite or connected account; an
+ *  invite the agent merely made doesn't count). Each comes from what the
+ *  platform verified, never from what the agent says. */
+async function ownOrTeam(s: OutreachSender, to: string, key: string): Promise<string | null> {
+  const at = to.lastIndexOf("@");
+  const local = to.slice(0, at);
+  const domain = to.slice(at + 1);
+  if (s.companySlug && local === s.companySlug.toLowerCase() && SITES_DOMAINS.includes(domain)) return "the company's own address";
+  const founder = await founderEmail(s);
+  if (founder && addressKey(founder) === key) return "the founder";
+  if (!s.db || !s.companyId) return null;
+  const db = s.db;
+  const first = (q: string, ...a: unknown[]) =>
+    db
+      .prepare(q)
+      .bind(...a)
+      .first()
+      .catch(() => null);
+  if (await first(`SELECT 1 AS ok FROM mail_domain WHERE company_id = ? AND domain = ? AND status = 'verified'`, s.companyId, domain)) return "the company's own domain";
+  // A colleague's address as they confirmed it (compared by key: case, +tag)
+  const verified = async (q: string) => {
+    const { results } = await db
+      .prepare(q)
+      .bind(s.companyId)
+      .all<{ email: string | null }>()
+      .catch(() => ({ results: [] as { email: string | null }[] }));
+    return (results || []).some((r) => !!r.email && addressKey(singleAddress(r.email) || "") === key);
+  };
+  if (await verified(`SELECT email FROM social_invite WHERE company_id = ? AND email_verified_at IS NOT NULL AND revoked_at IS NULL AND email IS NOT NULL LIMIT 200`)) return "a colleague";
+  if (await verified(`SELECT owner_email AS email FROM social_account WHERE company_id = ? AND owner_kind = 'colleague' AND email_verified_at IS NOT NULL AND owner_email IS NOT NULL LIMIT 200`)) return "a colleague";
+  return null;
+}
+
 /** Why the company knows this address (so a mail to it isn't outreach), or
- *  null: it wrote to the company, it is the founder, a confirmed newsletter
- *  subscriber, or the company's live apps emailed it (a sign-up, a receipt). */
-async function knownBecause(s: OutreachSender, to: string, key: string): Promise<string | null> {
+ *  null: it wrote to the company, a confirmed newsletter subscriber, or the
+ *  company's live apps emailed it (a sign-up, a receipt). */
+function knownBecause(s: OutreachSender, to: string, key: string): string | null {
   if (lastWrote(s.sql, to)) return "wrote to the company";
   if (maybe(s.sql, "SELECT 1 AS ok FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'confirmed' LIMIT 1", key).length) return "newsletter subscriber";
   if (maybe(s.sql, "SELECT 1 AS ok FROM app_email WHERE env = 'production' AND lower(to_addr) = ? AND status IN ('sent', 'delivered') LIMIT 1", to).length) return "the company's apps emailed it";
-  const founder = await founderEmail(s);
-  if (founder && addressKey(founder) === key) return "the founder";
   return null;
 }
 
@@ -214,7 +255,9 @@ export async function outreachGate(s: OutreachSender, to: string, asked: boolean
       return { error: `Not sent: ${to} asked not to get email from this company (${REASON_TEXT[sup.reason] || sup.reason}, ${sup.at.slice(0, 10)}). Only once they write to the company again can it answer.` };
     }
   }
-  if (!asked && (await knownBecause(s, to, key))) return { firstContact: false };
+  // The company's own and its team's addresses: never outreach
+  if (await ownOrTeam(s, to, key)) return { firstContact: false };
+  if (!asked && knownBecause(s, to, key)) return { firstContact: false };
 
   // A first contact
   const limit = outreachDailyLimit(s.env);
