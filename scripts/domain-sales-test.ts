@@ -46,6 +46,7 @@ import {
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
+import { eppPhone, errorText } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
@@ -1548,8 +1549,27 @@ await test("state or province is required (Cloudflare refuses an address without
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, phone: "+31 (0)6 1234 5678" });
   await pay(env, db, "mybakery.com");
   const reg0 = registerCalls()[0].body.contacts.registrant;
-  assert.equal(reg0.phone, "+31612345678");
+  assert.equal(reg0.phone, "+31.612345678");
   assert.equal(reg0.postal_info.address.state, "Noord-Holland");
+});
+
+await test("the registrar gets the phone dotted after the country code (+31.612345678), and its errors in full with the field they point at", () => {
+  for (const [e164, want] of [
+    ["+31612345678", "+31.612345678"],
+    ["+14155550100", "+1.4155550100"],
+    ["+442079460958", "+44.2079460958"],
+    ["+79161234567", "+7.9161234567"],
+    ["+35312345678", "+353.12345678"],
+    ["+420601123456", "+420.601123456"],
+    ["+5511912345678", "+55.11912345678"],
+    ["+971501234567", "+971.501234567"],
+    ["+31.612345678", "+31.612345678"]
+  ]) assert.equal(eppPhone(e164), want, e164);
+  assert.equal(
+    errorText([{ code: 1001, message: "Invalid data", source: { pointer: "/contacts/registrant/phone" } }, { code: 1002, message: "Invalid data", source: { pointer: "/contacts/registrant/postal_info/address/state" } }], 400),
+    "Invalid data (/contacts/registrant/phone); Invalid data (/contacts/registrant/postal_info/address/state)"
+  );
+  assert.equal(errorText([], 502), "Cloudflare returned 502");
 });
 
 await test("the banner after a purchase says what really happened: refused (sandbox) with why and 'Try again'; registered; being registered; refunded (live)", async () => {

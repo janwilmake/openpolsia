@@ -88,11 +88,11 @@ async function call<T>(env: Env, method: string, path: string, body?: unknown): 
       headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[]; result_info?: ResultInfo } | null;
+    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string; source?: { pointer?: string } }[]; result_info?: ResultInfo } | null;
     if (!res.ok || !data?.success) {
       const err = data?.errors?.[0];
       console.log("cloudflare registrar api error", method, path.split("?")[0].replace(/[0-9a-f]{32}/g, ":id"), res.status, err?.code);
-      return { ok: false, status: res.status, result: (data?.result as T) ?? null, error: { code: err?.code, message: String(err?.message || `Cloudflare returned ${res.status}`).slice(0, 300) } };
+      return { ok: false, status: res.status, result: (data?.result as T) ?? null, error: { code: err?.code, message: errorText(data?.errors, res.status) } };
     }
     return { ok: true, status: res.status, result: (data.result as T) ?? null, info: data.result_info ?? null };
   } catch (e) {
@@ -138,8 +138,9 @@ export interface RegistrantContact {
   name: string;
   organization?: string;
   email: string;
-  /** E.164, e.g. +31612345678 (the create reference says E.164; EPP's
-   *  +31.612345678 form is not what it asks for: check in the sandbox) */
+  /** E.164 as stored, e.g. +31612345678; sent as +31.612345678 (eppPhone),
+   *  the form the create reference's examples use (the sandbox refused the
+   *  undotted form with "Invalid data", 7 Dec 2026) */
   phone: string;
   street: string;
   city: string;
@@ -173,11 +174,40 @@ export interface Workflow {
   error?: { code?: string | number; message?: string };
 }
 
+/** Cloudflare's errors as one line: every message, each with the field it
+ *  points at ("Invalid data (/registrant/phone)"), so the founder and we see
+ *  what to fix rather than only the first, generic message. */
+export function errorText(errors: { code?: number; message?: string; source?: { pointer?: string } }[] | undefined, status: number): string {
+  const parts = (errors || [])
+    .map((e) => {
+      const m = String(e?.message || "").trim();
+      const at = e?.source?.pointer ? ` (${e.source.pointer})` : "";
+      return m ? m + at : "";
+    })
+    .filter(Boolean);
+  return (parts.length ? [...new Set(parts)].join("; ") : `Cloudflare returned ${status}`).slice(0, 300);
+}
+
+/** The phone as the registrar takes it: `+{country code}.{number}` (e.g.
+ *  +31.612345678; the create reference's examples), from E.164
+ *  (+31612345678, what cleanContact stores). The country calling code's
+ *  length follows the ITU zones: 1 and 7 are one digit; in each zone the
+ *  listed two-digit codes, else three digits. Anything already dotted, or
+ *  not +digits, is sent as is. */
+export function eppPhone(phone: string): string {
+  const p = String(phone || "").trim();
+  if (!/^\+\d{4,15}$/.test(p)) return p;
+  const d = p.slice(1);
+  const two = new Set(["20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46", "47", "48", "49", "51", "52", "53", "54", "55", "56", "57", "58", "60", "61", "62", "63", "64", "65", "66", "81", "82", "84", "86", "90", "91", "92", "93", "94", "95", "98"]);
+  const len = d[0] === "1" || d[0] === "7" ? 1 : two.has(d.slice(0, 2)) ? 2 : 3;
+  return `+${d.slice(0, len)}.${d.slice(len)}`;
+}
+
 /** The registrant contact as the API takes it (contacts.registrant). */
 export function contactBody(c: RegistrantContact) {
   return {
     email: c.email,
-    phone: c.phone,
+    phone: eppPhone(c.phone),
     postal_info: {
       name: c.name,
       ...(c.organization ? { organization: c.organization } : {}),
