@@ -31,6 +31,7 @@ import {
   startPurchase,
   startRenewal,
   savedCard,
+  ONE_CLICK_BUSY_MS,
   getReg,
   newPurchaseId,
   taxOn,
@@ -141,12 +142,18 @@ function safeJson(raw: string): Record<string, string> {
 /** The banner after a purchase, from the purchase's state now (the newest
  *  row of that name): being registered, registered, or not (with why, and
  *  the refund for a real one). */
-export function purchaseNotice(row: RegRow, pending = false): { ok: boolean; text: string } {
+export function purchaseNotice(row: RegRow, pending = false, now = Date.now()): { ok: boolean; text: string; again?: string } {
   const domain = row.domain;
   const box = row.sandbox ? " (sandbox)" : "";
-  // Not settled yet: Stripe's page came back before its webhook, or a one-click payment Stripe didn't answer clearly
-  if (row.state === "checkout" || row.state === "expired") {
-    return pending
+  const again = `/dashboard/${encodeURIComponent(row.company_id)}/domains?buy=${encodeURIComponent(domain)}&years=${row.years}`;
+  // Timed out without a payment (no webhook came, the page's time is over): nothing was paid
+  const stale = !!row.oneclick_at && now - Date.parse(row.oneclick_at) > ONE_CLICK_BUSY_MS;
+  if (row.state === "expired" || (row.state === "checkout" && stale)) {
+    return { ok: false, text: `Nothing was paid for ${domain}: the purchase timed out.`, again };
+  }
+  // Not settled yet: a one-click payment Stripe didn't answer clearly, or Stripe's page came back before its webhook
+  if (row.state === "checkout") {
+    return pending && row.oneclick_at
       ? { ok: true, text: `The payment for ${domain} is being confirmed: this page updates in a minute. Don't pay again.` }
       : { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
   }
@@ -203,7 +210,7 @@ async function render(
     let q: Quote;
     let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
-    else if ((live = await liveReg(env.DB, c.domain)) && !(live.state === "checkout" && live.company_id === company.id && !live.oneclick_at))
+    else if ((live = await liveReg(env.DB, c.domain)) && !(live.state === "checkout" && live.company_id === company.id && !(live.oneclick_at && Date.now() - Date.parse(live.oneclick_at) < ONE_CLICK_BUSY_MS)))
       // Taken, or this company's one-click payment for it under way (an open Checkout of its own may be replaced)
       q = { ok: true, available: false, domain: c.domain, reason: live.company_id === company.id && live.state === "checkout" ? "a payment for it is under way: this page shows it in a minute" : "taken" };
     else if (!(await reserveDailyLimit(env.DB, `domain_check:${company.id}`, DOMAIN_SALES.checksPerCompany))) q = { ok: false, error: "Limit: name checks for today are used up." };

@@ -258,7 +258,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
 // Stripe for domains: recorded, never the network
 const stripeCalls: { op: string; args: any }[] = [];
 const payments = new Map<string, StripePayment>();
-let chargeMode: "succeeded" | "declined" | "network" | "requires_action" = "succeeded";
+let chargeMode: "succeeded" | "declined" | "network" | "requires_action" | "gone" = "succeeded";
 /** Stripe's idempotency: the same key, the same PaymentIntent */
 const chargedByKey = new Map<string, StripePayment>();
 let refundFails = false;
@@ -280,6 +280,7 @@ domainStripe.charge = async (_env, o) => {
   stripeCalls.push({ op: "charge", args: o });
   if (chargeMode === "declined") throw Object.assign(new Error("Your card was declined."), { type: "StripeCardError", code: "card_declined" });
   if (chargeMode === "network") throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
+  if (chargeMode === "gone") throw Object.assign(new Error("No such PaymentMethod"), { type: "StripeInvalidRequestError", code: "resource_missing", param: "payment_method" });
   const before = chargedByKey.get(o.key);
   if (before) return before;
   const ra = chargeMode === "requires_action";
@@ -1819,6 +1820,68 @@ await test("the saved card: the latest domain purchase's that wasn't refunded (i
   assert.equal(await savedCard(env, "u1"), null, "a refunded purchase's card isn't offered");
   db.prepare(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_wallet', 'Mastercard 5555', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
   assert.deepEqual(await savedCard(envOf(d1), "u1"), { customer: "cus_ada", paymentMethod: "pm_wallet", label: "Mastercard 5555" });
+});
+
+await test("a double click on 'Pay on Stripe' (no saved card): the same purchase, back to its one Checkout page; never the 'being confirmed' banner", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  cf.prices.set("twice.com", { registrable: true });
+  const html = await (await route(env, "GET", "/dashboard/c1/domains?buy=twice.com"))!.text();
+  const purchase = /name="purchase" value="(dr_[0-9a-f-]+)"/.exec(html)![1];
+  const form = { ...FORM, domain: "twice.com", purchase };
+  const [a, b] = await Promise.all([route(env, "POST", "/api/company/c1/registrations/checkout", form), route(env, "POST", "/api/company/c1/registrations/checkout", form)]);
+  const later = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  const urls = [a, b, later].map((r) => r!.headers.get("location"));
+  assert.equal(stripeCalls.filter((c) => c.op === "checkout").length, 1, "one Checkout page");
+  assert.equal(new Set(urls).size, 1, "all back to it");
+  assert.match(urls[0]!, /checkout\.stripe\.com/);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM domain_registration WHERE domain = 'twice.com'`)[0].n, 1);
+  // Stripe's success address before the webhook: "Paid", not "being confirmed"
+  assert.match(await (await route(env, "GET", `/dashboard/c1/domains?done=pending&purchase=${purchase}`))!.text(), /Paid\. twice\.com is being registered/);
+  // Its Checkout page timed out: nothing was paid, a fresh page is needed
+  db.prepare(`UPDATE domain_registration SET created_at = ? WHERE id = ?`).run(new Date(Date.now() - 40 * 60_000).toISOString(), purchase);
+  const old = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  assert.equal(old!.status, 400);
+  assert.match(await old!.text(), /timed out: nothing was paid/);
+});
+
+await test("one click with a card that's gone at Stripe (resource_missing): no payment, Stripe's Checkout instead, and that card isn't offered again", async () => {
+  const { db, env } = await withSavedCard(["gone.com", "next.com"]);
+  const { form } = await oneButton(env, "gone.com");
+  chargeMode = "gone";
+  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  chargeMode = "succeeded";
+  assert.match(res!.headers.get("location")!, /checkout\.stripe\.com/);
+  assert.equal(reg(db, "gone.com")!.oneclick_at, null);
+  assert.ok(q(db, `SELECT card_gone_at FROM domain_registration WHERE domain = 'one.com'`)[0].card_gone_at);
+  const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=next.com"))!.text();
+  assert.doesNotMatch(page, /name="pay" value="saved"/);
+  assert.match(page, /<button type="submit">Buy for \$13\.00<\/button>/);
+});
+
+await test("a purchase that timed out without a payment: the banner says nothing was paid and offers to try again; the page's 'under way' ends with startPurchase's 30 minutes", async () => {
+  const { db, env } = await withSavedCard(["late.com"]);
+  const { form } = await oneButton(env, "late.com");
+  chargeMode = "network";
+  await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  chargeMode = "succeeded";
+  assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=late.com"))!.text(), /a payment for it is under way/);
+  // 31 minutes later, no webhook came: nothing was paid
+  db.prepare(`UPDATE domain_registration SET oneclick_at = ? WHERE id = ?`).run(new Date(Date.now() - 31 * 60_000).toISOString(), form.purchase);
+  const banner = await (await route(env, "GET", `/dashboard/c1/domains?done=pending&purchase=${form.purchase}`))!.text();
+  assert.match(banner, /Nothing was paid for late\.com: the purchase timed out\. <a href="\/dashboard\/c1\/domains\?buy=late\.com&amp;years=1">Try again<\/a>/);
+  assert.doesNotMatch(banner, /being confirmed/);
+  // The page offers the purchase again (same window as startPurchase), and it goes through
+  const again = await oneButton(env, "late.com");
+  assert.match(again.html, /name="pay" value="saved"/);
+  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", again.form);
+  assert.match(res!.headers.get("location")!, new RegExp(`done=paid&purchase=${again.form.purchase}`));
+  assert.equal(reg(db, "late.com")!.state, "registered");
+  assert.equal(q(db, `SELECT state FROM domain_registration WHERE id = ?`, form.purchase)[0].state, "expired");
+  // An expired purchase's banner says the same
+  assert.match(await (await route(env, "GET", `/dashboard/c1/domains?done=paid&purchase=${form.purchase}`))!.text(), /Nothing was paid for late\.com/);
 });
 
 await test("company details: deleting needs the tick; the trial refusal names them; the tool-call log masks them", async () => {

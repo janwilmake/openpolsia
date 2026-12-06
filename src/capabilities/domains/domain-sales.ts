@@ -266,6 +266,8 @@ export interface RegRow {
   missing_since: string | null;
   oneclick_at?: string | null;
   card_label?: string | null;
+  checkout_url?: string | null;
+  card_gone_at?: string | null;
   transfer_requested_at: string | null;
   transfer_state: string | null;
   created_at: string;
@@ -639,7 +641,7 @@ export const newPurchaseId = () => `dr_${crypto.randomUUID()}`;
 const PURCHASE_ID = /^dr_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A one-click payment started this recently blocks a new purchase of the name */
-const ONE_CLICK_BUSY_MS = 30 * 60_000;
+export const ONE_CLICK_BUSY_MS = 30 * 60_000;
 
 /**
  * The purchase page's form (the founder signed in, the company theirs):
@@ -678,8 +680,7 @@ export async function startPurchase(
           if (r !== "fallback") return { ok: true, url: doneUrl(same.id, r === "paid" ? "paid" : "pending") };
         }
       }
-      if (same.state !== "checkout" && same.state !== "expired") return { ok: true, url: doneUrl(same.id) };
-      return { ok: false, error: "This purchase was started already: finish it on Stripe's page, or open this page again for a new one." };
+      return sameAgain(env, same, doneUrl);
     }
   }
 
@@ -704,7 +705,7 @@ export async function startPurchase(
   if (live?.oneclick_at && Date.now() - Date.parse(live.oneclick_at) < ONE_CLICK_BUSY_MS) {
     return { ok: false, error: `A payment for ${c.domain} is under way: this page shows it in a minute.` };
   }
-  if (live) await expireCheckout(env, live);
+  if (live && live.id !== formId) await expireCheckout(env, live);
 
   if (!sandbox) {
     const n = await paidToday(env.DB, o.companyId);
@@ -737,8 +738,15 @@ export async function startPurchase(
       .run();
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) {
-      // The same form sent twice at once: the other request made the row and is paying; its page shows how it went
-      if (formId && (await getReg(env.DB, formId))?.company_id === o.companyId) return { ok: true, url: doneUrl(formId, "pending") };
+      // The same form sent twice at once: the other request made the row and goes on with it
+      if (formId) {
+        const other = await getReg(env.DB, formId);
+        if (other?.company_id === o.companyId) {
+          // Paying with the saved card: its page shows how it went. Checkout: wait a moment for its page, then go there too
+          if (oneClick) return { ok: true, url: doneUrl(formId, "pending") };
+          return sameAgain(env, other, doneUrl, { waitForCheckout: true });
+        }
+      }
       return { ok: false, error: `Someone is buying ${c.domain} right now. Try again in ${DOMAIN_SALES.checkoutMinutes} minutes.` };
     }
     throw e;
@@ -778,13 +786,31 @@ export async function startPurchase(
       brand: o.brand,
       ...(declined ? { note: "Your saved card couldn't be charged (declined, or it needs your confirmation): pay here." } : {})
     });
-    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, customer, nowIso(), id).run();
+    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, s.url, customer, nowIso(), id).run();
     return { ok: true, url: s.url };
   } catch (e) {
     console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
     await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout' AND oneclick_at IS NULL`).bind(nowIso(), id).run();
     return { ok: false, error: "Stripe's payment page couldn't be made. Try again in a minute." };
   }
+}
+
+/** The same purchase form sent again: paid or settled, its page; a
+ *  Checkout page still open, back to it (Stripe's page for this purchase:
+ *  one Checkout per purchase); a one-click payment, its page ("being
+ *  confirmed"); else (timed out) a fresh page is needed. */
+async function sameAgain(env: Env, row: RegRow, doneUrl: (id: string, done?: string) => string, o: { waitForCheckout?: boolean } = {}): Promise<PurchaseResult> {
+  if (row.state !== "checkout" && row.state !== "expired") return { ok: true, url: doneUrl(row.id) };
+  if (row.oneclick_at) return { ok: true, url: doneUrl(row.id, "pending") };
+  let cur: RegRow | null = row;
+  // The other click may still be making its Checkout page: a moment
+  for (let i = 0; o.waitForCheckout && cur && !cur.checkout_url && cur.state === "checkout" && i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    cur = await getReg(env.DB, row.id);
+  }
+  const open = cur && cur.state === "checkout" && cur.checkout_url && Date.now() - Date.parse(cur.created_at) < DOMAIN_SALES.checkoutMinutes * 60_000;
+  if (open) return { ok: true, url: cur!.checkout_url! };
+  return { ok: false, error: "This purchase page timed out: nothing was paid. Open the page again to buy." };
 }
 
 function purchaseMetadata(id: string, domain: string, o: { companyId: string; userId: string }) {
@@ -805,7 +831,7 @@ export interface SavedCard {
 export async function savedCard(env: Env, userId: string): Promise<SavedCard | null> {
   const d = await env.DB.prepare(
     `SELECT id, payment_method_id AS pm, stripe_customer_id AS customer, card_label AS label FROM domain_registration
-     WHERE user_id = ? AND sandbox = 0 AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
+     WHERE user_id = ? AND sandbox = 0 AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND card_gone_at IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
      ORDER BY paid_at DESC LIMIT 1`
   )
     .bind(userId)
@@ -847,11 +873,16 @@ async function payWithSavedCard(env: Env, o: { regId: string; card: SavedCard; c
       onSession: true
     });
   } catch (e) {
-    const err = e as { type?: string; code?: string; message?: string };
-    // Only a card's own refusal is certain: nothing was charged
-    if (err?.type === "StripeCardError") {
-      console.log("domain one-click declined, to Checkout", String(err.code || "").slice(0, 60));
+    const err = e as { type?: string; code?: string; param?: string; message?: string };
+    // Only a definite refusal is certain (nothing was charged): the card's own
+    // (declined, needs authentication), or a card Stripe can't use (deleted,
+    // detached, of another customer: the same test as the wallet's and the renewals')
+    const gone = err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || ["resource_missing", "payment_method_unactivated", "payment_method_not_available"].includes(String(err.code)));
+    if (err?.type === "StripeCardError" || gone) {
+      console.log("domain one-click refused, to Checkout", String(err.code || "").slice(0, 60));
       await env.DB.prepare(`UPDATE domain_registration SET oneclick_at = NULL WHERE id = ?`).bind(o.regId).run();
+      // A card that's gone isn't offered again
+      if (gone) await env.DB.prepare(`UPDATE domain_registration SET card_gone_at = ? WHERE payment_method_id = ? AND card_gone_at IS NULL`).bind(nowIso(), o.card.paymentMethod).run();
       return "fallback";
     }
     console.error("domain one-click payment status unknown", String(err?.message || e).slice(0, 200));

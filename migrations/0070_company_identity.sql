@@ -27,3 +27,8 @@ CREATE TABLE IF NOT EXISTS company_identity (
 -- read once, shown on the next purchase without asking Stripe again)
 ALTER TABLE domain_registration ADD COLUMN oneclick_at TEXT;
 ALTER TABLE domain_registration ADD COLUMN card_label TEXT;
+-- The Checkout page of a purchase (a second click of the same form goes back
+-- to it), and when the card a purchase was paid with turned out gone at
+-- Stripe (no longer offered for one click)
+ALTER TABLE domain_registration ADD COLUMN checkout_url TEXT;
+ALTER TABLE domain_registration ADD COLUMN card_gone_at TEXT;

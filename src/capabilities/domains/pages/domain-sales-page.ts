@@ -47,7 +47,7 @@ export interface RegItem {
 export interface SalesPageInput {
   company: { id: string; name: string };
   brand?: Brand;
-  notice?: { ok: boolean; text: string } | null;
+  notice?: { ok: boolean; text: string; again?: string } | null;
   buy?: BuyView | null;
   renew?: { domain: string; cents: number; expiresAt: string | null; tax?: boolean } | null;
   regs: RegItem[];
@@ -198,7 +198,7 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
 
 export function domainSalesPageHTML(i: SalesPageInput): string {
   const brand = i.brand || DEFAULT_BRAND;
-  const notice = i.notice ? `<div class="box ${i.notice.ok ? "ok" : "bad"}">${e(i.notice.text)}</div>` : "";
+  const notice = i.notice ? `<div class="box ${i.notice.ok ? "ok" : "bad"}">${e(i.notice.text)}${i.notice.again ? ` <a href="${e(i.notice.again)}">Try again</a>` : ""}</div>` : "";
   // "Try again" on the newest row of a name, when that one wasn't registered
   const seen = new Set<string>();
   const items = i.regs.map((r) => {
