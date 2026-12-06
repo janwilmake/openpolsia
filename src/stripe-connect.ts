@@ -45,7 +45,7 @@ import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 import { activeOwnDomains, websiteAddress } from "./app-address";
 import { companyAddress } from "./hosts";
-import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, type TierView } from "./fee-tiers";
+import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, LOST_DISPUTES_COUNT_AS_REVENUE, type TierView } from "./fee-tiers";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -909,6 +909,17 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       const month = settledMonth(env, Number(o.created));
       if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
     }
+    // A refund that changed (went through, failed, was canceled), or a lost
+    // dispute when those count like refunds: its charge's month, read from
+    // Stripe (only while the brackets are on)
+    if (FEE_MONTH_REFUND_EVENTS.includes(event.type) && (o?.object === "refund" || o?.object === "dispute") && typeof o.charge === "string" && /^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge) && feeTiersFrom(env)) {
+      const ch = await platformCall(env, mode, "GET", `/v1/charges/${o.charge}`, undefined, { account: event.account }).catch((e) => {
+        console.error(`stripe fee month: charge not read (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
+        return null;
+      });
+      const month = ch ? settledMonth(env, Number(ch.created)) : null;
+      if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
+    }
   } catch (e) {
     console.log("stripe revenue not counted", String(e).slice(0, 200));
     return Response.json({ error: "Try again" }, { status: 500 });
@@ -945,8 +956,11 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
  *  charge (the Platform pricing tool's scheme): shown as "about". What
  *  Stripe takes; after the month, the brackets (fee-tiers.ts) apply. */
 export const PLATFORM_FEE_SHARE = 0.2;
-/** Events about a payment that change its month's revenue */
+/** Events about a payment that change its month's revenue: with the charge
+ *  (FEE_MONTH_EVENTS), or with a refund (FEE_MONTH_REFUND_EVENTS: the
+ *  charge is read for its date) */
 export const FEE_MONTH_EVENTS = ["charge.succeeded", "charge.captured", "charge.refunded"];
+export const FEE_MONTH_REFUND_EVENTS = ["charge.refund.updated", "refund.updated", "refund.failed", ...(LOST_DISPUTES_COUNT_AS_REVENUE ? [] : ["charge.dispute.closed"])];
 
 /** A payment, capture, refund or lost dispute: the charge's row brought up
  *  to what Stripe says now. Each amount only goes up (MAX), so an event
