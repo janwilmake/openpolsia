@@ -24,6 +24,7 @@ const TESTS = {
   "app-scripts": ["app-scripts-test"],
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   domains: ["domain-flow-test"], // real DNS, so it needs internet
+  "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
   files: ["files-test"],
   funnel: ["paywall-test"], // free -> trial -> paid: the paywall helper and each tool's marker, the funnel queries and backfill, sign-ups on static sites
   "mail-domain": ["mail-domain-test"],

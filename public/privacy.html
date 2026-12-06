@@ -117,6 +117,7 @@
       <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
       <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
       <li><strong>Payments.</strong> Your Stripe customer and subscription ids. Per company its Stripe account ids, and per payment the amount, currency, refunds, our fee and the description, to count the fee. Card details go to Stripe, never to us.</li>
+      <li><strong>Domains bought here.</strong> The registrant's name, organization, email address, phone number and postal address you give when you buy a domain, with the purchase and renewal records.</li>
       <li><strong>Tool-call log.</strong> Each call your assistant makes to our tools: when, which tool, from which app, whether it worked, and its arguments in short, with secrets and Stripe request bodies masked. Kept 30 days, to fix problems and stop abuse.</li>
       <li><strong>Where you came from.</strong> On your first visit, one first-party cookie (op_src, 30 days) remembers the referring site (no full address), a search term if the referrer carries one, the landing page, utm tags, and the AI app you connected from. When you sign up we store it with your account, to see where users come from.</li>
     </ul>
@@ -145,6 +146,7 @@
     <p>We use these providers to run the service, and share with each only what its part needs:</p>
     <ul>
       <li><strong>Cloudflare</strong>: hosting, databases, file storage, Git repos, email to <em>name</em>@openpolsia.app, own domains, and the AI models apps use (Workers AI).</li>
+      <li><strong>Cloudflare Registrar and the registry</strong>: when you buy a domain here, its registrant contact goes to Cloudflare, Inc. (the registrar) and to the registry of its ending (such as Verisign for .com). Where the registry allows it, it is hidden from the public WHOIS/RDAP; some registries publish it.</li>
       <li><strong>Google</strong>: sign-in.</li>
       <li><strong>Stripe</strong>: the subscription, and your companies' payments (Stripe Connect).</li>
       <li><strong>Resend</strong>: sending email, and email to your own domain.</li>
@@ -178,6 +180,7 @@
       <li>Company data: until you delete it. Deleted apps, files, repos and documents stay in the trash for 7 days. Deleting a company deletes its data at once.</li>
       <li>Tool-call log: 30 days. Visitor totals: 90 days. App logs: 7 days.</li>
       <li>Billing records: as long as Dutch tax law requires (7 years).</li>
+      <li>Domains bought here: the registrant contact and the purchase records for at least two years after the domain ends (ICANN's rules for resellers), and as long as tax law requires.</li>
       <li>Copies in our providers' backups disappear within about 30 days.</li>
     </ul>
 

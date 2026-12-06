@@ -16,6 +16,9 @@ export const DAILY_CAPS = {
   domain_email: 300,
   /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */
   domain_share_check: 5000,
+  /** Domains bought (a Checkout page made) for all companies (domain-sales.ts;
+   *  also 3 per company). Low until we know how it is used. */
+  domain_buy: 10,
   /** Emails to founders about live refunds and disputes (stripe-connect.ts). */
   payment_email: 2000,
   /** Emails to founders about their apps' monthly budget (80%, reached;

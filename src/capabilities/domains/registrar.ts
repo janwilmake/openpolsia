@@ -1,0 +1,302 @@
+// Cloudflare Registrar API (beta, April 2026) on OpenPolsia's registrar
+// account (CF_REGISTRAR_ACCOUNT_ID: a separate Cloudflare account from the
+// platform's, so the registrar token's reach is that account only), for
+// domains bought here (domain-sales.ts), and the zone and DNS records of
+// those domains (their zones live in that account too).
+// Docs: https://developers.cloudflare.com/registrar/registrar-api/ and
+// https://developers.cloudflare.com/api/resources/registrar/
+//
+// - POST   /accounts/{a}/registrar/domain-check          {domains: [..20]}: availability and price (the source of truth)
+// - POST   /accounts/{a}/registrar/registrations         {domain_name, years, auto_renew, privacy_mode, contacts}
+//          201: done; 202: still running (poll registration-status). Billed
+//          to the account's default payment method, non-refundable.
+// - GET    /accounts/{a}/registrar/registrations         every registration (the daily reconcile)
+// - GET    /accounts/{a}/registrar/registrations/{d}/registration-status
+// - GET    /accounts/{a}/registrar/registrations/{d}
+// - PATCH  /accounts/{a}/registrar/registrations/{d}     {auto_renew} (the only field it takes)
+// The sandbox: the same paths under registrar-sandbox (fake domains,
+// nothing billed, no zone made; only .com and .net). Every call says which
+// one (a row's own `sandbox`), so a sandbox row never reaches the real
+// registrar and the other way round.
+// Not in the API (beta): renewals by call, transfers out, contact updates.
+// Token: CF_REGISTRAR_TOKEN (Registrar edit, Zone edit, DNS edit). Never logged.
+import type { Env } from "../../platform/types";
+
+const API = "https://api.cloudflare.com/client/v4";
+
+/** Domains already bought can be followed (renewals, status): the token and
+ *  the registrar account are set. */
+export function registrarConfigured(env: Pick<Env, "CF_REGISTRAR_TOKEN" | "CF_REGISTRAR_ACCOUNT_ID">): boolean {
+  return !!env.CF_REGISTRAR_TOKEN && !!env.CF_REGISTRAR_ACCOUNT_ID;
+}
+
+type SalesEnv = Pick<Env, "DOMAIN_SALES" | "CF_REGISTRAR_TOKEN" | "CF_REGISTRAR_ACCOUNT_ID">;
+
+/** DOMAIN_SALES: "1" for every company, or a comma-separated list of
+ *  company ids or slugs (only those; the rest exactly as with it off). */
+function salesList(env: SalesEnv): "all" | Set<string> | null {
+  const v = String(env.DOMAIN_SALES || "").trim();
+  if (!v || v === "0") return null;
+  if (v === "1") return "all";
+  const ids = v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return ids.length ? new Set(ids) : null;
+}
+
+/** Domains are sold to some company (the crons run for sales). */
+export function salesOn(env: SalesEnv): boolean {
+  return registrarConfigured(env) && salesList(env) !== null;
+}
+
+/** This company may buy domains: DOMAIN_SALES is "1", or names its id or slug. */
+export function salesOnFor(env: SalesEnv, company: { id: string; slug?: string | null }): boolean {
+  if (!registrarConfigured(env)) return false;
+  const list = salesList(env);
+  if (list === "all") return true;
+  if (!list) return false;
+  return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
+}
+
+/** New purchases (and the crons) work on the sandbox. */
+export function sandboxOn(env: Pick<Env, "DOMAIN_SALES_SANDBOX">): boolean {
+  return env.DOMAIN_SALES_SANDBOX === "1";
+}
+
+export interface CfAnswer<T> {
+  ok: boolean;
+  /** HTTP status; 0 when Cloudflare couldn't be reached */
+  status: number;
+  result: T | null;
+  error?: { code?: number; message: string };
+  /** Paging of a list (Cloudflare's result_info): page counts or a cursor */
+  info?: ResultInfo | null;
+}
+
+export interface ResultInfo {
+  page?: number;
+  per_page?: number;
+  count?: number;
+  total_count?: number;
+  total_pages?: number;
+  cursor?: string;
+  cursors?: { after?: string };
+}
+
+async function call<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfAnswer<T>> {
+  try {
+    const res = await fetch(API + path, {
+      method,
+      headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[]; result_info?: ResultInfo } | null;
+    if (!res.ok || !data?.success) {
+      const err = data?.errors?.[0];
+      console.log("cloudflare registrar api error", method, path.split("?")[0].replace(/[0-9a-f]{32}/g, ":id"), res.status, err?.code);
+      return { ok: false, status: res.status, result: (data?.result as T) ?? null, error: { code: err?.code, message: String(err?.message || `Cloudflare returned ${res.status}`).slice(0, 300) } };
+    }
+    return { ok: true, status: res.status, result: (data.result as T) ?? null, info: data.result_info ?? null };
+  } catch (e) {
+    console.log("cloudflare registrar request failed", method, String(e).slice(0, 120));
+    return { ok: false, status: 0, result: null, error: { message: "Couldn't reach Cloudflare." } };
+  }
+}
+
+/** The registrar account: CF_REGISTRAR_ACCOUNT_ID, a separate account from
+ *  the platform's (openpolsia.com and the Cloudflare for SaaS zone). Never
+ *  a fallback to the platform's account. */
+export async function accountId(env: Env): Promise<string | null> {
+  return env.CF_REGISTRAR_ACCOUNT_ID || null;
+}
+
+async function registrarPath(env: Env, sandbox: boolean, rest: string): Promise<string | null> {
+  const a = await accountId(env);
+  return a ? `/accounts/${encodeURIComponent(a)}/${sandbox ? "registrar-sandbox" : "registrar"}${rest}` : null;
+}
+
+const noAccount = <T>(): CfAnswer<T> => ({ ok: false, status: 0, result: null, error: { message: "The Cloudflare account isn't configured." } });
+
+// ---------- Registrar ----------
+
+export interface DomainCheck {
+  name: string;
+  registrable: boolean;
+  tier?: "standard" | "premium" | string;
+  /** domain_unavailable, domain_premium, extension_not_supported_via_api, extension_not_supported, extension_disallows_registration */
+  reason?: string;
+  pricing?: { currency: string; registration_cost: string; renewal_cost: string };
+}
+
+/** POST domain-check: 1 to 20 names. */
+export async function checkDomains(env: Env, sandbox: boolean, names: string[]): Promise<CfAnswer<{ domains: DomainCheck[] }>> {
+  const p = await registrarPath(env, sandbox, "/domain-check");
+  if (!p) return noAccount();
+  return call(env, "POST", p, { domains: names.slice(0, 20) });
+}
+
+/** The registrant, as the founder typed it on the purchase page. */
+export interface RegistrantContact {
+  name: string;
+  organization?: string;
+  email: string;
+  /** E.164, e.g. +31612345678 (the create reference says E.164; EPP's
+   *  +31.612345678 form is not what it asks for: check in the sandbox) */
+  phone: string;
+  street: string;
+  city: string;
+  state?: string;
+  postalCode: string;
+  /** ISO 3166-1 alpha-2, e.g. NL */
+  countryCode: string;
+}
+
+export interface Registration {
+  domain_name: string;
+  /** active, registration_pending, transfer_pending, expired, suspended, redemption_period, pending_delete */
+  status?: string;
+  created_at?: string;
+  expires_at?: string | null;
+  auto_renew?: boolean;
+  privacy_mode?: string;
+  locked?: boolean;
+}
+
+/** A registration or update workflow. */
+export interface Workflow {
+  completed?: boolean;
+  /** pending, in_progress, action_required, blocked, succeeded, failed */
+  state: string;
+  created_at?: string;
+  updated_at?: string;
+  links?: { self?: string; resource?: string };
+  context?: { domain_name?: string; registration?: Partial<Registration> };
+  error?: { code?: string | number; message?: string };
+}
+
+/** The registrant contact as the API takes it (contacts.registrant). */
+export function contactBody(c: RegistrantContact) {
+  return {
+    email: c.email,
+    phone: c.phone,
+    postal_info: {
+      name: c.name,
+      ...(c.organization ? { organization: c.organization } : {}),
+      address: { street: c.street, city: c.city, ...(c.state ? { state: c.state } : {}), postal_code: c.postalCode, country_code: c.countryCode }
+    }
+  };
+}
+
+/** POST registrations: bills our account's card (not in the sandbox). The
+ *  founder is the registrant; WHOIS privacy where the registry allows it;
+ *  auto-renew on (domain-sales.ts charges the founder before Cloudflare
+ *  does, and turns it off when that fails). */
+export async function registerDomain(env: Env, sandbox: boolean, o: { domain: string; years: number; contact: RegistrantContact }): Promise<CfAnswer<Workflow>> {
+  const p = await registrarPath(env, sandbox, "/registrations");
+  if (!p) return noAccount();
+  return call(env, "POST", p, {
+    domain_name: o.domain,
+    years: o.years,
+    auto_renew: true,
+    privacy_mode: "redaction",
+    contacts: { registrant: contactBody(o.contact) }
+  });
+}
+
+/** GET registration-status (404: no workflow for the domain). */
+export async function registrationStatus(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Workflow>> {
+  const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}/registration-status`);
+  if (!p) return noAccount();
+  return call(env, "GET", p);
+}
+
+/** GET registrations/{domain} (404: not in our account). */
+export async function getRegistration(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Registration>> {
+  const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
+  if (!p) return noAccount();
+  return call(env, "GET", p);
+}
+
+/** PATCH registrations/{domain} {auto_renew}. A 202 (still running) counts
+ *  as done: the next status read shows it. */
+export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, on: boolean): Promise<CfAnswer<Workflow>> {
+  const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
+  if (!p) return noAccount();
+  return call(env, "PATCH", p, { auto_renew: on });
+}
+
+/** GET registrations: every domain registered in the registrar account
+ *  (the daily reconcile and the refresh's confirmation). Follows
+ *  Cloudflare's result_info: a cursor (cursor / cursors.after) or page
+ *  numbers (total_pages), at most 50 requests. `complete` only when
+ *  result_info's total_count is known and equals what was collected: a
+ *  caller never concludes "not there" from a list that may be cut short.
+ *  null when Cloudflare didn't answer. */
+export async function listRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
+  const items: Registration[] = [];
+  const seen = new Set<string>();
+  let total: number | null = null;
+  let cursor: string | null = null;
+  for (let page = 1; page <= 50; page++) {
+    const q: string = cursor ? `cursor=${encodeURIComponent(cursor)}&per_page=100` : `page=${page}&per_page=100`;
+    const p = await registrarPath(env, sandbox, `/registrations?${q}`);
+    if (!p) return null;
+    const r = await call<Registration[]>(env, "GET", p);
+    if (!r.ok || !Array.isArray(r.result)) return null;
+    for (const x of r.result) {
+      const d = String(x?.domain_name || "").toLowerCase();
+      if (d && !seen.has(d)) {
+        seen.add(d);
+        items.push(x);
+      }
+    }
+    const info = r.info;
+    if (typeof info?.total_count === "number") total = info.total_count;
+    const next = info?.cursors?.after || info?.cursor || null;
+    if (next && next !== cursor && r.result.length) {
+      cursor = next;
+      continue;
+    }
+    if (!cursor && typeof info?.total_pages === "number" && page < info.total_pages) continue;
+    break;
+  }
+  return { items, complete: total !== null && items.length === total };
+}
+
+// ---------- The domain's zone and DNS records (our account) ----------
+
+export interface DnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  proxied?: boolean;
+  ttl?: number;
+  priority?: number;
+  comment?: string | null;
+  meta?: { read_only?: boolean } | null;
+}
+
+/** The zone of a domain bought here: found in our account, or made (a
+ *  registration through the dashboard makes it; the API may not). */
+export async function zoneFor(env: Env, domain: string): Promise<{ ok: true; id: string; status?: string } | { ok: false; error: string }> {
+  const a = await accountId(env);
+  if (!a) return { ok: false, error: "The Cloudflare account isn't configured." };
+  const found = await call<{ id: string; name: string; status?: string }[]>(env, "GET", `/zones?name=${encodeURIComponent(domain)}&account.id=${encodeURIComponent(a)}&per_page=5`);
+  if (!found.ok) return { ok: false, error: found.error?.message || "Cloudflare refused." };
+  const z = (found.result || []).find((x) => String(x.name).toLowerCase() === domain);
+  if (z) return { ok: true, id: z.id, status: z.status };
+  const made = await call<{ id: string; status?: string }>(env, "POST", "/zones", { name: domain, account: { id: a }, type: "full" });
+  if (!made.ok || !made.result?.id) return { ok: false, error: made.error?.message || "Cloudflare refused." };
+  return { ok: true, id: made.result.id, status: made.result.status };
+}
+
+export async function listDns(env: Env, zoneId: string): Promise<CfAnswer<DnsRecord[]>> {
+  return call(env, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100`);
+}
+
+export async function addDns(env: Env, zoneId: string, rec: Omit<DnsRecord, "id">): Promise<CfAnswer<DnsRecord>> {
+  return call(env, "POST", `/zones/${encodeURIComponent(zoneId)}/dns_records`, rec);
+}
+
+export async function deleteDns(env: Env, zoneId: string, id: string): Promise<CfAnswer<{ id: string }>> {
+  return call(env, "DELETE", `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`);
+}

@@ -5,6 +5,8 @@ import { z } from "zod/v4";
 import { listSecrets, deleteSecret } from "../../platform/secrets";
 import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
+import { checkNameForAi } from "../../capabilities/domains/domain-sales";
+import { salesOnFor } from "../../capabilities/domains/registrar";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { wrapUntrusted } from "../../platform/cards";
@@ -87,15 +89,31 @@ export function companyInfoTools(ctx: ToolContext) {
       }
     }),
 
-    checkDomain: tool({
-      description:
-        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
-      inputSchema: z.object({
-        app: z.string().optional().describe('App name; leave out for the main website ("site")'),
-        env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address")
-      }),
-      execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
-    }),
+    // With DOMAIN_SALES on (domain-sales.ts), also a name to buy: the tool
+    // list stays the same, only this tool's text and schema grow
+    checkDomain: ctx.env && salesOnFor(ctx.env, { id: ctx.companyId, slug: ctx.companySlug })
+      ? tool({
+          description:
+            "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
+            "With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + $3 a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page (you can't buy). For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.",
+          inputSchema: z.object({
+            app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+            env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
+            name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
+            years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)")
+          }),
+          execute: async ({ app, env, name, years }: { app?: string; env?: "production" | "preview"; name?: string; years?: number }) =>
+            name ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt }) : checkDomainForAi(ctx.db, ctx.companyId, app, env)
+        })
+      : tool({
+          description:
+            "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
+          inputSchema: z.object({
+            app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+            env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address")
+          }),
+          execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
+        }),
 
     assignDomain: tool({
       description:
