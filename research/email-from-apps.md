@@ -80,7 +80,7 @@ Safety, limits, from-address, suppression, logs and test mode are the same work 
 
 ## Built (phase 1)
 
-As designed above, with Jan's decisions. Code: src/app-mail.ts (all of it, with the thresholds as constants), AppGateway and CompanyApps in src/apps.ts, the webhook in src/inbound-mail.ts, migration 0051_app_mail.sql, tests in scripts/app-mail-test.ts (`node scripts/check.mjs app-mail`).
+As designed above, with Jan's decisions. Code: src/app-mail.ts (all of it, with the thresholds as constants), AppGateway and CompanyApps in src/apps.ts, the webhook in src/inbound-mail.ts, migration 0053_app_mail.sql, tests in scripts/app-mail-test.ts (`node scripts/check.mjs app-mail`).
 
 - Apps: `"email": true` in openpolsia.json, then `fetch("https://api.resend.com/emails", …)` with `Bearer ${env.RESEND_KEY}`. The DO also checks that the app's deployed version asked for email (the placeholder is public knowledge).
 - One recipient, no cc/bcc, attachments or scheduling; html and text at most 256 KB; no control characters in the subject; only the X-Entity-Ref-ID header. From: always the company's address (or its verified own domain), the app's display name kept without `@ , ; : < > "`. Tags are ours.
