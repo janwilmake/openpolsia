@@ -137,6 +137,7 @@ import { founderCard, type FounderCardDeps } from "../src/founder-cards";
 import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/stripe-tools";
 import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/stripe-approval-link";
+import { TOOL_META } from "../src/mcp-tool-meta";
 import { STRIPE_LOCAL_SQL } from "../src/stripe-apps";
 import { ensureAnalytics } from "../src/analytics";
 import { SECRET_REQUEST_KIND, SECRET_REQUEST_ACTION } from "../src/secrets";
@@ -4778,6 +4779,28 @@ await test("tool lists: the company DO's tools/list is the worker's fixed list (
   const s = (await initSession(pick.access_token)).sid;
   const listed = ((await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": s })).json()) as any).result.tools;
   assert.deepEqual(listed.filter((t: any) => !ACCOUNT_TOOL_NAMES.includes(t.name) && !APP_TOOL_NAMES.includes(t.name)).map((t: any) => t.name).sort(), fixed, "the DO lists what the worker knows (account and app tools are the worker's own)");
+});
+
+await test("tool metadata: every tool in tools/list has a title and all four hints (Claude's and ChatGPT's directories ask for them)", async () => {
+  const HINTS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
+  const s = (await initSession(pick.access_token)).sid;
+  const listed = ((await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": s })).json()) as any).result.tools as any[];
+  assert.deepEqual(listed.map((t) => t.name).sort(), ALL_TOOLS);
+  for (const t of listed) {
+    assert.match(t.name, /^[A-Za-z0-9_-]{1,64}$/, `${t.name}: a name the directories take`);
+    assert.equal(typeof t.title, "string", `${t.name} has a title`);
+    assert.ok(t.title.length >= 3 && t.title.length <= 40, `${t.name}: a short title (${t.title})`);
+    for (const h of HINTS) assert.equal(typeof t.annotations?.[h], "boolean", `${t.name}: ${h} is a boolean`);
+    if (t.annotations.readOnlyHint) assert.equal(t.annotations.destructiveHint, false, `${t.name}: read-only, so not destructive`);
+  }
+  const by = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
+  for (const n of ["listApps", "readMail", "whoami", "getAnalytics", "queryAppDb", "listCompanies", "overview", "pendingApprovals"]) assert.equal(by[n].readOnlyHint, true, `${n} only reads`);
+  for (const n of ["sendMail", "deleteApp", "deleteDocuments", "deleteSecret", "promoteApp", "rollbackApp", "deployApp", "writeFile", "deleteCompany", "revokeConnection", "decideCard"]) {
+    assert.equal(by[n].destructiveHint, true, `${n} is destructive`);
+  }
+  for (const n of ["sendMail", "stripeStatus", "promoteApp", "checkDomain", "billing"]) assert.equal(by[n].openWorldHint, true, `${n} reaches outside`);
+  // The table names no tool that doesn't exist
+  for (const n of Object.keys(TOOL_META)) assert.ok(ALL_TOOLS.includes(n), `TOOL_META: ${n} is a tool`);
 });
 
 await test("stage in the instructions: kept a minute per company (initialize doesn't ask the DO again), a whoami call refreshes it", async () => {
