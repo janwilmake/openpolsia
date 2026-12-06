@@ -16,9 +16,81 @@ Jan's thesis: this is a major driver of Polsia's growth. Ads bring traffic fast,
 ## Short answer
 
 1. **Legal and money first**: run it in a BV, with every ad account in the BV's name from day one. Sell it as our own service (principal), so the wallet is not e-money or a payment service.
-2. **Channels**: Meta and TikTok are the biggest wins; Snapchat and Reddit are the fastest pilots; Google has the most intent but the hardest access.
+2. **Channels**: only networks that scale programmatically to thousands of founders (see "Scale to thousands"): TikTok and Snapchat first, then Meta 2-tier, Microsoft, Google. Reddit, LinkedIn, X and Pinterest are dropped.
 3. **Build**: a network-agnostic core first (advertiser profile, wallet rules, campaign card, caps, reports), then one adapter per network in the order the approvals come in.
 4. **Fee**: proposal 10% of ad spend, the same as the sales fee. Jan decides.
+
+## Scale to thousands (7 Dec 2026)
+
+**Rule (Jan):** ads must scale fully programmatically to thousands of businesses on our accounts. A per-founder step the **founder** can do (upload documents to us, click a link) is fine. A step only **we** can do by hand in the network's UI is not.
+
+**Dropped:** Reddit and LinkedIn (ad accounts or Company Pages created by hand), X and Pinterest (billing added by hand). The channel notes below stay for reference.
+
+### TikTok: yes, after TikTok raises our ad-account limit
+
+- The Business Center's ad-account limit is unpublished ("varies by BC type"); ask the account manager ([create ad accounts in Business Center](https://ads.tiktok.com/help/article/create-ad-accounts-in-business-center?lang=en)).
+- Ad account by API, `/bc/advertiser/create/`: company name, industry, country, billing address, VAT id.
+- Documents by API too: `/bc/image/upload/` returns the `license_image_id` and `qualification_image_ids`. Required only in FR, BR, MX, CN and HK.
+- An agency Business Center needs the founder's site link. Accounts with an already-verified legal-entity certificate are approved automatically (see the models in the [SDK](https://github.com/tiktok/tiktok-business-api-sdk)).
+- Billing: one prepaid Business Center balance, `/bc/transfer/` to each ad account, budgets by API. Billing groups are allowlist-only.
+- A founder without a company: probably not allowed (**unverified**).
+- Nothing we do by hand.
+
+### Snapchat: yes, after Snap allowlists the Public Profile API
+
+- Since Feb 2024 every ad creative needs a Public Profile id ([creatives](https://developers.snap.com/api/marketing-api/Ads-API/creatives)).
+- The Public Profile API is allowlist-only, through a Snap contact ([get started](https://developers.snap.com/api/marketing-api/Public-Profile-API/GetStarted)).
+- Fallback: one Firmkit profile with a per-founder `brand_name` (**unverified** whether Snap allows it).
+- Ad accounts by API (`agency_representing_client=true`), up to 15 per request ([API patterns](https://developers.snap.com/api/marketing-api/Ads-API/api-patterns)), our funding source attached at creation. No published cap.
+- The founder gives a business name and country.
+- Spend caps on campaign budgets (account spend caps only for insertion-order accounts). A line of credit through Snap's partner team ([funding sources](https://developers.snap.com/api/marketing-api/Ads-API/funding-sources)).
+
+### Meta 2-tier: yes, after Meta grants 2-tier access, a credit line and Page creation
+
+- "Access to these APIs is limited. Contact your Meta representative" ([2-tier BM solution](https://developers.facebook.com/docs/business-management-apis/2tier-bm-solution/)). Plus App Review for `business_management` and `ads_management`.
+- Built for "hundreds or thousands" of child businesses. At most 5 child businesses per founder's Facebook user ([set up child businesses](https://developers.facebook.com/docs/business-management-apis/2tier-bm-solution/guides/setup-cbm)).
+- The child business is created with the **founder's own Facebook login**, and the founder must be an admin of a Facebook Page. A founder step: fine.
+- Creating Pages by API is allowlist-only.
+- Billing: the parent's credit line shared through `owning_credit_allocation_configs`; the amount per child is the spend cap. Without a credit line, a card is entered by hand per child: doesn't scale.
+- Needs Business Verification of the BV first.
+
+### Microsoft Aggregator: account creation scales; identity verification likely by hand on our side (unverified)
+
+- `SignupCustomer` with the aggregator role creates the customer and account; spend rolls up to our invoice ([SignupCustomer](https://learn.microsoft.com/en-us/advertising/customer-management-service/signupcustomer?view=bingads-13), [sample](https://learn.microsoft.com/en-us/advertising/guides/code-example-customer-signup?view=bingads-13)).
+- Advertiser identity verification (registration extract or ID, matching address, 3–5 business days) has no documented API or agency flow.
+- The aggregator role is at Microsoft's discretion (the Partner Program reportedly wants 6 months of spend, **unverified**).
+- Ask Microsoft whether the client can complete verification by a link, or inherit ours.
+
+### Google: not to thousands soon
+
+- Creating client accounts needs a manager account (MCC) with more than $1,000 in spend ([create an account](https://developers.google.com/google-ads/api/docs/account-management/create-account)).
+- Active client accounts by highest monthly spend: under $10k → 50; $10k–$500k → 2,500; over $500k → no cap; 85,000 in total ([account limits](https://support.google.com/google-ads/answer/7526520)).
+- Basic access: 15k operations a day; Standard after an audit. Developer tokens sunset 9 Sep 2026 ([access levels](https://developers.google.com/google-ads/api/docs/api-policy/access-levels)).
+- Verification: the API only starts it and returns an action URL ([advertiser identity verification](https://developers.google.com/google-ads/api/docs/account-management/advertiser-identity-verification)). With agency billing the founder must be an admin of a Google payments profile and complete the link ([agency billing](https://support.google.com/google-ads/answer/9945851)), so the founder needs a Google account.
+- Organizations: a registration document plus a code by phone or business email. Individuals: a government ID plus a video selfie. Up to 5 business days, sometimes 30.
+- Start the MCC early so spend history builds.
+
+### What the founder provides
+
+| Network | Founder provides | Company required? | How it's submitted | By hand on our side |
+|---|---|---|---|---|
+| TikTok | company name and industry, VAT id, address; licence only in FR, BR, MX, CN, HK | probably yes | API, from their uploads to us | nothing |
+| Snapchat | business name and country | no (**unverified**) | API | nothing, if the Public Profile API is allowlisted |
+| Meta 2-tier | their Facebook login and a Page | no | the founder's own login | a card per child, only without a credit line |
+| Microsoft | registration extract or ID, matching address | no | no API | identity verification, probably (**unverified**) |
+| Google | registration document and a phone or email code, or ID and a video selfie | no | a link for the founder (needs a Google account) | nothing |
+
+### New order
+
+After the BV:
+
+1. **TikTok**: API for Business access; ask the account manager for the ad-account limit and the prepaid balance.
+2. **Snapchat**: ask Snap for the Public Profile allowlist (or whether a shared profile is fine) and the account cap.
+3. **Meta**: Business Verification of the BV, then ask the Meta rep for 2-tier access, a credit line and Page creation (needs a clean admin profile).
+4. **Microsoft**: ask for the aggregator role, and whether client identity verification can be done by the client or inherited.
+5. **Google**: create the MCC now so spend history builds; the rest later.
+
+Pilots for Claude: TikTok first if its access comes fastest, Snapchat second. The Reddit pilot is dropped.
 
 ## Legal and money (must before launch)
 
@@ -175,7 +247,7 @@ Later: Spotify, Nextdoor, AdRoll, StackAdapt, EthicalAds. No: beehiiv, Carbon, Q
 
 ### Phase 1: the network-agnostic core
 
-- **Advertiser profile** per founder company: legal name, country, business registration or ID documents for the networks' verification, sanctions check.
+- **Advertiser profile** per founder company: legal name, country, business registration or ID documents for the networks' verification, sanctions check. The company identity record (being built for domain purchases) gets a **documents** section (registration extract, ID) for the networks that need them.
 - **Ads wallet rules**: cleared funds only, holds, caps (per campaign, company, platform; lower for new wallets), refunds of unused balance.
 - **Campaign proposal card**: the founder approves budget, dates, creatives and targeting. Before the card: the banned-category and political check. At the first card of a consumer: the withdrawal waiver.
 - **Adapter interface** per network: create account, create and pause campaign, sync spend.
@@ -185,9 +257,11 @@ Later: Spotify, Nextdoor, AdRoll, StackAdapt, EthicalAds. No: beehiiv, Carbon, Q
 
 ### Phase 2: adapters, in the order the approvals come in
 
-1. Snapchat (self-serve) and Reddit: the pilots.
-2. Meta and TikTok: the biggest wins.
-3. Google, Microsoft, LinkedIn.
+1. TikTok first if its access comes fastest, Snapchat second: the pilots.
+2. Meta 2-tier.
+3. Microsoft, then Google.
+
+Reddit, LinkedIn, X and Pinterest are dropped: they need steps only we can do by hand (see "Scale to thousands").
 
 ### Fee
 
@@ -197,10 +271,11 @@ Proposal: **10% of ad spend**, the same as the sales fee. Jan decides.
 
 1. Accountant: W or a new BV; VAT on ad resale (one advertising service, OSS for consumers) and on wallet top-ups.
 2. Lawyer: who is the "payor" under DSA Art. 26; refund on request vs the credits rules; our terms (advertiser warranties, indemnity, cap).
-3. Meta: the 2-tier model and a credit line.
-4. Google: Basic access for our approval flow (the "programmatic proxy" rule).
-5. Microsoft: the Aggregator role and invoicing.
-6. LinkedIn: may a platform manage many advertisers' accounts?
+3. TikTok: the Business Center's ad-account limit and the prepaid balance.
+4. Snapchat: the Public Profile allowlist (or a shared profile) and the account cap.
+5. Meta: 2-tier access, a credit line and Page creation.
+6. Microsoft: the Aggregator role, and client identity verification by the client or inherited.
+7. Google: Basic access for our approval flow (the "programmatic proxy" rule).
 
 ## Sources
 
