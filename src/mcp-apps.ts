@@ -79,7 +79,7 @@ export function readAppResource(uri: unknown, domain?: string) {
   if (!r) return null;
   // csp: declared, even empty: claude.ai shows "There was a problem displaying
   // content" for a view without it (the views load nothing from outside)
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: true, ...(domain ? { domain } : {}) } } }] };
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, ...(domain ? { domain } : {}) } } }] };
 }
 
 /** Claude (claude.ai, Desktop) shows a view only when the resource's

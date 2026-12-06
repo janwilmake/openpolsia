@@ -338,7 +338,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
       const view = readAppResource(uri, domain);
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
-      return view ? done(view) : reply(rpcError(id, -32002, "Resource not found"));
+      // A view's read in the plain shape (no resultType or server _meta), the
+      // shape of views claude.ai does show
+      return view ? reply(rpcResult(id, view)) : reply(rpcError(id, -32002, "Resource not found"));
     }
   }
 
