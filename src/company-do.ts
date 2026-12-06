@@ -70,6 +70,7 @@ import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
 import { mcpContext, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
+import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
 
 const FILES_CACHE_MS = 30_000;
 
@@ -374,6 +375,12 @@ export class CompanyDO extends DurableObject<Env> {
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
     return receiveUpload(await this.mcpDeps(), caller, u, body);
+  }
+
+  /** A secret's value by one-time link (mcp-secret.ts), after the worker
+   *  checked the link and its grant: stored as the dashboard stores it. */
+  async mcpSecret(name: string, value: string): Promise<SecretSaveAnswer> {
+    return receiveSecret(await this.mcpDeps(), String(name), String(value));
   }
 
   private analyticsReady = false;
