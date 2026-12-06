@@ -221,7 +221,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "billing",
     description:
-      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here. Every answer has settings: https://openpolsia.com/billing, the founder\'s billing page (a stable link to bookmark: the plan and Subscribe, or Stripe\'s portal). When the founder asks about billing, payment, invoices, their card or the plan, give them that link (or the action\'s).',
+      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here. Every answer has settings: the founder\'s billing page (a stable link to bookmark: the plan and Subscribe, or Stripe\'s portal). When the founder asks about billing, payment, invoices, their card or the plan, give them that link (or the action\'s).',
     inputSchema: {
       type: "object",
       properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
@@ -462,7 +462,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!env.STRIPE_SECRET_KEY) return no("Billing isn't available right now.");
       const user = await founder(env, userId);
       if (!user) return no("The founder's account couldn't be read. Try again in a minute.");
-      const returnUrl = state.origin + "/dashboard";
+      const returnUrl = billingUrl(state.origin);
       const plan = await getPlan(env, userId);
       if (action === "subscribe") {
         if (plan.subscribed) return no("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
@@ -599,7 +599,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname)), { headers: BILLING_PAGE_HEADERS });
   }
   if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
-  const returnUrl = url.origin + "/dashboard";
+  const returnUrl = url.origin + BILLING_PATH;
   try {
     const customer = await billingApi.customer(env, userId, session.user.email);
     return toStripe(plan.subscribed ? await billingApi.portal(env, customer, returnUrl) : await billingApi.checkout(env, customer, 1, returnUrl));
