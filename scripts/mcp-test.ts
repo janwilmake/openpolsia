@@ -263,7 +263,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"))
 main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
-main.exec(readFileSync(join(ROOT, "migrations/0053_social_accounts.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));

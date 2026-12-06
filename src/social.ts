@@ -5,7 +5,7 @@
 // - connectSocial {network} gives a one-time link (social-connect.ts): the
 //   founder opens it signed in as the company's owner and signs in at the
 //   network (OAuth: LinkedIn, X with PKCE) or pastes a Bluesky app password.
-// - Tokens are stored per company in D1 (social_account, migration 0053),
+// - Tokens are stored per company in D1 (social_account, migration 0054),
 //   sealed like company secrets (secrets.ts seal: the company id and a name
 //   bound to the ciphertext). They are never returned to an agent, logged,
 //   put in a note or shown on a page. listSocialAccounts gives the account
