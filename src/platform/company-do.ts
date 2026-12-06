@@ -58,7 +58,7 @@ import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
-import { backfillLegacyContacts, blockForFounder, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml } from "./types";
 
@@ -429,9 +429,17 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Someone the company knows now: an authenticated forwarded mail, a live
    *  Stripe buyer who paid (inbound-mail.ts, stripe-connect.ts). */
-  async outreachContact(address: string, source: "forward" | "stripe"): Promise<{ ok: true }> {
+  async outreachContact(address: string, source: "forward" | "stripe", ref?: string): Promise<{ ok: true }> {
     await this.ensureInit();
-    recordContact(this.ctx.storage.sql, String(address), source === "stripe" ? "stripe" : "forward");
+    if (source === "stripe") recordStripeContact(this.ctx.storage.sql, String(address), String(ref || ""));
+    else recordContact(this.ctx.storage.sql, String(address), "forward");
+    return { ok: true };
+  }
+
+  /** A full refund or a dispute: the buyers those payments made known aren't any more. */
+  async outreachForgetPayments(refs: string[]): Promise<{ ok: true }> {
+    await this.ensureInit();
+    forgetStripeContacts(this.ctx.storage.sql, (Array.isArray(refs) ? refs : []).map(String).slice(0, 10));
     return { ok: true };
   }
 
@@ -820,6 +828,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "outreach", "TEXT"],
       // What the receiving server said about an inbound email (SPF, DKIM, DMARC)
       ["email", "auth", "TEXT"],
+      // An inbound email a person wrote (not automated): needs_reply as it arrived (outreach.ts)
+      ["email", "person", "INTEGER"],
       ["chat_message", "source", "TEXT"],
       // The run a row belongs to (a chat turn, a task run of the old AI)
       ["chat_message", "run_id", "TEXT"],
@@ -1219,13 +1229,15 @@ export class CompanyDO extends DurableObject<Env> {
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
         // sent | founder | external (from outside: untrusted for the AI)
         ["sent", "founder", "external"].includes(body.origin || "") ? body.origin : "external",
         body.needs_reply ? 1 : 0,
         now,
-        typeof body.auth === "string" ? body.auth.slice(0, 200) : null
+        typeof body.auth === "string" ? body.auth.slice(0, 200) : null,
+        // A person wrote it (not automated, not the founder): kept when needs_reply changes
+        body.needs_reply ? 1 : 0
       );
       if (body.origin === "external") {
         try {

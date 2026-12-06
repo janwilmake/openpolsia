@@ -24,6 +24,11 @@ import {
   OUTREACH_LIMITS,
   addressHash,
   backfillLegacyContacts,
+  forgetStripeContacts,
+  LEGACY_BEFORE,
+  recordStripeContact,
+  stripeCustomer,
+  stripeLostRefs,
   blockForFounder,
   handleOutreachOptOut,
   markSaidNo,
@@ -72,6 +77,11 @@ function fakeD1(db: DatabaseSync) {
     }
   });
   return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => Promise.all(list.map((s) => s.run())) } as unknown as D1Database;
+}
+
+/** As company-do.ts stores inbound mail: person is needs_reply as it arrived */
+function PERSON_TRIGGER(db: DatabaseSync) {
+  db.exec(`CREATE TRIGGER email_person AFTER INSERT ON email WHEN NEW.person IS NULL BEGIN UPDATE email SET person = COALESCE(NEW.needs_reply, 0) WHERE id = NEW.id; END`);
 }
 
 function fakeSql(db: DatabaseSync) {
@@ -123,7 +133,8 @@ function setup(env: Record<string, string> = {}) {
   const companies: Record<string, { co: DatabaseSync; sql: any; sender: MailSender }> = {};
   for (const id of ["c1", "c2", "c3"]) {
     const co = new DatabaseSync(":memory:");
-    co.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, created_at TEXT, outreach TEXT, auth TEXT)`);
+    co.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, created_at TEXT, outreach TEXT, auth TEXT, person INTEGER)`);
+    PERSON_TRIGGER(co);
     co.exec(MAIL_QUOTA_TABLE_SQL);
     const sql = fakeSql(co);
     companies[id] = { co, sql, sender: { sql, resendApiKey: "re_test", companySlug: id === "c1" ? "acme" : id, companyName: "Acme", db: DB, companyId: id, env: workerEnv } };
@@ -212,9 +223,9 @@ await test("B1/B2: only an authenticated person who wrote is known; Reply-To, an
   // Forged From (no DKIM, DMARC none, SPF for another domain): nobody
   assert.equal((await store(mail({ envelopeFrom: "x@attacker.example", authentication: { spf: "pass", dkim: "fail", dmarc: "none" } }))).contact, undefined);
   // Through Resend SPF never counts (the Return-Path can be the sender's own
-  // choice), even at the From domain; DKIM or DMARC pass does; DMARC fail: never
+  // choice), even at the From domain; nor DKIM alone (Resend never documents a pass as aligned): only DMARC pass
   assert.equal((await store(mail({ envelopeFrom: "bounce@shop.example", authentication: { spf: "pass", dkim: "none", dmarc: "none" } }))).contact, undefined);
-  assert.equal((await store(mail({ envelopeFrom: "x@attacker.example", authentication: { spf: "pass", dkim: "pass", dmarc: "none" } }))).contact, "jane@shop.example");
+  assert.equal((await store(mail({ envelopeFrom: "x@attacker.example", authentication: { spf: "pass", dkim: "pass", dmarc: "none" } }))).contact, undefined);
   assert.equal((await store(mail({ authentication: { spf: "pass", dkim: "pass", dmarc: "fail" } }))).contact, undefined);
   // Two From headers, or Resend's own from another address: nobody
   assert.equal((await store(mail({ fromHeaders: ["jane@shop.example", "x@y.example"] }))).contact, undefined);
@@ -235,7 +246,7 @@ await test("B1/B2: only an authenticated person who wrote is known; Reply-To, an
 
 await test("B3 known: only a live buyer who paid (not a Customer, a setup checkout, an unpaid invoice), a confirmed subscriber; not app email, a pending sign-up or anything the agent writes", async () => {
   const t = setup();
-  const e = (type: string, object: Record<string, unknown>) => stripeCustomerEmail({ type, data: { object } });
+  const e = (type: string, object: Record<string, unknown>) => stripeCustomerEmail({ type, data: { object: { id: "obj_1", ...object } } });
   assert.equal(e("checkout.session.completed", { payment_status: "paid", amount_total: 1500, customer_details: { email: "Buyer@Shop.example" } }), "buyer@shop.example");
   assert.equal(e("checkout.session.completed", { mode: "setup", payment_status: "no_payment_required", amount_total: 0, customer_details: { email: "v3@prospect.example" } }), "");
   assert.equal(e("checkout.session.completed", { payment_status: "unpaid", amount_total: 1500, customer_details: { email: "v@prospect.example" } }), "");
@@ -452,7 +463,8 @@ await test("replies: only the first reply is read for a plain no (more languages
   // The founder's block survives the company: a new company of the same founder
   l.main.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c4', 'u1', 'New', 'new', '2026-12-01')`).run();
   const co4 = new DatabaseSync(":memory:");
-  co4.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER, created_at TEXT, outreach TEXT, auth TEXT)`);
+  co4.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER, created_at TEXT, outreach TEXT, auth TEXT, person INTEGER)`);
+  PERSON_TRIGGER(co4);
   co4.exec(MAIL_QUOTA_TABLE_SQL);
   const s4 = { ...l.c.sender, sql: fakeSql(co4), companyId: "c4" };
   assert.match(String(r(await sendCompanyEmail(s4, { to: "lee@business.example", subject: "Hi", body: "x" })).error), /asked not to/);
@@ -598,6 +610,70 @@ await test("re-review: an answer (even unauthenticated) ends the 30-day wait (fo
   k.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('f1', 'Re', 'Tell me more', 'l.ee+x@googlemail.com', 'acme@openpolsia.app', 'external', 1, ?)`).run(at(1000));
   k.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('f2', 'Re', 'No', 'lee@gmail.com', 'acme@openpolsia.app', 'external', 1, ?)`).run(at(2000));
   assert.equal(outreachInbound(k.c.sql, { id: "f2", from_addr: "lee@gmail.com", subject: "Re", body: "No", needs_reply: true }).tag, "reply");
+});
+
+await test("final check: Stripe-known buyers (a refund or dispute takes them back, the platform list still applies, 20 new a day); auto-replies don't end the 30-day wait; the legacy backfill stops at the PR's time", async () => {
+  const t = setup();
+  const paid = (email: string, pi: string) => stripeCustomer({ type: "checkout.session.completed", data: { object: { payment_status: "paid", amount_total: 1000, payment_intent: pi, customer_details: { email } } } })!;
+  const a = paid("buyer@shop.example", "pi_1");
+  assert.deepEqual(a, { email: "buyer@shop.example", ref: "pi_1" });
+  assert.equal(recordStripeContact(t.c.sql, a.email, a.ref), true);
+  assert.equal(r(await t.send("buyer@shop.example")).outreach, undefined, "known: no footer");
+  // A partial refund changes nothing; a full one takes the contact back
+  assert.deepEqual(stripeLostRefs({ type: "charge.refunded", data: { object: { id: "ch_1", payment_intent: "pi_1", refunded: false } } }), []);
+  assert.deepEqual(stripeLostRefs({ type: "charge.refunded", data: { object: { id: "ch_1", payment_intent: "pi_1", refunded: true } } }), ["ch_1", "pi_1"]);
+  assert.equal(forgetStripeContacts(t.c.sql, ["ch_1", "pi_1"]), 1);
+  t.quota();
+  assert.equal(r(await t.send("buyer@shop.example", { body: "After the refund." })).outreach?.firstContact, true, "refunded: a stranger again");
+  // A dispute does the same; another payment of the same buyer keeps them known
+  recordStripeContact(t.c.sql, "two@shop.example", "pi_2");
+  recordStripeContact(t.c.sql, "two@shop.example", "pi_3");
+  assert.deepEqual(stripeLostRefs({ type: "charge.dispute.created", data: { object: { charge: "ch_2", payment_intent: "pi_2" } } }), ["ch_2", "pi_2"]);
+  forgetStripeContacts(t.c.sql, ["ch_2", "pi_2"]);
+  assert.equal(r(await t.send("two@shop.example")).outreach, undefined, "still known from pi_3");
+  forgetStripeContacts(t.c.sql, ["pi_3"]);
+  t.quota();
+  assert.equal(r(await t.send("two@shop.example")).outreach?.firstContact, true, "no payment left: a stranger again");
+  // Known only from a payment: the platform's list still applies
+  recordStripeContact(t.c.sql, "listed@shop.example", "pi_4");
+  t.main.prepare(`INSERT INTO mail_suppression (address_hash, reason, at) VALUES (?, 'complained', '2026-01-01')`).run(await addressHash(HASH_KEY, "listed@shop.example"));
+  assert.match(String(r(await t.send("listed@shop.example")).error), /doesn't send email to listed@shop\.example/);
+  // ... but not to someone who wrote (their own mail is the proof)
+  t.wrote("listed@shop.example");
+  assert.equal(r(await t.send("listed@shop.example")).sent, true);
+  // 20 new Stripe contacts a company a day; a known one again doesn't count
+  const s = setup();
+  let ok = 0;
+  for (let i = 0; i < 25; i++) if (recordStripeContact(s.c.sql, `b${i}@shop.example`, `pi_b${i}`)) ok++;
+  assert.equal(ok, 20);
+  assert.equal(recordStripeContact(s.c.sql, "b0@shop.example", "pi_again"), true, "a buyer already known");
+  s.quota();
+  assert.equal(r(await s.send("b24@shop.example")).outreach?.firstContact, true, "ignored: a stranger");
+
+  // An auto-reply (not a person: needs_reply 0 when it arrived) doesn't end the 30-day wait
+  const w = setup();
+  await w.send("p@prospect.example");
+  await new Promise((res) => setTimeout(res, 5));
+  w.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('ooo', 'Out of office', 'Away', 'p@prospect.example', 'acme@openpolsia.app', 'external', 0, ?)`).run(new Date().toISOString());
+  assert.match(String(r(await w.send("p@prospect.example")).error), /hasn't answered/);
+  // A person's mail does, also once the company answered it (needs_reply 0 then, person stays 1)
+  w.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('hi', 'Re', 'Tell me more', 'p@prospect.example', 'acme@openpolsia.app', 'external', 1, ?)`).run(new Date(Date.now() + 2).toISOString());
+  w.c.co.exec(`UPDATE email SET needs_reply = 0 WHERE id = 'hi'`);
+  await new Promise((res) => setTimeout(res, 5));
+  assert.equal(r(await w.send("p@prospect.example")).sent, true);
+
+  // The legacy backfill takes only mail from before the PR was opened
+  const b = setup();
+  const ins = (id: string, from: string, at: string) =>
+    b.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Order', 'Where?', ?, 'acme@openpolsia.app', 'external', 1, ?)`).run(id, from, at);
+  ins("l1", "before@x.example", "2026-12-06T22:33:56.999Z");
+  ins("l2", "after@x.example", "2026-12-06T22:33:57.500Z");
+  ins("l3", "planted@x.example", new Date().toISOString());
+  assert.equal(backfillLegacyContacts(b.c.sql), 1);
+  assert.equal(LEGACY_BEFORE, "2026-12-06T22:33:57.000Z");
+  assert.equal(r(await b.send("before@x.example")).outreach, undefined);
+  assert.equal(r(await b.send("after@x.example")).outreach?.firstContact, true);
+  assert.equal(r(await b.send("planted@x.example")).outreach?.firstContact, true);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

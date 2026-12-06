@@ -297,10 +297,10 @@ function alignedPass(value: string | null | undefined, fromDomain: string, arc =
 }
 
 /** The From address when the receiving server authenticated it, else "":
- *  exactly one plain From header; Resend: its top-level from the same, DMARC
- *  not failed, and DMARC or DKIM passed (Resend's DKIM pass is for the From
- *  domain; SPF alone never counts here); Cloudflare: its topmost Authentication-Results and
- *  ARC-Authentication-Results both pass for the From domain (alignedPass).
+ *  exactly one plain From header; Resend: its top-level from the same and
+ *  DMARC passed (nothing else); Cloudflare: its topmost
+ *  Authentication-Results and ARC-Authentication-Results both pass for the
+ *  From domain (alignedPass).
  *  Used to tell who really wrote to a company (outreach.ts: known). */
 export function fromAuthenticated(mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "cloudflareAuth" | "authentication" | "resendFrom">): string {
   if (mail.fromHeaders.length !== 1) return "";
@@ -309,9 +309,14 @@ export function fromAuthenticated(mail: Pick<InboundMail, "fromHeaders" | "envel
   const domain = from.slice(from.lastIndexOf("@") + 1);
   if (mail.authentication !== undefined) {
     const a = mail.authentication || {};
-    if (strictFromAddress(mail.resendFrom) !== from || a.dmarc === "fail") return "";
-    // No SPF: on this path the envelope (Return-Path) can't be trusted
-    return a.dmarc === "pass" || a.dkim === "pass" ? from : "";
+    if (strictFromAddress(mail.resendFrom) !== from) return "";
+    // Only DMARC pass. Resend's docs (resend.com/docs/api-reference/emails/
+    // retrieve-received-email) say the results "come from the receiving mail
+    // server, not from the message headers, so the sender can't forge them",
+    // and that DKIM is "gray" when "the signing domain doesn't match the From
+    // domain", but never that a DKIM "pass" means aligned with it; a DMARC
+    // pass is alignment by definition. SPF (the Return-Path) never counts.
+    return a.dmarc === "pass" ? from : "";
   }
   const auth = mail.cloudflareAuth;
   return auth && alignedPass(auth.ar, domain) && alignedPass(auth.arc, domain, true) ? from : "";

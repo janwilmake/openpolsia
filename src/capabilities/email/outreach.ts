@@ -19,9 +19,9 @@
 //   inviteSocial email.
 // - Known, so not outreach (knownBecause; mail_contact in the company's
 //   SQLite, by address key): a person wrote to the company and its From was
-//   authenticated (SPF, DKIM or DMARC aligned with the From domain, DMARC not
-//   failed, not automated: inbound-mail.ts fromAuthenticated), directly or
-//   through a forward; a live Stripe buyer who paid (the Stripe webhook);
+//   authenticated (Resend: DMARC pass; Cloudflare: DMARC, or DKIM or SPF
+//   aligned with the From domain; not automated: inbound-mail.ts
+//   fromAuthenticated), directly or through a forward; a live Stripe buyer who paid (the Stripe webhook; a full refund or dispute takes it back; 20 new a day);
 //   a confirmed newsletter subscriber (double opt-in). Not: Reply-To, mail
 //   the company's apps sent, sign-ups typed into a form.
 // - A first contact (anyone else, or sendMail's `outreach: true`): at most
@@ -114,14 +114,25 @@ export const OUTREACH_SQL = [
   )`,
   `CREATE TABLE IF NOT EXISTS outreach_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   // Who the company knows, by address key: source mail (an authenticated
-  // person wrote), forward (the same, forwarded), stripe (a live buyer who paid), legacy (wrote before the deploy)
+  // person wrote), forward (the same, forwarded), stripe (a live buyer who
+  // paid; ref: the payment, so a refund or dispute takes it away), legacy
+  // (wrote before the deploy). ref is "" but for stripe
   `CREATE TABLE IF NOT EXISTS mail_contact (
     address TEXT NOT NULL,
     source TEXT NOT NULL,
+    ref TEXT NOT NULL DEFAULT '',
     at TEXT NOT NULL,
-    PRIMARY KEY (address, source)
-  )`
+    PRIMARY KEY (address, source, ref)
+  )`,
+  `CREATE INDEX IF NOT EXISTS mail_contact_by_ref ON mail_contact (ref)`
 ];
+
+/** New Stripe-known contacts per company and UTC day (the rest are logged and ignored) */
+export const STRIPE_CONTACTS_PER_DAY = 20;
+
+/** Inbound mail before this counts for the one-time legacy backfill (the
+ *  time #218 was opened: nothing written after it was public can be planted) */
+export const LEGACY_BEFORE = "2026-12-06T22:33:57.000Z";
 
 const ready = new WeakSet<object>();
 /** The company's outreach tables (its SQLite), made on first use. */
@@ -183,11 +194,42 @@ function maybe(sql: any, query: string, ...args: unknown[]): any[] {
 
 /** Remember that the company knows this address (an authenticated person
  *  wrote, a live Stripe buyer who paid). */
-export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe" | "legacy", at = new Date().toISOString()) {
+export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe" | "legacy", at = new Date().toISOString(), ref = "") {
   ensureOutreach(sql);
   const a = singleAddress(address);
   if (!a) return;
-  sql.exec("INSERT INTO mail_contact (address, source, at) VALUES (?, ?, ?) ON CONFLICT(address, source) DO UPDATE SET at = excluded.at WHERE excluded.at > mail_contact.at", addressKey(a), source, at);
+  sql.exec(
+    "INSERT INTO mail_contact (address, source, ref, at) VALUES (?, ?, ?, ?) ON CONFLICT(address, source, ref) DO UPDATE SET at = excluded.at WHERE excluded.at > mail_contact.at",
+    addressKey(a),
+    source,
+    source === "stripe" ? String(ref || "").slice(0, 120) : "",
+    at
+  );
+}
+
+/** A live payment from this buyer (stripe-connect.ts): known, at most
+ *  STRIPE_CONTACTS_PER_DAY new addresses a company a day (the rest logged
+ *  and ignored). True when it counts. */
+export function recordStripeContact(sql: any, address: string, ref: string): boolean {
+  ensureOutreach(sql);
+  const a = singleAddress(address);
+  if (!a || !ref) return false;
+  const key = addressKey(a);
+  const known = [...sql.exec("SELECT 1 AS ok FROM mail_contact WHERE address = ? AND source = 'stripe' LIMIT 1", key)].length > 0;
+  if (!known && !reserveDailyCount(sql, "stripe_contact", STRIPE_CONTACTS_PER_DAY)) {
+    console.log("stripe contact ignored: the day's limit of new buyers as contacts");
+    return false;
+  }
+  recordContact(sql, a, "stripe", new Date().toISOString(), ref);
+  return true;
+}
+
+/** A full refund or a dispute of a payment: the contacts it made go. */
+export function forgetStripeContacts(sql: any, refs: string[]): number {
+  ensureOutreach(sql);
+  let n = 0;
+  for (const r of refs.filter(Boolean)) n += [...sql.exec("DELETE FROM mail_contact WHERE source = 'stripe' AND ref = ? RETURNING address", r)].length;
+  return n;
 }
 
 /** The last time this person wrote to the company themselves (an
@@ -197,14 +239,16 @@ function lastHuman(sql: any, key: string): string | null {
   return row?.at || null;
 }
 
-/** Inbound mail from this address key (any mail, authenticated or not,
- *  newest first): its id and time. By key, so a dot or +tag variant counts. */
+/** Inbound mail a person wrote from this address key (authenticated or not;
+ *  never automated mail such as auto-replies), newest first: its id and
+ *  time. By key, so a dot or +tag variant counts. "A person wrote" is
+ *  email.person, set when it arrived (needs_reply changes once answered). */
 function inboundFrom(sql: any, key: string): { id: string; at: string }[] {
   const domain = key.slice(key.lastIndexOf("@") + 1);
   const domains = domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain];
   const out: { id: string; at: string }[] = [];
   for (const d of domains) {
-    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND lower(from_addr) LIKE ? ORDER BY created_at DESC LIMIT 200", `%@${d}`)) {
+    for (const r of maybe(sql, "SELECT id, from_addr, created_at FROM email WHERE COALESCE(origin, '') != 'sent' AND person = 1 AND lower(from_addr) LIKE ? ORDER BY created_at DESC LIMIT 200", `%@${d}`)) {
       if (addressKey(singleAddress(String(r.from_addr || "")) || "") === key) out.push({ id: String(r.id), at: String(r.created_at || "") });
     }
   }
@@ -224,7 +268,7 @@ export function backfillLegacyContacts(sql: any): number {
   ensureOutreach(sql);
   if ([...sql.exec("SELECT 1 AS ok FROM outreach_state WHERE key = 'legacy_backfill'")].length) return 0;
   let n = 0;
-  for (const r of maybe(sql, "SELECT from_addr, MAX(created_at) AS at FROM email WHERE origin = 'external' AND needs_reply = 1 GROUP BY lower(from_addr) LIMIT 5000")) {
+  for (const r of maybe(sql, "SELECT from_addr, MAX(created_at) AS at FROM email WHERE origin = 'external' AND needs_reply = 1 AND created_at < ? GROUP BY lower(from_addr) LIMIT 5000", LEGACY_BEFORE)) {
     if (singleAddress(String(r.from_addr || ""))) {
       recordContact(sql, String(r.from_addr), "legacy", String(r.at || new Date().toISOString()));
       n++;
@@ -284,10 +328,12 @@ async function ownOrTeam(s: OutreachSender, key: string, founder: string): Promi
 /** Why the company knows this address (so a mail to it isn't outreach), or
  *  null: an authenticated person wrote to it, a live Stripe buyer who paid, or a
  *  confirmed newsletter subscriber. */
-function knownBecause(sql: any, key: string): string | null {
-  const c = [...sql.exec("SELECT source FROM mail_contact WHERE address = ? LIMIT 1", key)][0] as { source: string } | undefined;
-  if (c) return c.source === "stripe" ? "a customer" : c.source === "legacy" ? "wrote before outreach existed" : "wrote to the company";
-  if (maybe(sql, "SELECT 1 AS ok FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'confirmed' LIMIT 1", key).length) return "newsletter subscriber";
+function knownBecause(sql: any, key: string): "wrote" | "subscriber" | "stripe" | null {
+  const sources = new Set(([...sql.exec("SELECT source FROM mail_contact WHERE address = ?", key)] as { source: string }[]).map((r) => r.source));
+  if (sources.has("mail") || sources.has("forward") || sources.has("legacy")) return "wrote";
+  if (maybe(sql, "SELECT 1 AS ok FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'confirmed' LIMIT 1", key).length) return "subscriber";
+  // Only a payment: known, but still never to an address on the platform's list
+  if (sources.has("stripe")) return "stripe";
   return null;
 }
 
@@ -409,7 +455,20 @@ export async function outreachGate(s: OutreachSender, to: string, asked: boolean
   }
   // The company's own and its team's addresses, and people it knows
   if (await ownOrTeam(s, key, who?.email || "")) return { firstContact: false };
-  if (!asked && knownBecause(sql, key)) return { firstContact: false };
+  const known = asked ? null : knownBecause(sql, key);
+  if (known === "stripe") {
+    // Known only from a payment: not when the platform's list has the address
+    if (!hash || !s.db) return { error: "Not sent: OpenPolsia couldn't check this address just now. Try again in a minute." };
+    let listed: unknown;
+    try {
+      listed = await s.db.prepare(`SELECT 1 AS ok FROM mail_suppression WHERE address_hash = ? AND (expires_at IS NULL OR expires_at > ?)`).bind(hash, new Date().toISOString()).first();
+    } catch {
+      return unread;
+    }
+    if (listed) return { error: `Not sent: OpenPolsia doesn't send email to ${to} for this company.` };
+    return { firstContact: false };
+  }
+  if (known) return { firstContact: false };
 
   // A first contact
   const limit = outreachDailyLimit(s.env);
@@ -733,7 +792,9 @@ export interface OutreachDoor {
   outreachOptOut(address: string): Promise<{ ok: true }>;
   /** A person the company knows now: an authenticated forwarded mail, a
    *  live Stripe buyer who paid */
-  outreachContact(address: string, source: "forward" | "stripe"): Promise<{ ok: true }>;
+  outreachContact(address: string, source: "forward" | "stripe", ref?: string): Promise<{ ok: true }>;
+  /** A full refund or a dispute: the Stripe contacts of those payments go */
+  outreachForgetPayments(refs: string[]): Promise<{ ok: true }>;
 }
 
 export function outreachDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): OutreachDoor {
@@ -746,21 +807,43 @@ export function outreachDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): O
  *  freely): only a paid checkout, a paid charge, a paid invoice or a
  *  received payment, each for more than 0. */
 export function stripeCustomerEmail(event: { type?: string; data?: { object?: any } }): string {
+  return stripeCustomer(event)?.email || "";
+}
+
+/** The same with the payment it came from (ref: the payment intent, else
+ *  the invoice, charge or session), so a refund or dispute can take it away. */
+export function stripeCustomer(event: { type?: string; data?: { object?: any } }): { email: string; ref: string } | null {
   const o = event?.data?.object || {};
   const pick = (...v: unknown[]) => singleAddress(String(v.find((x) => typeof x === "string" && x) || ""));
+  const id = (...v: unknown[]) => String(v.find((x) => typeof x === "string" && x) || "");
   const positive = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0;
+  let email = "";
+  let ref = "";
   switch (event?.type) {
     case "checkout.session.completed":
-      return o.payment_status === "paid" && positive(o.amount_total) ? pick(o.customer_details?.email, o.customer_email) : "";
+      if (o.payment_status === "paid" && positive(o.amount_total)) [email, ref] = [pick(o.customer_details?.email, o.customer_email), id(o.payment_intent, o.invoice, o.id)];
+      break;
     case "charge.succeeded":
-      return o.paid === true && o.status === "succeeded" && positive(o.amount) ? pick(o.billing_details?.email, o.receipt_email) : "";
+      if (o.paid === true && o.status === "succeeded" && positive(o.amount)) [email, ref] = [pick(o.billing_details?.email, o.receipt_email), id(o.payment_intent, o.invoice, o.id)];
+      break;
     case "payment_intent.succeeded":
-      return positive(o.amount_received) ? pick(o.receipt_email) : "";
+      if (positive(o.amount_received)) [email, ref] = [pick(o.receipt_email), id(o.id)];
+      break;
     case "invoice.paid":
-      return positive(o.amount_paid) ? pick(o.customer_email) : "";
-    default:
-      return "";
+      if (positive(o.amount_paid)) [email, ref] = [pick(o.customer_email), id(o.payment_intent, o.id)];
+      break;
   }
+  return email && ref ? { email, ref } : null;
+}
+
+/** The payments a live event takes back: a fully refunded charge, or a
+ *  disputed one (its charge, payment intent and invoice), else []. */
+export function stripeLostRefs(event: { type?: string; data?: { object?: any } }): string[] {
+  const o = event?.data?.object || {};
+  const ids = (...v: unknown[]) => v.filter((x): x is string => typeof x === "string" && !!x);
+  if (event?.type === "charge.refunded" && o.refunded === true) return ids(o.id, o.payment_intent, o.invoice);
+  if (event?.type === "charge.dispute.created") return ids(o.charge, o.payment_intent);
+  return [];
 }
 
 function page(status: number, title: string, body: string): Response {

@@ -47,7 +47,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
-import { outreachDoor, stripeCustomerEmail } from "../email/outreach";
+import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
 import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, type TierView } from "./fee-tiers";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
@@ -954,9 +954,12 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     }
     // A live buyer or customer: someone the company knows, so its email to
     // them (a receipt, an invoice link) isn't cold outreach (outreach.ts).
-    // Live only, and only money really paid (stripeCustomerEmail)
-    const customer = mode === "live" ? stripeCustomerEmail(event) : "";
-    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachContact(customer, "stripe")).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
+    // Live only, and only money really paid (stripeCustomer); a full refund
+    // or a dispute of that payment takes it back (stripeLostRefs)
+    const customer = mode === "live" ? stripeCustomer(event) : null;
+    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachContact(customer.email, "stripe", customer.ref)).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
+    const lost = mode === "live" ? stripeLostRefs(event) : [];
+    if (lost.length) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachForgetPayments(lost)).catch((e) => console.log("stripe contact not forgotten", String(e).slice(0, 120))));
     // ... and the founder's Claude routine for it, when one is set
     const routine = mode === "live" ? paymentRoutineEvent(event) : null;
     if (routine) waitUntil(routineEvent(env, acct.company_id, routine.event, routine.info));
