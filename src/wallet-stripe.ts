@@ -95,7 +95,7 @@ export const walletStripe = {
         off_session: true,
         confirm: true,
         description: `${o.brand.name} usage credit (auto-recharge)`,
-        metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents) }
+        metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key }
       },
       { idempotencyKey: o.key }
     );
@@ -117,19 +117,17 @@ export const walletStripe = {
 
 /** The PaymentIntent an event's charge or dispute belongs to: named on it,
  *  else read from its charge at Stripe (only when the ledger has wallet
- *  payments at all, so other products' refunds cost no call). */
+ *  payments at all, so other products' refunds cost no call; a Stripe error
+ *  throws). */
 async function paymentOf(env: WalletEnv, o: any, chargeId: unknown): Promise<string | null> {
   const named = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
   if (named) return named;
   if (typeof chargeId !== "string" || !chargeId.startsWith("ch_") || !env.STRIPE_SECRET_KEY) return null;
   const any = await env.DB.prepare(`SELECT 1 FROM wallet_ledger WHERE kind IN ('topup', 'recharge') LIMIT 1`).first();
   if (!any) return null;
-  try {
-    return await walletStripe.paymentOfCharge(env, chargeId);
-  } catch (e) {
-    console.error("wallet: charge not read", String(e).slice(0, 200));
-    return null;
-  }
+  // A Stripe error is thrown on: the webhook answers 500 and Stripe sends
+  // the event again, so a refund or dispute is never skipped for it
+  return walletStripe.paymentOfCharge(env, chargeId);
 }
 
 /** The terms of credit, on the Checkout page and in topUpLink's answer. */
@@ -170,23 +168,25 @@ export async function notifyCompanies(env: Pick<Env, "DB" | "COMPANY_DO">, userI
 /**
  * After a company drew from the wallet (or found it empty): with
  * auto-recharge on and the available credit below its threshold, recharge;
- * with it off, the wallet-low email (once a month, and only for a wallet
+ * when that didn't charge (off, a failed card, the monthly maximum, a
+ * Stripe error), the wallet-low email (once a month, and only for a wallet
  * that ever had credit).
  */
 export async function walletCheck(env: WalletEnv, userId: string, now = Date.now()): Promise<void> {
   const [nums, s] = await Promise.all([walletNumbers(env.DB, userId), walletSettings(env.DB, userId)]);
   if (!s.exists) return;
-  if (s.autoOn) {
-    if (nums.available < s.belowCents * 10_000) await rechargeNow(env, userId, now);
-    return;
+  if (s.autoOn && nums.available < s.belowCents * 10_000) {
+    const r = await rechargeNow(env, userId, now);
+    if (r === "charged" || r === "pending") return;
   }
-  if (nums.available >= WALLET.lowAlert * 1_000_000) return;
+  const after = (await walletNumbers(env.DB, userId)).available;
+  if (after >= WALLET.lowAlert * 1_000_000) return;
   const month = monthOf(now);
   const claimed = await env.DB.prepare(`UPDATE wallet SET low_alert_month = ?1 WHERE user_id = ?2 AND (low_alert_month IS NULL OR low_alert_month != ?1) RETURNING user_id`)
     .bind(month, userId)
     .first();
   if (!claimed) return;
-  const left = Math.max(0, usdOf(nums.available));
+  const left = Math.max(0, usdOf(after));
   await emailOwner(
     env,
     userId,
@@ -202,31 +202,46 @@ export async function walletCheck(env: WalletEnv, userId: string, now = Date.now
 
 // ---------- Auto-recharge ----------
 
+/** After a Stripe error that isn't the card's: the next try waits this long. */
+export const RECHARGE_BACKOFF_MS = 15 * 60_000;
+
+/** Whether a Stripe error means the saved card can't be charged (declined,
+ *  needs authentication, detached or gone): auto-recharge goes off. */
+function cardUnusable(err: { type?: string; code?: string; param?: string }): boolean {
+  if (err?.type === "StripeCardError") return true;
+  if (["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "payment_method_not_available", "payment_intent_payment_attempt_failed"].includes(String(err?.code))) return true;
+  // The payment method itself is missing, detached or of another customer
+  return err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || /^resource_missing$|^payment_method_/.test(String(err.code)));
+}
+
 /**
  * One recharge, if one may run now: auto-recharge on with a saved card, the
- * available credit below the threshold, nothing in flight (or stuck a day),
- * and this month's recharges plus this one within the monthly maximum. The
- * claim is one conditional statement, so two companies drawing at once
- * start one recharge.
+ * available credit below the threshold, nothing in flight (or stuck a day,
+ * or a Stripe error's backoff over), and this month's recharges plus this
+ * one within the monthly maximum. The claim is one conditional statement,
+ * so two companies drawing at once start one recharge. A claim that got no
+ * answer from Stripe keeps its id, and the next try sends the same
+ * idempotency key: a charge whose answer was lost is never made twice.
  */
 export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now()): Promise<"charged" | "pending" | "failed" | "skipped"> {
   const db = env.DB;
-  const claim = `rc_${crypto.randomUUID()}`;
+  const fresh = `rc_${crypto.randomUUID()}`;
   const iso = new Date(now).toISOString();
   const monthFrom = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString();
   const row = await db
     .prepare(
-      `UPDATE wallet SET recharge_inflight = ?2, recharge_inflight_at = ?3, updated_at = ?3
+      `UPDATE wallet SET recharge_inflight = CASE WHEN recharge_inflight LIKE 'rc!_%' ESCAPE '!' THEN recharge_inflight ELSE ?2 END, recharge_inflight_at = ?3, updated_at = ?3
         WHERE user_id = ?1 AND auto_on = 1 AND payment_method_id IS NOT NULL
           AND (recharge_inflight IS NULL OR recharge_inflight_at < ?4)
           AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1 AND kind = 'recharge' AND created_at >= ?5) + auto_amount_cents * 10000 <= auto_month_max_cents * 10000
           AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1)
             - (SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ?1 AND closed = 0) < auto_below_cents * 10000
-        RETURNING auto_amount_cents AS cents, payment_method_id AS pm`
+        RETURNING auto_amount_cents AS cents, payment_method_id AS pm, recharge_inflight AS claim`
     )
-    .bind(userId, claim, iso, new Date(now - WALLET.inflightStaleMs).toISOString(), monthFrom)
-    .first<{ cents: number; pm: string }>();
+    .bind(userId, fresh, iso, new Date(now - WALLET.inflightStaleMs).toISOString(), monthFrom)
+    .first<{ cents: number; pm: string; claim: string }>();
   if (!row) return "skipped";
+  const claim = row.claim;
   const billing = await db.prepare(`SELECT stripe_customer_id FROM user_billing WHERE user_id = ?`).bind(userId).first<{ stripe_customer_id: string | null }>();
   const to = await owner(db, userId);
   if (!billing?.stripe_customer_id || !env.STRIPE_SECRET_KEY) {
@@ -237,15 +252,22 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   try {
     pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) });
   } catch (e) {
-    const err = e as { type?: string; code?: string; message?: string; raw?: { payment_intent?: { id?: string } } };
-    // A card error (declined, needs authentication): off, and the owner hears
-    // of it. Anything else (Stripe unreachable): let the next check try again
-    if (err?.type === "StripeCardError" || err?.code === "authentication_required" || err?.code === "card_declined") {
+    const err = e as { type?: string; code?: string; param?: string; message?: string };
+    // The card can't be charged (declined, needs authentication, detached
+    // or gone): off, and the owner hears of it once
+    if (cardUnusable(err)) {
       await rechargeFailed(env, userId, claim, err.code || "declined");
       return "failed";
     }
     console.error("wallet: recharge not sent", String(err?.message || e).slice(0, 200));
-    await db.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight = ?`).bind(userId, claim).run();
+    // The same key was used with other settings (the amount changed): a new
+    // claim next time. Otherwise (Stripe unreachable, its answer lost) the
+    // claim is kept, so the next try after the backoff sends the same key
+    const next = err?.type === "StripeIdempotencyError" ? null : claim;
+    await db
+      .prepare(`UPDATE wallet SET recharge_inflight = ?, recharge_inflight_at = ? WHERE user_id = ? AND recharge_inflight = ?`)
+      .bind(next, new Date(now - WALLET.inflightStaleMs + RECHARGE_BACKOFF_MS).toISOString(), userId, claim)
+      .run();
     return "skipped";
   }
   if (pi.status === "succeeded") {
@@ -263,11 +285,11 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
 
 /** A recharge failed: auto-recharge off, nothing in flight, and one email
  *  (only when this turned it off). */
-export async function rechargeFailed(env: WalletEnv, userId: string, ref: string, reason: string): Promise<void> {
-  const off = await env.DB.prepare(`UPDATE wallet SET auto_on = 0, recharge_inflight = NULL, updated_at = ? WHERE user_id = ? AND auto_on = 1 RETURNING auto_amount_cents AS cents`)
+export async function rechargeFailed(env: WalletEnv, userId: string, ref: string, reason: string, paymentIntent?: string): Promise<void> {
+  const off = await env.DB.prepare(`UPDATE wallet SET auto_on = 0, updated_at = ? WHERE user_id = ? AND auto_on = 1 RETURNING auto_amount_cents AS cents`)
     .bind(new Date().toISOString(), userId)
     .first<{ cents: number }>();
-  await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight = ?`).bind(userId, ref).run();
+  await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, ref, paymentIntent ?? ref).run();
   if (!off) return;
   await emailOwner(
     env,
@@ -301,7 +323,10 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
     const card = typeof pm === "object" && pm.card ? `${pm.card.brand || "card"} ${pm.card.last4 || ""}`.trim() : "card";
     await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card.slice(0, 40), new Date().toISOString(), userId).run();
   }
-  if (kind === "recharge") await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IS NOT NULL`).bind(userId).run();
+  // Only this recharge's own claim (its claim id, or its PaymentIntent once processing)
+  if (kind === "recharge") {
+    await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, pi.id, String(pi.metadata?.claim || pi.id)).run();
+  }
   if (credited) await notifyCompanies(env, userId);
   return credited;
 }
@@ -331,7 +356,7 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
     case "payment_intent.payment_failed": {
       if (o.metadata?.op_kind !== RECHARGE_KIND) return o.metadata?.op_kind === TOPUP_KIND;
       const userId = String(o.metadata?.user_id || "");
-      if (userId) await rechargeFailed(env, userId, String(o.id), String(o.last_payment_error?.code || o.last_payment_error?.decline_code || "declined"));
+      if (userId) await rechargeFailed(env, userId, String(o.metadata?.claim || o.id), String(o.last_payment_error?.code || o.last_payment_error?.decline_code || "declined"), String(o.id));
       return true;
     }
     case "charge.refunded": {
@@ -349,7 +374,7 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
       return !!r;
     }
     case "charge.dispute.closed": {
-      if (o.status !== "won") return false;
+      if (o.status !== "won" && o.status !== "warning_closed") return false;
       const r = await creditDisputeWon(env.DB, { dispute: String(o.id) });
       if (r) await notifyCompanies(env, r.userId);
       return !!r;

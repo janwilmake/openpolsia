@@ -1,5 +1,6 @@
 // Making and deleting a company over MCP (mcp-account.ts: createCompany,
 // and deleteCompany's confirm link); the admin API deletes eval companies.
+import { closeCompanyWalletStatement } from "./wallet";
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { newCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "./mcp-oauth";
@@ -102,8 +103,16 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its social accounts go (tokens revoked at the networks)
   await forgetSocialAccounts(env, companyId).catch((e) => console.log("social accounts forget on company delete failed", String(e).slice(0, 120)));
 
-  // Destroy the Durable Object's data
+  // Destroy the Durable Object's data: first what its apps used of the
+  // founder's wallet is booked (wallet.ts), then whatever it still holds
+  // goes back, so no hold stays reserved forever
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
+  try {
+    await (stub as unknown as { appWalletFinal(): Promise<unknown> }).appWalletFinal();
+  } catch (e) {
+    console.log("wallet final booking on company delete failed", String(e).slice(0, 120));
+  }
+  await closeCompanyWalletStatement(env.DB, companyId).run().catch((e: unknown) => console.log("wallet release on company delete failed", String(e).slice(0, 120)));
   await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
 
   // Release its custom domains (Cloudflare custom hostnames + D1 rows)

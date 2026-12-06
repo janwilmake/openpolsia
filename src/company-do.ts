@@ -272,6 +272,14 @@ export class CompanyDO extends DurableObject<Env> {
     return { ok: true };
   }
 
+  /** The company is being deleted (companies.ts): what its apps used of the
+   *  owner's wallet is booked for the last time, and its months close. */
+  async appWalletFinal(): Promise<{ ok: true }> {
+    await this.ensureInit();
+    await this.apps.walletFinal();
+    return { ok: true };
+  }
+
   /** The admin's override of reconciliation: a month's Cloudflare numbers
    *  set aside (ignore) or taken again. */
   async appIgnoreCloud(month: string, ignore = true): Promise<{ usage: UsageStatus } | { error: string }> {

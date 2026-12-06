@@ -304,12 +304,17 @@ export async function debitRefund(db: D1Database, o: { paymentIntent: string; ch
 }
 
 /** A dispute on a top-up or recharge: its amount is debited at once (once
- *  per dispute); won, it is credited back (once). */
+ *  per dispute), never more than was credited less what was refunded and
+ *  disputed of it already; won (or an inquiry closed with a warning), it is
+ *  credited back (once). */
 export async function debitDispute(db: D1Database, o: { paymentIntent: string; dispute: string; cents: number; now?: number }): Promise<{ userId: string } | null> {
   const r = await db
     .prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, note, created_at)
-       SELECT user_id, 'dispute', -MIN(?3, amount_micros), 'dispute:' || ?2, ?1, 'disputed at Stripe', ?4 FROM wallet_ledger WHERE ref = 'pi:' || ?1
+       SELECT c.user_id, 'dispute', -MIN(?3, c.amount_micros - d.done), 'dispute:' || ?2, ?1, 'disputed at Stripe', ?4
+         FROM (SELECT user_id, amount_micros FROM wallet_ledger WHERE ref = 'pi:' || ?1) c,
+              (SELECT COALESCE(-SUM(amount_micros), 0) AS done FROM wallet_ledger WHERE stripe_id = ?1 AND kind IN ('refund', 'dispute')) d
+        WHERE c.amount_micros - d.done > 0 AND ?3 > 0
        RETURNING user_id`
     )
     .bind(o.paymentIntent, o.dispute, Math.max(0, Math.floor(o.cents)) * CENT, nowIso(o.now))
@@ -328,6 +333,14 @@ export async function creditDisputeWon(db: D1Database, o: { dispute: string; now
   return r ? { userId: r.user_id } : null;
 }
 
+/** Why an admin adjustment is refused (admin.ts), or null: a number of
+ *  whole cents, not 0, at most $1,000 either way, with a reason. */
+export function adjustmentError(usd: unknown, reason: string): string | null {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || Math.round(usd * 100) === 0 || Math.abs(usd) > 1000) return "usd: a number of at least a cent, not 0, at most 1000 either way (+ credits, - debits)";
+  if (reason.trim().length < 3) return "reason: why (kept in the ledger and the audit log)";
+  return null;
+}
+
 /** The admin's adjustment (admin.ts, audited there): credit or debit, with
  *  the reason and who did it. */
 export async function adjustWallet(db: D1Database, o: { userId: string; usd: number; reason: string; actor: string; now?: number }): Promise<{ id: string }> {
@@ -344,36 +357,37 @@ export async function adjustWallet(db: D1Database, o: { userId: string; usd: num
 
 /**
  * Credit is valid WALLET.validMonths after it was bought: what is left of
- * credit older than that (spending and other debits use the oldest credit
- * first) is booked as expiry. Daily (worker.ts cron); once a day per user
- * (its ref has the day).
+ * credit older than that is booked as expiry. Spending uses the oldest
+ * credit first, and so do the holds companies have now (they are spending
+ * that will be booked), so neither is counted against newer credit. Daily
+ * (worker.ts cron); once a day per user (its ref has the day); only users
+ * with something to expire.
  */
 export async function expireCredits(db: D1Database, now = Date.now()): Promise<number> {
   const d = new Date(now);
   const cutoff = nowIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - WALLET.validMonths, d.getUTCDate()));
   const kinds = CREDIT_KINDS.map((k) => `'${k}'`).join(", ");
   const { results } = await db
-    .prepare(`SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN (${kinds}) AND amount_micros > 0 AND created_at < ? LIMIT 500`)
+    .prepare(
+      `SELECT user_id, expirable FROM (
+         SELECT user_id,
+                MIN(SUM(amount_micros) - ${RESERVED("l.user_id")},
+                    COALESCE(SUM(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 AND created_at < ?1 THEN amount_micros END), 0)
+                    - COALESCE(-SUM(CASE WHEN amount_micros < 0 AND kind != 'expiry' THEN amount_micros END), 0)
+                    - COALESCE(-SUM(CASE WHEN kind = 'expiry' THEN amount_micros END), 0)
+                    - ${RESERVED("l.user_id")}) AS expirable
+           FROM wallet_ledger l
+          WHERE user_id IN (SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN (${kinds}) AND amount_micros > 0 AND created_at < ?1)
+          GROUP BY user_id)
+        WHERE expirable > 0 LIMIT 500`
+    )
     .bind(cutoff)
-    .all<{ user_id: string }>();
+    .all<{ user_id: string; expirable: number }>();
   let n = 0;
-  for (const { user_id } of results ?? []) {
-    const r = await db
-      .prepare(
-        `SELECT COALESCE(SUM(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 AND created_at < ?2 THEN amount_micros END), 0) AS old,
-                COALESCE(-SUM(CASE WHEN amount_micros < 0 AND kind != 'expiry' THEN amount_micros END), 0) AS used,
-                COALESCE(-SUM(CASE WHEN kind = 'expiry' THEN amount_micros END), 0) AS expired,
-                COALESCE(SUM(amount_micros), 0) - ${RESERVED("?1")} AS available
-           FROM wallet_ledger WHERE user_id = ?1`
-      )
-      .bind(user_id, cutoff)
-      .first<{ old: number; used: number; expired: number; available: number }>();
-    // Never what companies hold this month (granted already)
-    const left = Math.min(Number(r?.available) || 0, (Number(r?.old) || 0) - (Number(r?.used) || 0) - (Number(r?.expired) || 0));
-    if (left <= 0) continue;
+  for (const { user_id, expirable } of results ?? []) {
     const out = await db
       .prepare(`INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, note, created_at) VALUES (?, 'expiry', ?, ?, ?, ?)`)
-      .bind(user_id, -left, `expiry:${user_id}:${dayOf(now)}`, `credit bought before ${cutoff.slice(0, 10)} (valid ${WALLET.validMonths} months)`, nowIso(now))
+      .bind(user_id, -Math.floor(Number(expirable)), `expiry:${user_id}:${dayOf(now)}`, `credit bought before ${cutoff.slice(0, 10)} (valid ${WALLET.validMonths} months)`, nowIso(now))
       .run();
     if (out.meta?.changes) n++;
   }
@@ -382,21 +396,36 @@ export async function expireCredits(db: D1Database, now = Date.now()): Promise<n
 
 // ---------- Settings (the tools) ----------
 
-/** Set a company's wallet cap (cents). Lower than its month's hold: the
- *  hold shrinks to it at once (never below what was booked), so the apps
- *  stop at the new cap. */
+/** Set a company's wallet cap (cents). The apps stop at the new cap at
+ *  once (the budget uses the lower of hold and cap, and no draw passes the
+ *  cap), but the hold itself is left as it is: part of it may be used and
+ *  not booked yet, and shrinking it here would let that go unpaid. The
+ *  company DO trims it to the cap right after its next booking (trimHold). */
 export async function setCompanyCap(db: D1Database, userId: string, companyId: string, cents: number, now = Date.now()): Promise<void> {
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(company_id) DO UPDATE SET cap_cents = excluded.cap_cents, user_id = excluded.user_id, updated_at = excluded.updated_at`
-      )
-      .bind(companyId, userId, cents, nowIso(now)),
-    db
-      .prepare(`UPDATE wallet_month SET held_micros = MAX(booked_micros, MIN(held_micros, ?2)), updated_at = ?3 WHERE company_id = ?1 AND closed = 0`)
-      .bind(companyId, cents * CENT, nowIso(now))
-  ]);
+  await db
+    .prepare(
+      `INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(company_id) DO UPDATE SET cap_cents = excluded.cap_cents, user_id = excluded.user_id, updated_at = excluded.updated_at`
+    )
+    .bind(companyId, userId, cents, nowIso(now))
+    .run();
+}
+
+/** Right after a booking (the company DO, which knows what was used): a
+ *  hold above the company's cap goes back down to it, never below what was
+ *  booked. Safe there: the apps were limited to the lower of hold and cap,
+ *  so what they used is booked or within the cap. */
+export async function trimHold(db: D1Database, companyId: string, month: string, now = Date.now()): Promise<void> {
+  await db
+    .prepare(`UPDATE wallet_month SET held_micros = MAX(booked_micros, ${CAP("?1")}), updated_at = ?3 WHERE company_id = ?1 AND month = ?2 AND closed = 0 AND held_micros > ${CAP("?1")}`)
+    .bind(companyId, month, nowIso(now))
+    .run();
+}
+
+/** A deleted company: whatever it still holds goes back (after its final
+ *  booking, CompanyWallet.book final). */
+export function closeCompanyWalletStatement(db: D1Database, companyId: string, now = Date.now()): D1PreparedStatement {
+  return db.prepare(`UPDATE wallet_month SET closed = 1, updated_at = ? WHERE company_id = ? AND closed = 0`).bind(nowIso(now), companyId);
 }
 
 /** Auto-recharge settings (the ones given), the wallet row made if needed. */
@@ -620,12 +649,13 @@ export class CompanyWallet {
    * this company in D1, its cost (`costOf`: as the budget counts it) above
    * the included amount the budget used then, never more than its hold.
    * A month that ended more than WALLET.closeDays ago is booked a last time
-   * and closed.
+   * and closed. `final` (the company is deleted): every open month is booked
+   * now and closed, whatever the day.
    */
-  async book(now: number, costOf: (month: string) => number, includedNow: number): Promise<void> {
+  async book(now: number, costOf: (month: string) => number, includedNow: number, final = false): Promise<void> {
     const u = this.d.usage;
     const today = dayOf(now);
-    if (u.walletValue("booked_day") === today) return;
+    if (!final && u.walletValue("booked_day") === today) return;
     // Never drew or read the wallet: no hold in D1 to book
     if (u.walletValue("held_month") === "") return;
     const db = this.d.db();
@@ -647,14 +677,19 @@ export class CompanyWallet {
         const end = nextMonthStart(Date.parse(month + "-01T00:00:00Z"));
         const day = ended ? dayOf(end - 1) : dayOf(now - 86400_000) < `${month}-01` ? `${month}-01` : dayOf(now - 86400_000);
         await bookSpend(db, { companyId, month, day, used: microsOf(Math.max(0, costOf(month) - included)), now });
-        if (ended && now >= end + WALLET.closeDays * 86400_000) {
+        if (final || (ended && now >= end + WALLET.closeDays * 86400_000)) {
           await closeMonth(db, companyId, month);
           u.setWalletValue(`included:${month}`, null);
+        } else {
+          // A cap lowered since the draw: the hold above it goes back now
+          // that what was used is booked
+          await trimHold(db, companyId, month, now);
         }
       }
-      u.setWalletValue("booked_day", today);
+      if (!final) u.setWalletValue("booked_day", today);
     } catch (e) {
       console.error("wallet: booking failed", String(e).slice(0, 200));
+      if (final) throw e;
     }
   }
 }

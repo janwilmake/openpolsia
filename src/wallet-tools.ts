@@ -170,7 +170,10 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
       const s = await walletSettings(db, c.userId);
       const raise = monthMax !== undefined && monthMax > s.monthMaxCents;
       const maxAfter = raise ? s.monthMaxCents : (monthMax ?? s.monthMaxCents);
-      if ((amount ?? s.amountCents) > (monthMax ?? s.monthMaxCents)) return fail("amount can't be more than monthMax.");
+      // Within the maximum that holds now (a raise only counts once confirmed)
+      if ((amount ?? s.amountCents) > maxAfter) {
+        return fail(raise ? `amount can't be more than the monthly maximum that holds now (${money(maxAfter / 100)}): raise monthMax first (the founder confirms by a link), then set amount.` : "amount can't be more than monthMax.");
+      }
       await setAutoRecharge(db, c.userId, { on: a.on, belowCents: below, amountCents: amount, monthMaxCents: raise ? undefined : monthMax });
       const link = raise ? await makeLink(db, c, { kind: "recharge_max", companyId: null, cents: monthMax! }) : null;
       if (link && "error" in link) return fail(link.error);

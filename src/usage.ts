@@ -734,7 +734,10 @@ export class CompanyUsage {
       stop,
       wallet: w
         ? {
-            used: Math.min(over, limit),
+            // What the wallet pays as it is booked: the use above the
+            // included amount, within the hold (a cap lowered later
+            // doesn't erase what was used before)
+            used: Math.min(over, Math.max(0, w.held)),
             limit,
             held: w.held,
             cap: w.cap,

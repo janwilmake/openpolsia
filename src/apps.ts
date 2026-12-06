@@ -1208,6 +1208,14 @@ export class CompanyApps {
     return this.usageStatus(true);
   }
 
+  /** The company is being deleted: every open month's wallet use booked
+   *  now, and the months closed (their holds go back). Throws when D1
+   *  fails (the caller releases the holds anyway). */
+  async walletFinal(): Promise<void> {
+    const now = Date.now();
+    await this.wallet.book(now, (m) => this.usage.costOf(m, cloudEnforced(this.o.env), now), 0, true);
+  }
+
   /** The admin's override: a month's Cloudflare numbers set aside (they no
    *  longer count and aren't taken again), or taken again. */
   async ignoreCloud(month: string, ignore = true): Promise<UsageStatus> {

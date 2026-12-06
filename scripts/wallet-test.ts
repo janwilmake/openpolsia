@@ -24,6 +24,8 @@ import { CompanyUsage, USAGE_CAPS, monthOf, dayOf } from "../src/usage";
 import {
   WALLET,
   adjustWallet,
+  adjustmentError,
+  trimHold,
   bookSpend,
   companyWalletState,
   creditPayment,
@@ -36,7 +38,7 @@ import {
   walletSettings,
   walletView
 } from "../src/wallet";
-import { walletStripe, walletCheck, rechargeNow, TOPUP_KIND, RECHARGE_KIND, type WalletPayment } from "../src/wallet-stripe";
+import { walletStripe, walletCheck, rechargeNow, RECHARGE_BACKOFF_MS, TOPUP_KIND, RECHARGE_KIND, type WalletPayment } from "../src/wallet-stripe";
 import { WALLET_TOOL_NAMES, WALLET_LINK_PATH, handleWalletLink, runWalletTool, type WalletCaller } from "../src/wallet-tools";
 import { handleWebhook } from "../src/stripe";
 import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp-chatgpt";
@@ -110,7 +112,7 @@ function freshDb() {
   return { db, d1: fakeD1(db) };
 }
 
-const q = (db: DatabaseSync, sql: string, ...a: any[]) => db.prepare(sql).all(...a) as any[];
+const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
 const balance = async (d1: D1Database, u = "u1") => (await walletNumbers(d1, u)).balance / M;
 const credit = (d1: D1Database, usd: number, pi = `pi_${crypto.randomUUID().slice(0, 8)}`, userId = "u1") => creditPayment(d1, { userId, kind: "topup", cents: Math.round(usd * 100), paymentIntent: pi });
 
@@ -206,10 +208,12 @@ await test("holds: within the cap and the available balance; two companies of on
   assert.equal((await drawHold(d1, "c1", month, M) as any).error, "empty");
   // Another user's company can't touch it
   assert.equal((await drawHold(d1, "c3", month, M) as any).error, "empty");
-  // The cap: $1 for c1, which holds $2 already: the hold shrinks to it at once
+  // The cap: $0.50 for c1, which holds more already: the hold stays (part
+  // of it may be used and not booked yet), no draw passes the cap
   await credit(d1, 10);
-  await setCompanyCap(d1, "u1", "c1", 100);
-  assert.equal((await companyWalletState(d1, "c1", month)).held, M);
+  const before = (await companyWalletState(d1, "c1", month)).held;
+  await setCompanyCap(d1, "u1", "c1", 50);
+  assert.equal((await companyWalletState(d1, "c1", month)).held, before);
   assert.equal((await drawHold(d1, "c1", month, M) as any).error, "cap");
   // A big ask is cut to the cap's room
   await setCompanyCap(d1, "u1", "c2", 300);
@@ -292,17 +296,21 @@ await test("CompanyApps: at $50 the wallet holds more as it is used; empty, the 
     c.workerEnv.RECONCILE_OK = "true";
     assert.ok(told.includes("warn:"), told.join());
     assert.ok(told.includes("reached:empty") && told.includes("reached:cap") && told.includes("reached:paused"), told.join());
-    // Booked once a day: what it used above $50, at most its $5 hold
+    // Booked once a day: what it used above $50 ($6.50, past the stop), at
+    // most its hold: the hold drawn before the cap was lowered still counts
+    // (lowering the cap never erases use), then the hold is trimmed
+    const heldNow = (await companyWalletState(d1, "c1", monthOf(Date.now()))).held;
+    assert.ok(heldNow >= 5 * M && heldNow < 6.5 * M, String(heldNow));
     await c.apps.mirrorUsageNow(true);
     let spend = q(db, "SELECT amount_micros FROM wallet_ledger WHERE kind = 'spend'");
-    assert.deepEqual(spend.map((r) => r.amount_micros), [-5 * M]);
+    assert.deepEqual(spend.map((r) => r.amount_micros), [-heldNow]);
     await c.apps.mirrorUsageNow(true);
     assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'spend'")[0].n, 1, "once a day");
-    assert.equal(await balance(d1), 15);
+    assert.ok(Math.abs(await balance(d1) - (20 - heldNow / M)) < 1e-9);
     // The mirror has what the wallet tool reads
     const mirrored = Object.fromEntries(q(db, "SELECT metric, amount FROM company_usage WHERE company_id = 'c1' AND app = ''").map((r) => [r.metric, r.amount]));
     assert.equal(mirrored.cap_usd, 50);
-    assert.equal(mirrored.wallet_usd, 5);
+    assert.ok(Math.abs(mirrored.wallet_usd - heldNow / M) < 1e-6, "the wallet's part as booked");
     assert.ok(Math.abs(mirrored.counted_usd - 56.5) < 0.01, String(mirrored.counted_usd));
     // A month over: booked a last time, closed after WALLET.closeDays
     const month = monthOf(Date.now());
@@ -310,7 +318,7 @@ await test("CompanyApps: at $50 the wallet holds more as it is used; empty, the 
     const later = Date.UTC(new Date(next).getUTCFullYear(), new Date(next).getUTCMonth(), 1) + (WALLET.closeDays + 1) * 86400_000;
     await c.apps.wallet.book(later, () => 70, 50);
     assert.equal(q(db, "SELECT closed FROM wallet_month WHERE company_id = 'c1' AND month = ?", month)[0].closed, 1);
-    assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'spend'")[0].n, 1, "held $5, booked $5: nothing more");
+    assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'spend'")[0].n, 1, "all of the hold booked: nothing more");
   } finally {
     c.cleanup();
   }
@@ -357,7 +365,7 @@ walletStripe.payment = async (_env, id) => {
   if (!p) throw new Error("no such payment intent " + id);
   return p;
 };
-const pi = (id: string, o: Partial<WalletPayment> & { cents: number; kind?: string; user?: string }): WalletPayment => {
+const pi = (id: string, o: Partial<WalletPayment> & { cents: number; kind?: string; user?: string; claim?: string }): WalletPayment => {
   const p: WalletPayment = {
     id,
     status: "succeeded",
@@ -367,7 +375,7 @@ const pi = (id: string, o: Partial<WalletPayment> & { cents: number; kind?: stri
     setup_future_usage: null,
     payment_method: null,
     ...o,
-    metadata: { op_kind: o.kind ?? TOPUP_KIND, user_id: o.user ?? "u1", credit_cents: String(o.cents) }
+    metadata: { op_kind: o.kind ?? TOPUP_KIND, user_id: o.user ?? "u1", credit_cents: String(o.cents), ...(o.claim ? { claim: o.claim } : {}) }
   };
   payments.set(id, p);
   return p;
@@ -465,7 +473,7 @@ await test("auto-recharge: below the threshold one recharge (two checks at once 
   walletStripe.recharge = async (_env, o) => {
     charged.push(o);
     await new Promise((r) => setTimeout(r, 5));
-    return pi(`pi_rc${charged.length}`, { cents: o.cents, kind: RECHARGE_KIND });
+    return pi(`pi_rc${charged.length}`, { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
   };
   // A saved card from a top-up; auto-recharge on ($5 below, $20 each, $30 a month)
   await credit(d1, 3, "pi_seed");
@@ -640,6 +648,11 @@ await test("autoRecharge: settings at once, needs a saved card, a higher monthly
   assert.deepEqual({ on: r.json.on, below: r.json.belowUsd, amount: r.json.amountUsd, max: r.json.monthMaxUsd }, { on: true, below: 8, amount: 25, max: 100 });
   assert.match(r.json.needsCard, /saveCard: true/);
   assert.equal((await call(env, c, "autoRecharge", { on: true, amount: 150 })).isError, true, "above the $100 maximum");
+  // A raise asked in the same call doesn't count yet: amount within the maximum that holds now
+  const pending = await call(env, c, "autoRecharge", { on: true, amount: 150, monthMax: 300 });
+  assert.equal(pending.isError, true);
+  assert.match(pending.json.error, /maximum that holds now \(\$100\.00\): raise monthMax first/);
+  assert.equal((await walletSettings(d1, "u1")).amountCents, 2500, "nothing changed");
   assert.equal((await call(env, c, "autoRecharge", { on: true, monthMax: 1001 })).isError, true);
   r = await call(env, c, "autoRecharge", { on: true, monthMax: 50 });
   assert.equal(r.json.monthMaxUsd, 50, "lower: at once");
@@ -655,6 +668,177 @@ await test("autoRecharge: settings at once, needs a saved card, a higher monthly
   r = await call(env, c, "autoRecharge", { on: false });
   assert.equal(r.json.on, false);
   assert.equal(q(db, "SELECT auto_on FROM wallet WHERE user_id = 'u1'")[0].auto_on, 0);
+});
+
+// ---------- Fixes from the security review of #177 ----------
+
+await test("review 1: lowering the cap (even to $0) before the day's booking never erases used, unbooked spend; the hold is trimmed only after booking", async () => {
+  const { d1 } = freshDb();
+  const month = "2026-12";
+  await credit(d1, 10);
+  await drawHold(d1, "c1", month, 4 * M);
+  await setCompanyCap(d1, "u1", "c1", 0);
+  assert.equal((await companyWalletState(d1, "c1", month)).held, 4 * M, "the hold stays");
+  // The budget stops at the cap at once (the lower of hold and cap)
+  const u = new CompanyUsage(sqlShim(new DatabaseSync(":memory:")));
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  u.add("shop", { rows_written: 53e6 }, now);
+  const s = u.status("paid", now, true, false, { held: 4, cap: 0, allowed: true, frozen: false, empty: false });
+  assert.equal(s.cap, 50);
+  assert.equal(s.stop, "cap");
+  // What was used ($3) is booked in full, then the hold goes down to it
+  assert.equal(await bookSpend(d1, { companyId: "c1", month, day: "2026-12-10", used: 3 * M }), 3 * M);
+  await trimHold(d1, "c1", month);
+  const st = await companyWalletState(d1, "c1", month);
+  assert.equal(st.held, 3 * M);
+  assert.equal(st.available, 7 * M, "nothing reserved beyond what was used");
+  assert.equal(await balance(d1), 7);
+});
+
+await test("review 2: deleting a company books its apps' last wallet use and releases the rest of its hold", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.workerEnv.DB = d1;
+    c.workerEnv.RECONCILE_OK = "true";
+    reconciledNow(db);
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    await credit(d1, 10);
+    c.apps.usage.add("shop", { rows_written: 51.5e6 }); // $1.50 above the included $50
+    const s = await c.apps.usageStatus(true);
+    assert.ok(s.wallet!.held > 1.5, String(s.wallet!.held));
+    assert.ok((await walletNumbers(d1, "u1")).reserved > 0);
+    const destroyed: string[] = [];
+    const env = {
+      DB: d1,
+      COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletFinal: () => c.apps.walletFinal(), fetch: async () => (destroyed.push("c1"), new Response("ok")) }) }
+    } as any;
+    const { deleteCompanyEverything } = await import("../src/companies");
+    await deleteCompanyEverything(env, (p) => void Promise.resolve(p).catch(() => {}), { id: "c1" }, "u1");
+    assert.deepEqual(destroyed, ["c1"]);
+    const n = await walletNumbers(d1, "u1");
+    assert.equal(n.reserved, 0, "nothing reserved forever");
+    assert.ok(Math.abs(n.balance / M - 8.5) < 1e-6, `the $1.50 used is booked: ${n.balance / M}`);
+    assert.equal(q(db, "SELECT closed FROM wallet_month WHERE company_id = 'c1'")[0].closed, 1);
+  } finally {
+    c.cleanup();
+  }
+  // A company DO that can't be reached: its holds are released anyway
+  const { d1: d2 } = freshDb();
+  await credit(d2, 10);
+  await drawHold(d2, "c2", "2026-12", 3 * M);
+  const { deleteCompanyEverything } = await import("../src/companies");
+  await deleteCompanyEverything(
+    { DB: d2, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletFinal: async () => { throw new Error("down"); }, fetch: async () => new Response("ok") }) } } as any,
+    (p) => void Promise.resolve(p).catch(() => {}),
+    { id: "c2" },
+    "u1"
+  );
+  assert.equal((await walletNumbers(d2, "u1")).available, 10 * M);
+});
+
+await test("review 3: a refund or dispute whose PaymentIntent can't be read from Stripe answers 500 (Stripe sends it again) and is debited then", async () => {
+  const { d1 } = freshDb();
+  const { env } = envOf(d1);
+  pi("pi_x1", { cents: 2000 });
+  await webhook(env, "payment_intent.succeeded", { id: "pi_x1", metadata: { op_kind: TOPUP_KIND } });
+  walletStripe.paymentOfCharge = async () => {
+    throw new Error("Stripe is down");
+  };
+  const ev = { id: "ch_x1", object: "charge", amount_refunded: 500 };
+  const first = await webhook(env, "charge.refunded", ev, "evt_x1").catch(() => new Response(null, { status: 500 }));
+  assert.equal(first.status, 500);
+  assert.equal(await balance(d1), 20, "nothing debited yet");
+  walletStripe.paymentOfCharge = async (_env, charge) => (charge === "ch_x1" ? "pi_x1" : null);
+  assert.equal((await webhook(env, "charge.refunded", ev, "evt_x1")).status, 200);
+  assert.equal(await balance(d1), 15);
+});
+
+await test("review 4: a missing or detached card turns auto-recharge off with one email; other Stripe errors back off and retry with the same idempotency key; wallet low is emailed while recharging can't", async () => {
+  const { db, d1 } = freshDb();
+  const { env } = envOf(d1);
+  await credit(d1, 3, "pi_seed4");
+  const on = () => db.prepare("UPDATE wallet SET auto_on = 1, payment_method_id = 'pm_gone', card_label = 'visa 0000', recharge_inflight = NULL").run();
+  on();
+  emails.length = 0;
+  let calls = 0;
+  walletStripe.recharge = async () => {
+    calls++;
+    throw Object.assign(new Error("No such PaymentMethod: 'pm_gone'"), { type: "StripeInvalidRequestError", code: "resource_missing", param: "payment_method" });
+  };
+  assert.equal(await rechargeNow(env, "u1"), "failed");
+  assert.equal((await walletSettings(d1, "u1")).autoOn, false);
+  assert.equal(emails.filter((e) => /Auto-recharge failed/.test(e.subject)).length, 1);
+  // Stripe unreachable: kept, backed off, then the same key again
+  on();
+  const keys: string[] = [];
+  walletStripe.recharge = async (_env, o) => {
+    keys.push(o.key);
+    if (keys.length === 1) throw Object.assign(new Error("socket hang up"), { type: "StripeConnectionError" });
+    return pi(`pi_rk${keys.length}`, { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+  };
+  assert.equal(await rechargeNow(env, "u1"), "skipped");
+  assert.equal(await rechargeNow(env, "u1"), "skipped", "within the backoff: not tried");
+  assert.equal(keys.length, 1);
+  assert.equal((await walletSettings(d1, "u1")).autoOn, true, "still on");
+  assert.equal(await rechargeNow(env, "u1", Date.now() + RECHARGE_BACKOFF_MS + 1000), "charged");
+  assert.deepEqual([keys.length, keys[0] === keys[1]], [2, true], "the same idempotency key: a lost answer can't charge twice");
+  assert.equal((await walletSettings(d1, "u1")).inflight, null);
+  // Auto-recharge on but the monthly maximum used: the wallet-low email still goes
+  db.prepare("UPDATE wallet SET auto_month_max_cents = 2000").run();
+  await drawHold(d1, "c1", monthOf(Date.now()), 21 * M);
+  emails.length = 0;
+  await walletCheck(env, "u1");
+  assert.equal(emails.filter((e) => /wallet is low/.test(e.subject)).length, 1);
+  assert.equal(keys.length, 2, "no recharge past the maximum");
+});
+
+await test("review 5: a top-up's invoice isn't counted as subscription revenue; a subscription invoice still is", async () => {
+  const { db, d1 } = freshDb();
+  db.exec("CREATE TABLE revenue_event (id TEXT PRIMARY KEY, created_at TEXT, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL, kind TEXT, billing_reason TEXT)");
+  const { env } = envOf(d1);
+  await webhook(env, "invoice.paid", { id: "in_top", object: "invoice", customer: "cus_ada", amount_paid: 2000, metadata: { op_kind: TOPUP_KIND, user_id: "u1" } });
+  assert.equal(q(db, "SELECT COUNT(*) AS n FROM revenue_event")[0].n, 0);
+  await webhook(env, "invoice.paid", { id: "in_sub", object: "invoice", customer: "cus_ada", amount_paid: 5000, billing_reason: "subscription_cycle", metadata: {} });
+  assert.deepEqual(q(db, "SELECT id, kind FROM revenue_event"), [{ id: "in_sub", kind: "subscription" }]);
+});
+
+await test("review 6: the terms authorise auto-recharge (saved card, threshold, amount, monthly maximum, off on failure, cancel any time)", () => {
+  const terms = readFileSync(join(ROOT, "public/terms.html"), "utf8").replace(/\s+/g, " ");
+  for (const s of ["Auto-recharge is off unless you turn it on", "charge the card you saved", "falls below the threshold you set", "the amount you set", "no more than the monthly maximum you set", "If a charge fails, auto-recharge turns off and we email you", "turn it off"]) {
+    assert.ok(terms.includes(s), s);
+  }
+});
+
+await test("review nits: a dispute after a refund debits only what is left; an inquiry closed with a warning credits back; expiry counts holds as spending the oldest credit; adjustments of $0 refused", async () => {
+  const { db, d1 } = freshDb();
+  const { env } = envOf(d1);
+  pi("pi_n1", { cents: 3000 });
+  await webhook(env, "payment_intent.succeeded", { id: "pi_n1", metadata: { op_kind: TOPUP_KIND } });
+  await webhook(env, "charge.refunded", { id: "ch_n1", payment_intent: "pi_n1", amount_refunded: 1000 });
+  await webhook(env, "charge.dispute.created", { id: "dp_n1", payment_intent: "pi_n1", amount: 3000 });
+  assert.equal(await balance(d1), 0, "$30 - $10 refunded - $20 disputed");
+  await webhook(env, "charge.dispute.closed", { id: "dp_n1", payment_intent: "pi_n1", amount: 3000, status: "warning_closed" });
+  assert.equal(await balance(d1), 20);
+  // Expiry: $30 bought 25 months ago, $20 lately, $25 held now (to be booked
+  // from the oldest credit): $5 of the old credit expires
+  const { db: db2, d1: e1 } = freshDb();
+  const now = Date.now();
+  const old = new Date(now - 25 * 31 * 86400_000).toISOString();
+  db2.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:o', ?)").run(30 * M, old);
+  db2.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:n', ?)").run(20 * M, new Date(now - 86400_000).toISOString());
+  db2.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u2', 'topup', ?, 'pi:u2', ?)").run(5 * M, new Date(now - 86400_000).toISOString());
+  await drawHold(e1, "c1", monthOf(now), 25 * M);
+  assert.equal(await expireCredits(e1, now), 1, "only u1 has something to expire");
+  assert.deepEqual(q(db2, "SELECT user_id, amount_micros FROM wallet_ledger WHERE kind = 'expiry'"), [{ user_id: "u1", amount_micros: -5 * M }]);
+  // Admin adjustments
+  assert.match(String(adjustmentError(0.004, "rounds to nothing")), /at least a cent/);
+  assert.match(String(adjustmentError(1000.01, "too much")), /at most 1000/);
+  assert.match(String(adjustmentError("5", "a string")), /a number/);
+  assert.match(String(adjustmentError(5, "x")), /reason/);
+  assert.equal(adjustmentError(-0.01, "a cent back"), null);
+  void db;
 });
 
 // ---------- Expiry and the admin ----------

@@ -163,7 +163,7 @@ await test("openpolsia.json: secrets and crons together; other keys refused", ()
   assert.deepEqual(s, { secrets: ["RESEND_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }] });
   assert.deepEqual(parseAppSettings('{"secrets": []}'), { secrets: [], crons: [] });
   const bad = parseAppSettings('{"cron": []}') as { error: string };
-  assert.match(bad.error, /unknown keys \(cron\); only "secrets", "crons" and "stripe" are read/);
+  assert.match(bad.error, /unknown keys \(cron\); only "secrets", "crons", "stripe" and "email" are read/);
 });
 
 await test("hasScheduledHandler: method, property, shorthand; not just the word", () => {

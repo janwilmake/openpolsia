@@ -33,7 +33,7 @@ import { forgetRoutineTriggers } from "./routine-triggers";
 import { forgetSocialAccounts } from "./social";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { appMailOverview, resetBreaker, tripBreaker } from "./app-mail";
-import { adjustWallet, walletNumbers, walletOverview, walletView } from "./wallet";
+import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "./wallet";
 import { notifyCompanies } from "./wallet-stripe";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 
@@ -441,9 +441,9 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
       await audit(env, actor, request, null, { user: user?.id ?? ref, usd: usdIn, reason: reason.slice(0, 300) });
       if (!user) return json({ error: "User not found" }, 404);
-      if (typeof usdIn !== "number" || !Number.isFinite(usdIn) || usdIn === 0 || Math.abs(usdIn) > 1000) return json({ error: "usd: a number, not 0, at most 1000 either way (+ credits, - debits)" }, 400);
-      if (reason.length < 3) return json({ error: "reason: why (kept in the ledger and the audit log)" }, 400);
-      const { id } = await adjustWallet(env.DB, { userId: user.id, usd: Math.round(usdIn * 100) / 100, reason, actor: actor.label });
+      const refused = adjustmentError(usdIn, reason);
+      if (refused) return json({ error: refused }, 400);
+      const { id } = await adjustWallet(env.DB, { userId: user.id, usd: Math.round((usdIn as number) * 100) / 100, reason, actor: actor.label });
       await notifyCompanies(env, user.id);
       const n = await walletNumbers(env.DB, user.id);
       return json({ adjusted: id, user, balanceUsd: n.balance / 1e6, availableUsd: n.available / 1e6 });
