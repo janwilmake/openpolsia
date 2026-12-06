@@ -3,7 +3,8 @@
 // markers (cards.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { replyFromFor, resolveFrom, sendCompanyEmail, verifiedMailDomains } from "../../capabilities/email/mail";
+import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, verifiedMailDomains } from "../../capabilities/email/mail";
+import { blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
@@ -28,7 +29,9 @@ export function mailTools(ctx: ToolContext) {
         outreach: z.boolean().optional().describe("true for cold outreach (a first email to a prospect). OpenPolsia also detects it by itself")
       }),
       execute: async ({ to, subject, body, from, outreach }) => {
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}) });
+        // The same email again within a day (a retry after a timeout) is sent once by Resend
+        const idempotencyKey = `mail-${ctx.companyId}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}) }, { idempotencyKey });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)
@@ -81,7 +84,8 @@ export function mailTools(ctx: ToolContext) {
             to: z.string().optional().describe("email_reply: recipient address"),
             subject: z.string().optional().describe("email_reply: subject"),
             body: z.string().optional().describe("email_reply: the full draft email (plain text)"),
-            inReplyToEmailId: z.string().optional().describe("email_reply: id of the email being answered (fills in to and subject when omitted)"),            text: z.string().optional().describe("post: the exact text to post"),
+            inReplyToEmailId: z.string().optional().describe("email_reply: id of the email being answered (fills in to and subject when omitted)"),
+            text: z.string().optional().describe("post: the exact text to post"),
             link: z.string().optional().describe("post: a link to share, usually the company website"),
             title: z.string().optional().describe("post: a title for Reddit, a Pin or a YouTube video"),
             media: z
@@ -217,9 +221,21 @@ export function mailTools(ctx: ToolContext) {
     }),
 
     markNoReply: tool({
-      description: "Mark a customer email as needing no answer (spam, a newsletter, a receipt, a notification)",
-      inputSchema: z.object({ emailId: z.string().describe("Email id") }),
-      execute: async ({ emailId }) => markNoReply(sql, emailId)
+      description:
+        "Mark a customer email as needing no answer (spam, a newsletter, a receipt, a notification). saidNo: the sender asked not to be emailed again (in any words or language): the company, and the founder's other companies, never email them again until they write again.",
+      inputSchema: z.object({
+        emailId: z.string().describe("Email id"),
+        saidNo: z.boolean().optional().describe("The sender asked not to be emailed (again)")
+      }),
+      execute: async ({ emailId, saidNo }) => {
+        if (!saidNo) return markNoReply(sql, emailId);
+        const out = markSaidNo(sql, emailId);
+        if ("error" in out) return out;
+        if (ctx.env) await blockForFounder(ctx.env, ctx.companyId, out.address, "no");
+        markNoReply(sql, emailId);
+        ctx.onDataChange?.("email");
+        return { ok: true, saidNo: true, note: "This address gets no more email from the company or the founder's other companies, unless they write again." };
+      }
     }),
   };
 }

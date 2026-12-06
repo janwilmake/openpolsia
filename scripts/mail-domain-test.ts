@@ -38,6 +38,7 @@ import {
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { recordContact } from "../src/capabilities/email/outreach";
 import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
 import {
   cleanLocalPart,
@@ -440,12 +441,11 @@ function companySql() {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER, created_at TEXT, outreach TEXT)`);
   db.exec(MAIL_QUOTA_TABLE_SQL);
-  // The customers here wrote to the company first, so mail to them isn't
-  // cold outreach (outreach.ts has its own tests: scripts/outreach-test.ts)
-  for (const a of ["a", "b", "c"]) {
-    db.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Question', 'Hi', ?, 'acme@openpolsia.app', 'external', 0, '2026-01-01T00:00:00.000Z')`).run(`in-${a}`, `${a}@customer.example`);
-  }
-  return { db, sql: fakeSql(db) };
+  const sql = fakeSql(db);
+  // The customers here wrote to the company first (authenticated), so mail
+  // to them isn't cold outreach (outreach.ts: scripts/outreach-test.ts)
+  for (const a of ["a", "b", "c"]) recordContact(sql, `${a}@customer.example`, "mail", "2026-01-01T00:00:00.000Z");
+  return { db, sql };
 }
 
 await test("sendCompanyEmail: From on the own domain once verified, Reply-To only without receiving, real From stored", async () => {
@@ -1300,6 +1300,7 @@ await test("approving a reply card sends from the address the customer wrote to 
   ins.run("m1", "sales@acme.com");
   ins.run("m2", "acme@openpolsia.app");
   ins.run("m3", "orders@gone.example");
+  recordContact(c.sql, "buyer@shop.example", "mail");
   const sender = { sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: env.DB, companyId: "c1" };
   const froms: string[] = [];
   for (const id of ["m1", "m2", "m3"]) {

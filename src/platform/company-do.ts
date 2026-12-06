@@ -58,7 +58,7 @@ import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
-import { outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, unpauseOutreach, type OutreachEvent } from "../capabilities/email/outreach";
+import { blockForFounder, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml } from "./types";
 
@@ -407,19 +407,38 @@ export class CompanyDO extends DurableObject<Env> {
     const type = ev?.type === "complained" || ev?.type === "suppressed" ? ev.type : "bounced";
     const out = outreachEvent(this.ctx.storage.sql, {
       type,
+      kind: ev?.kind === "mail" ? "mail" : "outreach",
       resendId: String(ev?.resendId || ""),
       to: String(ev?.to || ""),
       ...(ev?.bounceType ? { bounceType: String(ev.bounceType) } : {}),
       ...(ev?.bounceSubType ? { bounceSubType: String(ev.bounceSubType) } : {})
     });
+    if (out.block) await this.blockForFounder(out.block.address, out.block.reason);
     if (out.paused) this.ctx.waitUntil(this.outreachPausedAlert(out.paused).catch((e) => console.error("outreach pause alert failed", String(e).slice(0, 200))));
     return { ok: true };
   }
 
-  /** The opt-out link: the company never writes to the address again. */
+  /** The opt-out link: the company (and the founder's other companies)
+   *  never write to the address again. */
   async outreachOptOut(address: string): Promise<{ ok: true }> {
     await this.ensureInit();
-    return outreachSuppress(this.ctx.storage.sql, String(address), "optout");
+    outreachSuppress(this.ctx.storage.sql, String(address), "optout");
+    await this.blockForFounder(String(address), "optout");
+    return { ok: true };
+  }
+
+  /** Someone the company knows now: an authenticated forwarded mail, a live
+   *  Stripe customer (inbound-mail.ts, stripe-connect.ts). */
+  async outreachContact(address: string, source: "forward" | "stripe"): Promise<{ ok: true }> {
+    await this.ensureInit();
+    recordContact(this.ctx.storage.sql, String(address), source === "stripe" ? "stripe" : "forward");
+    return { ok: true };
+  }
+
+  /** The same block for every company of the founder (D1, hashed). */
+  private async blockForFounder(address: string, reason: OutreachSuppressReason): Promise<void> {
+    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+    if (companyId) await blockForFounder(this.env, companyId, address, reason);
   }
 
   /** Admin: the company's outreach (paused, today, last 30 days). */
@@ -799,6 +818,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "origin", "TEXT"],
       // An answer to the company's cold outreach: reply | said_no (outreach.ts)
       ["email", "outreach", "TEXT"],
+      // What the receiving server said about an inbound email (SPF, DKIM, DMARC)
+      ["email", "auth", "TEXT"],
       ["chat_message", "source", "TEXT"],
       // The run a row belongs to (a chat turn, a task run of the old AI)
       ["chat_message", "run_id", "TEXT"],
@@ -1184,22 +1205,30 @@ export class CompanyDO extends DurableObject<Env> {
         origin?: string;
         /** An email from a customer that a person wrote (not automated) */
         needs_reply?: boolean;
+        /** What the receiving server said (inbound-mail.ts authSummary) */
+        auth?: string;
+        /** The authenticated From of a person (fromAuthenticated) */
+        contact?: string;
       }>();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
         // sent | founder | external (from outside: untrusted for the AI)
         ["sent", "founder", "external"].includes(body.origin || "") ? body.origin : "external",
         body.needs_reply ? 1 : 0,
-        now
+        now,
+        typeof body.auth === "string" ? body.auth.slice(0, 200) : null
       );
-      // A reply to the company's cold outreach: tagged; a "no" stops all
-      // mail to that address (outreach.ts)
       if (body.origin === "external") {
         try {
-          outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
+          // A person who wrote, as the receiving server proved: known (outreach.ts)
+          if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
+          // A reply to the company's cold outreach: tagged; a plain "no"
+          // blocks that address for the company and the founder
+          const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply });
+          if (r.block) await this.blockForFounder(r.block.address, r.block.reason);
         } catch (e) {
           console.error("outreach reply check failed", String(e).slice(0, 200));
         }

@@ -54,13 +54,13 @@ On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verd
 
 ## Outreach
 
-Cold email to find the first customers (B2B and services). Business contacts only: in the EU (GDPR, ePrivacy) a first email to a person's business address rests on legitimate interest, with an opt-out in every email; private people need their consent first, so never email consumers cold. Elsewhere, local law applies too.
+Cold email to find the first customers (B2B and services). Business contacts only, never consumers. The law differs per country: in some (Germany, Austria and others) even a business has to agree first. Before the first email, ask the founder to check the rules where they and the prospect are; never say it is allowed in general.
 
 - Find prospects with your own web search: businesses the offer fits, and a person there whose address the business publishes (name@theircompany.com on their site or profile; info@ for a small shop). No bought lists, no guessed or scraped addresses, no private addresses.
-- One personal email each: who you are, why you write to this business (something specific about it), one clear ask. Plain text, short, one recipient.
+- One personal email each: who you are, why you write to this business (something specific about it), one clear ask, and where you found their address ("I found your address on yourshop.com": GDPR Art. 14). Plain text, short, one recipient.
 - Show the founder the drafts; `sendMail` with `outreach: true` after their yes. At most 20 a day. Keep the "Prospects" document (name, business, address, where you found it, date, answer).
 - OpenPolsia adds the opt-out line ("Reply no...") and a link itself: don't write your own. It refuses a second first email to the same address within 30 days, anyone who said no, bounced or complained, and more than 20 a day; bounces or a spam complaint pause outreach.
-- Replies land in the inbox (`listMail`: outreach "reply"); answer them with the answer-email skill. "said_no": never write to them again.
+- Replies land in the inbox (`listMail`: outreach "reply"); answer them with the answer-email skill. Someone who asks not to be emailed, in any words or language: `markNoReply` with saidNo true. "said_no": never write to them again.
 
 ## Posting
 

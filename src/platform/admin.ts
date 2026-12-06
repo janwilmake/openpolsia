@@ -36,6 +36,7 @@ import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/email/app-mail";
+import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { lastReconciledAt, raiseAllowed } from "./usage";
@@ -447,6 +448,15 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (body.on) await tripBreaker(env.DB, `stopped by the owner${typeof body.reason === "string" && body.reason.trim() ? `: ${body.reason.trim().slice(0, 300)}` : ""}`);
     else await resetBreaker(env.DB);
     return json(await appMailOverview(env));
+  }
+  // POST /admin/api/mail-suppression {address, remove?}: whether an address
+  // is on the platform's suppression list (outreach.ts; stored hashed), and
+  // with remove: true take it off (a person asks, a bounce was a mistake)
+  if (path === "/admin/api/mail-suppression" && method === "POST") {
+    await audit(env, actor, request);
+    const body = jsonObject(await request.text());
+    if (typeof body?.address !== "string") return json({ error: "address is one email address" }, 400);
+    return json(await platformListAdmin(env, body.address, body.remove === true));
   }
 
   // The usage wallets (wallet.ts). GET /admin/api/wallets: totals, this

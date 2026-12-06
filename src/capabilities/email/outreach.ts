@@ -4,62 +4,73 @@
 // puts the shared sending account at risk (README "Platform or recipe").
 //
 // Every email the company sends (sendCompanyEmail in mail.ts: sendMail and
-// approved email_reply cards) goes through outreachGate first:
+// approved email_reply cards) goes through outreachGate first. Nothing the
+// agent says or its apps write can make an address "known" or exempt:
 //
-// - Never outreach: the company's own and its team's addresses (ownOrTeam:
-//   its verified own email domains, its <slug>@ address, the founder,
-//   colleagues who confirmed their address from the inviteSocial email),
-//   all from what the platform verified, never from what the agent says.
-// - A first contact: sendMail's `outreach: true` (or a card's
-//   payload.outreach), OR, whatever the AI says, a recipient this company
-//   doesn't know: never wrote to it (the inbox), isn't a confirmed
-//   newsletter subscriber, and got no live email from its apps (sign-up
-//   confirmations, receipts). The automatic check is the guarantee; the
-//   flag can only make a mail count as outreach.
-// - Never to an address that said no to this company: a reply "no",
-//   "stop" or "unsubscribe" to its outreach (outreachInbound), the opt-out
-//   link, or a bounce or spam complaint of its outreach (outreachEvent).
-//   This stops all of the company's mail to it (not only outreach), until
-//   that person writes to the company again.
-// - A first contact also never goes to an address on the company's app
-//   email suppression list, or on the platform's (D1 mail_suppression:
-//   hard bounces, Resend's suppressions and spam complaints of anything the
-//   shared account sent; hashed); at most OUTREACH_DAILY_LIMIT (a var,
-//   default 20, "0": off) a UTC day per company; one first contact per
-//   address per 30 days per company; not while the company's outreach is
-//   paused. One recipient per email and plain text are mail.ts's rules for
-//   all company mail.
-// - Each first contact gets an opt-out line from the platform ("Not
-//   interested? Reply "no" ..." and a signed link, OUTREACH_OPTOUT_PATH,
-//   that suppresses this company -> address pair), the List-Unsubscribe
-//   headers (one-click), and Resend tags (op_company, op_kind outreach) so
-//   its bounces and complaints come back here from the webhook.
-// - Reputation guard (outreachEvent): any spam complaint, or more than 5%
-//   hard bounces over the company's last 50 first contacts, pauses its
-//   outreach (not its other mail); the company DO tells the founder (a
-//   card and an email) and alerts the owner. Only the owner turns it back
-//   on (admin API), which forgives the bounces counted so far.
-// - Replies land in the inbox as any email; one from an address the company
-//   sent outreach to is tagged (email.outreach "reply", or "said_no" when it
-//   opted out), so the answer-email skill sees the context.
+// - Blocked for all mail: an address that said no (a "no" reply to the
+//   company's outreach, the opt-out link, markNoReply saidNo), bounced or
+//   complained, for this company (outreach_suppression, its SQLite) and for
+//   every company of the same founder (D1 outreach_block, by user, hashed:
+//   it survives deleting and recreating a company). Lifted only by a mail
+//   the person wrote later, authenticated (lastHuman).
+// - Never outreach (ownOrTeam): an address on one of this company's
+//   DNS-verified own email domains, the founder (the owner: the company's
+//   only member today), colleagues who confirmed their address from the
+//   inviteSocial email.
+// - Known, so not outreach (knownBecause; mail_contact in the company's
+//   SQLite, by address key): a person wrote to the company and its From was
+//   authenticated (SPF, DKIM or DMARC aligned with the From domain, DMARC not
+//   failed, not automated: inbound-mail.ts fromAuthenticated), directly or
+//   through a forward; a live Stripe customer or buyer (the Stripe webhook);
+//   a confirmed newsletter subscriber (double opt-in). Not: Reply-To, mail
+//   the company's apps sent, sign-ups typed into a form.
+// - A first contact (anyone else, or sendMail's `outreach: true`): at most
+//   OUTREACH_DAILY_LIMIT (var, default 20, "0": off) per company, userDaily
+//   per founder across companies, DAILY_CAPS.outreach for the platform, a
+//   UTC day; one per address per 30 days per founder (D1 outreach_first);
+//   never while the shared account's breaker is tripped or the company's
+//   outreach is paused; never to the company's app email suppression list
+//   or the platform's (D1 mail_suppression: HMAC of the address with
+//   OUTREACH_HASH_KEY; hard bounces, Resend's suppressions and complaints of
+//   anything the shared account sent; bounces expire after a year). A
+//   platform-list refusal says nothing about why and still uses a place.
+// - Each first contact gets an opt-out line from the platform, a signed link
+//   (OUTREACH_OPTOUT_PATH), List-Unsubscribe one-click and the Resend tags
+//   op_company and op_kind "outreach"; all other company mail is tagged
+//   op_kind "mail", so a complaint about it suppresses that pair too.
+// - Reputation guard (outreachEvent): a complaint, or more than 2 hard
+//   bounces in the company's last 50 first contacts, pauses its outreach
+//   (not its other mail); the founder gets a card and an email, the owner
+//   an alert, and only the owner turns it back on. Outreach counts in the
+//   shared breaker's numbers (app-mail.ts "apps" scope).
+// - Replies: inbound mail from an address the company sent outreach to is
+//   tagged (email.outreach "reply"); only its first reply is read for a
+//   plain "no" (NO_REPLIES), and that stays in the waiting list ("said_no")
+//   so a lead is never hidden. The AI marks anything else with markNoReply
+//   saidNo (a prompt rule in answer-email).
 //
-// Legal (the skill restricts it, /terms says so): in the EU, cold email to
-// a business contact rests on legitimate interest with an opt-out in every
-// message; consumers generally need consent first. The skill keeps
-// outreach to business contacts.
+// Legal (the skill and /terms say so): the rules for cold email to
+// businesses differ per country (some, e.g. Germany and Austria, need
+// consent even for businesses); consumers generally need consent first.
+// The founder checks the local law; every email says where the address
+// came from (GDPR Art. 14) and how to opt out.
 
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
-import { b64url, fromB64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
-import { PLATFORM_DOMAIN, SITES_DOMAINS } from "../../platform/hosts";
+import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
+import { PLATFORM_DOMAIN } from "../../platform/hosts";
+import { releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { addressKey, releaseDailyCount, reserveDailyCount, singleAddress } from "./mail";
+import { breakerTripped, countMailStat } from "./app-mail";
 
 export const OUTREACH_LIMITS = {
   /** First contacts per company and UTC day (var OUTREACH_DAILY_LIMIT) */
   daily: 20,
   /** The var's highest value: never bulk */
   dailyMax: 100,
-  /** One first contact per address per this many days, per company */
+  /** First contacts per founder (all their companies) and UTC day */
+  userDaily: 30,
+  /** One first contact per address per this many days, per founder */
   perRecipientDays: 30,
   /** The bounce guard: over the last this many first contacts... */
   bounceWindow: 50,
@@ -68,7 +79,9 @@ export const OUTREACH_LIMITS = {
   /** Spam complaints that pause outreach at once */
   complaints: 1,
   /** First contacts are remembered this long (replies are tagged within it) */
-  keepDays: 400
+  keepDays: 400,
+  /** A hard bounce stays on the platform list this long (complaints stay) */
+  platformBounceDays: 365
 } as const;
 
 /** The opt-out link of an outreach email (worker.ts): GET a page with a
@@ -76,6 +89,8 @@ export const OUTREACH_LIMITS = {
 export const OUTREACH_OPTOUT_PATH = "/outreach/no";
 /** op_kind of outreach email at Resend, for the webhook */
 export const OUTREACH_KIND = "outreach";
+/** op_kind of the company's other email (replies, mail to known contacts) */
+export const COMPANY_MAIL_KIND = "mail";
 
 const DAY_MS = 86400_000;
 
@@ -95,7 +110,15 @@ export const OUTREACH_SQL = [
     reason TEXT NOT NULL,
     at TEXT NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS outreach_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`
+  `CREATE TABLE IF NOT EXISTS outreach_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // Who the company knows, by address key: source mail (an authenticated
+  // person wrote), forward (the same, forwarded), stripe (a live customer)
+  `CREATE TABLE IF NOT EXISTS mail_contact (
+    address TEXT NOT NULL,
+    source TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (address, source)
+  )`
 ];
 
 const ready = new WeakSet<object>();
@@ -108,7 +131,7 @@ export function ensureOutreach(sql: any) {
 
 export type OutreachSuppressReason = "no" | "optout" | "bounced" | "complained" | "suppressed";
 const REASON_TEXT: Record<string, string> = {
-  no: "they replied no",
+  no: "they said no",
   optout: "they used the opt-out link",
   bounced: "an earlier email to it bounced",
   complained: "they marked an earlier email as spam",
@@ -123,30 +146,29 @@ export function outreachDailyLimit(env?: { OUTREACH_DAILY_LIMIT?: string } | nul
   return Number.isFinite(n) && n >= 0 ? Math.min(n, OUTREACH_LIMITS.dailyMax) : OUTREACH_LIMITS.daily;
 }
 
+type OutreachEnv = Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_DAILY_LIMIT" | "OUTREACH_HASH_KEY" | "ADMIN_EMAILS" | "RESEND_API_KEY">>;
+
 /** What the gate needs from the sender (MailSender in mail.ts). */
 export interface OutreachSender {
   sql: any;
   db?: D1Database;
   companyId?: string;
-  companySlug?: string;
   userEmail?: string;
-  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_DAILY_LIMIT">>;
+  env?: OutreachEnv;
 }
 
-/** The company's own suppression of an address (said no, opted out, its
- *  outreach bounced or was marked as spam), or null. */
-function suppression(sql: any, key: string): { reason: string; at: string } | null {
-  return ([...sql.exec("SELECT reason, at FROM outreach_suppression WHERE address = ?", key)][0] as { reason: string; at: string } | undefined) || null;
+// ---------- Hashes (the D1 lists hold no addresses) ----------
+
+/** HMAC-SHA256 of an address's key with OUTREACH_HASH_KEY (hex), or null
+ *  when the key isn't set. */
+export async function addressHash(hashKey: string | undefined, address: string): Promise<string | null> {
+  if (!hashKey) return null;
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(hashKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`mail-address\n${addressKey(address)}`));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** When this address last wrote to the company (its inbox), or null. */
-function lastWrote(sql: any, address: string): string | null {
-  // (An inbox made before the reply_to and origin columns: by From only)
-  const rows =
-    maybe(sql, "SELECT MAX(created_at) AS at FROM email WHERE COALESCE(origin, '') != 'sent' AND (lower(from_addr) = ? OR lower(reply_to) = ?)", address, address) || [];
-  const row = (rows.length ? rows : maybe(sql, "SELECT MAX(created_at) AS at FROM email WHERE lower(from_addr) = ?", address))[0] as { at: string | null } | undefined;
-  return row?.at || null;
-}
+// ---------- Who the company knows ----------
 
 /** Rows of a table that may not exist in this company (no apps, no list). */
 function maybe(sql: any, query: string, ...args: unknown[]): any[] {
@@ -157,43 +179,51 @@ function maybe(sql: any, query: string, ...args: unknown[]): any[] {
   }
 }
 
-/** The founder's address: the sender's, else the company's owner in D1. */
-async function founderEmail(s: OutreachSender): Promise<string> {
-  if (s.userEmail) return singleAddress(s.userEmail);
-  if (!s.db || !s.companyId) return "";
-  const row = await s.db
-    .prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
-    .bind(s.companyId)
-    .first<{ email: string | null }>()
-    .catch(() => null);
-  return singleAddress(String(row?.email || ""));
+/** Remember that the company knows this address (an authenticated person
+ *  wrote, or a live Stripe customer). */
+export function recordContact(sql: any, address: string, source: "mail" | "forward" | "stripe", at = new Date().toISOString()) {
+  ensureOutreach(sql);
+  const a = singleAddress(address);
+  if (!a) return;
+  sql.exec("INSERT INTO mail_contact (address, source, at) VALUES (?, ?, ?) ON CONFLICT(address, source) DO UPDATE SET at = excluded.at WHERE excluded.at > mail_contact.at", addressKey(a), source, at);
 }
 
-/** Whether this is the company's own or its team's address, which is
- *  never outreach (not even with outreach: true): its own addresses (any
- *  address on one of its verified own email domains, its <slug>@ address
- *  on the apps domains), the founder (the company's owner: the only member
- *  a company has today), and colleagues who proved their address through
- *  the inviteSocial email (a confirmed invite or connected account; an
- *  invite the agent merely made doesn't count). Each comes from what the
- *  platform verified, never from what the agent says. */
-async function ownOrTeam(s: OutreachSender, to: string, key: string): Promise<string | null> {
-  const at = to.lastIndexOf("@");
-  const local = to.slice(0, at);
-  const domain = to.slice(at + 1);
-  if (s.companySlug && local === s.companySlug.toLowerCase() && SITES_DOMAINS.includes(domain)) return "the company's own address";
-  const founder = await founderEmail(s);
-  if (founder && addressKey(founder) === key) return "the founder";
+/** The last time this person wrote to the company themselves (an
+ *  authenticated mail, directly or forwarded), or null. */
+function lastHuman(sql: any, key: string): string | null {
+  const row = [...sql.exec("SELECT MAX(at) AS at FROM mail_contact WHERE address = ? AND source IN ('mail', 'forward')", key)][0] as { at: string | null } | undefined;
+  return row?.at || null;
+}
+
+/** The company's owner: their id and address (D1). */
+async function owner(s: OutreachSender): Promise<{ userId: string; email: string } | null> {
   if (!s.db || !s.companyId) return null;
+  const row = await s.db
+    .prepare(`SELECT c.user_id, u.email FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
+    .bind(s.companyId)
+    .first<{ user_id: string | null; email: string | null }>()
+    .catch(() => null);
+  return row?.user_id ? { userId: row.user_id, email: singleAddress(String(row.email || "")) } : null;
+}
+
+/** Whether this is the company's own or its team's address, which is never
+ *  outreach: an address on one of this company's DNS-verified own email
+ *  domains (never a shared apps domain), the founder, and colleagues who
+ *  confirmed their address from the inviteSocial email (a confirmed,
+ *  unrevoked invite or a connected account with a verified email). Only
+ *  from what the platform verified. */
+async function ownOrTeam(s: OutreachSender, key: string, founder: string): Promise<boolean> {
+  if (founder && addressKey(founder) === key) return true;
+  if (s.userEmail && addressKey(s.userEmail) === key) return true;
+  if (!s.db || !s.companyId) return false;
   const db = s.db;
-  const first = (q: string, ...a: unknown[]) =>
-    db
-      .prepare(q)
-      .bind(...a)
-      .first()
-      .catch(() => null);
-  if (await first(`SELECT 1 AS ok FROM mail_domain WHERE company_id = ? AND domain = ? AND status = 'verified'`, s.companyId, domain)) return "the company's own domain";
-  // A colleague's address as they confirmed it (compared by key: case, +tag)
+  const domain = key.slice(key.lastIndexOf("@") + 1);
+  const own = await db
+    .prepare(`SELECT 1 AS ok FROM mail_domain WHERE company_id = ? AND domain = ? AND status = 'verified'`)
+    .bind(s.companyId, domain)
+    .first()
+    .catch(() => null);
+  if (own) return true;
   const verified = async (q: string) => {
     const { results } = await db
       .prepare(q)
@@ -202,100 +232,212 @@ async function ownOrTeam(s: OutreachSender, to: string, key: string): Promise<st
       .catch(() => ({ results: [] as { email: string | null }[] }));
     return (results || []).some((r) => !!r.email && addressKey(singleAddress(r.email) || "") === key);
   };
-  if (await verified(`SELECT email FROM social_invite WHERE company_id = ? AND email_verified_at IS NOT NULL AND revoked_at IS NULL AND email IS NOT NULL LIMIT 200`)) return "a colleague";
-  if (await verified(`SELECT owner_email AS email FROM social_account WHERE company_id = ? AND owner_kind = 'colleague' AND email_verified_at IS NOT NULL AND owner_email IS NOT NULL LIMIT 200`)) return "a colleague";
-  return null;
+  return (
+    (await verified(`SELECT email FROM social_invite WHERE company_id = ? AND email_verified_at IS NOT NULL AND revoked_at IS NULL AND email IS NOT NULL LIMIT 200`)) ||
+    (await verified(`SELECT owner_email AS email FROM social_account WHERE company_id = ? AND owner_kind = 'colleague' AND email_verified_at IS NOT NULL AND owner_email IS NOT NULL LIMIT 200`))
+  );
 }
 
 /** Why the company knows this address (so a mail to it isn't outreach), or
- *  null: it wrote to the company, a confirmed newsletter subscriber, or the
- *  company's live apps emailed it (a sign-up, a receipt). */
-function knownBecause(s: OutreachSender, to: string, key: string): string | null {
-  if (lastWrote(s.sql, to)) return "wrote to the company";
-  if (maybe(s.sql, "SELECT 1 AS ok FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'confirmed' LIMIT 1", key).length) return "newsletter subscriber";
-  if (maybe(s.sql, "SELECT 1 AS ok FROM app_email WHERE env = 'production' AND lower(to_addr) = ? AND status IN ('sent', 'delivered') LIMIT 1", to).length) return "the company's apps emailed it";
+ *  null: an authenticated person wrote to it, a live Stripe customer, or a
+ *  confirmed newsletter subscriber. */
+function knownBecause(sql: any, key: string): string | null {
+  const c = [...sql.exec("SELECT source FROM mail_contact WHERE address = ? LIMIT 1", key)][0] as { source: string } | undefined;
+  if (c) return c.source === "stripe" ? "a customer" : "wrote to the company";
+  if (maybe(sql, "SELECT 1 AS ok FROM list_subscriber WHERE env = 'production' AND address = ? AND status = 'confirmed' LIMIT 1", key).length) return "newsletter subscriber";
   return null;
 }
 
-/** SHA-256 of an address's key: the platform list's key. */
-export async function suppressionHash(address: string): Promise<string> {
-  return sha256Hex(`mail-suppression\n${addressKey(address)}`);
-}
+// ---------- The platform's list ----------
 
 /** Put an address on the platform's suppression list (first contacts from
- *  every company skip it). Never throws. */
-export async function platformSuppress(db: D1Database, address: string, reason: "bounced" | "complained" | "suppressed"): Promise<void> {
+ *  every company skip it). A hard bounce expires after platformBounceDays;
+ *  a complaint or Resend's suppression stays. Never throws. */
+export async function platformSuppress(env: { DB: D1Database; OUTREACH_HASH_KEY?: string }, address: string, reason: "bounced" | "complained" | "suppressed"): Promise<void> {
   const a = singleAddress(address);
-  if (!a) return;
-  await db
-    .prepare(`INSERT INTO mail_suppression (address_hash, reason, at) VALUES (?, ?, ?) ON CONFLICT(address_hash) DO NOTHING`)
-    .bind(await suppressionHash(a), reason, new Date().toISOString())
+  const hash = a ? await addressHash(env.OUTREACH_HASH_KEY, a) : null;
+  if (!hash) return;
+  const now = Date.now();
+  const expires = reason === "bounced" ? new Date(now + OUTREACH_LIMITS.platformBounceDays * DAY_MS).toISOString() : null;
+  await env.DB.prepare(
+    `INSERT INTO mail_suppression (address_hash, reason, at, expires_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(address_hash) DO UPDATE SET reason = CASE WHEN mail_suppression.reason = 'bounced' THEN excluded.reason ELSE mail_suppression.reason END,
+       at = excluded.at, expires_at = CASE WHEN excluded.expires_at IS NULL OR mail_suppression.expires_at IS NULL THEN NULL ELSE excluded.expires_at END`
+  )
+    .bind(hash, reason, new Date(now).toISOString(), expires)
     .run()
     .catch((e: unknown) => console.log("platform suppression not recorded", String(e).slice(0, 120)));
 }
 
-/** The outreach decision for one email (sendCompanyEmail, before it takes
- *  a place of the daily budget): not outreach, a first contact (with what
- *  the send adds), or why not. */
+/** Admin: whether an address is on the platform's list; remove: take it off. */
+export async function platformListAdmin(env: { DB: D1Database; OUTREACH_HASH_KEY?: string }, address: string, remove: boolean): Promise<Record<string, unknown>> {
+  const a = singleAddress(address);
+  if (!a) return { error: "address is one email address" };
+  const hash = await addressHash(env.OUTREACH_HASH_KEY, a);
+  if (!hash) return { error: "OUTREACH_HASH_KEY isn't set" };
+  const row = await env.DB.prepare(`SELECT reason, at, expires_at FROM mail_suppression WHERE address_hash = ?`).bind(hash).first();
+  if (remove && row) await env.DB.prepare(`DELETE FROM mail_suppression WHERE address_hash = ?`).bind(hash).run();
+  return { listed: !!row, ...(row ? { entry: row } : {}), ...(remove ? { removed: !!row } : {}) };
+}
+
+/** Daily (cron): expired bounces off the platform list; first contacts
+ *  older than 30 days forgotten. */
+export async function pruneOutreach(db: D1Database): Promise<void> {
+  const now = Date.now();
+  await db.prepare(`DELETE FROM mail_suppression WHERE expires_at IS NOT NULL AND expires_at < ?`).bind(new Date(now).toISOString()).run();
+  await db.prepare(`DELETE FROM outreach_first WHERE at < ?`).bind(new Date(now - (OUTREACH_LIMITS.perRecipientDays + 1) * DAY_MS).toISOString()).run();
+}
+
+// ---------- Blocks (said no, bounced, complained) ----------
+
+/** Put an address on the company's outreach suppression list (its SQLite). */
+export function outreachSuppress(sql: any, address: string, reason: OutreachSuppressReason): { ok: true } {
+  ensureOutreach(sql);
+  const one = singleAddress(address);
+  if (one) sql.exec("INSERT INTO outreach_suppression (address, reason, at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET reason = excluded.reason, at = excluded.at", addressKey(one), reason, new Date().toISOString());
+  return { ok: true };
+}
+
+/** The same block for every company of the founder (D1, hashed). Never throws. */
+export async function blockForFounder(env: { DB: D1Database; OUTREACH_HASH_KEY?: string }, companyId: string, address: string, reason: OutreachSuppressReason): Promise<void> {
+  try {
+    const a = singleAddress(address);
+    const hash = a ? await addressHash(env.OUTREACH_HASH_KEY, a) : null;
+    if (!hash) return;
+    const row = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string | null }>();
+    if (!row?.user_id) return;
+    await env.DB.prepare(`INSERT INTO outreach_block (user_id, address_hash, reason, at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, address_hash) DO UPDATE SET reason = excluded.reason, at = excluded.at`)
+      .bind(row.user_id, hash, reason, new Date().toISOString())
+      .run();
+  } catch (e) {
+    console.log("founder block not recorded", String(e).slice(0, 120));
+  }
+}
+
+// ---------- The gate ----------
+
+/** What a first contact took, given back by releaseOutreach. */
+export interface OutreachPlaces {
+  rowId: number;
+  day: string;
+  userKey?: string;
+  platform?: boolean;
+  first?: { userId: string; hash: string };
+}
+
+/** The outreach decision for one email (sendCompanyEmail, before it takes a
+ *  place of the daily budget): not outreach, a first contact (with its
+ *  places), or why not. */
 export type OutreachGate =
   | { firstContact: false }
-  | { firstContact: true; key: string; limit: number; rowId: number }
+  | ({ firstContact: true; key: string; limit: number } & OutreachPlaces)
   | { error: string };
 
 export async function outreachGate(s: OutreachSender, to: string, asked: boolean | undefined): Promise<OutreachGate> {
   const sql = s.sql;
   ensureOutreach(sql);
   const key = addressKey(to);
-  // Said no (or bounced, or complained): no email at all, until they write again
-  const sup = suppression(sql, key);
-  if (sup) {
-    const wrote = lastWrote(sql, to);
-    // (Their "no" is an email too, stored just before the suppression)
-    if (!wrote || wrote <= sup.at) {
-      return { error: `Not sent: ${to} asked not to get email from this company (${REASON_TEXT[sup.reason] || sup.reason}, ${sup.at.slice(0, 10)}). Only once they write to the company again can it answer.` };
+  const who = await owner(s);
+  const hash = await addressHash(s.env?.OUTREACH_HASH_KEY, key);
+  // Said no, bounced or complained (this company, or any of the founder's):
+  // no email at all, until they write again themselves
+  const local = [...sql.exec("SELECT reason, at FROM outreach_suppression WHERE address = ?", key)][0] as { reason: string; at: string } | undefined;
+  let block: { reason: string; at: string } | null = local || null;
+  if (hash && who && s.db) {
+    const b = await s.db.prepare(`SELECT reason, at FROM outreach_block WHERE user_id = ? AND address_hash = ?`).bind(who.userId, hash).first<{ reason: string; at: string }>().catch(() => null);
+    if (b && (!block || b.at > block.at)) block = b;
+  }
+  if (block) {
+    const wrote = lastHuman(sql, key);
+    // (Their "no" is an email too, stored just before the block)
+    if (!wrote || wrote <= block.at) {
+      return { error: `Not sent: ${to} asked not to get email from this company (${REASON_TEXT[block.reason] || "said no"}, ${block.at.slice(0, 10)}). Only once they write to the company again can it answer.` };
     }
   }
-  // The company's own and its team's addresses: never outreach
-  if (await ownOrTeam(s, to, key)) return { firstContact: false };
-  if (!asked && knownBecause(s, to, key)) return { firstContact: false };
+  // The company's own and its team's addresses, and people it knows
+  if (await ownOrTeam(s, key, who?.email || "")) return { firstContact: false };
+  if (!asked && knownBecause(sql, key)) return { firstContact: false };
 
   // A first contact
   const limit = outreachDailyLimit(s.env);
   if (limit === 0) return { error: "Not sent: first emails to people who never wrote to the company (outreach) are off on OpenPolsia for now. Mail to people who wrote to the company still goes." };
-  if (!s.env?.BETTER_AUTH_SECRET || !s.companyId || !s.db) return { error: "Not sent: outreach (a first email to someone who never wrote to the company) isn't available here." };
+  if (!s.env?.BETTER_AUTH_SECRET || !s.companyId || !s.db || !hash || !who) return { error: "Not sent: outreach (a first email to someone who never wrote to the company) isn't available here." };
+  const db = s.db;
   const p = outreachPaused(sql);
   if (p) return { error: `Not sent: this company's outreach is paused: ${p.reason} Mail to people who wrote to the company still goes. The founder has a card about it.` };
   if (maybe(sql, "SELECT 1 AS ok FROM app_mail_suppression WHERE address = ?", key).length) {
     return { error: `Not sent: ${to} is on this company's suppression list (an earlier email bounced, was marked as spam, or they unsubscribed).` };
   }
-  let onPlatformList: unknown;
-  try {
-    onPlatformList = await s.db.prepare(`SELECT 1 AS ok FROM mail_suppression WHERE address_hash = ?`).bind(await suppressionHash(to)).first();
-  } catch (e) {
-    console.log("outreach: platform list not read", String(e).slice(0, 120));
-    return { error: "Not sent: OpenPolsia couldn't check this address just now. Try again in a minute." };
-  }
-  if (onPlatformList) return { error: `Not sent: ${to} can't get a first email from OpenPolsia companies (an earlier email to it bounced, or its owner marked one as spam).` };
   const since = Date.now() - OUTREACH_LIMITS.perRecipientDays * DAY_MS;
   const prior = [...sql.exec("SELECT MAX(at) AS at FROM outreach_sent WHERE address = ? AND at > ?", key, since)][0] as { at: number | null } | undefined;
-  if (prior?.at) {
-    return {
-      error: `Not sent: this company wrote to ${to} first on ${new Date(prior.at).toISOString().slice(0, 10)}, and they haven't answered. At most one first email per address in ${OUTREACH_LIMITS.perRecipientDays} days.`
-    };
-  }
-  // Taken now, in the same synchronous step as the checks above, so two
-  // sends at once can't both pass (given back by releaseOutreach)
+  const once = (at: number | string) =>
+    `Not sent: ${to} got a first email on ${new Date(at).toISOString().slice(0, 10)} and hasn't answered. At most one first email per address in ${OUTREACH_LIMITS.perRecipientDays} days (for all of the founder's companies).`;
+  if (prior?.at) return { error: once(prior.at) };
+  // The company's places, in the same synchronous step as the checks above,
+  // so two sends at once can't both pass (given back by releaseOutreach)
   if (!reserveDailyCount(sql, "outreach", limit)) {
     return { error: `Not sent: this company already sent ${limit} first emails today to people who never wrote to it (the outreach limit). Mail to people who wrote to the company still goes; try the rest tomorrow.` };
   }
   const row = [...sql.exec("INSERT INTO outreach_sent (address, at, status) VALUES (?, ?, 'sending') RETURNING id", key, Date.now())][0] as { id: number };
-  return { firstContact: true, key, limit, rowId: Number(row.id) };
+  const places: OutreachPlaces = { rowId: Number(row.id), day: new Date().toISOString().slice(0, 10) };
+  const refuse = (error: string, keepPlace = false) => {
+    if (keepPlace) {
+      sql.exec("DELETE FROM outreach_sent WHERE id = ? AND status = 'sending'", places.rowId);
+      return { error };
+    }
+    releaseOutreach(sql, db, places);
+    return { error };
+  };
+
+  // The platform's: the breaker, the platform and founder caps, the
+  // platform's list, one per address per 30 days for the founder
+  if (await breakerTripped(db)) return refuse("Not sent: OpenPolsia has paused first emails for all companies for now (the shared sending account's bounce or complaint rate is too high). Mail to people who wrote to the company still goes.");
+  if (!(await reserveDailyCap(db, "outreach"))) return refuse("Not sent: OpenPolsia's first emails for today are used up for all companies. Try again tomorrow.");
+  places.platform = true;
+  const userKey = `outreach_user:${who.userId}`;
+  if (!(await reserveDailyLimit(db, userKey, OUTREACH_LIMITS.userDaily))) {
+    return refuse(`Not sent: ${OUTREACH_LIMITS.userDaily} first emails went out today from all of this founder's companies (the limit per founder). Try again tomorrow.`);
+  }
+  places.userKey = userKey;
+  let listed: unknown;
+  try {
+    listed = await db.prepare(`SELECT 1 AS ok FROM mail_suppression WHERE address_hash = ? AND (expires_at IS NULL OR expires_at > ?)`).bind(hash, new Date().toISOString()).first();
+  } catch (e) {
+    console.log("outreach: platform list not read", String(e).slice(0, 120));
+    return refuse("Not sent: OpenPolsia couldn't check this address just now. Try again in a minute.");
+  }
+  // (No reason given, and the places stay used: the list can't be probed for free)
+  if (listed) return refuse(`Not sent: OpenPolsia doesn't send a first email to ${to}.`, true);
+  const nowIso = new Date().toISOString();
+  const taken = await db
+    .prepare(
+      `INSERT INTO outreach_first (user_id, address_hash, company_id, at) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(user_id, address_hash) DO UPDATE SET company_id = excluded.company_id, at = excluded.at WHERE outreach_first.at < ?5
+       RETURNING at`
+    )
+    .bind(who.userId, hash, s.companyId, nowIso, new Date(since).toISOString())
+    .first()
+    .catch(() => undefined);
+  if (taken === undefined) return refuse("Not sent: OpenPolsia couldn't check this address just now. Try again in a minute.");
+  if (!taken) {
+    const r = await db.prepare(`SELECT at FROM outreach_first WHERE user_id = ? AND address_hash = ?`).bind(who.userId, hash).first<{ at: string }>().catch(() => null);
+    return refuse(once(r?.at || nowIso));
+  }
+  places.first = { userId: who.userId, hash };
+  return { firstContact: true, key, limit, ...places };
 }
 
 /** A first contact that wasn't sent after all: its places back. */
-export function releaseOutreach(sql: any, gate: { rowId: number }) {
+export function releaseOutreach(sql: any, db: D1Database | undefined, p: OutreachPlaces) {
   releaseDailyCount(sql, "outreach");
-  sql.exec("DELETE FROM outreach_sent WHERE id = ? AND status = 'sending'", gate.rowId);
+  sql.exec("DELETE FROM outreach_sent WHERE id = ? AND status = 'sending'", p.rowId);
+  if (!db) return;
+  const done = Promise.all([
+    p.platform ? releaseDailyAmount(db, "outreach", 1, p.day) : null,
+    p.userKey ? releaseDailyAmount(db, p.userKey, 1, p.day) : null,
+    p.first ? db.prepare(`DELETE FROM outreach_first WHERE user_id = ? AND address_hash = ?`).bind(p.first.userId, p.first.hash).run().catch(() => null) : null
+  ]);
+  done.catch(() => null);
 }
 
 /** The opt-out link's signature (HMAC, BETTER_AUTH_SECRET). */
@@ -331,21 +473,13 @@ export async function outreachExtras(s: OutreachSender, to: string, body: string
   };
 }
 
-/** A first contact went out: remembered for the 30 days, the bounce guard
- *  and the replies (pruned after keepDays). */
-export function recordOutreach(sql: any, gate: { rowId: number }, emailId: string, resendId: string | null, now = Date.now()) {
+/** A first contact went out: remembered for the guard and the replies
+ *  (pruned after keepDays), and counted in the shared breaker's numbers. */
+export function recordOutreach(sql: any, db: D1Database | undefined, p: { rowId: number }, emailId: string, resendId: string | null, now = Date.now()): Promise<unknown> {
   ensureOutreach(sql);
   sql.exec("DELETE FROM outreach_sent WHERE at < ?", now - OUTREACH_LIMITS.keepDays * DAY_MS);
-  sql.exec("UPDATE outreach_sent SET email_id = ?, resend_id = ?, status = 'sent', at = ? WHERE id = ?", emailId, resendId || null, now, gate.rowId);
-}
-
-/** Put an address on the company's outreach suppression list (an earlier
- *  reason stays). */
-export function outreachSuppress(sql: any, address: string, reason: OutreachSuppressReason): { ok: true } {
-  ensureOutreach(sql);
-  const one = singleAddress(address);
-  if (one) sql.exec("INSERT INTO outreach_suppression (address, reason, at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET reason = excluded.reason, at = excluded.at", addressKey(one), reason, new Date().toISOString());
-  return { ok: true };
+  sql.exec("UPDATE outreach_sent SET email_id = ?, resend_id = ?, status = 'sent', at = ? WHERE id = ?", emailId, resendId || null, now, p.rowId);
+  return db ? countMailStat(db, "apps", "sent", now).catch((e) => console.log("outreach stat failed", String(e).slice(0, 120))) : Promise.resolve();
 }
 
 // ---------- Pause ----------
@@ -395,39 +529,57 @@ export function outreachPauseReason(sql: any): string | null {
   return null;
 }
 
-/** An event of the Resend webhook for one of the company's outreach
- *  emails (handleOutboundEvent in app-mail.ts): the address is suppressed
- *  for this company after a hard bounce, suppression or complaint, and the
- *  guard may pause outreach. paused: the reason, when it paused just now. */
+/** An event of the Resend webhook for one of the company's emails
+ *  (handleOutboundEvent in app-mail.ts; kind outreach or mail): after a
+ *  hard bounce, suppression or complaint the address is blocked for this
+ *  company (and, by the caller, the founder); for outreach the guard may
+ *  pause it. paused: the reason, when it paused just now; block: what the
+ *  caller blocks for the founder. */
 export interface OutreachEvent {
   type: "bounced" | "complained" | "suppressed";
   resendId: string;
   to: string;
   bounceType?: string;
   bounceSubType?: string;
+  /** Mail to a known contact (op_kind mail): no guard */
+  kind?: "outreach" | "mail";
 }
 
-export function outreachEvent(sql: any, ev: OutreachEvent): { ok: true; paused?: string } {
+export function outreachEvent(sql: any, ev: OutreachEvent): { ok: true; paused?: string; block?: { address: string; reason: OutreachSuppressReason } } {
   ensureOutreach(sql);
-  const row = [...sql.exec("SELECT id, address FROM outreach_sent WHERE resend_id = ?", String(ev.resendId))][0] as { id: number; address: string } | undefined;
+  const row =
+    ev.kind === "mail" ? undefined : ([...sql.exec("SELECT id, address FROM outreach_sent WHERE resend_id = ?", String(ev.resendId))][0] as { id: number; address: string } | undefined);
   const to = row?.address || (singleAddress(ev.to) ? addressKey(singleAddress(ev.to)) : "");
   const hard = ev.type === "bounced" && ev.bounceType === "Permanent";
   if (ev.type === "bounced" && !hard) return { ok: true };
   // An address already on Resend's list wasn't sent to: suppressed, not a bounce of ours
-  const status = ev.type === "complained" ? "complained" : ev.type === "suppressed" || ev.bounceSubType === "Suppressed" ? "suppressed" : "bounced";
-  if (to) outreachSuppress(sql, to, status === "complained" ? "complained" : status === "suppressed" ? "suppressed" : "bounced");
+  const status: OutreachSuppressReason = ev.type === "complained" ? "complained" : ev.type === "suppressed" || ev.bounceSubType === "Suppressed" ? "suppressed" : "bounced";
+  if (to) outreachSuppress(sql, to, status);
+  const block = to ? { address: to, reason: status } : undefined;
   if (row && status !== "suppressed") sql.exec("UPDATE outreach_sent SET status = ? WHERE id = ? AND status != 'complained'", status, row.id);
-  if (!row || status === "suppressed" || outreachPaused(sql)) return { ok: true };
+  if (!row || status === "suppressed" || outreachPaused(sql)) return { ok: true, ...(block ? { block } : {}) };
   const reason = outreachPauseReason(sql);
-  if (reason && pauseOutreach(sql, reason)) return { ok: true, paused: reason };
-  return { ok: true };
+  if (reason && pauseOutreach(sql, reason)) return { ok: true, paused: reason, ...(block ? { block } : {}) };
+  return { ok: true, ...(block ? { block } : {}) };
 }
 
 // ---------- Replies (the company DO stores inbound mail) ----------
 
 /** A reply that says no: its first line of new text (or, when empty, the
- *  subject without Re:) is one of these, give or take case and punctuation. */
-export const NO_REPLIES = ["no", "no thanks", "no thank you", "stop", "unsubscribe", "remove me", "not interested"];
+ *  subject without Re:) is one of these, give or take case and punctuation.
+ *  Only plain refusals: anything longer is for the AI to read (markNoReply
+ *  saidNo). */
+export const NO_REPLIES = [
+  "no", "no thanks", "no thank you", "no thanks bye", "stop", "unsubscribe", "unsubscribe me", "remove me", "please remove me", "remove me from your list",
+  "take me off your list", "please take me off your list", "not interested", "no interest", "do not contact me", "don t contact me", "don t email me", "do not email me",
+  // Dutch, German, French, Spanish, Italian, Portuguese
+  "nee", "nee dank je", "nee dank u", "nee bedankt", "geen interesse", "afmelden", "niet geïnteresseerd",
+  "nein", "nein danke", "kein interesse", "abmelden", "bitte abmelden",
+  "non", "non merci", "pas intéressé", "pas intéressée", "désabonner", "désinscription",
+  "no gracias", "no me interesa", "baja", "darme de baja",
+  "no grazie", "non mi interessa", "disiscrivimi", "cancellami",
+  "não", "não obrigado", "não obrigada", "não tenho interesse"
+];
 
 export function saysNo(subject: string, body: string): boolean {
   const norm = (s: string) =>
@@ -436,39 +588,57 @@ export function saysNo(subject: string, body: string): boolean {
       .replace(/[^\p{L}\p{N}\s]+/gu, " ")
       .replace(/\s+/g, " ")
       .trim();
-  let first = "";
+  // The new text: up to the quoted earlier mail or a signature
+  const lines: string[] = [];
   for (const raw of String(body || "").split(/\r?\n/)) {
     const line = raw.trim();
-    // Where the quoted earlier mail starts
     if (line.startsWith(">") || /^-{2,}\s*original message/i.test(line) || /^on .{3,200} wrote:?$/i.test(line) || /^from:\s/i.test(line) || line === "--") break;
-    if (line) {
-      first = line;
-      break;
-    }
+    if (line) lines.push(line);
   }
-  if (!first) first = String(subject || "").replace(/^\s*((re|aw|sv|antw)\s*:\s*)+/i, "");
+  const first = lines[0] || String(subject || "").replace(/^\s*((re|aw|sv|antw)\s*:\s*)+/i, "");
+  // Only a plain refusal: anything more than a short sign-off ("Jane",
+  // "Best, Jane Doe") after it, or a question, is an answer for the AI
+  const rest = lines.slice(1).join(" ");
+  if (rest.includes("?") || norm(rest).split(" ").filter(Boolean).length > 4) return false;
   return NO_REPLIES.includes(norm(first));
 }
 
 /** An inbound email just stored (company DO, POST /emails): when it comes
- *  from an address the company sent outreach to, it is tagged "reply"; a
- *  person's "no" suppresses the address, tags it "said_no" and it waits
- *  for no reply. Returns the tag, or null. */
-export function outreachInbound(sql: any, email: { id: string; from_addr: string; subject: string; body: string; needs_reply: boolean }): "reply" | "said_no" | null {
+ *  from an address the company sent outreach to, it is tagged "reply"; the
+ *  first reply after a first contact that is a plain no (needs_reply: a
+ *  person wrote it) blocks the address and is tagged "said_no". It stays in
+ *  the waiting list either way (a lead is never hidden). Returns the tag (or
+ *  null) and the block for the founder. */
+export function outreachInbound(
+  sql: any,
+  email: { id: string; from_addr: string; subject: string; body: string; needs_reply: boolean }
+): { tag: "reply" | "said_no" | null; block?: { address: string; reason: OutreachSuppressReason } } {
   ensureOutreach(sql);
   const from = singleAddress(email.from_addr);
-  if (!from) return null;
+  if (!from) return { tag: null };
   const key = addressKey(from);
-  const sent = [...sql.exec("SELECT 1 AS ok FROM outreach_sent WHERE address = ? LIMIT 1", key)][0];
-  if (!sent) return null;
-  const no = email.needs_reply && saysNo(email.subject, email.body);
+  const sent = [...sql.exec("SELECT MAX(at) AS at FROM outreach_sent WHERE address = ? AND status != 'sending'", key)][0] as { at: number | null } | undefined;
+  if (!sent?.at) return { tag: null };
+  // Only their first reply since that first contact is read for a "no"
+  const earlier = maybe(sql, "SELECT 1 AS ok FROM email WHERE id != ? AND lower(from_addr) = ? AND COALESCE(origin, '') != 'sent' AND created_at >= ? LIMIT 1", email.id, from, new Date(sent.at).toISOString()).length > 0;
+  const no = email.needs_reply && !earlier && saysNo(email.subject, email.body);
   if (no) outreachSuppress(sql, from, "no");
   const tag = no ? "said_no" : "reply";
-  sql.exec(`UPDATE email SET outreach = ?${no ? ", needs_reply = 0" : ""} WHERE id = ?`, tag, email.id);
-  return tag;
+  maybe(sql, "UPDATE email SET outreach = ? WHERE id = ?", tag, email.id);
+  return { tag, ...(no ? { block: { address: from, reason: "no" as const } } : {}) };
 }
 
-/** The company's outreach for the admin API and whoami-like answers. */
+/** markNoReply saidNo: the AI read a reply asking not to be written to. */
+export function markSaidNo(sql: any, emailId: string): { address: string } | { error: string } {
+  const e = maybe(sql, "SELECT from_addr, origin FROM email WHERE id = ?", emailId)[0] as { from_addr?: string; origin?: string } | undefined;
+  const from = singleAddress(String(e?.from_addr || ""));
+  if (!e || !from || e.origin === "sent") return { error: "That isn't an email someone sent to the company." };
+  outreachSuppress(sql, from, "no");
+  maybe(sql, "UPDATE email SET outreach = 'said_no' WHERE id = ?", emailId);
+  return { address: from };
+}
+
+/** The company's outreach for the admin API. */
 export function outreachStatus(sql: any, env?: { OUTREACH_DAILY_LIMIT?: string } | null): Record<string, unknown> {
   ensureOutreach(sql);
   const day = new Date().toISOString().slice(0, 10);
@@ -488,16 +658,42 @@ export function outreachStatus(sql: any, env?: { OUTREACH_DAILY_LIMIT?: string }
   };
 }
 
-// ---------- The opt-out page ----------
+// ---------- The company DO's door, the opt-out page ----------
 
 /** The company DO's door for outreach (CompanyDO, RPC). */
 export interface OutreachDoor {
   outreachEvent(ev: OutreachEvent): Promise<{ ok: true }>;
   outreachOptOut(address: string): Promise<{ ok: true }>;
+  /** A person the company knows now: an authenticated forwarded mail, a
+   *  live Stripe customer */
+  outreachContact(address: string, source: "forward" | "stripe"): Promise<{ ok: true }>;
 }
 
 export function outreachDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): OutreachDoor {
   return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as OutreachDoor;
+}
+
+/** The customer's address in a live Stripe event (a buyer, an invoice's
+ *  customer), or "". */
+export function stripeCustomerEmail(event: { type?: string; data?: { object?: any } }): string {
+  const o = event?.data?.object || {};
+  const pick = (...v: unknown[]) => singleAddress(String(v.find((x) => typeof x === "string" && x) || ""));
+  switch (event?.type) {
+    case "checkout.session.completed":
+      return pick(o.customer_details?.email, o.customer_email);
+    case "charge.succeeded":
+      return pick(o.billing_details?.email, o.receipt_email);
+    case "payment_intent.succeeded":
+      return pick(o.receipt_email);
+    case "customer.created":
+    case "customer.updated":
+      return pick(o.email);
+    case "invoice.finalized":
+    case "invoice.paid":
+      return pick(o.customer_email);
+    default:
+      return "";
+  }
 }
 
 function page(status: number, title: string, body: string): Response {

@@ -75,7 +75,7 @@ The company has its own address (`whoami`, addresses.email). Mail to it shows in
 Pick one channel from the growth plan and do its first action today, together:
 
 - **A post.** Write the exact text with the page's link, as a card (`proposeCard` kind post). The founder's approval posts it from the accounts they connected (`connectSocial`, once per network), with the link tagged per network (?ref=linkedin); other channels get links they post by hand; never say you posted before the card's result has the post's link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`, on X, LinkedIn, Bluesky and the rest.
-- **Personal outreach email.** Business contacts only, at most 20 first emails a day per company. Each one personal and relevant to that recipient, never a mass mailing: say who you are and why you write to them. OpenPolsia adds the opt-out line (they reply "no" and are never emailed again). Show the founder the drafts, and `sendMail` with `outreach: true` only after their yes. The grow skill's Outreach section has the rest.
+- **Personal outreach email.** Business contacts only, at most 20 first emails a day per company. Each one personal and relevant to that recipient, never a mass mailing: say who you are, why you write to them and where you found their address. The law differs per country (some require consent even from businesses): the founder checks theirs first. OpenPolsia adds the opt-out line (they reply "no" and are never emailed again). Show the founder the drafts, and `sendMail` with `outreach: true` only after their yes. The grow skill's Outreach section has the rest.
 
 The grow skill runs the weekly experiments from here.
 

@@ -81,7 +81,7 @@ const LANDING_HTML = landingHTML(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
-import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut } from "./capabilities/email/outreach";
+import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
 export { CompanyDO } from "./platform/company-do";
@@ -248,6 +248,8 @@ export default {
       // ... and email domains (mail-domain.ts), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
+      // Expired bounces off the platform list, old first contacts (outreach.ts)
+      ctx.waitUntil(pruneOutreach(env.DB).catch((e) => console.log("outreach prune failed", String(e).slice(0, 120))));
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
       // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)

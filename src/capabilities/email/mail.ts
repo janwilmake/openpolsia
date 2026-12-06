@@ -30,7 +30,7 @@
 // opt-out line, List-Unsubscribe and the outreach tags, and is remembered.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
-import { outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
+import { COMPANY_MAIL_KIND, outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
 
 import { companyAddress, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
@@ -61,7 +61,7 @@ export interface MailSender {
    *  from D1 when needed */
   userEmail?: string;
   /** Outreach (outreach.ts): the opt-out link's secret, the daily limit */
-  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_DAILY_LIMIT">>;
+  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_DAILY_LIMIT" | "OUTREACH_HASH_KEY">>;
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */
@@ -370,16 +370,23 @@ export async function sendCompanyEmail(
   const gate = await outreachGate(from, to, mail.outreach === true);
   if ("error" in gate) return { error: gate.error };
   if (!reserveMailQuota(sql)) {
-    if (gate.firstContact) releaseOutreach(sql, gate);
+    if (gate.firstContact) releaseOutreach(sql, from.db, gate);
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
   }
   let body = mail.body;
   let headers = opts.headers;
-  let tags: { name: string; value: string }[] | undefined;
+  // Every company email carries its company, so a complaint about it is
+  // known (outreach.ts: the pair is blocked); a first contact its kind too
+  let tags: { name: string; value: string }[] | undefined = from.companyId
+    ? [
+        { name: "op_company", value: from.companyId },
+        { name: "op_kind", value: COMPANY_MAIL_KIND }
+      ]
+    : undefined;
   let outreach: OutreachNote | undefined;
   const giveBack = () => {
     releaseDailyCount(sql, "mail");
-    if (gate.firstContact) releaseOutreach(sql, gate);
+    if (gate.firstContact) releaseOutreach(sql, from.db, gate);
   };
   if (gate.firstContact) {
     const extras = await outreachExtras(from, to, mail.body);
@@ -393,7 +400,7 @@ export async function sendCompanyEmail(
       note: `A first email to someone who never wrote to the company (outreach): OpenPolsia added the opt-out line; at most ${gate.limit} a day and one per address in 30 days. Their reply lands in the inbox; a "no" stops all mail to them.`
     };
   }
-  const store = (emailId: string, resendId: string | null) => {
+  const store = async (emailId: string, resendId: string | null) => {
     sql.exec(
       "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
       emailId,
@@ -403,12 +410,12 @@ export async function sendCompanyEmail(
       to,
       new Date().toISOString()
     );
-    if (gate.firstContact) recordOutreach(sql, gate, emailId, resendId);
+    if (gate.firstContact) await recordOutreach(sql, from.mailDryRun ? undefined : from.db, gate, emailId, resendId);
   };
 
   if (from.mailDryRun) {
     const emailId = crypto.randomUUID();
-    store(emailId, null);
+    await store(emailId, null);
     return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true, ...(outreach ? { outreach } : {}) };
   }
 
@@ -446,7 +453,7 @@ export async function sendCompanyEmail(
   const resendData = (await resendRes.json().catch(() => ({}))) as any;
   const resendId = String(resendData?.id ?? "");
   const emailId = crypto.randomUUID();
-  store(emailId, resendId || null);
+  await store(emailId, resendId || null);
   return { sent: true, resend_id: resendId, email_id: emailId, ...(outreach ? { outreach } : {}) };
 }
 

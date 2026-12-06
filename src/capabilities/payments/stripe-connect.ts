@@ -47,6 +47,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
+import { outreachDoor, stripeCustomerEmail } from "../email/outreach";
 import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, type TierView } from "./fee-tiers";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
@@ -951,6 +952,11 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     if (mode === "live" && PAYMENT_ALERT_EVENTS.includes(event.type)) {
       waitUntil(emailFounderAboutPayment(env, acct.company_id, event, { disputeFeeBack }).catch((e) => console.log("stripe payment email failed", String(e).slice(0, 200))));
     }
+    // A live buyer or customer: someone the company knows, so its email to
+    // them (a receipt, an invoice link) isn't cold outreach (outreach.ts).
+    // Live only: a live customer is a real payment or a founder-approved write
+    const customer = mode === "live" ? stripeCustomerEmail(event) : "";
+    if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachContact(customer, "stripe")).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
     // ... and the founder's Claude routine for it, when one is set
     const routine = mode === "live" ? paymentRoutineEvent(event) : null;
     if (routine) waitUntil(routineEvent(env, acct.company_id, routine.event, routine.info));

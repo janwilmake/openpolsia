@@ -155,6 +155,7 @@ import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
+import { recordContact } from "../src/capabilities/email/outreach";
 import { readTar, TarError } from "../src/mcp/tar";
 import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
@@ -273,8 +274,9 @@ main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"))
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
-// The platform's suppression list (cold outreach, outreach.ts)
+// The outreach lists and the shared breaker first contacts check (outreach.ts)
 main.exec(readFileSync(join(ROOT, "migrations/0066_outreach.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -377,7 +379,7 @@ function depsOf(id: string) {
     sql: co.sql,
     db: DB,
     // Stripe's platform keys: only stripeRead's and stripeWrite's checks reach Stripe (faked)
-    env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI } as any,
+    env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, OUTREACH_HASH_KEY: "outreach-hash-test", STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI } as any,
     apps: co.apps,
     companyId: id,
     companySlug: (co as any).meta.slug,
@@ -4502,7 +4504,7 @@ await test("several email domains: any address on a verified one (sendMail from)
       const sentFroms = () => [...companies.c1.sql.exec("SELECT from_addr FROM email WHERE origin = 'sent' ORDER BY rowid")].map((r: any) => r.from_addr);
       const n0 = sentFroms().length;
       // (A customer who wrote first: replies, not cold outreach)
-      companies.c1.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('in-cust-a', 'Hi', 'Hi', 'a@customer.example', 'hello@acme-shop.com', 'external', 0, ?)", new Date().toISOString());
+      recordContact(companies.c1.sql, "a@customer.example", "mail");
       assert.equal((await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello", from: "Sales@Acme-Two.com" })).isError, false);
       await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello" });
       assert.deepEqual(sentFroms().slice(n0), ["sales@acme-two.com", "hello@acme-shop.com"]);
@@ -4854,6 +4856,8 @@ await test("pendingApprovals: the open cards, oldest first, with what approving 
     "INSERT INTO email (id, subject, body, from_addr, to_addr, created_at, needs_reply, origin) VALUES ('em-apps', 'Order question', 'Where is my order?', 'jane@example.com', 'hi@acme.openpolsia.app', ?, 1, 'inbound')",
     new Date().toISOString()
   );
+  // (Her From was authenticated when it arrived: someone the company knows, outreach.ts)
+  recordContact(companies.c1.sql, "jane@example.com", "mail");
   const draft = await tool("draftReply", { emailId: "em-apps", body: "Hi Jane, it ships today." });
   assert.equal(draft.isError, false, draft.text);
   const post = await tool("proposeCard", { kind: "post", title: "Launch post", body: "For the launch", payload: { text: "We launched! acme.openpolsia.app", channels: ["x", "linkedin"] } });
@@ -5892,7 +5896,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["needsReply", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress"]);
+const NOT_TOOLS = new Set(["needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",

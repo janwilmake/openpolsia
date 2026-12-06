@@ -36,6 +36,10 @@ export const DAILY_CAPS = {
   /** Emails to founders whose outreach was paused (outreach.ts; once per
    *  pause) */
   outreach_email: 500,
+  /** First-contact emails of all companies (outreach.ts; also
+   *  OUTREACH_DAILY_LIMIT per company and OUTREACH_LIMITS.userDaily per
+   *  founder) */
+  outreach: 2000,
   /** Emails asking an outside address to confirm it takes forwarded mail
    *  (mail-routes.ts; also FORWARD_CONFIRMS_PER_DAY per company) */
   mail_forward_confirm: 500,
