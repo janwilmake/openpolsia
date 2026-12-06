@@ -141,7 +141,7 @@ import { paymentRoutineEvent } from "../src/stripe-connect";
 import { open as openSealed } from "../src/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
 import { founderCard, type FounderCardDeps } from "../src/founder-cards";
-import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
+import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, TEST_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/stripe-tools";
 import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/stripe-approval-link";
 import { TOOL_META } from "../src/mcp-tool-meta";
@@ -533,7 +533,7 @@ const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain",
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
-const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule"];
+const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "viewTest"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
 const founder = await sessionCookie("u1");
 
@@ -3817,14 +3817,40 @@ const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: 
 /** Close every open card of c1 (so each check starts from a known queue) */
 const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
 
-await test("MCP apps: initialize offers resources; resources/list and read give two self-contained views; pendingApprovals and overview name them", async () => {
+const tick = () => new Promise((r) => setTimeout(r, 30));
+/** A view's script against a fake host: what it posts to the parent, and
+ *  the elements it wrote to by id. */
+function runView(html: string) {
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+  const sent: any[] = [];
+  const listeners: ((e: any) => void)[] = [];
+  const node = (): any => {
+    const o: any = { textContent: "", style: {} };
+    return new Proxy(o, { get: (t, k) => (k in t ? t[k] : k === "getBoundingClientRect" ? () => ({ width: 400, height: 120 }) : () => node()) });
+  };
+  const byId: Record<string, any> = {};
+  const parent = { postMessage: (m: unknown) => sent.push(JSON.parse(JSON.stringify(m))) };
+  const doc = { documentElement: node(), body: node(), getElementById: (id: string) => (byId[id] ??= node()), createElement: () => node(), addEventListener() {} };
+  const win = { parent, innerWidth: 400, addEventListener: (type: string, f: (e: any) => void) => (type === "message" ? listeners.push(f) : 0) };
+  class FakeResizeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  new Function("window", "document", "requestAnimationFrame", "ResizeObserver", script)(win, doc, (f: () => void) => setTimeout(f, 0), FakeResizeObserver);
+  return { sent, byId, fromHost: (m: unknown) => listeners.forEach((f) => f({ source: parent, data: m })) };
+}
+
+await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, viewTest) that do the handshake in the spec's order; the tools name them", async () => {
   const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [TEST_URI, MCP_APP_MIME]].sort());
+  for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://"))) {
+    assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } }, `${r.uri}: the view settings on the list entry`);
+  }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, TEST_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -3834,7 +3860,8 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     assert.match(c.text, /protocolVersion: "2026-01-26"/);
     assert.match(c.text, /ui\/notifications\/initialized/);
     assert.match(c.text, /ui\/notifications\/size-changed/);
-    assert.match(c.text, /#f7f5ef/);
+    if (uri !== TEST_URI) assert.match(c.text, /#f7f5ef/);
+    assert.doesNotMatch(c.text, /setTimeout\(initialized/, "initialized only after the host's answer");
     assert.doesNotMatch(c.text, /<script[^>]+src=|<link[^>]+href=|@import|url\(/i, "nothing loaded from outside");
     assert.doesNotMatch(c.text, /innerHTML/, "data goes in as text, never as HTML");
     if (uri === APPROVALS_URI) {
@@ -3853,9 +3880,36 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   const { createHash } = await import("node:crypto");
   assert.equal(forClaude.result.contents[0]._meta.ui.domain, undefined, "no domain for now (the host picks one)");
   void createHash;
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
+  // The handshake as the spec has it (and the SDK's App.connect): only
+  // ui/initialize until the host answers, then ui/notifications/initialized,
+  // then the sizes. Each view's script runs here against a fake host.
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, TEST_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
-    assert.match(text, /setTimeout\(initialized, 1500\)/, "initialized is sent even without a usable answer");
+    const v = runView(text);
+    await tick();
+    assert.deepEqual(v.sent.map((m) => m.method), ["ui/initialize"], `${uri}: nothing but ui/initialize before the answer`);
+    const init = v.sent[0];
+    assert.equal(init.jsonrpc, "2.0");
+    assert.equal(typeof init.id, "number");
+    assert.equal(init.params.protocolVersion, "2026-01-26");
+    assert.equal(typeof init.params.appInfo.name, "string");
+    assert.equal(typeof init.params.appCapabilities, "object");
+    v.fromHost({ jsonrpc: "2.0", id: init.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "test-host", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { theme: "light" } } });
+    await tick();
+    const after = v.sent.slice(1).map((m) => m.method);
+    assert.equal(after[0], "ui/notifications/initialized", `${uri}: initialized right after the answer (${after.join(", ")})`);
+    assert.equal(v.sent[1].id, undefined, "a notification");
+    assert.ok(after.includes("ui/notifications/size-changed"), `${uri}: then its size`);
+    if (uri === TEST_URI) {
+      v.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { text: "hi" } } });
+      v.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: "Hello" }], structuredContent: { hello: "Hello from OpenPolsia" } } });
+      assert.match(v.byId.input.textContent, /"text": "hi"/);
+      assert.match(v.byId.result.textContent, /Hello from OpenPolsia/);
+      assert.match(v.byId.log.textContent, /host answered: test-host 1, protocol 2026-01-26, capabilities: serverTools/);
+      v.fromHost({ jsonrpc: "2.0", id: 9, method: "ui/resource-teardown", params: {} });
+      assert.deepEqual(v.sent.at(-1), { jsonrpc: "2.0", id: 9, result: {} }, "teardown answered");
+      assert.match(text, /<h1>Hello from OpenPolsia<\/h1>/);
+    }
   }
   assert.deepEqual(forClaude.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] }, "an empty CSP, declared");
   const retired = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "ui://openpolsia/overview.html" } })).json()) as any;
@@ -3868,6 +3922,17 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.equal(byName.pendingApprovals._meta.ui.resourceUri, APPROVALS_URI);
   assert.equal(byName.pendingApprovals._meta["ui/resourceUri"], APPROVALS_URI, "the older key too");
   assert.equal(byName.overview._meta.ui.resourceUri, OVERVIEW_URI);
+  // The diagnostic view: listed like the others, read-only
+  assert.equal(TEST_URI, "ui://openpolsia/test");
+  assert.deepEqual(byName.viewTest._meta, { ui: { resourceUri: TEST_URI, visibility: ["model", "app"] }, "ui/resourceUri": TEST_URI });
+  assert.match(byName.viewTest.description, /^Diagnostic: shows a minimal test view/);
+  assert.deepEqual(byName.viewTest.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  const vt = await tool("viewTest", { text: "ping" });
+  assert.equal(vt.isError, false);
+  assert.match(vt.text, /^Hello from OpenPolsia \(.+\): ping\./);
+  assert.equal(vt.data.hello, "Hello from OpenPolsia");
+  assert.equal(vt.data.text, "ping");
+  assert.equal((await tool("viewTest")).data.text, "");
   assert.equal(byName.decideCard.annotations.destructiveHint, true);
   assert.deepEqual(byName.decideCard.inputSchema.properties.decision.enum, ["approve", "reject", "edit"]);
   assert.equal(byName.stripeRule.inputSchema.required.join(), "kind,action");
@@ -4755,6 +4820,13 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   const read = await modern(sk.access_token, 3, "resources/read", { uri: "skill://grow/SKILL.md" });
   assert.equal(read.body.result.resultType, "complete");
   assert.equal(read.body.result.ttlMs, 300_000);
+  // A view's read too (CacheableResult: resultType, ttlMs, cacheScope)
+  const view = await modern(sk.access_token, 3, "resources/read", { uri: TEST_URI });
+  assert.equal(view.body.result.resultType, "complete");
+  assert.equal(typeof view.body.result.ttlMs, "number");
+  assert.equal(view.body.result.cacheScope, "private");
+  assert.equal(view.body.result.contents[0].mimeType, MCP_APP_MIME);
+  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } });
   const tools = await modern(sk.access_token, 4, "tools/list");
   assert.equal(tools.body.result.resultType, "complete");
   assert.equal(tools.body.result.cacheScope, "private");

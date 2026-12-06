@@ -13,6 +13,9 @@
 // - stripeRule: revoke a kind of live Stripe request for apps (changeAppRule,
 //   stripe-connect.ts); allow asks the founder again (a card and a confirm
 //   link), since an app the model wrote could otherwise move live money.
+// - viewTest: a diagnostic view, the smallest one the spec allows (the
+//   handshake in the SDK's order, the tool's input and result shown as
+//   JSON), to tell a host that shows no view at all from a problem in ours.
 // - overview: one view of the session's company: apps, visitors, sign-ups,
 //   errors, revenue this month, cards and mail waiting, domains, usage
 //   against the month's budget, the plan. The same data the dashboard's
@@ -53,25 +56,30 @@ import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
 import { linkSite } from "./brand";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
+import testHTML from "./mcp-apps/test.html";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-4.html";
-export const OVERVIEW_URI = "ui://openpolsia/overview-3.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-5.html";
+export const OVERVIEW_URI = "ui://openpolsia/overview-4.html";
+export const TEST_URI = "ui://openpolsia/test";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
   "ui://openpolsia/approvals-2.html": APPROVALS_URI,
   "ui://openpolsia/approvals-3.html": APPROVALS_URI,
-  "ui://openpolsia/overview-2.html": OVERVIEW_URI
+  "ui://openpolsia/overview-2.html": OVERVIEW_URI,
+  "ui://openpolsia/approvals-4.html": APPROVALS_URI,
+  "ui://openpolsia/overview-3.html": OVERVIEW_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
 
 const RESOURCES = [
   { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML },
-  { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML }
+  { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML },
+  { uri: TEST_URI, name: "viewTest", title: "View test", description: "Diagnostic: a minimal view", html: testHTML }
 ];
 
 export function appResources() {
@@ -158,6 +166,14 @@ const TOOLS: McpToolDef[] = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: uiMeta(OVERVIEW_URI)
+  },
+  {
+    name: "viewTest",
+    title: "View Test",
+    description: "Diagnostic: shows a minimal test view (the text you give, and the time). Only to check that this client shows MCP app views.",
+    inputSchema: { type: "object", properties: { text: { type: "string", description: "Any text; the view shows it" } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: uiMeta(TEST_URI)
   }
 ];
 
@@ -488,6 +504,11 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       return stripeRule(x, company, a);
     case "overview":
       return overview(x, company);
+    case "viewTest": {
+      const text = typeof a.text === "string" ? a.text.slice(0, 500) : "";
+      const at = new Date().toISOString();
+      return answer(`Hello from OpenPolsia (${at})${text ? `: ${text}` : ""}. Where the client shows MCP app views, a small test view shows this too.`, { hello: "Hello from OpenPolsia", text, at });
+    }
   }
   return null;
 }

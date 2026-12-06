@@ -35,7 +35,7 @@
 // day). The account tools (listCompanies, switchCompany, createCompany,
 // activateCompany, billing, deleteCompany) run here (mcp-account.ts), the
 // rest in the company DO (mcp-tools.ts: the company AI's own tools under the
-// "mcp" scope), the app tools (pendingApprovals, decideCard, stripeRule,
+// "mcp" scope), the app tools (pendingApprovals, decideCard, stripeRule, viewTest,
 // overview) here with the DO's help (mcp-apps.ts). Every tool's title and
 // annotations: mcp-tool-meta.ts. Every call is logged in mcp_call (arguments in short,
 // secrets, secret values and Stripe request bodies masked; 30 days).
@@ -354,10 +354,12 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // Off for now: Fastmail's views render in claude.ai without a domain
       const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
       const view = readAppResource(uri, domain);
-      console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
-      // A view's read in the plain shape (no resultType or server _meta), the
-      // shape of views claude.ai does show
-      return view ? reply(rpcResult(id, inBrand(view))) : reply(rpcError(id, -32002, "Resource not found"));
+      // Which client read which view on which revision: whether a host that
+      // shows no view read it at all (viewTest's ui://openpolsia/test too)
+      console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view, client: clientName.slice(0, 40) || null, version: version || null }));
+      // As every other result: on 2026-07-28 a read MUST carry resultType,
+      // ttlMs and cacheScope (CacheableResult); before it, the plain shape
+      return view ? done(inBrand(view), PRIVATE_CACHE) : reply(rpcError(id, -32002, "Resource not found"));
     }
   }
 
