@@ -1,5 +1,5 @@
 // Inbound routing on a company's own email domains, like Cloudflare Email
-// Routing (migration 0061). Mail reaches us for every address on a verified,
+// Routing (migration 0064). Mail reaches us for every address on a verified,
 // receiving own domain (Resend's MX, inbound-mail.ts); what happens to it:
 //
 // - A rule for the exact address (mail_route; sales@ also matches

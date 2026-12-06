@@ -78,7 +78,7 @@ function platformDb() {
     CREATE TABLE domain_wildcard (zone TEXT, company_id TEXT, verified_at TEXT, dns_ok_at TEXT, created_at TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
-  db.exec(readFileSync(join(ROOT, "migrations/0061_mail_domains.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Founder')`).run();
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u2', 'other@beta.example', 'Other')`).run();

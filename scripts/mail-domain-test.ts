@@ -4,7 +4,7 @@
 // (valid, wrong, stale), recipient -> company (unverified and receiving-off
 // rows ignored), an existing MX never touched, the eval-company dry run, the
 // idempotent webhook, Resend's domain limit, and the plan sweep. Since
-// migration 0061: the part before the @ (checkLocalPart), any address on a
+// migration 0064: the part before the @ (checkLocalPart), any address on a
 // verified own domain and never on a shared one (resolveFrom), replies from
 // the address written to, several domains per company (the cap, the
 // default), Resend's limit counted here, release of every domain, the
@@ -117,7 +117,7 @@ function setupDb() {
       hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
-  db.exec(readFileSync(join(ROOT, "migrations/0061_mail_domains.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
   // (0044 adds a column to the secret links of 0041)
   db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -1217,7 +1217,7 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'founder_email'`).get() as any).pending, 0);
 });
 
-// --- Any address on own domains, several domains, routing (migration 0061) ---
+// --- Any address on own domains, several domains, routing (migration 0064) ---
 
 await test("checkLocalPart: a plain ASCII subset; reserved, platform names, +tags and lookalikes refused", () => {
   for (const ok of ["hello", "sales", "Sales", "first.last", "a", "team-2", "no_reply", "x".repeat(64)]) assert.ok("localPart" in checkLocalPart(ok), ok);
