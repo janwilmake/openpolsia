@@ -56,6 +56,7 @@ import {
   type SiteRef,
   type TikTokPrivacy
 } from "../platform/cards";
+import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import type { McpCompany } from "./mcp-account";
@@ -281,7 +282,7 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. tiktok: the founder\'s own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
+      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. tiktok: the founder\'s own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed; youtube: who can see a YouTube video (and its title), the founder\'s choice; reddit: the subreddit the founder named. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
     inputSchema: {
       type: "object",
       properties: {
@@ -301,6 +302,25 @@ const TOOLS: McpToolDef[] = [
             brand_organic: { type: "boolean", description: "Promotes the founder's own business (labeled Promotional content)" },
             brand_content: { type: "boolean", description: "A paid partnership for a third party (labeled Paid partnership; can't be private)" },
             is_aigc: { type: "boolean", description: "Made with AI (labeled AI-generated)" }
+          },
+          additionalProperties: false
+        },
+        youtube: {
+          type: "object",
+          description: "A post on YouTube: the founder's own choices (approve or edit; only what changes). Ask them, never choose for them.",
+          properties: {
+            privacyStatus: { type: "string", enum: [...YOUTUBE_PRIVACY], description: "Who can see the video (no default)" },
+            title: { type: "string", description: "The video's title (100 characters)" },
+            madeForKids: { type: "boolean", description: "Made for kids, as the founder says" }
+          },
+          additionalProperties: false
+        },
+        reddit: {
+          type: "object",
+          description: "A post on Reddit: the subreddit the founder named (they follow its rules), and link or text post",
+          properties: {
+            subreddit: { type: "string", description: 'The subreddit\'s name, e.g. "SaaS"' },
+            kind: { type: "string", enum: ["link", "self"], description: "link: the card's link; self: a text post" }
           },
           additionalProperties: false
         }
@@ -578,7 +598,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
     const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
     const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
     // Approving posts on the card's channels with a connected account, not yet posted on
-    const postsTo = channels.filter((ch) => connected.includes(ch) && !posted.includes(ch));
+    const postsTo = channels.filter((ch) => connected.includes(ch) && !posted.includes(ch) && postsFromAccount(ch, p));
     const name = (ch: string) => NETWORK_LABEL[ch as SocialNetwork] || ({ reddit: "Reddit", facebook: "Facebook" } as Record<string, string>)[ch] || ch;
     const names = (list: string[]) => list.map(name).join(", ").replace(/, ([^,]*)$/, " and $1");
     // The rest go by hand, where a link opens the network (Instagram, a
@@ -604,7 +624,8 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
           ]
         ]
       : [];
-    const tiktokNote = tiktok && postsTo.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "";
+    const tiktokNote =
+      (tiktok && postsTo.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "") + moreNote(p, postsTo);
     // The view's short form: no field table, one settings line
     const linkOf = (ch: string) => ((c as any).links || []).find((l: { channel?: string }) => l.channel === ch)?.url;
     const post: PostView = {
@@ -615,16 +636,22 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         url: posted.includes(ch) ? String(p._posted[ch]) : postsTo.includes(ch) ? null : linkOf(ch) ? String(linkOf(ch)) : null
       })),
       media: [],
-      settings: tiktok
-        ? [
+      settings:
+        [
+          tiktok
+            ? [
             tiktok.privacy_level ? TIKTOK_PRIVACY_SHORT[tiktok.privacy_level] : "Audience not chosen",
             `comments ${tiktok.allow_comment ? "on" : "off"}`,
             `duets ${tiktok.allow_duet ? "on" : "off"}`,
             `stitches ${tiktok.allow_stitch ? "on" : "off"}`,
             ...(tiktok.brand_content ? ["paid partnership"] : tiktok.brand_organic ? ["promotional"] : []),
             ...(tiktok.is_aigc ? ["AI-generated"] : [])
-          ].join(" · ")
-        : null,
+              ].join(" · ")
+            : null,
+          moreShort(p, channels)
+        ]
+          .filter(Boolean)
+          .join(" · ") || null,
       consent: tiktok && postsTo.includes("tiktok") ? tiktokConsent(tiktok) : null,
       hold:
         tiktok && postsTo.includes("tiktok") && tiktokMissing(p)
@@ -633,7 +660,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
             : !p.video
               ? "TikTok needs a video."
               : "Branded content can't be private on TikTok."
-          : null
+          : moreHold(p, postsTo)
     };
     return {
       ...base,
@@ -650,10 +677,11 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
       // so while it runs
       confirm: false,
       details: [
-        ...shown(["text", "channels", "tiktok", "media"]),
+        ...shown(["text", "channels", "tiktok", "media", ...MORE_SETTING_KEYS]),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
         ...(Array.isArray(p.media) && p.media.length ? ([["Media", p.media.map(String).join(", ")]] as [string, string][]) : []),
         ...tiktokRow,
+        ...moreRows(p, channels),
         ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])
       ],
       links,
@@ -836,6 +864,9 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const text = typeof a.text === "string" ? a.text : undefined;
   const reply = typeof a.answer === "string" && a.answer.trim() ? a.answer.trim() : undefined;
   const tiktok = a.tiktok && typeof a.tiktok === "object" && !Array.isArray(a.tiktok) ? (a.tiktok as Record<string, unknown>) : undefined;
+  // YouTube's and Reddit's settings (post-settings.ts), like TikTok's
+  const settings = Object.fromEntries(MORE_SETTING_KEYS.filter((k) => a[k] && typeof a[k] === "object" && !Array.isArray(a[k])).map((k) => [k, a[k] as Record<string, unknown>]));
+  const hasSettings = !!tiktok || Object.keys(settings).length > 0;
   if (!id) return fail("id is required (pendingApprovals lists the cards).");
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
@@ -851,7 +882,10 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (tiktok && !(card.kind === "post" && Array.isArray((card.payload as any)?.channels) && (card.payload as any).channels.includes("tiktok"))) {
     return fail("tiktok is for a post card on TikTok.");
   }
-  if (decision === "edit" && text === undefined && !tiktok) return fail('decision "edit" needs text: the new text.');
+  for (const k of Object.keys(settings)) {
+    if (!(card.kind === "post" && Array.isArray((card.payload as any)?.channels) && (card.payload as any).channels.includes(k))) return fail(`${k} is for a post card on ${k === "youtube" ? "YouTube" : "Reddit"}.`);
+  }
+  if (decision === "edit" && text === undefined && !hasSettings) return fail('decision "edit" needs text: the new text.');
   if (text !== undefined && action) return fail("This card can't be edited: approving it does exactly what it says.");
   if (reply && !plain) return fail("answer is for decision and other cards; this card's text goes in text.");
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
@@ -876,9 +910,12 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     );
   }
   // TikTok's choices: only what the founder changed, over what the card has
-  const tiktokEdit = tiktok ? { tiktok: { ...((card.payload as any)?.tiktok || {}), ...tiktok } } : {};
+  const tiktokEdit = {
+    ...(tiktok ? { tiktok: { ...((card.payload as any)?.tiktok || {}), ...tiktok } } : {}),
+    ...Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, { ...((card.payload as any)?.[k] || {}), ...v }]))
+  };
   const edits =
-    (text === undefined && !tiktok) || decision === "reject"
+    (text === undefined && !hasSettings) || decision === "reject"
       ? undefined
       : card.kind === "email_reply"
         ? { payload: { body: text } }
@@ -888,7 +925,10 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // A post: approving posts it from the connected accounts (social.ts; the
   // DO checks again), or, with none, marks it as posted by the founder
   const connected = card.kind === "post" ? await connectedNetworks(x.env, company.id) : [];
-  const posts = card.kind === "post" && ((cardView(card, x.origin, connected).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
+  // As the card will be once this call's edits are in (a subreddit named
+  // with the approval makes Reddit post from the account)
+  const edited = card.kind === "post" && edits && "payload" in edits ? { ...card, payload: { ...((card.payload as Record<string, unknown>) || {}), ...edits.payload } } : card;
+  const posts = card.kind === "post" && ((cardView(edited, x.origin, connected).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
   const input: FounderCardInput =
     decision === "edit"
       ? { edits }

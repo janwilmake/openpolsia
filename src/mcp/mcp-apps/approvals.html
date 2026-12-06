@@ -215,7 +215,7 @@
     return b;
   }
   function say(text) { var l = document.getElementById("live"); if (l) l.textContent = text || ""; }
-  var NETS = { tiktok: ["♪", "#000"], x: ["X", "#000"], linkedin: ["in", "#0a66c2"], bluesky: ["b", "#1185fe"], threads: ["@", "#000"], instagram: ["IG", "#d62976"], facebook: ["f", "#1877f2"], reddit: ["r", "#ff4500"] };
+  var NETS = { tiktok: ["♪", "#000"], x: ["X", "#000"], linkedin: ["in", "#0a66c2"], bluesky: ["b", "#1185fe"], threads: ["@", "#000"], instagram: ["IG", "#d62976"], facebook: ["f", "#1877f2"], reddit: ["r", "#ff4500"], youtube: ["▶", "#ff0000"], pinterest: ["P", "#e60023"], telegram: ["t", "#229ed9"], discord: ["d", "#5865f2"] };
   function names(list) { return list.join(", ").replace(/, ([^,]*)$/, " and $1"); }
   function labelOf(c, id) { var n = (c.post.networks || []).filter(function (x) { return x.id === id; })[0]; return n ? n.label : id; }
   // A network: posts (approving posts it there), link (the founder posts it: opens the link), posted
