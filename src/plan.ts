@@ -1,11 +1,10 @@
 // Active and inactive companies. A subscriber's plan covers
 // subscribed_company_count companies: those are active (company.active = 1).
-// The others are inactive: their website and apps stay online, but the AI
-// doesn't work on them (no tasks, routines or setup run, see the alarm in
-// company-do.ts) and the chat is off. The founder chooses which companies
-// are active (POST /api/companies/:id/activate); swapping one for another
-// is possible once a day. Users without a subscription keep the free plan:
-// every company is usable with credits and the flag is ignored.
+// The others are inactive: their website and apps stay online, but their
+// app crons pause and the paid-only tools refuse. The founder chooses which
+// companies are active (activateCompany over MCP, mcp-account.ts); swapping
+// one for another is possible once a day. Users without a subscription
+// keep the free plan and the flag is ignored.
 //
 // Filling a slot is always one conditional statement ("... AND fewer
 // active companies than the plan covers"), checked through meta.changes, so
@@ -56,16 +55,7 @@ export function isInactive(plan: Plan, company: { active?: number | null }): boo
   return plan.subscribed && company.active !== 1;
 }
 
-export async function isCompanyInactive(env: Env, userId: string, companyId: string): Promise<boolean> {
-  const plan = await getPlan(env, userId);
-  if (!plan.subscribed) return false;
-  const c = await env.DB.prepare(`SELECT active FROM "company" WHERE id = ? AND user_id = ?`)
-    .bind(companyId, userId)
-    .first<{ active: number | null }>();
-  return !!c && c.active !== 1;
-}
-
-/** Start whatever waits in a company (setup, tasks, routines) once it is active. */
+/** Wake a company once it is active: crons paused for the plan get another look. */
 export async function wakeCompany(env: Env, companyId: string): Promise<void> {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
   await stub.fetch(new Request("https://do/wake", { method: "POST" })).catch((e) =>
@@ -83,7 +73,7 @@ function fillSlot(env: Env, userId: string, companyId: string, now: string): D1P
 
 /**
  * Match the active companies to the plan's company count (after a checkout
- * or a quantity change, from update-quantity or the Stripe webhook).
+ * or a quantity change, from the Stripe webhook).
  * - More active than covered: the most recently activated ones become
  *   inactive, and that counts as the day's swap (so a smaller plan and a
  *   bigger one again can't be used to swap more often).

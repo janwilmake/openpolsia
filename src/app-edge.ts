@@ -268,9 +268,9 @@ function tooManyAtOnce(): Response {
 }
 
 /** Worker side: send a visit of an app to the company's DO (internal route
- *  /app-serve; the owner proxy blocks it): other companies' AI
- *  (bash-routes.ts). The DO serves and counts it (CompanyApps.serveFromWorker
- *  and onServed). */
+ *  /app-serve; the owner proxy blocks it). The company AI's bash used it
+ *  for other companies' apps; nothing in src calls it now. The DO serves
+ *  and counts it (CompanyApps.serveFromWorker and onServed). */
 export async function forwardToApp(request: Request, env: Env, target: AppTarget): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);

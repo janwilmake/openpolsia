@@ -1,0 +1,191 @@
+// The company tools an outside agent gets over MCP (mcp.ts, mcp-tools.ts),
+// by area: documents.ts, mail.ts, company.ts, and those of apps.ts,
+// repos.ts, trash.ts, stripe-tools.ts, mcp-upload.ts, mcp-secret.ts,
+// routine-triggers.ts and mcp-dashboard.ts. One access level (decision of
+// 6 December 2026): the founder is driving the agent, so it does what the
+// founder did on the dashboard, directly: mail (with the same limits, dry
+// run and untrusted markers), the founder's secrets (uploadSecretLink: the
+// value comes by a one-time link, never through the chat, see
+// mcp-secret.ts; deleteSecret), domains, updateCompany, and Stripe's API
+// in test and live mode without approval cards (stripeRequest; the live
+// refund caps still apply). repoCloneLink for the founder only; testApp
+// with every method. Each tool's own plan checks apply (a free company
+// deploys static apps only). Never here: deciding a card (the MCP has its
+// own, mcp-apps.ts), and setting a secret's value in a call.
+import { appTools } from "../apps";
+import { repoTools } from "../repos";
+import { trashTools, newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../trash";
+import { stripeTools, stripeRequestTool } from "../stripe-tools";
+import { uploadLinkTool } from "../mcp-upload";
+import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
+import { uploadSecretLinkTool } from "../mcp-secret";
+import { routineTriggerTools } from "../routine-triggers";
+import { companyTrash, type ToolContext } from "./context";
+import { documentTools } from "./documents";
+import { mailTools } from "./mail";
+import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
+
+export { companyTrash, type ToolContext } from "./context";
+
+/** The tools an outside agent gets, by name. */
+export const MCP_TOOL_NAMES = [
+  "whoami",
+  "readFile",
+  "listApps",
+  "appLogs",
+  "appUsage",
+  "appScriptRuns",
+  "queryAppDb",
+  "testApp",
+  "getAnalytics",
+  "listTasks",
+  "listCards",
+  "repoHistory",
+  "repoCloneLink",
+  "stripeStatus",
+  "stripeEvents",
+  "listSecrets",
+  "listTrash",
+  "uploadLink",
+  "writeFile",
+  "deployApp",
+  "promoteApp",
+  "rollbackApp",
+  "runAppScript",
+  "runAppCron",
+  "createRepo",
+  "commitFolder",
+  "restoreFromRepo",
+  "deleteApp",
+  "deleteDocuments",
+  "restoreFromTrash",
+  "stripeTestEvent",
+  "setupPayments",
+  "proposeCard",
+  "listMail",
+  "readMail",
+  "sendMail",
+  "draftReply",
+  "markNoReply",
+  "sendMessage",
+  "uploadSecretLink",
+  "deleteSecret",
+  "checkDomain",
+  "assignDomain",
+  "updateCompany",
+  "stripeRequest",
+  "stripeBranding",
+  "generateImage",
+  "restoreAppDb",
+  "deleteRepo",
+  ...MCP_DASHBOARD_TOOLS,
+  "setRoutineTrigger",
+  "listRoutineTriggers",
+  "deleteRoutineTrigger",
+  "testRoutineTrigger"
+] as const;
+
+/** Every company tool, in the order tools/list shows them. */
+export function companyTools(ctx: ToolContext): Record<string, any> {
+  const sql = ctx.sql;
+  // What these calls may still delete (DELETE_LIMITS; MCP: one budget per
+  // grant and UTC day, see mcp-tools.ts)
+  const deleteBudget = newDeleteBudget(sql, ctx.deleteBudgetId);
+  const docs = documentTools(ctx);
+  const info = companyInfoTools(ctx);
+  const all: Record<string, any> = limitDeletes(
+    {
+      // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
+      ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat") : {}),
+      readFile: docs.readFile,
+      writeFile: docs.writeFile,
+      listSecrets: info.listSecrets,
+      generateImage: docs.generateImage,
+      listTasks: info.listTasks,
+      // sendMail, readMail, listMail, proposeCard, listCards, draftReply, markNoReply
+      ...mailTools(ctx),
+      sendMessage: info.sendMessage,
+      checkDomain: info.checkDomain,
+      assignDomain: info.assignDomain,
+      getAnalytics: info.getAnalytics,
+      updateCompany: info.updateCompany,
+      // Git repos: createRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, deleteRepo
+      ...repoTools(ctx, ctx.onDataChange, deleteBudget),
+      // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
+      ...trashTools(
+        () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: ctx, slug: () => ctx.companySlug }),
+        sql,
+        ctx.onDataChange,
+        () => {},
+        deleteBudget
+      ),
+      ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: true })
+    },
+    deleteBudget
+  );
+  const keep: readonly string[] = MCP_TOOL_NAMES;
+  const out: Record<string, any> = {
+    whoami: whoamiTool(ctx),
+    ...Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name))),
+    uploadLink: uploadLinkTool(ctx),
+    uploadSecretLink: uploadSecretLinkTool(ctx),
+    deleteSecret: deleteSecretTool(ctx),
+    stripeRequest: stripeRequestTool({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange }),
+    // Events start the founder's Claude routines (routine-triggers.ts)
+    ...routineTriggerTools(ctx),
+    ...mcpDashboardTools(ctx)
+  };
+  // A customer's clone link gives code to someone else: only the
+  // founder's here
+  if (out.repoCloneLink) {
+    const t = out.repoCloneLink;
+    out.repoCloneLink = {
+      ...t,
+      description: t.description + ` Here only for "founder" (connected agents).`,
+      execute: async (input: { for?: string }, opts: unknown) =>
+        input?.for === "founder"
+          ? t.execute(input, opts)
+          : { error: `Connected agents: only for "founder" here. A customer link is a card the founder makes on the dashboard.` }
+    };
+  }
+  return out;
+}
+
+/** The names of the tools, for the checks. Builds the tools without
+ *  running any. */
+export function toolNames(): string[] {
+  const ctx = {
+    sql: { exec: () => [] },
+    db: {} as D1Database,
+    companyId: "c",
+    companySlug: "s",
+    companyName: "n",
+    resendApiKey: "",
+    apps: {} as ToolContext["apps"],
+    mcp: { grantId: "", origin: "" }
+  } as ToolContext;
+  return Object.keys(companyTools(ctx)).sort();
+}
+
+/** deleteApp and deleteRepo within the budget (DELETE_LIMITS): an agent
+ *  that read something hostile can't delete everything. */
+function limitDeletes<T extends Record<string, any>>(tools: T, budget: DeleteBudget): T {
+  const wrap = (name: string, kind: "apps" | "repos") => {
+    const t = tools[name];
+    if (!t?.execute) return;
+    (tools as any)[name] = {
+      ...t,
+      description: `${t.description} At most ${DELETE_LIMITS[kind]} per run.`,
+      execute: async (input: unknown, opts: unknown) => {
+        if (budget.left(kind) <= 0) return { error: spendDeletes(budget, kind) };
+        const out = await t.execute(input, opts);
+        if (out && !out.error) spendDeletes(budget, kind);
+        return out;
+      }
+    };
+  };
+  wrap("deleteApp", "apps");
+  wrap("deleteRepo", "repos");
+  return tools;
+}
+

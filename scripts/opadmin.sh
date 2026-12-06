@@ -4,35 +4,22 @@
 #   scripts/opadmin.sh login             # prints a link; approve it with your passkey
 #   scripts/opadmin.sh get /admin/api/companies?q=prep
 #   scripts/opadmin.sh get /admin/api/company/<id or slug>
-#   scripts/opadmin.sh post /admin/api/company/<id>/task '{"title":"...","description":"...","mode":"read"}'
 #   scripts/opadmin.sh delete /admin/api/eval/company/<id>
 #   scripts/opadmin.sh post /admin/api/company/<id>/stripe/fee-returns '{"mode":"live"}'
 #       OpenPolsia's fee on past refunds, 100 charges a call: a dry run that
 #       lists what would go back; add "apply":true to return it, and
 #       "after":"<next>" for the next page
 #
-# Run the company AI (every call is in the admin audit log, with the message):
-#   scripts/opadmin.sh chat <company> "message" [--write] [--persist] [--json] [--full]
-#       read mode (default): read-only tools, not stored in the founder's chat
-#         (--persist: store it anyway, as "via OpenPolsia support")
-#       --write: all tools, always stored in the chat as "via OpenPolsia support"
-#   scripts/opadmin.sh task <company> "title" ["description"] [--write] [--wait] [--json] [--full]
-#       a task "via OpenPolsia support" for one run, never charged (read-only
-#       tools unless --write); --wait: up to 5 minutes for it to finish, then its log
-#   scripts/opadmin.sh task-log <company> <task id> [--json] [--full]
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
-#   scripts/opadmin.sh eval [scenario ...] [--keep] [--report <file>] [--concurrency <n>]
-#       the scenarios in scripts/evals/ against fresh eval companies (see scripts/eval.mjs)
 #
 # <company> is a company id or slug. The token lasts 12 hours and is kept in
 # ~/.openpolsia/admin-token (mode 600). Requests: bearer token and JSON, no
-# Origin (src/admin-guard.ts).
+# Origin (src/admin-guard.ts). Every call is in the admin audit log.
 set -euo pipefail
 BASE="${OPENPOLSIA_URL:-https://openpolsia.com}"
 DIR="$HOME/.openpolsia"
 TOKEN_FILE="$DIR/admin-token"
-HERE="$(cd "$(dirname "$0")" && pwd)"
 # The default JSON body (a variable: "${x:-{\}}" breaks on bash 3.2)
 EMPTY='{}'
 
@@ -55,23 +42,6 @@ api() {
     curl -sS -X "$method" -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' -d "${body:-$EMPTY}" "$BASE$path"
   fi
 }
-
-# The answer and a compact trace of the tool calls (chat turns and tasks)
-TRACE_JQ='
-  def short($n): tostring | if length > $n then .[0:$n] + "…" else . end;
-  if (.error? // null) != null then "Error: \(.error)"
-  else
-    ([.toolCalls[]? | "  → \(.tool) \(.input | tojson | short(160))\n    ← \(if .error then "ERROR " + (.error | short(200)) else (.result | tojson | short(200)) end)"] | join("\n")),
-    "",
-    (.text // ""),
-    "",
-    ( "[" + ([ (if .mode then .mode else empty end),
-               (if .status then "task " + .status + (if .timedOut then " (still running)" else "" end) else empty end),
-               (if .persist == true then "stored in the chat" elif .persist == false then "not stored" else empty end) ] | join(", ")) + "] "
-      + "\(.model // "?")  \(.usage.inputTokens // 0) in / \(.usage.outputTokens // 0) out tokens  $\(((.costUsd // 0) * 10000 | round) / 10000)"
-      + (if .durationMs then "  \(.durationMs / 1000)s" elif .waitedMs then "  \(.waitedMs / 1000)s" else "" end)
-      + (if ((.errors // []) | length) > 0 then "\nErrors: " + (.errors | join("; ")) else "" end) )
-  end'
 
 case "${1:-}" in
   login)
@@ -98,54 +68,6 @@ case "${1:-}" in
     curl -s -X POST -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' -d "${3:-$EMPTY}" "$BASE$2" ;;
   delete)
     curl -s -X DELETE -H "Authorization: Bearer $(token)" -H 'Content-Type: application/json' -d "${3:-$EMPTY}" "$BASE$2" ;;
-  chat)
-    [ $# -ge 3 ] || { echo "Usage: $0 chat <company> \"message\" [--write] [--persist] [--json] [--full]" >&2; exit 1; }
-    company="$2"; message="$3"; shift 3
-    mode=read; persist=null; raw=0; q=""
-    for a in "$@"; do
-      case "$a" in
-        --write) mode=write ;;
-        --persist) persist=true ;;
-        --json) raw=1 ;;
-        --full) q="?full=1" ;;
-        *) echo "Unknown option $a" >&2; exit 1 ;;
-      esac
-    done
-    body=$(jq -n --arg m "$message" --arg mode "$mode" --argjson p "$persist" '{message: $m, mode: $mode} + (if $p == null then {} else {persist: $p} end)')
-    out=$(api POST "/admin/api/company/$(enc "$company")/chat$q" "$body")
-    if [ $raw = 1 ]; then echo "$out"; else echo "$out" | jq -r "$TRACE_JQ" 2>/dev/null || echo "$out"; fi ;;
-  task)
-    [ $# -ge 3 ] || { echo "Usage: $0 task <company> \"title\" [\"description\"] [--write] [--wait] [--json] [--full]" >&2; exit 1; }
-    company="$2"; title="$3"; shift 3
-    description=""
-    if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then description="$1"; shift; fi
-    mode=read; wait=false; raw=0; q=""
-    for a in "$@"; do
-      case "$a" in
-        --write) mode=write ;;
-        --wait) wait=true ;;
-        --json) raw=1 ;;
-        --full) q="?full=1" ;;
-        *) echo "Unknown option $a" >&2; exit 1 ;;
-      esac
-    done
-    body=$(jq -n --arg t "$title" --arg d "$description" --arg mode "$mode" --argjson w "$wait" '{title: $t, description: $d, mode: $mode, wait: $w}')
-    [ "$wait" = true ] && echo "Waiting for the task (up to 5 minutes) ..." >&2
-    out=$(api POST "/admin/api/company/$(enc "$company")/task$q" "$body")
-    if [ $raw = 1 ] || [ "$wait" != true ]; then echo "$out"; else echo "$out" | jq -r "$TRACE_JQ" 2>/dev/null || echo "$out"; fi ;;
-  task-log)
-    [ $# -ge 3 ] || { echo "Usage: $0 task-log <company> <task id> [--json] [--full]" >&2; exit 1; }
-    company="$2"; id="$3"; shift 3
-    raw=0; q=""
-    for a in "$@"; do
-      case "$a" in
-        --json) raw=1 ;;
-        --full) q="?full=1" ;;
-        *) echo "Unknown option $a" >&2; exit 1 ;;
-      esac
-    done
-    out=$(api GET "/admin/api/company/$(enc "$company")/task/$(enc "$id")$q")
-    if [ $raw = 1 ]; then echo "$out"; else echo "$out" | jq -r "$TRACE_JQ" 2>/dev/null || echo "$out"; fi ;;
   logs)
     [ $# -ge 3 ] || { echo "Usage: $0 logs <company> <app> [production|preview] [--limit <n>] [--json]" >&2; exit 1; }
     company="$2"; app="$3"; shift 3
@@ -163,11 +85,8 @@ case "${1:-}" in
     if [ $raw = 1 ]; then echo "$out"; else
       echo "$out" | jq -r 'if .error then "Error: \(.error)" elif (.lines | length) == 0 then "No log lines" else .lines[] | [.at, .level, (.status // "" | tostring), .text] | map(tostring) | map(select(. != "")) | join("  ") end' 2>/dev/null || echo "$out"
     fi ;;
-  eval)
-    shift
-    OPENPOLSIA_URL="$BASE" OPENPOLSIA_ADMIN_TOKEN="$(token)" exec node "$HERE/eval.mjs" "$@" ;;
   logout)
     rm -f "$TOKEN_FILE"; echo "Logged out" ;;
   *)
-    sed -n 2,26p "$0"; exit 1 ;;
+    sed -n 2,18p "$0"; exit 1 ;;
 esac

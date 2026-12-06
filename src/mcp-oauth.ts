@@ -28,8 +28,7 @@
 //
 // One access level, "full" (decision of 6 December 2026): a grant may do
 // what the founder does on the dashboard, deciding cards included
-// (mcp-apps.ts), except starting company AI runs (TOOL_SCOPES.mcp in
-// llm-operator.ts). The only
+// (mcp-apps.ts); the tools are MCP_TOOL_NAMES in tools/index.ts. The only
 // scope is "full"; a client that asks for another one (an old "read" or
 // "build") gets full access all the same, since the scope parameter isn't
 // read. Grants made for the old Read and Build presets were revoked

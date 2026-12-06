@@ -15,11 +15,11 @@
 // Who reaches what:
 // - a worker app: env.FILES (AppFiles in app-files.ts), its own
 //   <app>/<env>/ folder only, through ScopedFiles below
-// - the AI's bash: https://openpolsia.com/api/files/<path> and
-//   .../api/files/apps/<app>/<env>/<path> (handleFilesApi, answered
-//   in-process by bash-routes.ts for its company; 401 from the internet)
-// - the founder: /api/company/:id/files/... on the dashboard
-//   (handleOwnerFilesRoute: signed in, owner, same-origin writes)
+// - an agent over MCP: listFiles, fileLink and deleteFile (mcp-files.ts)
+//   call handleFilesApi in the company DO (/api/files/<path> and
+//   /api/files/apps/<app>/<env>/<path>; 401 from the internet)
+// - the founder: fileLink (a signed download link, mcp-files.ts); the
+//   dashboard's own files route went in step 9 of research/mcp-only.md
 // Nothing is public: an app serves a file itself if it wants to.
 //
 // Limits: MAX_FILE_BYTES per file, FILE_QUOTA_BYTES per company (all its
@@ -57,9 +57,6 @@ export const MAX_FILE_PATH = 400;
 const MAX_SEGMENT = 120;
 const MAX_DEPTH = 12;
 const MAX_LIST = 1000;
-/** Shown on the dashboard */
-export const DASHBOARD_COMPANY_FILES = 100;
-export const DASHBOARD_APP_FILES = 20;
 /** R2 keys: prefix and path together, in UTF-8 (R2 allows 1024 bytes) */
 const MAX_KEY_BYTES = 850;
 
@@ -631,8 +628,8 @@ export function download(f: FileInfo & { body?: ReadableStream }, opts: { attach
 }
 
 /**
- * The files API for the AI's bash (curl), answered in-process for its
- * company (bash-routes.ts):
+ * The files API, answered in-process for one company (mcp-files.ts calls
+ * it in the company DO; the company AI's bash called it with curl):
  *   GET    /api/files/<path>            download
  *   GET    /api/files/<folder>/         the folder as JSON (?all=1: every file below it)
  *   PUT    /api/files/<path>            upload (the body, or a multipart file)
@@ -714,102 +711,9 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
   }
 }
 
-/** From the public internet: refused (the API is for the AI's bash). */
+/** From the public internet: refused (the API is answered in-process only). */
 export function publicFilesResponse(): Response {
-  return json(401, { error: "The OpenPolsia files API is only for the AI. Apps use env.FILES; founders use their dashboard." });
-}
-
-// ---------- Dashboard (the founder) ----------
-
-/** A write that another site started (as isCrossSiteWrite in worker.ts). */
-function crossSiteWrite(request: Request, url: URL): boolean {
-  if (request.method === "GET" || request.method === "HEAD") return false;
-  const site = request.headers.get("sec-fetch-site");
-  if (site) return site !== "same-origin";
-  const origin = request.headers.get("origin");
-  return !!origin && origin !== url.origin;
-}
-
-/**
- * /api/company/:id/files/... for the signed-in owner:
- *   GET    .../files                     company files as JSON
- *   GET    .../files/<path>              download (attachment)
- *   GET    .../files/apps/<app>/<env>/<path>   download an app's file
- *   PUT    .../files/<path>              upload (company files; Content-Length needed, streamed;
- *                                        ?rename=1: "name (2).ext" when the name is taken)
- *   DELETE .../files/<path>              delete (company files)
- * Returns null for other paths.
- */
-export async function handleOwnerFilesRoute(
-  env: FilesBindings,
-  request: Request,
-  url: URL,
-  getSession: () => Promise<{ user: { id: string } } | null>,
-  /** Company files changed (the company DO refreshes its dashboards) */
-  onChange?: (companyId: string) => Promise<void>
-): Promise<Response | null> {
-  const m = url.pathname.match(/^\/api\/company\/([^/]+)\/files(\/.*)?$/);
-  if (!m) return null;
-  if (crossSiteWrite(request, url)) return json(403, { error: "Cross-site request blocked" });
-  const session = await getSession();
-  if (!session) return json(401, { error: "Unauthorized" });
-  const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(m[1], session.user.id).first<{ id: string }>();
-  if (!company) return json(404, { error: "Not found" });
-  const billing = await env.DB.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`)
-    .bind(session.user.id)
-    .first<{ subscription_status: string }>()
-    .catch(() => null);
-  const caller = { companyId: company.id, tier: (billing?.subscription_status === "active" ? "paid" : "free") as FilesTier };
-  const t = parseFilesTarget(m[2] || "/");
-  if ("error" in t) return json(400, { error: t.error });
-  const method = request.method.toUpperCase();
-  try {
-    const files = scoped(env, caller, t.scope);
-    if (method === "GET" || method === "HEAD") {
-      if (t.folder) {
-        const out = await files.list({ prefix: t.path, cursor: url.searchParams.get("cursor") || undefined });
-        return json(200, { files: out.files.map(infoJson), truncated: out.truncated, ...(out.cursor ? { cursor: out.cursor } : {}), usedBytes: await usedBytes(env.DB, caller.companyId), quotaBytes: FILE_QUOTA_BYTES[caller.tier] });
-      }
-      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
-      if (!f) return json(404, { error: "This file doesn't exist (anymore)." });
-      return download(f, { attachment: true });
-    }
-    if (t.scope.kind !== "company" || t.folder) return json(405, { error: "Only company files can be uploaded or deleted here." });
-    if (method === "PUT") {
-      const size = Number(request.headers.get("content-length"));
-      if (!request.headers.get("content-length") || !Number.isInteger(size) || size < 0) return json(411, { error: "The upload needs a Content-Length." });
-      if (size > MAX_FILE_BYTES) return json(413, { error: `A file can be at most ${MAX_FILE_BYTES / MB} MB.` });
-      if (size > 0 && !request.body) return json(400, { error: "No file in the request." });
-      const path = url.searchParams.get("rename") === "1" ? await freePath(files, t.path) : t.path;
-      const body = size === 0 ? new Uint8Array(0) : request.body;
-      if (size === 0) request.body?.cancel().catch(() => {});
-      const saved = await files.put(path, body, { size, contentType: contentTypeFor(path, request.headers.get("content-type"), false) });
-      await onChange?.(caller.companyId).catch(() => {});
-      return json(200, { saved: infoJson(saved) });
-    }
-    if (method === "DELETE") {
-      const deleted = await files.delete(t.path);
-      if (deleted) await onChange?.(caller.companyId).catch(() => {});
-      return deleted ? json(200, { deleted: t.path }) : json(404, { error: "This file doesn't exist (anymore)." });
-    }
-    return json(405, { error: "Method not allowed" });
-  } catch (e) {
-    return errorResponse(e);
-  }
-}
-
-/** A path that isn't taken yet: the path itself, else "name (2).ext", "name (3).ext", ... */
-async function freePath(files: ScopedFiles, path: string): Promise<string> {
-  const slash = path.lastIndexOf("/");
-  const dir = path.slice(0, slash + 1);
-  const name = path.slice(slash + 1);
-  const dot = name.lastIndexOf(".");
-  const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
-  for (let n = 1; n <= 20; n++) {
-    const candidate = n === 1 ? path : `${dir}${base} (${n})${ext}`;
-    if (!(await files.head(candidate))) return candidate;
-  }
-  throw new FilesError(409, "There are already many files with this name: rename the file first.");
+  return json(401, { error: "The OpenPolsia files API isn't public. Apps use env.FILES; in Claude, use listFiles and fileLink." });
 }
 
 // ---------- Trash (trash.ts) ----------
@@ -934,57 +838,6 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appKept:
       await forgetObject(env.DB, key);
     }
   };
-}
-
-// ---------- What the dashboard shows ----------
-
-export interface FileRow {
-  path: string;
-  size: number;
-  uploaded: string;
-}
-export interface FilesSummary {
-  company: FileRow[];
-  companyTruncated: boolean;
-  usedBytes: number;
-  quotaBytes: number;
-  maxFileBytes: number;
-  /** Live (production) files of each live app that has some */
-  apps: { app: string; files: FileRow[]; truncated: boolean }[];
-}
-
-/** For the dashboard's Files section: direct R2 lists (no daily cap: the
- *  founder's own view), or null when files aren't available. */
-export async function filesSummary(env: FilesBindings, companyId: string, tier: FilesTier, liveApps: string[]): Promise<FilesSummary | null> {
-  if (!env.FILES || !validCompanyId(companyId)) return null;
-  const bucket = env.FILES;
-  const rows = async (prefix: string, limit: number) => {
-    const r = await bucket.list({ prefix, limit });
-    return {
-      files: r.objects.map((o) => ({ path: o.key.slice(prefix.length), size: o.size, uploaded: new Date(o.uploaded).toISOString() })),
-      truncated: r.truncated
-    };
-  };
-  try {
-    const [company, used, apps] = await Promise.all([
-      rows(scopePrefix(companyId, { kind: "company" }), DASHBOARD_COMPANY_FILES),
-      usedBytes(env.DB, companyId),
-      Promise.all(
-        liveApps.filter(validAppSegment).map(async (app) => ({ app, ...(await rows(scopePrefix(companyId, { kind: "app", app, env: "production" }), DASHBOARD_APP_FILES)) }))
-      )
-    ]);
-    return {
-      company: company.files,
-      companyTruncated: company.truncated,
-      usedBytes: used,
-      quotaBytes: FILE_QUOTA_BYTES[tier],
-      maxFileBytes: MAX_FILE_BYTES,
-      apps: apps.filter((a) => a.files.length)
-    };
-  } catch (e) {
-    console.error("files: summary failed", String(e).slice(0, 200));
-    return null;
-  }
 }
 
 // ---------- Cleanup ----------

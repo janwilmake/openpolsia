@@ -1858,9 +1858,8 @@ export async function allowRefusedAppKind(db: D1Database, companyId: string, ref
 }
 
 /** The founder changes one kind of live request for apps: revokes an
- *  allowed one (a rule's id) or allows a refused one (a refusal's id). The
- *  Payments section (POST /api/company/:cid/stripe/(rules|refusals)/:id/
- *  (revoke|allow), worker.ts) and stripeRule over MCP (mcp-apps.ts). */
+ *  allowed one (a rule's id) or allows a refused one (a refusal's id):
+ *  stripeRule over MCP (mcp-apps.ts). */
 export async function changeAppRule(db: D1Database, companyId: string, action: "revoke" | "allow", id: string): Promise<boolean> {
   return action === "revoke" ? (await revokeAppRules(db, companyId, { id })) > 0 : allowRefusedAppKind(db, companyId, id);
 }

@@ -10,9 +10,10 @@ import { feeRebateProblems, type FeeMonthProblem } from "../stripe-fee-rebates";
 import { mcpMetrics } from "../mcp";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
-// AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
-// admin_image) and everything eval companies cost show as their own column.
-// Total cost and margin include them (it is money spent).
+// admin runs (admin_*: the company AI's support runs, admin images) and
+// everything eval companies cost show as their own column. Total cost and
+// margin include them (it is money spent). The company AI's past runs (chat,
+// task, parallel_*) stay in the cost of their weeks.
 const CUSTOMER_USAGE = notEvalCompany("company_id");
 const CUSTOMER_USAGE_U = notEvalCompany("u.company_id");
 const ADMIN_OR_EVAL = `(kind LIKE 'admin%' OR NOT ${CUSTOMER_USAGE})`;
@@ -37,7 +38,7 @@ export function webhookWarningsHTML(health: WebhookHealth[]): string {
       const last = h.lastError
         ? ` Last attempt to make it (${esc(String(h.lastError.at).slice(0, 16).replace("T", " "))} UTC), in Stripe's words: ${esc(h.lastError.message)}`
         : " No failure recorded yet; the 15-minute cron tries again.";
-      return `<p>${head} (the AI and the dashboard read recent charges from Stripe instead).${last}</p>`;
+      return `<p>${head} (stripeStatus reads recent charges from Stripe instead).${last}</p>`;
     });
   return lines.length ? `<div class="warn">${lines.join("")}</div>` : "";
 }
@@ -66,33 +67,6 @@ export function feeRebateWarningsHTML(rows: FeeMonthProblem[]): string {
     .map((r) => `<li>${esc(r.mode)} · ${esc(r.month)} · company ${esc(r.company_id)} · ${esc(String(r.error || "").slice(0, 200))} · ${esc(String(r.checked_at || "").slice(0, 16).replace("T", " "))} UTC</li>`)
     .join("");
   return `<div class="warn"><p><strong>Monthly fee refunds to look at</strong> (failed ones are tried again every 6 hours):</p><ul>${items}</ul></div>`;
-}
-
-/** Final task outcomes of the last 7 days: one row per setup step (the
- *  website-copy step has the website in its title, so those are grouped), and
- *  one row for all other tasks. Also served at /admin/api/task-outcomes. */
-export async function taskOutcomes(db: D1Database) {
-  const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
-  const { results } = await db
-    .prepare(
-      `SELECT CASE WHEN setup = 1 THEN
-                CASE WHEN title LIKE 'Research % and create a similar business'
-                     THEN 'Research <website> and create a similar business' ELSE title END
-              ELSE 'All other tasks' END AS task,
-              MAX(setup) AS setup, COUNT(*) AS runs,
-              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
-              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-         FROM task_event WHERE created_at >= ? AND ${CUSTOMER_USAGE}
-        GROUP BY task ORDER BY MAX(setup) DESC, runs DESC`
-    )
-    .bind(since)
-    .all<{ task: string; setup: number; runs: number; completed: number; failed: number }>();
-  const tasks = (results ?? []).map((r) => ({
-    ...r,
-    setup: r.setup === 1,
-    failure_pct: r.runs ? Math.round((1000 * r.failed) / r.runs) / 10 : 0
-  }));
-  return { since, tasks };
 }
 
 const cents = (n: number | null | undefined) => {
@@ -172,18 +146,16 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       .prepare(
         `WITH w AS (
            SELECT date(created_at, 'weekday 0', '-6 days') wk, 0 rev, cost_usd cost,
-                  CASE WHEN kind IN ('chat','task') AND ${CUSTOMER_USAGE} THEN cost_usd ELSE 0 END ai,
-                  CASE WHEN kind LIKE 'parallel%' AND ${CUSTOMER_USAGE} THEN cost_usd ELSE 0 END par,
                   CASE WHEN ${ADMIN_OR_EVAL} THEN cost_usd ELSE 0 END adm,
-                  CASE WHEN kind = 'task' AND ${CUSTOMER_USAGE} THEN quantity ELSE 0 END tasks, 0 signups, estimated est
+                  0 signups, estimated est
              FROM usage_event
            UNION ALL
-           SELECT date(created_at, 'weekday 0', '-6 days'), amount_usd, 0, 0, 0, 0, 0, 0, 0 FROM revenue_event
+           SELECT date(created_at, 'weekday 0', '-6 days'), amount_usd, 0, 0, 0, 0 FROM revenue_event
            UNION ALL
-           SELECT date(createdAt, 'weekday 0', '-6 days'), 0, 0, 0, 0, 0, 0, 1, 0 FROM "user" WHERE ${notEvalUser("id")}
+           SELECT date(createdAt, 'weekday 0', '-6 days'), 0, 0, 0, 1, 0 FROM "user" WHERE ${notEvalUser("id")}
          )
-         SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(ai) ai, SUM(par) par, SUM(adm) adm,
-                SUM(cost) cost, SUM(tasks) tasks, MAX(est) est
+         SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(adm) adm,
+                SUM(cost) cost, MAX(est) est
            FROM w GROUP BY wk ORDER BY wk DESC`
       )
       .all<any>(),
@@ -199,8 +171,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       .prepare(
         `SELECT CASE WHEN EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = c.user_id)
                      THEN 'Paying users' ELSE 'Not (yet) paying' END grp,
-                COUNT(DISTINCT c.user_id) users, SUM(u.cost_usd) cost,
-                SUM(CASE WHEN u.kind = 'task' THEN 1 ELSE 0 END) tasks
+                COUNT(DISTINCT c.user_id) users, SUM(u.cost_usd) cost
            FROM usage_event u JOIN company c ON c.id = u.company_id
           WHERE ${CUSTOMER_USAGE_U} AND u.kind NOT LIKE 'admin%'
           GROUP BY grp`
@@ -241,16 +212,6 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   });
   const feeProblems = await feeReturnProblems(db).catch(() => [] as FeeReturnProblem[]);
   const rebateProblems = await feeRebateProblems(db).catch(() => [] as FeeMonthProblem[]);
-  const outcomes = await taskOutcomes(db).catch((e) => {
-    console.error("task outcomes failed", String(e).slice(0, 200));
-    return null;
-  });
-  const outcomeRows = (outcomes?.tasks ?? [])
-    .map(
-      (t) =>
-        `<tr><td>${t.setup ? esc(t.task) : `<em>${esc(t.task)}</em>`}</td><td>${t.runs}</td><td>${t.completed}</td><td>${t.failed}</td><td>${t.failure_pct}%</td></tr>`
-    )
-    .join("");
   const reconcile = await reconcileReport(db).catch((e) => {
     console.error("reconcile report failed", String(e).slice(0, 200));
     return null;
@@ -273,13 +234,13 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   const rows = (weeks.results ?? [])
     .map(
       (w: any) =>
-        `<tr><td>${esc(w.wk)}${w.est ? ' <span title="AI cost estimated from activity">(est.)</span>' : ''}</td><td>${w.signups}</td><td>${w.tasks}</td><td>${usd(w.revenue)}</td><td>${usd(w.ai)}</td><td>${usd(w.par)}</td><td>${usd(w.adm)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
+        `<tr><td>${esc(w.wk)}${w.est ? ' <span title="cost estimated from activity">(est.)</span>' : ''}</td><td>${w.signups}</td><td>${usd(w.revenue)}</td><td>${usd(w.cost - w.adm)}</td><td>${usd(w.adm)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
     )
     .join("");
   const groups = (byGroup.results ?? [])
     .map(
       (g: any) =>
-        `<tr><td>${esc(g.grp)}</td><td>${g.users}</td><td>${g.tasks}</td><td>${usd(g.cost)}</td><td>${usd(g.users ? g.cost / g.users : 0)}</td></tr>`
+        `<tr><td>${esc(g.grp)}</td><td>${g.users}</td><td>${usd(g.cost)}</td><td>${usd(g.users ? g.cost / g.users : 0)}</td></tr>`
     )
     .join("");
   const users = (topUsers.results ?? [])
@@ -313,7 +274,7 @@ ${webhookWarningsHTML(webhooks)}
 ${feeReturnWarningsHTML(feeProblems)}
 ${feeRebateWarningsHTML(rebateProblems)}
 <h1>Revenue vs cost</h1>
-<p class="note">Live tracking since 29 Nov 2026 (AI cost per call from real token counts; Parallel cost estimated per call). Earlier weeks are backfilled: revenue from Stripe, AI cost estimated. Totals below cover the whole period.</p>
+<p class="note">Live tracking since 29 Nov 2026. Earlier weeks are backfilled: revenue from Stripe, the company AI's cost estimated. Cost includes the company AI's runs until it was removed (December 2026). Totals below cover the whole period.</p>
 <h2>Subscriptions now (Stripe)</h2>
 ${subs ? `<div class="kpis">
 <div class="kpi">Paying<b>${subs.paying}</b></div>
@@ -325,19 +286,16 @@ ${subs ? `<div class="kpis">
 <h2>All time</h2>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
-<div class="kpi">Cost (AI + Parallel)<b>${usd(totals?.cost)}</b></div>
+<div class="kpi">Cost<b>${usd(totals?.cost)}</b></div>
 <div class="kpi">of which admin &amp; evals<b>${usd(totals?.adm)}</b></div>
 <div class="kpi">Margin<b>${usd(margin)}</b></div>
 <div class="kpi">Payments<b>${totals?.payments ?? 0}</b></div>
 ${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="border-color:#b00020;color:#b00020"' : ""}>Email domains at Resend<b>${mail.atResend}</b><small>${mail.verified} verified${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ", near the plan limit" : ""}</small></div>` : ""}
 </div>
 <h2>Per week</h2>
-<p class="note">AI cost, Parallel, tasks run and sign-ups are customers' only. "Admin &amp; evals": AI runs started from the admin API (support chat turns and tasks) and everything eval companies cost; it counts in the margin.</p>
-<p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and AI cost (marked est.) is estimated from each week's AI steps at the measured old-model rate. The AI did not run from late August to 29 Nov 2026.</p>
-<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="8">No data yet</td></tr>'}</tbody></table></div>
-<h2>Task outcomes (last 7 days)</h2>
-<p class="note">Final outcome of each task run: setup steps one by one, then all other tasks together. Runs the AI provider turned away and that succeeded on a later retry count once, as completed. Also at /admin/api/task-outcomes.</p>
-<div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available right now"}</td></tr>`}</tbody></table></div>
+<p class="note">Cost and sign-ups are customers' only. "Admin &amp; evals": admin runs and everything eval companies cost; it counts in the margin.</p>
+<p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
+<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
 ${reconcileHtml}
 ${mcpHtml}
 <h2>Funnel by sign-up month</h2>
@@ -345,7 +303,7 @@ ${mcpHtml}
 <div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>
 <h2>Cost by user type</h2>
 <p class="note">"Not (yet) paying" includes users in their free trial and free users.</p>
-<div class="box"><table><thead><tr><th>Group</th><th>Users</th><th>Tasks run</th><th>Cost</th><th>Cost per user</th></tr></thead><tbody>${groups || '<tr><td colspan="5">No data yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Group</th><th>Users</th><th>Cost</th><th>Cost per user</th></tr></thead><tbody>${groups || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
 <h2>Most expensive users</h2>
 <div class="box"><table><thead><tr><th>User</th><th>Cost</th><th>Revenue</th><th>Margin</th></tr></thead><tbody>${users || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
 </main></body></html>`;

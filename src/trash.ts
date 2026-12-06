@@ -24,7 +24,7 @@
 //
 // This module only knows the table and the documents; each other kind
 // brings its own TrashHandler (apps.ts, files.ts, repos.ts), wired in
-// company-do.ts and llm-operator.ts.
+// tools/context.ts (companyTrash).
 
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -350,8 +350,9 @@ export class CompanyTrash {
 
 // ---------- Documents ----------
 
-/** The source of a downloaded document (bash-routes.ts) travels with it:
- *  a restored download is still marked as from outside. */
+/** The source of a document (doc-store.ts: one the company AI downloaded,
+ *  or one an outside agent wrote) travels with it: a restored one is still
+ *  marked as from outside. */
 function sourceOf(sql: any, id: string): string | null {
   try {
     const r = [...sql.exec("SELECT host FROM document_source WHERE id = ?", id)][0] as { host: string } | undefined;
@@ -529,16 +530,6 @@ export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({
 
 // ---------- For the AI ----------
 
-export function trashPromptSection(sql: any): string {
-  let items: TrashView[] = [];
-  try {
-    items = listTrash(sql).slice(0, 10);
-  } catch {}
-  return `Deleting: you delete things yourself, no card and no approval needed: deleteApp (an app), deleteDocuments (documents by id, or a whole folder), deleteRepo (a Git repo), and in bash curl -X DELETE on the files API (a company or app file). Everything you delete goes to the trash for ${TRASH_DAYS} days (an app keeps its code, data, files and domain, but stops serving), then it is deleted for good. restoreFromTrash puts it back; listTrash shows what is there. After deleting, tell the founder in one line what you deleted and that it can be undone for ${TRASH_DAYS} days (they also have an Undo button). When the founder asks you to delete something, or it is clearly yours to clean up (a draft, a temporary file, an app you replaced), just delete it; never make a card to ask. When they didn't ask and it is their work or something customers use, ask in the chat first. Never delete to work around a problem you can fix.${
-    items.length ? `\nIn the trash:\n${items.map((t) => `  ${t.line} (id ${t.id}, deleted for good at ${t.purgeAt.slice(0, 16).replace("T", " ")} UTC)`).join("\n")}` : ""
-  }`;
-}
-
 export function trashTools(
   trash: () => CompanyTrash,
   sql: any,
@@ -590,5 +581,3 @@ export function trashTools(
   };
 }
 
-/** Tools that change something (a free-plan chat reply using one costs a credit). */
-export const TRASH_WRITE_TOOLS = ["deleteDocuments", "restoreFromTrash"];

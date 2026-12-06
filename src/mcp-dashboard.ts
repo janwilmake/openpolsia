@@ -35,10 +35,10 @@ import { usesCloudflare } from "./domain-cloudflare";
 import { listRepos, reposHostUrl } from "./repos";
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
-import type { OperatorContext } from "./llm-operator";
+import type { ToolContext } from "./tools/context";
 import type { Company } from "./types";
 
-/** The tools mcpDashboardTools makes (TOOL_SCOPES.mcp in llm-operator.ts). */
+/** The tools mcpDashboardTools makes (MCP_TOOL_NAMES in src/tools/index.ts). */
 export const MCP_DASHBOARD_TOOLS = [
   "setAppEnabled",
   "listRepos",
@@ -69,7 +69,7 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
 
 /** The domain and email routes' rule: the Company plan, this company
  *  active (one the plan covers). */
-async function planOf(ctx: OperatorContext): Promise<{ eligible: boolean; refusal: string }> {
+async function planOf(ctx: ToolContext): Promise<{ eligible: boolean; refusal: string }> {
   const company = await ctx.db.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(ctx.companyId).first<Company>();
   const plan = company ? await getPlan(ctx.env!, company.user_id) : { subscribed: false, count: 0, lastSwitchAt: null };
   const eligible = !!company && plan.subscribed && !isInactive(plan, company);
@@ -112,7 +112,7 @@ function addressView(s: DomainStatus, links: { cloudflare?: string; share?: stri
   };
 }
 
-async function stepsOf(ctx: OperatorContext, input: unknown, share: boolean) {
+async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   const env = ctx.env!;
   const d = cleanDomain(input);
   if (!d) return { error: "Give a domain, e.g. example.com or www.example.com." };
@@ -172,7 +172,7 @@ async function stepsOf(ctx: OperatorContext, input: unknown, share: boolean) {
   };
 }
 
-async function mailView(ctx: OperatorContext, row: MailDomainRow) {
+async function mailView(ctx: ToolContext, row: MailDomainRow) {
   const v = await mailDomainView(row, ctx.companySlug);
   return {
     domain: v.domain,
@@ -186,7 +186,7 @@ async function mailView(ctx: OperatorContext, row: MailDomainRow) {
   };
 }
 
-export function mcpDashboardTools(ctx: OperatorContext) {
+export function mcpDashboardTools(ctx: ToolContext) {
   const noEnv = { error: "This can't be changed from here." };
   return {
     setAppEnabled: tool({

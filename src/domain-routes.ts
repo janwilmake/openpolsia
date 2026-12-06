@@ -75,8 +75,7 @@ const OWNER_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/(production|previe
 const SETUP_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/setup$/;
 const WILDCARD_RE = /^\/api\/company\/([^/]+)\/wildcard\/([a-z0-9.-]{3,253})$/;
 
-/** The routes above, or null for any other path. Call it on the main host
- *  before the generic /api/company/:id/* proxy. */
+/** The routes above (the domain page's), or null for any other path. */
 export async function handleDomainRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
   const p = url.pathname;
   if (p.startsWith("/domain-steps/")) return sharePage(request, env, url);

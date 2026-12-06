@@ -12,18 +12,15 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TESTS = {
-  "admin-run": ["admin-run-test"],
+  admin: ["admin-test"],
   analytics: ["analytics-test"],
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test"],
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
   "app-scripts": ["app-scripts-test"],
-  bash: ["bash-test"],
-  chat: ["chat-test", "chat-queue-test"],
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],
-  growth: ["growth-test"],
   "mail-domain": ["mail-domain-test"],
   mcp: ["mcp-test"], // the real worker, D1 on SQLite, the official MCP SDK client
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
@@ -43,8 +40,8 @@ if (!TESTS[name]) {
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-// Inside node_modules, so the bundle finds its packages (just-bash and
-// stripe stay external: Node loads them as they are)
+// Inside node_modules, so the bundle finds its packages (stripe stays
+// external: Node loads it as it is)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
@@ -58,7 +55,7 @@ try {
       platform: "node",
       outfile: out,
       logLevel: "error",
-      external: ["just-bash", "stripe"],
+      external: ["stripe"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts)
       loader: { ".html": "text", ".md": "text" },

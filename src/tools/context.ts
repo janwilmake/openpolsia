@@ -1,0 +1,73 @@
+// What every company tool gets (src/tools/): the company DO's SQL and
+// bindings, who calls, and the hooks the DO passes in. The tools run for an
+// outside agent over MCP (mcp-tools.ts builds this from the grant).
+import type { Env } from "../types";
+import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../trash";
+import { fileTrashHandler } from "../files";
+import { repoTrashHandler, type RepoCtx } from "../repos";
+import { MAIN_APP, type CompanyApps } from "../apps";
+import type { SiteRef } from "../cards";
+
+export interface ToolContext {
+  sql: any;
+  db: D1Database;
+  /** Workers AI binding, for generateImage */
+  ai?: Ai;
+  /** Artifacts binding, for Git repos (see repos.ts) */
+  artifacts?: Artifacts;
+  companyId: string;
+  companySlug: string;
+  resendApiKey: string;
+  companyName: string;
+  userEmail?: string;
+  userName?: string;
+  /** Has a real (paid or trial) subscription: app, repo and file limits */
+  paidSubscriber?: boolean;
+  /** Called when company metadata changes so the DO can update its stored values */
+  onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;
+  /** Called when data changes so the DO can notify its listeners */
+  onDataChange?: (type: string) => void;
+  /** The company's apps (deployApp and friends, see apps.ts) */
+  apps?: CompanyApps;
+  /** The delete budget these calls share (trash.ts DELETE_LIMITS; MCP: one
+   *  per grant and UTC day) */
+  deleteBudgetId?: string;
+  /** Who uses the tools, recorded with app script runs ("mcp:<client>") */
+  runBy?: string;
+  /** The worker's bindings (domains, files, Stripe) */
+  env?: Env;
+  /** Eval companies: email is stored as sent, never delivered (mail.ts) */
+  mailDryRun?: boolean;
+  /** The company's address on its own domain, once verified (mail-domain.ts);
+   *  sendMail uses it by itself */
+  mailFrom?: string;
+  /** An outside agent's call over MCP (mcp-tools.ts): its grant, the
+   *  platform origin its links point to (uploadLink, uploadSecretLink),
+   *  and what the DO does after a secret is deleted (deleteSecret) */
+  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean };
+}
+
+/** The company's trash with each kind's handler (trash.ts): documents here,
+ *  apps (apps.ts), files (files.ts) and repos (repos.ts). Used by the AI's
+ *  tools and the company DO (the founder's Undo, the purge). */
+export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?: CompanyApps; repo: RepoCtx; slug: () => string }): CompanyTrash {
+  const sql = o.sql;
+  return new CompanyTrash(sql, {
+    document: DOCUMENT_TRASH(sql),
+    ...(o.apps ? { app: o.apps.trashHandler(o.slug) } : {}),
+    ...(o.env ? { file: fileTrashHandler(o.env, o.companyId, (name) => !!o.apps?.hasApp(name) || !!inTrash(sql, "app", name)) } : {}),
+    repo: repoTrashHandler(o.repo)
+  });
+}
+
+/** The website's own domains when active (read by the DO before the call):
+ *  cards tag links to them, image URLs use them. */
+export const ownDomainsOf = (ctx: ToolContext) => ctx.apps?.knownOwnDomains() || {};
+export const siteOf = (ctx: ToolContext): SiteRef => ({ slug: ctx.companySlug, domain: ownDomainsOf(ctx)[MAIN_APP]?.production || null });
+
+/** Text from anywhere on one line: no line breaks or control characters, capped. */
+export function oneLine(v: unknown, max: number): string {
+  const s = String(v ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+}
+

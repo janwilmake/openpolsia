@@ -20,8 +20,7 @@ type Auth = ReturnType<typeof createAuth>;
 
 const ROUTE_RE = /^\/api\/company\/([^/]+)\/mail-domain(?:\/(check|local-part))?$/;
 
-/** The routes above, or null for any other path. Call it on the main host
- *  before the generic /api/company/:id/* proxy. */
+/** The routes above (the domain page's mail panel), or null for any other path. */
 export async function handleMailDomainRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
   const m = url.pathname.match(ROUTE_RE);
   if (!m) return null;

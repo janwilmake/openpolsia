@@ -64,18 +64,6 @@ export const ONBOARDING_MINUTES = 5;
 
 // ---------- The prompt ----------
 
-export function paymentsPromptSection(env: Env | undefined, available: boolean): string {
-  if (!available || !env) return "";
-  return `Payments (Stripe through OpenPolsia: no Stripe account or key to ask for):
-- In justBash, $STRIPE_KEY is this company's Stripe key in test mode, for https://${STRIPE_API_HOST} only. It is Stripe's own API (same paths and parameters as Stripe's docs): curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_KEY:" -d name="Workshop". Never ask the founder for a Stripe key; never use requestSecret for one.
-- Test payments: card 4242 4242 4242 4242, any future date, any CVC.
-- A worker app takes payments with "stripe": true in apps/<app>/openpolsia.json, or {"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}} to get Stripe's events. It gets env.STRIPE_KEY and env.STRIPE_API_HOST: fetch("https://" + env.STRIPE_API_HOST + "/v1/checkout/sessions", {method: "POST", headers: {Authorization: "Bearer " + env.STRIPE_KEY, "Content-Type": "application/x-www-form-urlencoded"}, body: new URLSearchParams({...})}), or the stripe library (an esm.sh bundle): new Stripe(env.STRIPE_KEY, {host: env.STRIPE_API_HOST, httpClient: Stripe.createFetchHttpClient()}). Check events with await stripe.webhooks.constructEventAsync(body, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET, undefined, Stripe.createSubtleCryptoProvider()) (or the same HMAC with crypto.subtle).
-- There: products, prices, customers, Checkout, payment links, payment and setup intents, subscriptions, invoices, coupons, promotion codes, refunds, the billing portal, events. Not: accounts, transfers, payouts, application fees, credit notes, webhook endpoints (use openpolsia.json). OpenPolsia takes its fee by itself: never set an application fee. The fee goes by the company's revenue in a calendar month: ${FEE_TEXT}. Stripe takes 20% of each payment, and early the next month the difference goes back to the founder by itself. When a payment of this month is refunded, the 20% on the refunded part goes back by itself. For a payment of an earlier month, the month's fee is worked out again on the lower revenue and only that difference goes back (within a day or so), not 20% of the refund.
-- Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key, reads and making products, prices, payment links and Checkout Sessions go straight through (no card, no approval: create a payment link yourself when the founder wants one), as long as they give nothing away: no discount, coupon or promotion code (allow_promotion_codes too), no trial over 30 days, no price's own trial (trial_from_plan) and no billing anchor without proration. So do customers (without a balance, coupon, discount or default card), billing portal sessions, setup intents and tax calculations. Everything else, and those with a giveaway, waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" saying what approving would allow; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Longer trials are approved by bucket (up to 60, 90, 180 or 365 days, or longer); trial_period_days and trial_end must be whole numbers (trial_end may be "now"). After a "no" that kind isn't asked about for 7 days; stripeStatus lists what is allowed and refused. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.
-- Did a payment come in? Check before you answer, never say you can't see it: stripeStatus reads the latest charges straight from Stripe (recentPayments, with OpenPolsia's fee), also when no webhook event arrived. In justBash: curl -sS "https://${STRIPE_API_HOST}/v1/charges?limit=10" -u "$STRIPE_LIVE_KEY:" for payments (live; $STRIPE_KEY for test mode), and "https://${STRIPE_API_HOST}/v1/checkout/sessions?status=complete&limit=10" for completed checkouts and payment links (payment_link says which).
-- stripeStatus shows where payments stand and the revenue; stripeEvents and stripeTestEvent help test an app's webhook.`;
-}
-
 // ---------- Live approval ----------
 
 const AMOUNT_KEY = /(^|\[)(amount|unit_amount|amount_off|amount_\w+)\]?$/;
@@ -248,17 +236,6 @@ async function askKindApproval(c: ApprovalContext, held: HeldRequest, holder: st
   if ("error" in out) return answer(`No card can be added now (${out.error}).`);
   c.onCard?.();
   return answer(`A card now asks them (${out.card.id}).`);
-}
-
-/** The AI's Stripe requests from bash (the in-process route): gated live
- *  requests become cards here, in the company DO. */
-export function aiStripeHandler(o: { env: Env; companyId: string; sql: any; slug: () => string; onCard?: () => void }) {
-  return (req: Request): Promise<Response> =>
-    handleStripeApi(req, o.env, {
-      via: "ai",
-      companyId: o.companyId,
-      approve: (held, holder) => askApproval({ sql: o.sql, env: o.env, companyId: o.companyId, slug: o.slug(), onCard: o.onCard }, held, holder)
-    });
 }
 
 /** The founder-only card actions of payments (passed to decideCard by the

@@ -10,7 +10,7 @@
 // The upload (PUT, or POST) is checked in the worker (handleMcpUpload: the
 // link, used at once; the grant still live, its user still the owner),
 // then unpacked in the company DO
-// (receiveUpload) with the rules of the AI's bash (bash-sandbox.ts): text
+// (receiveUpload) with the document rules (doc-store.ts): text
 // and .png/.jpg/.jpeg/.webp files become documents (up to
 // MAX_SAVED_DOC_BYTES each, decided by size before anything is decoded; an
 // app folder's limits apply); other binary or larger files become company
@@ -34,18 +34,27 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "./caps";
 import { b64url, sha256Hex } from "./encode";
-import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, newTitleError, strictUtf8, toBase64, type NotSaved } from "./bash-sandbox";
-import { appFolderLimit, markMcpDocuments, sqlDocStore } from "./bash-routes";
+import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "./doc-store";
 import { FilesError, ScopedFiles, trashedFileName } from "./files";
 import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
-import { chatNote } from "./chat-log";
+import { chatNote } from "./chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { ownedCompany } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
-import type { OperatorContext } from "./llm-operator";
+import type { ToolContext } from "./tools/context";
+import { MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES } from "./apps";
 import type { Env } from "./types";
+
+/** App folders keep the limits deployApp checks (apps.ts; the larger,
+ *  paid size here: deployApp holds a free company to its own). */
+const appFolderLimit: FolderLimit = (title) => {
+  const m = title.match(/^apps\/([a-z0-9-]{2,30})\//);
+  if (!m || m[1].includes("--")) return null;
+  const main = m[1] === MAIN_APP;
+  return { folder: `apps/${m[1]}`, maxFiles: main ? MAX_MAIN_APP_FILES : MAX_APP_FILES, maxBytes: main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES_PAID };
+};
 
 export const UPLOAD_PATH = "/mcp/upload/";
 export const UPLOAD_TTL_MS = 15 * 60_000;
@@ -73,7 +82,7 @@ export function uploadFolderError(folder: string, replace: boolean): string | nu
 // ---------- The tool ----------
 
 /** uploadLink (MCP Build only): a one-time upload URL for a folder. */
-export function uploadLinkTool(ctx: OperatorContext) {
+export function uploadLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Get a one-time URL to upload files into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). " +

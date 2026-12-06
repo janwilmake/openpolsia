@@ -14,14 +14,11 @@
 // request needs it, and to mask answers) and for a worker app that lists the
 // name in apps/<app>/openpolsia.json (its env, see apps.ts).
 //
-// Secrets have no host list: instead every
-// host a secret was sent to from bash is remembered (company_secret_use, the
-// last MAX_SECRET_USES per secret) and shown on the Secrets card, so the
-// founder can notice odd use.
+// Secrets have no host list. The hosts the company AI's bash sent a secret
+// to were remembered (company_secret_use, the last MAX_SECRET_USES per
+// secret); nothing adds to it since the AI is gone.
 
-import { chatAt } from "./chat-at";
 import { b64url, fromB64url } from "./encode";
-import { formatCard, pendingCardCount, MAX_PENDING_CARDS, type Card } from "./cards";
 import { APP_SETTINGS_FILE } from "./app-runtime";
 
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (
@@ -265,29 +262,6 @@ export function deleteSecret(sql: any, name: string): boolean {
   return had;
 }
 
-/** Bash sent these secrets to this host: remember it (newest
- *  MAX_SECRET_USES hosts per secret). Never the value or the path. */
-export function recordSecretUse(sql: any, names: string[], host: string, at = new Date().toISOString()) {
-  for (const name of new Set(names)) {
-    try {
-      sql.exec(
-        "INSERT INTO company_secret_use (name, host, at) VALUES (?, ?, ?) ON CONFLICT(name, host) DO UPDATE SET at = excluded.at",
-        name,
-        host.slice(0, 253),
-        at
-      );
-      sql.exec(
-        "DELETE FROM company_secret_use WHERE name = ? AND host NOT IN (SELECT host FROM company_secret_use WHERE name = ? ORDER BY at DESC, host LIMIT ?)",
-        name,
-        name,
-        MAX_SECRET_USES
-      );
-    } catch (e) {
-      console.error("secret use not recorded", String(e).slice(0, 200));
-    }
-  }
-}
-
 /** The real values (for the bash fetch and worker apps only), all or the
  *  given names. A value that can't be decrypted (the worker secret changed)
  *  is left out. */
@@ -336,107 +310,30 @@ export function maskVersion(sql: any): string {
   return `${secretsVersion(sql)}|${retired}`;
 }
 
-// ---------- "Add key" cards (requestSecret) ----------
-// The AI asks the founder for a key it needs: a "Needs you" card with the
-// name, the AI's reason and a password field. The value goes straight from
-// the browser to the Secrets endpoint (the same as the Secrets card); it is
-// never on the card, in chat, in a task log or in anything the AI gets back.
-// Saving the key (from the card or the Secrets card) closes the card.
-// payload._action makes it founder-only: the AI can't decide or edit it.
+// ---------- "Add key" cards ----------
+// The company AI asked the founder for a key it needed with a "Needs you"
+// card (name and reason, never the value). The AI is gone; cards it left
+// still show in pendingApprovals (mcp-apps.ts), point to uploadSecretLink,
+// and close when the key is saved. payload._action makes them founder-only.
 
 export const SECRET_REQUEST_KIND = "secret_request";
 export const SECRET_REQUEST_ACTION = "add_secret";
-/** "Add key" cards waiting at once. */
-export const MAX_SECRET_REQUESTS = 3;
 
 const OPEN_REQUESTS = `kind = '${SECRET_REQUEST_KIND}' AND status IN ('pending', 'sending')`;
 
-export function requestSecret(
-  sql: any,
-  slug: string,
-  input: { name?: unknown; why?: unknown; replace?: unknown },
-  /** The task that asks (it runs again once the key is there); else chat */
-  from: { taskId?: string } = {}
-): { card: Card; note: string } | { error: string } {
-  const name = String(input.name ?? "").trim().toUpperCase();
-  const bad = [...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0] ? secretNameError(name) : newSecretNameError(name);
-  if (bad) return { error: bad };
-  const why = String(input.why ?? "").trim().slice(0, 300);
-  if (!why) return { error: "why is required: one or two lines on what the key is for (which service, what you will do with it)." };
-  const exists = !![...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
-  if (exists && input.replace !== true) {
-    return { error: `${name} already exists: use $${name} in curl, or list it in an app's openpolsia.json. Only if the service rejects it, ask again with replace: true.` };
-  }
-  if (!exists && ([...sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n >= MAX_SECRETS) {
-    return { error: `The founder has ${MAX_SECRETS} secrets, the most there can be. Ask them in chat which one to delete first.` };
-  }
-  const open = [...sql.exec(`SELECT id, payload FROM card WHERE ${OPEN_REQUESTS}`)] as any[];
-  const same = open.find((c) => {
-    try {
-      return JSON.parse(c.payload).name === name;
-    } catch {
-      return false;
-    }
-  });
-  if (same) return { error: `A card asking for ${name} is already waiting for the founder (${same.id}).` };
-  if (open.length >= MAX_SECRET_REQUESTS) return { error: `${MAX_SECRET_REQUESTS} "Add key" cards are already waiting for the founder. Wait until they handle one.` };
-  if (pendingCardCount(sql) >= MAX_PENDING_CARDS) {
-    return { error: `There are already ${MAX_PENDING_CARDS} cards waiting for the founder. Don't add more until they handle some.` };
-  }
-  const id = crypto.randomUUID();
-  sql.exec(
-    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 'operator', ?)",
-    id,
-    SECRET_REQUEST_KIND,
-    `${exists ? "Replace" : "Add"} the key ${name}`,
-    why,
-    JSON.stringify({ name, ...(exists ? { replace: true } : {}), ...(from.taskId ? { taskId: from.taskId } : {}), _action: SECRET_REQUEST_ACTION }),
-    new Date().toISOString()
-  );
-  return {
-    card: formatCard([...sql.exec("SELECT * FROM card WHERE id = ?", id)][0], slug),
-    note: `The founder adds the key in their "Needs you" inbox; you never see it. Once listSecrets shows ${name}${exists ? " with a new date" : ""}, $${name} works from the next bash command.${from.taskId ? " This task runs again when the key is added: finish what you can now." : ""} Don't ask for the key in chat.`
-  };
-}
-
-/** The key was saved: its "Add key" cards are done (no value in them), and
- *  the AI that asked is woken: a task runs again (todo, now; one that is
- *  running now is left alone), a chat gets a short note for its next turn.
- *  Returns what changed, for the DO's live updates and alarm. */
-export function closeSecretRequests(sql: any, name: string): { cards: number; tasks: number; chat: boolean } {
-  const out = { cards: 0, tasks: 0, chat: false };
-  let closed: any[] = [];
+/** The key was saved: its "Add key" cards (asked for by the company AI
+ *  before it stopped) are done, with no value in them. Returns how many,
+ *  for the DO's live update. */
+export function closeSecretRequests(sql: any, name: string): number {
   try {
-    closed = [...sql.exec(`SELECT id, payload FROM card WHERE ${OPEN_REQUESTS} AND json_extract(payload, '$.name') = ?`, name)];
-    if (!closed.length) return out;
+    const closed = [...sql.exec(`SELECT id FROM card WHERE ${OPEN_REQUESTS} AND json_extract(payload, '$.name') = ?`, name)] as { id: string }[];
     const now = new Date().toISOString();
     for (const c of closed) {
       sql.exec(`UPDATE card SET status = 'done', decided_at = ?, result = ? WHERE id = ? AND ${OPEN_REQUESTS}`, now, `The founder added ${name}.`, c.id);
     }
-    out.cards = closed.length;
-    for (const c of closed) {
-      let taskId = "";
-      try {
-        taskId = String(JSON.parse(c.payload).taskId || "");
-      } catch {}
-      if (taskId) {
-        const was = [...sql.exec("SELECT status FROM task WHERE id = ?", taskId)][0] as any;
-        if (was && was.status !== "in_progress") {
-          sql.exec("UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?", now, taskId);
-          out.tasks++;
-        }
-      } else if (!out.chat) {
-        sql.exec(
-          "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
-          crypto.randomUUID(),
-          `(Note: the founder added the key ${name}. It can be used now as $${name}.)`,
-          chatAt(sql)
-        );
-        out.chat = true;
-      }
-    }
+    return closed.length;
   } catch (e) {
     console.error("closing key requests failed", String(e).slice(0, 200));
+    return 0;
   }
-  return out;
 }

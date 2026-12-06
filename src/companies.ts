@@ -1,6 +1,5 @@
-// Making and deleting a company, the same from the dashboard (worker.ts:
-// POST /api/companies, DELETE /api/companies/:id) and over MCP
-// (mcp-account.ts: createCompany, and deleteCompany's confirm link).
+// Making and deleting a company over MCP (mcp-account.ts: createCompany,
+// and deleteCompany's confirm link); the admin API deletes eval companies.
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { newCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "./mcp-oauth";
@@ -36,17 +35,14 @@ export function newCompanyName(method: string, sourceInput: string | undefined, 
 }
 
 /**
- * A new company: its row, then the company DO's /init. mcpOnly
- * (createCompany over MCP): no setup tasks and no routines, the founder's
- * own agent does that work. Since the company AI is gone (company-ai.ts),
- * /init makes none for POST /api/companies either.
+ * A new company: its row, then the company DO's /init. Nothing runs by
+ * itself: the founder's own agent does the setup work.
  */
 export async function createCompanyRecord(
   env: Env,
   user: NewCompanyUser,
   method: string,
-  sourceInput: string | undefined,
-  opts: { mcpOnly?: boolean } = {}
+  sourceInput: string | undefined
 ): Promise<{ id: string; name: string; slug: string; active: number | null }> {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -75,14 +71,11 @@ export async function createCompanyRecord(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        method,
-        sourceInput: sourceInput || undefined,
         companyId: id,
         companyName: name,
         companySlug: slug,
         userEmail: user.email || undefined,
-        userName: user.name || undefined,
-        ...(opts.mcpOnly ? { mcpOnly: true } : {})
+        userName: user.name || undefined
       })
     })
   );

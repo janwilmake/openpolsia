@@ -17,10 +17,6 @@ const IMAGE_EXT_RE = /\.(jpe?g|png|webp)$/i;
 export const IMAGE_TITLE_SQL =
   "(lower(title) LIKE '%.jpg' OR lower(title) LIKE '%.jpeg' OR lower(title) LIKE '%.png' OR lower(title) LIKE '%.webp')";
 
-/** Document columns for lists: image content (base64) left out, to keep
- *  responses small. Fetch a single document to get the image itself. */
-export const DOC_LIST_COLUMNS = `id, title, CASE WHEN ${IMAGE_TITLE_SQL} THEN '' ELSE content END AS content, created_at`;
-
 export function isImageTitle(title: string): boolean {
   return IMAGE_EXT_RE.test(title);
 }
@@ -113,7 +109,6 @@ export async function generateImage(
     db: D1Database;
     companyId: string;
     companySlug: string;
-    supportRun?: unknown;
     ownDomains?: OwnDomains;
     /** Keep the image it replaces (MCP: keepEditVersion); an error stops the replace */
     keepVersion?: (existing: { id: string; title: string; content: string; created_at: string }) => Promise<{ error: string } | { trashId: string }>;
@@ -161,7 +156,7 @@ export async function generateImage(
   let existing: any;
   let keptId: string | undefined;
   try {
-    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL, { admin: !!ctx.supportRun });
+    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL);
     existing = [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? LIMIT 1", title)][0];
     if (existing && ctx.keepVersion) {
       // An outside agent (MCP): the earlier image goes to the trash first,

@@ -39,7 +39,7 @@ Plan of 6 December 2026. OpenPolsia becomes one thing: an MCP server that a foun
 | MCP connections list and revoke (agents panel) | `listConnections`, `revokeConnection` |
 | Documents, trash, repos | Existing tools (`readFile`, `uploadLink`, `listTrash`, repo tools) |
 | AI tools missing from the MCP: `generateImage`, `restoreAppDb`, `deleteRepo` | Added to the MCP. `webSearch`, `webFetch` and `justBash` aren't needed: Claude has its own |
-| Support tasks run by the company AI (`support-tasks.ts`) | Support works through the admin API (`admin-run.ts`) |
+| Support tasks run by the company AI (`support-tasks.ts`) | Support works through the admin API (read and app endpoints) |
 | Evals of the company AI's prompt rules | The same evals, run against the skills |
 
 ## Steps
@@ -69,11 +69,21 @@ Each step is one PR that works on its own. Steps 1 to 7 come before the move; st
    - `/` becomes the `/mcp` page.
    - The company AI stops: no chat, no AI runs from the alarm.
    - App crons, app hosting, mail, Stripe and analytics keep running.
-9. **Delete.**
-   - The company AI: `llm-operator.ts` (except the tool definitions the MCP uses), the chat (`chat-log.ts`, `chat-at.ts`, `/chat*`), tasks and routines (`routines.ts`, `routine-texts.ts`, `growth.ts`, `support-tasks.ts`, `/tasks*`), and `bash-sandbox.ts` and the AI side of `bash-routes.ts`.
-   - The dashboard pages (`dashboard`, `side-panel`, `tasks`, `chat-items`, `needs-you`, `apps-card`, `analytics-panel`, `mail-panel`, `emails`, `email-box`, `payments-panel`, `secrets-card`, `domain-*`, `documents`, `trash-box`, `usage-panel`, `agents-panel`), `public/new.html`, and the AI cost lines in metrics.
-   - About 11,000 lines.
-   - The tools move from `llm-operator.ts` to their own modules first, so nothing the MCP uses goes.
+9. **Delete** (done, PR "MCP only, step 9").
+   - Gone: the company AI (`company-ai.ts` and its switch, `llm-operator.ts`, `chat-log.ts`, `chat-at.ts`, `routines.ts`, `routine-texts.ts`, `growth.ts`, `slots.ts`, `support-tasks.ts`, `admin-run.ts`, `bash-sandbox.ts`, `bash-routes.ts`, the guarded fetch in `net-guard.ts`), its prompt sections, `requestSecret`, the founder-email turn, the AI health check and the AI, Parallel and task lines in the daily report and `/admin/metrics` (past AI cost stays in its weeks' cost), `/admin/ai-activity`, `/admin/api/task-outcomes`, and `opadmin.sh` chat, task and eval.
+   - Gone: the old dashboard pages, the generic `/api/company/:id/*` proxy and the company DO routes only it reached (`/data`, `/secrets`, `/cards`, `/trash`, `/repos`, `/sse`, `/documents`, `GET /emails`, `/app-rollback`, `/analytics`, `/usage`, `/files-changed`, `/stats`), the dashboard's files route, `/api/companies` (GET, POST, activate, DELETE), billing checkout and update-quantity, the Stripe rules route and the company-scoped grant revoke.
+   - The MCP's tools moved to `src/tools/` first (`companyTools`, `MCP_TOOL_NAMES`); `tools/list` was the same 64 tools before and after. The document rules are in `doc-store.ts`, the internal log in `chat-note.ts`.
+   - Dependencies gone: `@ai-sdk/anthropic`, `just-bash`. `ai` stays (the tools), `zod` comes with it.
+   - Kept: `/dashboard` (the moved screen), `/dashboard/:id/domain` and its domain and mail-domain routes, the billing portal, Stripe onboarding, the user's grant revoke, the repos host, the admin API (with the eval company endpoints and `scripts/evals/skill-*.json`).
+   - Left to do:
+     - The eval runner (`scripts/eval.mjs`) went with the admin chat it drove; the skill scenarios and `scenario.mjs` stay, with no runner yet.
+     - `/app-serve` (`forwardToApp`, `serveFromWorker`): only the company AI's bash called it; still served, tested in `app-edge-test`.
+     - The AI's Stripe keys (`AI_HOLDER`, `AI_LIVE_HOLDER`, `aiKey`) stay: `stripeRequest` uses them.
+     - `listTasks` still reads the old task table, for setup-routines.
+   - Unused storage, not dropped (no migration):
+     - D1 tables: `ai_slot`, `task_event`.
+     - D1 columns: `user_billing.task_credits` and `tasks_used` (only the admin API and eval setup read or set them), the token columns of `usage_event` (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `user.credit` and `user.monthlySubscription` (older still). Rows of kind `chat`, `task`, `task_failed`, `chat_failed`, `parallel_*` and `admin_chat`/`admin_task` in `usage_event` stay as history.
+     - Company DO tables: `task` (read by `listTasks`, nothing writes it), `chat_message` (now only the internal log), `bash_net_log` (read by the admin API, nothing writes it), `company_secret_use` (read by `listSecrets`, nothing writes it), and the task columns (`recurrence`, `next_run_at`, `setup`, `routine`, `attempts`, `paused`, `source`, `scope`, `run_usage`, `delete_budget`).
 
 ## Risks
 
