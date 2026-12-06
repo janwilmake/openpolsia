@@ -29,9 +29,11 @@
 // text/html;profile=mcp-app, and the view talks JSON-RPC over postMessage
 // with the host (ui/initialize, ui/notifications/tool-result, tools/call).
 // The views are static, self-contained HTML (no outside requests, the
-// host's default CSP): the data comes in the tool results. The one
-// exception is uploadFiles' drop zone (mcp-upload-files.ts), which sends
-// files to the platform host (its origin in _meta.ui.csp.connectDomains).
+// host's default CSP): the data comes in the tool results. The exceptions:
+// uploadFiles' drop zone (mcp-upload-files.ts) sends files to the platform
+// host (its origin in _meta.ui.csp.connectDomains), and the approvals view
+// shows a post card's video and images from it (signed links, 15 minutes,
+// social-meta.ts mediaLink; the origin in resourceDomains).
 // Every result also has a short text version (content) for the model and
 // for clients without apps; structuredContent carries the same for the view.
 //
@@ -49,9 +51,12 @@ import {
   tiktokSettingsOf,
   TIKTOK_PRIVACY,
   TIKTOK_PRIVACY_LABEL,
+  MAX_POST_MEDIA,
   type Card,
-  type SiteRef
+  type SiteRef,
+  type TikTokPrivacy
 } from "../platform/cards";
+import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
@@ -76,7 +81,7 @@ import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-fil
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-7.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-8.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-5.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
@@ -88,40 +93,49 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/overview-3.html": OVERVIEW_URI,
   "ui://openpolsia/approvals-5.html": APPROVALS_URI,
   "ui://openpolsia/approvals-6.html": APPROVALS_URI,
-  "ui://openpolsia/overview-4.html": OVERVIEW_URI
+  "ui://openpolsia/overview-4.html": OVERVIEW_URI,
+  "ui://openpolsia/approvals-7.html": APPROVALS_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
 
 // connect: the view sends requests to the platform host (the drop zone's
-// uploads): its origin in the CSP the host makes (_meta.ui.csp)
+// uploads); media: it shows images and videos from it (a post card's). Its
+// origin in the CSP the host makes (_meta.ui.csp)
 const RESOURCES = [
-  { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false },
-  { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false },
-  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true }
+  { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false, media: true },
+  { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false, media: false },
+  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true, media: false }
 ];
+type ViewReach = { connect: boolean; media: boolean };
 
 /** A view's CSP: declared, even empty (claude.ai shows "There was a problem
- *  displaying content" for a view without it). Only the drop zone reaches
- *  out: to the platform host (origin, issuerOf), for its uploads. */
-const cspOf = (connect: boolean, origin: string) => ({ connectDomains: connect ? [origin] : [], resourceDomains: [] as string[] });
+ *  displaying content" for a view without it). Only the platform host
+ *  (origin, issuerOf: the connection's own brand) is ever reached: the drop
+ *  zone's uploads, the approvals view's media. */
+const cspOf = (r: ViewReach, origin: string) => ({ connectDomains: r.connect ? [origin] : [], resourceDomains: r.media ? [origin] : [] });
 
-/** A view's _meta: its CSP, and ChatGPT's domain for it. ChatGPT wants the
- *  app's own domain on every view ("Domain metadata is still required when
- *  submitting a plugin with UI": developers.openai.com/plugins/build/
- *  chatgpt-ui), the platform host here. Under its compatibility key
- *  openai/widgetDomain, not ui.domain: Claude reads ui.domain as its own
- *  sandbox origin (claudeAppDomain) and shows no view for any other value. */
-const viewMeta = (connect: boolean, origin: string, domain?: string) => ({
-  ui: { csp: cspOf(connect, origin), ...(domain ? { domain } : {}) },
-  "openai/widgetDomain": origin
-});
+/** A view's _meta: its CSP (also as ChatGPT's openai/widgetCSP), and
+ *  ChatGPT's domain for it. ChatGPT wants the app's own domain on every view
+ *  ("Domain metadata is still required when submitting a plugin with UI":
+ *  developers.openai.com/plugins/build/chatgpt-ui), the platform host here.
+ *  Under its compatibility key openai/widgetDomain, not ui.domain: Claude
+ *  reads ui.domain as its own sandbox origin (claudeAppDomain) and shows no
+ *  view for any other value. */
+const viewMeta = (r: ViewReach, origin: string, domain?: string) => {
+  const csp = cspOf(r, origin);
+  return {
+    ui: { csp, ...(domain ? { domain } : {}) },
+    "openai/widgetDomain": origin,
+    "openai/widgetCSP": { connect_domains: csp.connectDomains, resource_domains: csp.resourceDomains }
+  };
+};
 
 /** origin: the platform host (issuerOf) */
 export function appResources(origin: string) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.map(({ uri, name, title, description, connect }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME, _meta: viewMeta(connect, origin) }));
+  return RESOURCES.map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME, _meta: viewMeta(r, origin) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
@@ -131,7 +145,7 @@ export function readAppResource(uri: unknown, origin: string, domain?: string) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
   if (!r) return null;
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r.connect, origin, domain) }] };
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r, origin, domain) }] };
 }
 
 /** Claude (claude.ai, Desktop) shows a view only when the resource's
@@ -178,6 +192,19 @@ const CARD_SCHEMA = obj(
     links: { type: "array", items: obj({ label: STR, url: STR }) },
     secretName: { type: "string", description: "An Add key card's secret name (uploadSecretLink)" },
     postsTo: { type: "array", items: STR, description: "A post card: the networks approving posts it on (connected accounts, connectSocial)" },
+    post: {
+      type: "object",
+      description:
+        "A post card as it will look: its networks (posts: approving posts it there; link: posted by hand with the link; posted: done, url the post), its media (links valid 15 minutes), TikTok's settings in short, TikTok's consent line, and why it can't be posted yet (hold)",
+      properties: {
+        networks: { type: "array", items: obj({ id: STR, label: STR, state: { type: "string", enum: ["posts", "link", "posted"] }, url: orNull("string") }) },
+        media: { type: "array", items: obj({ type: { type: "string", enum: ["video", "image"] }, name: STR, url: STR }) },
+        settings: orNull("string"),
+        consent: orNull("string"),
+        hold: orNull("string")
+      },
+      required: ["networks", "media", "settings", "consent", "hold"]
+    },
     error: { type: ["string", "null"], description: "The last failure; the card waits to be approved again" }
   },
   ["id", "kind", "tag", "title", "body", "from", "status", "approve", "reject", "text", "answer", "confirm", "confirmReject", "money", "details", "links", "error"]
@@ -447,11 +474,58 @@ export interface CardView {
   secretName?: string;
   /** A post card: the networks approving posts it on (connected accounts) */
   postsTo?: string[];
+  /** A post card as the view shows it (PostView) */
+  post?: PostView;
   /** The last failure (the card waits to be approved again) */
   error: string | null;
 }
 
+export interface PostView {
+  /** The card's channels: posts (approving posts it there), link (the
+   *  founder posts it with url), posted (done: url is the post) */
+  networks: { id: string; label: string; state: "posts" | "link" | "posted"; url: string | null }[];
+  /** Its video and images, by signed links (withMediaLinks; empty until then) */
+  media: { type: "video" | "image"; name: string; url: string }[];
+  /** TikTok's settings in short: "Only me · comments off · ..." */
+  settings: string | null;
+  /** The line TikTok asks to show by the Post button */
+  consent: string | null;
+  /** Why approving can't post it yet (TikTok's audience not chosen, ...) */
+  hold: string | null;
+}
+
+/** A post card's media to show: the TikTok video, then payload.media; only
+ *  the types a media link serves (MP4, MOV, JPEG, PNG, GIF: social-meta.ts). */
+function postMediaPaths(p: Record<string, any>): { path: string; type: "video" | "image" }[] {
+  const all = [p.video, ...(Array.isArray(p.media) ? p.media : [])].filter((x) => typeof x === "string" && x).map((x: string) => x.replace(/^\/+/, ""));
+  return [...new Set(all)]
+    .map((path) => ({ path, type: /\.(mp4|mov)$/i.test(path) ? ("video" as const) : /\.(jpe?g|png|gif)$/i.test(path) ? ("image" as const) : null }))
+    .filter((m): m is { path: string; type: "video" | "image" } => !!m.type)
+    .slice(0, MAX_POST_MEDIA);
+}
+
+const VIEW_MEDIA_TTL_MS = 15 * 60_000;
+/** The views' post cards get their media: signed links on the connection's
+ *  own origin (social-meta.ts mediaLink: this company's files and image
+ *  documents, images and videos only, 15 minutes). */
+async function withMediaLinks(x: AppToolContext, companyId: string, pairs: [Card, CardView][]): Promise<void> {
+  if (!x.env.BETTER_AUTH_SECRET) return;
+  await Promise.all(
+    pairs.map(async ([c, v]) => {
+      if (!v.post) return;
+      v.post.media = await Promise.all(
+        postMediaPaths((c.payload || {}) as Record<string, any>).map(async (m) => ({
+          type: m.type,
+          name: m.path.split("/").pop() || m.path,
+          url: await mediaLink(x.env, companyId, { path: m.path, kind: m.type === "video" ? "file" : "any" }, { origin: x.origin, ttlMs: VIEW_MEDIA_TTL_MS })
+        }))
+      );
+    })
+  );
+}
+
 const asText = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+const TIKTOK_PRIVACY_SHORT: Record<TikTokPrivacy, string> = { PUBLIC_TO_EVERYONE: "Everyone", MUTUAL_FOLLOW_FRIENDS: "Friends", FOLLOWER_OF_CREATOR: "Followers", SELF_ONLY: "Only me" };
 const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ? String((c.payload as any)._action) : "");
 
 /** A card for the founder: what it is, what approving and rejecting do, its
@@ -525,6 +599,36 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         ]
       : [];
     const tiktokNote = tiktok && postsTo.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "";
+    // The view's short form: no field table, one settings line
+    const linkOf = (ch: string) => ((c as any).links || []).find((l: { channel?: string }) => l.channel === ch)?.url;
+    const post: PostView = {
+      networks: channels.map((ch) => ({
+        id: ch,
+        label: name(ch),
+        state: posted.includes(ch) ? "posted" : postsTo.includes(ch) ? "posts" : "link",
+        url: posted.includes(ch) ? String(p._posted[ch]) : postsTo.includes(ch) ? null : linkOf(ch) ? String(linkOf(ch)) : null
+      })),
+      media: [],
+      settings: tiktok
+        ? [
+            tiktok.privacy_level ? TIKTOK_PRIVACY_SHORT[tiktok.privacy_level] : "Audience not chosen",
+            `comments ${tiktok.allow_comment ? "on" : "off"}`,
+            `duets ${tiktok.allow_duet ? "on" : "off"}`,
+            `stitches ${tiktok.allow_stitch ? "on" : "off"}`,
+            ...(tiktok.brand_content ? ["paid partnership"] : tiktok.brand_organic ? ["promotional"] : []),
+            ...(tiktok.is_aigc ? ["AI-generated"] : [])
+          ].join(" · ")
+        : null,
+      consent: tiktok && postsTo.includes("tiktok") ? tiktokConsent(tiktok) : null,
+      hold:
+        tiktok && postsTo.includes("tiktok") && tiktokMissing(p)
+          ? !tiktok.privacy_level
+            ? "Who can see it on TikTok? Say it in the chat first."
+            : !p.video
+              ? "TikTok needs a video."
+              : "Branded content can't be private on TikTok."
+          : null
+    };
     return {
       ...base,
       tag: "Post",
@@ -536,7 +640,9 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         : { label: "Mark as posted", does: "Marks it done once the founder posted it (each link opens a site with the text filled in)." },
       reject: { label: "Reject", does: "Closes the card; nothing is posted." },
       text: { label: "Post", value: String(p.text || "") },
-      confirm: postsTo.length > 0,
+      // One click: the view shows what is posted where, and the button says
+      // so while it runs
+      confirm: false,
       details: [
         ...shown(["text", "channels", "tiktok", "media"]),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
@@ -545,7 +651,8 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])
       ],
       links,
-      postsTo
+      postsTo,
+      post
     };
   }
   if (action) {
@@ -686,6 +793,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
       const connected = await connectedNetworks(x.env, company.id);
       const views = cards.map((c) => cardView(c, x.origin, connected));
+      await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
@@ -771,6 +879,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
   const view = cardView(out.body.card, x.origin, connected);
+  await withMediaLinks(x, company.id, [[out.body.card, view]]);
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };

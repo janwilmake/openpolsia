@@ -4493,7 +4493,13 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
   assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
-    assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN }, `${r.uri}: the view settings on the list entry (ChatGPT's domain: the platform host)`);
+    // The approvals view shows a post card's video and images from the platform host
+    const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
+    assert.deepEqual(
+      r._meta,
+      { ui: { csp: { connectDomains: [], resourceDomains } }, "openai/widgetDomain": ORIGIN, "openai/widgetCSP": { connect_domains: [], resource_domains: resourceDomains } },
+      `${r.uri}: the view settings on the list entry (ChatGPT's domain and CSP: the platform host)`
+    );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
   for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI]) {
@@ -5268,9 +5274,13 @@ await test("uploadFiles: listed with its view; the view served with its CSP (con
   const c = read.result.contents[0];
   assert.equal(c.mimeType, MCP_APP_MIME);
   assert.deepEqual(c._meta.ui.csp, { connectDomains: ["https://openpolsia.com"], resourceDomains: [] });
-  // The other views reach nothing
+  assert.deepEqual(c._meta["openai/widgetCSP"], { connect_domains: ["https://openpolsia.com"], resource_domains: [] }, "ChatGPT's form too");
+  // The other views send nothing (the approvals view only shows media from the platform host)
   const other = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: APPROVALS_URI } })).json()) as any;
-  assert.deepEqual(other.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
+  assert.deepEqual(other.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: ["https://openpolsia.com"] });
+  const retired = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: "ui://openpolsia/approvals-7.html" } })).json()) as any;
+  assert.equal(retired.result.contents[0].uri, "ui://openpolsia/approvals-7.html", "the last approvals URI still answers (chats that name it)");
+  assert.deepEqual(retired.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: ["https://openpolsia.com"] }, "with the new view and its CSP");
   assert.match(c.text, /^<!DOCTYPE html>/);
   assert.match(c.text, /protocolVersion: "2026-01-26"/);
   assert.match(c.text, /#10120f/, "the dark look");
@@ -5835,7 +5845,7 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   assert.equal(typeof view.body.result.ttlMs, "number");
   assert.equal(view.body.result.cacheScope, "private");
   assert.equal(view.body.result.contents[0].mimeType, MCP_APP_MIME);
-  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN });
+  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN, "openai/widgetCSP": { connect_domains: [], resource_domains: [] } });
   const tools = await modern(sk.access_token, 4, "tools/list");
   assert.equal(tools.body.result.resultType, "complete");
   assert.equal(tools.body.result.cacheScope, "private");
