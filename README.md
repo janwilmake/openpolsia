@@ -1,8 +1,8 @@
-# Open Polsia
+# OpenPolsia / Firmkit
 
-**Every business starts lost in a forest of tools.** Which host, which database, which email, which payments? Then accounts, keys and bills for each, and wiring them together. Open Polsia is all of it, already set up, inside Claude.
+**Every business starts lost in a forest of tools.** Which host, which database, which email, which payments? Then accounts, keys and bills for each, and wiring them together. OpenPolsia (also sold as [Firmkit](https://firmkit.cc): the same product and tools under a second brand) is all of it, already set up, inside Claude.
 
-**[Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp)**, or add `https://openpolsia.com/mcp` as a custom connector. Free to start. Then open the Code tab in the Claude app, or use Claude Code.
+**[Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp)**, or add `https://openpolsia.com/mcp` as a custom connector. Free to start. Then ask Claude in a chat or in the Code tab. On the Firmkit brand: `https://firmkit.cc/mcp`.
 
 [Pricing](https://openpolsia.com/pricing): free, or US$50 per company per month. A fee on sales by monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000 and 5% above.
 
