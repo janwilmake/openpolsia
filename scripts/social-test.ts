@@ -79,7 +79,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -194,7 +194,7 @@ await test("inert until each app's keys are set: every tool and the link page sa
   }
   const list = await tool("listSocialAccounts");
   assert.deepEqual(
-    list.json.accounts.map((a: any) => [a.network, a.status]),
+    list.json.accounts.map((a: any) => [a.network, a.status]).slice(0, 3),
     [["linkedin", "Not available yet: LinkedIn app pending approval."], ["x", "Not available yet: X app pending approval."], ["bluesky", "not connected"]]
   );
   assert.equal(q("SELECT COUNT(*) AS n FROM social_connect_link")[0].n, 0, "no link made");
@@ -497,7 +497,7 @@ await test("the founder approves: posted on each connected network with ?ref=<ne
   assert.match(r.text, /Result: Posted on X: https:\/\/x\.com\/acme_co\/status\/9001/);
   assert.match(notes.at(-1)!, /^posted the card `Launch post`$/);
   const counts = (await tool("listSocialAccounts")).json.accounts.map((a: any) => a.postsToday);
-  assert.deepEqual(counts, [1, 1, 1]);
+  assert.deepEqual(counts.slice(0, 3), [1, 1, 1]);
 });
 
 await test("a failure keeps what was posted: approving again posts only the rest", async () => {
@@ -662,7 +662,7 @@ await test("a deleted company's accounts and links go; the cron prunes old links
 });
 
 await test("routes: an unknown network or path isn't ours; a link of one network doesn't open as another's", async () => {
-  assert.equal((await call(`${ORIGIN}/connect/facebook/callback`, { headers: { cookie: founder } })).status, 404);
+  assert.equal((await call(`${ORIGIN}/connect/myspace/callback`, { headers: { cookie: founder } })).status, 404);
   const link = (await tool("connectSocial", { network: "x" })).json.url as string;
   assert.equal((await call(link.replace("/connect/x/", "/connect/linkedin/"), { headers: { cookie: founder } })).status, 404);
   assert.equal((await call(`${ORIGIN}/connect/x/opsc_short`, { headers: { cookie: founder } })).status, 404);

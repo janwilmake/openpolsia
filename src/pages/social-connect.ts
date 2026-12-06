@@ -1,7 +1,8 @@
 // The pages of a connectSocial link (/connect/<network>/<token>,
 // social-connect.ts): the founder, signed in as the company's owner,
-// continues to the network's sign-in (LinkedIn, X) or types a Bluesky
-// handle and app password; then one line: connected, or why not. The
+// continues to the network's sign-in (LinkedIn, X, Threads, Instagram,
+// Facebook) or types a Bluesky handle and app password; Facebook with
+// several Pages: picks one; then one line: connected, or why not. The
 // secret link pages' look and headers (pages/mcp-secret.ts): no script,
 // nothing from elsewhere, never framed or cached, no referrer; the form
 // posts back to the same URL. A password is never put back into the page.
@@ -9,7 +10,8 @@ import { escapeHtml } from "../types";
 import { page } from "./mcp-secret";
 
 export interface ConnectView {
-  network: "linkedin" | "x" | "bluesky";
+  /** linkedin, x, bluesky, threads, instagram, facebook */
+  network: string;
   label: string;
   companyName: string;
   ownerEmail: string;
@@ -37,11 +39,39 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}`;
 <p class="can">An app password, never your own: Bluesky → Settings → Privacy and security → App passwords. Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
     );
   }
+  const hint = HINTS[v.network] ? `<p class="can">${HINTS[v.network]}</p>` : "";
   return page(
     `Connect ${v.label}`,
     `${head}
 <form method="post"><button type="submit">Continue to ${label}</button></form>
-<p class="can">Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
+${hint}<p class="can">Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
+  );
+}
+
+const HINTS: Record<string, string> = {
+  instagram: "A professional Instagram account (business or creator).",
+  facebook: "Allow posting, then pick the company&#39;s Page."
+};
+
+/** Facebook: the Pages the founder may post on; they pick the company's.
+ *  Page names are Facebook's (outside text): escaped. */
+export function pagePickerHTML(v: { companyName: string; pages: { id: string; name: string }[]; choice: string; minutes: number }): string {
+  const options = v.pages
+    .map(
+      (p, i) =>
+        `<label style="display:block;margin:0 0 8px"><input type="radio" name="page" value="${escapeHtml(p.id)}"${i === 0 ? " checked" : ""}> ${escapeHtml(p.name)}</label>`
+    )
+    .join("\n");
+  return page(
+    "Pick the Page",
+    `<h1>Pick the Page</h1>
+<p class="muted">For ${escapeHtml(v.companyName)}. Posts you approve go out on this Page.</p>
+<form method="post" action="/connect/facebook/pick">
+<input type="hidden" name="choice" value="${escapeHtml(v.choice)}">
+${options}
+<button type="submit">Connect this Page</button>
+</form>
+<p class="can">Works once, for ${v.minutes} minutes.</p>`
   );
 }
 

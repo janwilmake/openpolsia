@@ -49,6 +49,7 @@ import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp-up
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./social-connect";
 import { pruneSocialLinks } from "./social";
+import { META_PATH, metaCron } from "./social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
@@ -107,6 +108,9 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   const p = url.pathname;
   if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
+  // Meta's deauthorize and data deletion callbacks: server to server, the
+  // signed_request is their proof (social-meta.ts)
+  if (p.startsWith(META_PATH)) return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
   const origin = request.headers.get("origin");
@@ -217,6 +221,8 @@ export default {
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
+      // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
+      ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));

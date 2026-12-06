@@ -1,0 +1,818 @@
+// Meta's networks for first-party social posting (social.ts has the tools
+// and the other networks; social-connect.ts the link pages): Threads,
+// Instagram (a professional account, Instagram API with Instagram Login)
+// and a Facebook Page. Endpoints, scopes and flows as Meta documents them
+// (developers.facebook.com/docs/threads, /docs/instagram-platform/
+// instagram-api-with-instagram-login, /docs/pages-api):
+//
+// - Sign-in: OAuth with the network's own app (Meta gives Threads and
+//   Instagram an app id and secret of their own: THREADS_APP_ID and
+//   THREADS_APP_SECRET, INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET; Facebook
+//   Login uses the Meta app's META_APP_ID and META_APP_SECRET). A network is
+//   off until its pair is set. No PKCE (none of the three documents it for
+//   a web server app): the state is single use and bound to the founder and
+//   the link (social-connect.ts), the code exchange needs the app secret.
+// - Tokens: Threads and Instagram give a short-lived token (1 hour) that is
+//   exchanged at once for a long-lived one (60 days); it is renewed (same
+//   endpoint family, once it is 24 hours old) when a post or the daily cron
+//   finds it within RENEW_BEFORE_MS of its end. Facebook: the long-lived
+//   user token only fetches the Pages (/me/accounts); the Page token it
+//   gives doesn't expire and is the only one kept. Tokens are sealed like
+//   the other networks' (social.ts saveAccount), never logged or returned.
+// - Posting (only on the founder's approval of a post card): a media
+//   container, its status polled until FINISHED (videos take a while), then
+//   publish; the post's permalink is asked for. Threads: TEXT, IMAGE, VIDEO
+//   or CAROUSEL, 500 characters. Instagram: always an image (JPEG) or video
+//   (REELS), or a CAROUSEL; 2,200 characters, 30 hashtags, 20 mentions;
+//   its own daily publishing limit is checked first (content_publishing_
+//   limit; Threads: threads_publishing_limit). A Page: /feed (text, links
+//   get a preview) or /photos (one photo with the text).
+// - Media: the card's payload.media are the company's own files (R2,
+//   listFiles) or image documents (uploadLink keeps small images as
+//   documents). Meta fetches them from us: a signed link on our host
+//   (META_MEDIA_PATH), valid MEDIA_LINK_TTL_MS, images and videos only,
+//   nothing stored.
+// - Meta's deauthorize and data deletion callbacks (signed_request, HMAC-
+//   SHA256 with the app secret) delete every stored account of that user on
+//   that network; the deletion answer is the status URL and a confirmation
+//   code (signed, so the status page needs no table).
+// - Everything a network answers is outside text: only ids, usernames that
+//   match the network's pattern and names (cleaned, wrapped by social.ts for
+//   the agent) are kept; a failure says our own words and the HTTP status.
+import { open, seal } from "./secrets";
+import { b64url, fromB64url, timingSafeEqual } from "./encode";
+import { FilesError, ScopedFiles, download, parseFilesTarget, type FilesTier } from "./files";
+import { isImagePath } from "./doc-store";
+import { MAX_POST_MEDIA } from "./cards";
+import type { Env } from "./types";
+import type { AccountRow, Profile, Tokens } from "./social";
+
+export const META_NETWORKS = ["threads", "instagram", "facebook"] as const;
+export type MetaNetwork = (typeof META_NETWORKS)[number];
+export const isMetaNetwork = (v: unknown): v is MetaNetwork => META_NETWORKS.includes(v as MetaNetwork);
+export const META_LABEL: Record<MetaNetwork, string> = { threads: "Threads", instagram: "Instagram", facebook: "Facebook" };
+/** Posts per company, network and UTC day (Meta's own limits are higher) */
+export const META_POSTS_PER_DAY: Record<MetaNetwork, number> = { threads: 10, instagram: 10, facebook: 10 };
+/** The permissions asked for (comma-separated, as Meta's dialogs take them) */
+export const META_SCOPES: Record<MetaNetwork, string> = {
+  threads: "threads_basic,threads_content_publish",
+  instagram: "instagram_business_basic,instagram_business_content_publish",
+  // pages_read_engagement: pages_manage_posts depends on it
+  facebook: "pages_show_list,pages_manage_posts,pages_read_engagement"
+};
+/** Graph API version of Instagram and Facebook (Meta keeps each about two
+ *  years): META_API_VERSION overrides it without a deploy. Threads: v1.0. */
+export const META_API_VERSION = "v27.0";
+
+export const THREADS_API = {
+  authorize: "https://threads.com/oauth/authorize",
+  token: "https://graph.threads.com/oauth/access_token",
+  longLived: "https://graph.threads.com/access_token",
+  refresh: "https://graph.threads.com/refresh_access_token",
+  graph: "https://graph.threads.com/v1.0"
+};
+export const INSTAGRAM_API = {
+  authorize: "https://www.instagram.com/oauth/authorize",
+  token: "https://api.instagram.com/oauth/access_token",
+  longLived: "https://graph.instagram.com/access_token",
+  refresh: "https://graph.instagram.com/refresh_access_token",
+  /** + /<version> */
+  graph: "https://graph.instagram.com"
+};
+export const FACEBOOK_API = {
+  /** + /<version>/dialog/oauth */
+  dialog: "https://www.facebook.com",
+  /** + /<version> */
+  graph: "https://graph.facebook.com"
+};
+/** Where the link page's form may lead (CSP form-action: the sign-in and
+ *  the hosts it redirects through) */
+export const META_FORM_ORIGINS: Record<MetaNetwork, string> = {
+  threads: "https://threads.com https://www.threads.com https://threads.net https://www.threads.net",
+  instagram: "https://www.instagram.com https://instagram.com",
+  facebook: "https://www.facebook.com https://facebook.com https://m.facebook.com"
+};
+
+/** Meta's callbacks and the media links, on the brand's site */
+export const META_PATH = "/connect/meta/";
+export const META_MEDIA_PATH = META_PATH + "media/";
+export const META_DELETION_PATH = META_PATH + "deletion/";
+/** Long enough for Meta to fetch a video while it processes it */
+export const MEDIA_LINK_TTL_MS = 60 * 60_000;
+/** A long-lived token is renewed when less than this is left (it is then
+ *  30 days old: Meta renews only tokens at least 24 hours old) */
+export const RENEW_BEFORE_MS = 30 * 86400_000;
+/** Facebook: the Page choice of one sign-in */
+export const PAGE_CHOICE_TTL_MS = 10 * 60_000;
+
+const FETCH_MS = 20_000;
+const MB = 1024 * 1024;
+
+/** Waiting for a container: the pauses between status checks, and the most
+ *  time spent (tests set sleep). Meta suggests once a minute for at most 5
+ *  minutes; an approval waits at most this long, then asks to approve again. */
+export const metaTiming = {
+  sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+  waits: [1000, 2000, 3000, 5000, 5000, 10000, 10000, 15000, 15000, 30000, 30000],
+  imageBudgetMs: 30_000,
+  videoBudgetMs: 150_000
+};
+
+// ---------- Keys ----------
+
+function appKeys(env: Partial<Env> | undefined, n: MetaNetwork): { id: string; secret: string } | null {
+  const [id, secret] =
+    n === "threads" ? [env?.THREADS_APP_ID, env?.THREADS_APP_SECRET] : n === "instagram" ? [env?.INSTAGRAM_APP_ID, env?.INSTAGRAM_APP_SECRET] : [env?.META_APP_ID, env?.META_APP_SECRET];
+  return id && secret ? { id, secret } : null;
+}
+export const metaAvailable = (env: Partial<Env> | undefined, n: MetaNetwork) => !!appKeys(env, n);
+const version = (env: Partial<Env>) => (/^v\d{1,3}\.\d$/.test(env.META_API_VERSION || "") ? env.META_API_VERSION! : META_API_VERSION);
+const igGraph = (env: Partial<Env>) => `${INSTAGRAM_API.graph}/${version(env)}`;
+const fbGraph = (env: Partial<Env>) => `${FACEBOOK_API.graph}/${version(env)}`;
+
+/** The network's sign-in for this state and redirect URI. */
+export function metaAuthorizeUrl(env: Env, n: MetaNetwork, redirectUri: string, state: string): string {
+  const k = appKeys(env, n)!;
+  if (n === "threads") return `${THREADS_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: META_SCOPES.threads, state })}`;
+  if (n === "instagram") {
+    // force_reauth: the founder picks the professional account, not whichever is signed in
+    return `${INSTAGRAM_API.authorize}?${new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, response_type: "code", scope: META_SCOPES.instagram, state, force_reauth: "true" })}`;
+  }
+  // Facebook Login, or Facebook Login for Business with a configuration
+  // (META_LOGIN_CONFIG_ID: its permissions replace the scope)
+  const q = new URLSearchParams({ client_id: k.id, redirect_uri: redirectUri, state, response_type: "code" });
+  if (env.META_LOGIN_CONFIG_ID) {
+    q.set("config_id", env.META_LOGIN_CONFIG_ID);
+    q.set("override_default_response_type", "true");
+  } else q.set("scope", META_SCOPES.facebook);
+  return `${FACEBOOK_API.dialog}/${version(env)}/dialog/oauth?${q}`;
+}
+
+// ---------- Requests ----------
+
+interface Answer {
+  status: number;
+  json: any;
+}
+/** One request to Meta: its status (0: no answer) and JSON. Never throws;
+ *  logs the host only (URLs carry tokens). */
+async function call(url: string, init: RequestInit = {}): Promise<Answer> {
+  try {
+    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
+    const json = await res.json().catch(() => null);
+    return { status: res.status, json };
+  } catch (e) {
+    console.log("meta request failed", new URL(url).host, String((e as Error)?.name || "error").slice(0, 60));
+    return { status: 0, json: null };
+  }
+}
+const get = (url: string, params: Record<string, string>) => call(`${url}?${new URLSearchParams(params)}`, { headers: { Accept: "application/json" } });
+const post = (url: string, params: Record<string, string>) =>
+  call(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams(params) });
+
+async function hmac(key: string, data: string): Promise<Uint8Array> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(data)));
+}
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+/** Facebook's appsecret_proof: every Graph call with a token proves it comes from us */
+const proof = async (secret: string, token: string) => hex(await hmac(secret, token));
+
+/** Meta refused the token for good (expired, revoked, the app removed). */
+const tokenDead = (r: Answer) => r.status === 401 || r.json?.error?.code === 190;
+
+const ID = /^\d{1,30}$/;
+const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
+const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
+const idOf = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" ? v : "");
+
+function longLived(json: any): Tokens | null {
+  const access = json?.access_token;
+  if (typeof access !== "string" || !access || access.length > 4096) return null;
+  const secs = Number(json.expires_in);
+  return { access, expiresAt: secs > 0 ? Date.now() + secs * 1000 : undefined };
+}
+
+// ---------- Sign-in ----------
+
+export interface MetaPage {
+  id: string;
+  name: string;
+  /** The Page access token (sealed whenever it is stored) */
+  token: string;
+}
+export type MetaSignIn = { profile: Profile; tokens: Tokens } | { pages: MetaPage[]; ownerId: string } | { error: string };
+
+/** The authorization code for the account (Threads, Instagram) or the
+ *  Pages the founder may post on (Facebook). */
+export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirectUri: string): Promise<MetaSignIn> {
+  const k = appKeys(env, n)!;
+  const label = META_LABEL[n];
+  const noToken = (r: Answer) => {
+    console.log("meta token exchange failed", n, r.status);
+    return { error: `${label} didn't give a token (${r.status || "no answer"}).` };
+  };
+  const noProfile = (r: Answer) => ({ error: `${label} didn't say who signed in (${r.status || "no answer"}).` });
+
+  if (n === "threads") {
+    const r = await post(THREADS_API.token, { client_id: k.id, client_secret: k.secret, code, grant_type: "authorization_code", redirect_uri: redirectUri });
+    const short = r.status === 200 && typeof r.json?.access_token === "string" ? r.json.access_token : "";
+    if (!short) return noToken(r);
+    const l = await get(THREADS_API.longLived, { grant_type: "th_exchange_token", client_secret: k.secret, access_token: short });
+    const tokens = l.status === 200 ? longLived(l.json) : null;
+    if (!tokens) return noToken(l);
+    const me = await get(`${THREADS_API.graph}/me`, { fields: "id,username,name", access_token: tokens.access });
+    const id = idOf(me.json?.id);
+    if (me.status !== 200 || !ID.test(id)) return noProfile(me);
+    const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
+    return { profile: { id, handle, name: cleanName(me.json.name), ownerId: id }, tokens };
+  }
+
+  if (n === "instagram") {
+    const r = await post(INSTAGRAM_API.token, { client_id: k.id, client_secret: k.secret, grant_type: "authorization_code", redirect_uri: redirectUri, code });
+    const d = Array.isArray(r.json?.data) ? r.json.data[0] : r.json;
+    const short = r.status === 200 && typeof d?.access_token === "string" ? d.access_token : "";
+    if (!short) return noToken(r);
+    const granted = Array.isArray(d.permissions) ? d.permissions.map(String) : typeof d.permissions === "string" ? d.permissions.split(",") : null;
+    if (granted && !granted.map((s: string) => s.trim()).includes("instagram_business_content_publish")) {
+      return { error: "Instagram didn't allow posting: connect again and allow it." };
+    }
+    const l = await get(INSTAGRAM_API.longLived, { grant_type: "ig_exchange_token", client_secret: k.secret, access_token: short });
+    const tokens = l.status === 200 ? longLived(l.json) : null;
+    if (!tokens) return noToken(l);
+    // user_id: the professional account (it posts); id: app-scoped (Meta's callbacks)
+    const me = await get(`${igGraph(env)}/me`, { fields: "id,user_id,username,name", access_token: tokens.access });
+    const userId = idOf(me.json?.user_id);
+    const scoped = idOf(me.json?.id);
+    if (me.status !== 200 || !ID.test(userId)) return noProfile(me);
+    const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
+    return { profile: { id: userId, handle, name: cleanName(me.json.name), ownerId: ID.test(scoped) ? scoped : userId }, tokens };
+  }
+
+  // Facebook: the code, a long-lived user token, who, what was allowed, the Pages
+  const g = fbGraph(env);
+  const r = await get(`${g}/oauth/access_token`, { client_id: k.id, redirect_uri: redirectUri, client_secret: k.secret, code });
+  const short = r.status === 200 && typeof r.json?.access_token === "string" ? r.json.access_token : "";
+  if (!short) return noToken(r);
+  const l = await get(`${g}/oauth/access_token`, { grant_type: "fb_exchange_token", client_id: k.id, client_secret: k.secret, fb_exchange_token: short });
+  const user = l.status === 200 ? longLived(l.json) : null;
+  if (!user) return noToken(l);
+  const auth = { access_token: user.access, appsecret_proof: await proof(k.secret, user.access) };
+  const me = await get(`${g}/me`, { fields: "id,name", ...auth });
+  const ownerId = idOf(me.json?.id);
+  if (me.status !== 200 || !ID.test(ownerId)) return noProfile(me);
+  const perms = await get(`${g}/me/permissions`, auth);
+  const granted = Array.isArray(perms.json?.data) ? perms.json.data.filter((p: any) => p?.status === "granted").map((p: any) => String(p.permission)) : [];
+  if (perms.status === 200 && !granted.includes("pages_manage_posts")) return { error: "Facebook didn't allow posting on a Page: connect again and allow it." };
+  const acc = await get(`${g}/me/accounts`, { fields: "id,name,access_token,tasks", limit: "100", ...auth });
+  if (acc.status !== 200 || !Array.isArray(acc.json?.data)) return { error: `Facebook didn't list your Pages (${acc.status || "no answer"}).` };
+  const pages: MetaPage[] = [];
+  for (const p of acc.json.data) {
+    const id = idOf(p?.id);
+    const token = p?.access_token;
+    // Only Pages the founder may post on (CREATE_CONTENT, when Meta says the tasks)
+    if (!ID.test(id) || typeof token !== "string" || !token || token.length > 4096) continue;
+    if (Array.isArray(p.tasks) && !p.tasks.includes("CREATE_CONTENT")) continue;
+    pages.push({ id, name: cleanName(p.name) || `Page ${id}`, token });
+  }
+  if (!pages.length) return { error: "No Facebook Page you can post on was shared. Connect again and pick the Page." };
+  return { pages: pages.slice(0, 50), ownerId };
+}
+
+// ---------- Tokens over time ----------
+
+const tokenName = (network: string) => `social:${network}:token`;
+const reconnectLine = (n: MetaNetwork) => `The ${META_LABEL[n]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
+
+async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
+  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
+    .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
+    .run();
+}
+
+/** Renew a Threads or Instagram long-lived token (stored only on the same
+ *  account as read): the new token, or why not (reconnect: refused for good). */
+async function renew(env: Env, row: AccountRow, token: string): Promise<string | { reconnect: boolean }> {
+  const n = row.network as MetaNetwork;
+  const r =
+    n === "threads"
+      ? await get(THREADS_API.refresh, { grant_type: "th_refresh_token", access_token: token })
+      : await get(INSTAGRAM_API.refresh, { grant_type: "ig_refresh_token", access_token: token });
+  const t = r.status === 200 ? longLived(r.json) : null;
+  if (!t) {
+    console.log("meta token renewal failed", n, r.status);
+    return { reconnect: tokenDead(r) };
+  }
+  const updated = new Date().toISOString();
+  await env.DB.prepare(
+    // Only the same account as read: one the founder replaced meanwhile keeps its own token
+    `UPDATE social_account SET token_enc = ?, expires_at = ?, updated_at = ? WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`
+  )
+    .bind(await seal(env.BETTER_AUTH_SECRET, row.company_id, tokenName(n), t.access), t.expiresAt ?? null, updated, row.company_id, n, row.account_id, row.updated_at)
+    .run();
+  row.updated_at = updated;
+  return t.access;
+}
+
+/** A usable token for the account: Threads' and Instagram's renewed when
+ *  they near their end; a Page's doesn't expire. */
+async function accessToken(env: Env, row: AccountRow): Promise<string | { error: string }> {
+  const n = row.network as MetaNetwork;
+  const token = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName(n), row.token_enc);
+  if (!token) return { error: reconnectLine(n) };
+  if (n === "facebook" || !row.expires_at) return token;
+  const left = Number(row.expires_at) - Date.now();
+  if (left <= 60_000) {
+    await markReconnect(env.DB, row);
+    return { error: `The ${META_LABEL[n]} connection ran out (60 days without a renewal): the founder connects it again (connectSocial), then approves again.` };
+  }
+  if (left > RENEW_BEFORE_MS) return token;
+  const t = await renew(env, row, token);
+  if (typeof t === "string") return t;
+  if (t.reconnect) {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine(n) };
+  }
+  return token; // still valid: renewed another time
+}
+
+/** The daily cron: Threads and Instagram tokens renewed before they run out
+ *  (a company that posts rarely stays connected); old Page choices go. */
+export async function metaCron(env: Env): Promise<void> {
+  await env.DB.prepare(`DELETE FROM social_page_choice WHERE expires_at < ?`).bind(Date.now()).run();
+  if (!env.BETTER_AUTH_SECRET) return;
+  const now = Date.now();
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM social_account WHERE network IN ('threads', 'instagram') AND (last_error IS NULL OR last_error != 'reconnect') AND expires_at > ? AND expires_at < ? ORDER BY expires_at LIMIT 100`
+  )
+    .bind(now + 60_000, now + RENEW_BEFORE_MS)
+    .all<AccountRow>();
+  for (const row of results || []) {
+    if (!metaAvailable(env, row.network as MetaNetwork)) continue;
+    const token = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName(row.network), row.token_enc);
+    if (!token) continue;
+    const t = await renew(env, row, token).catch(() => ({ reconnect: false }));
+    if (typeof t !== "string" && t.reconnect) await markReconnect(env.DB, row);
+  }
+}
+
+/** Revoke at Meta (best effort, after the row is gone): Facebook's app
+ *  access for that Facebook user, only once no company keeps a Page of
+ *  theirs. Threads and Instagram have no revoke endpoint: the founder
+ *  removes the app in the network's settings (disconnect's note). */
+export async function revokeMeta(env: Env, n: MetaNetwork, ownerId: string | null | undefined): Promise<void> {
+  const k = appKeys(env, n);
+  if (n !== "facebook" || !k || !ownerId || !ID.test(ownerId)) return;
+  const still = await env.DB.prepare(`SELECT 1 AS x FROM social_account WHERE network = 'facebook' AND owner_id = ? LIMIT 1`).bind(ownerId).first();
+  if (still) return;
+  const app = `${k.id}|${k.secret}`;
+  await call(`${fbGraph(env)}/${ownerId}/permissions?${new URLSearchParams({ access_token: app, appsecret_proof: await proof(k.secret, app) })}`, { method: "DELETE" });
+}
+
+export const META_DISCONNECT_NOTE: Record<MetaNetwork, string> = {
+  threads: "Disconnected. Threads has no way for us to revoke the access: the founder can remove the app in Threads: Settings → Account → Website permissions.",
+  instagram: "Disconnected. Instagram has no way for us to revoke the access: the founder can remove the app in Instagram: Settings → Website permissions → Apps and websites.",
+  facebook: "Disconnected; Facebook was asked to remove the app's access (unless another company here uses the same Facebook login)."
+};
+export const META_CONNECT_HOW: Record<MetaNetwork, string> = {
+  threads: "sign in at Threads and allow posting",
+  instagram: "sign in with the company's professional (business or creator) Instagram account and allow posting",
+  facebook: "sign in at Facebook, allow posting and pick the company's Page"
+};
+
+/** What listSocialAccounts shows of an account. */
+export function metaProfileOf(n: MetaNetwork, row: Pick<AccountRow, "handle" | "account_id">): { handle: string | null; profileUrl: string | null } {
+  const handle = row.handle && USERNAME.test(row.handle) ? row.handle : null;
+  if (n === "facebook") return { handle: null, profileUrl: ID.test(row.account_id) ? `https://www.facebook.com/${row.account_id}` : null };
+  if (!handle) return { handle: null, profileUrl: null };
+  return { handle, profileUrl: n === "threads" ? `https://www.threads.com/@${handle}` : `https://www.instagram.com/${handle}/` };
+}
+
+// ---------- Text and media rules ----------
+
+/** Threads' length: characters, an emoji counted as its UTF-8 bytes. */
+export function threadsLength(text: string): number {
+  const enc = new TextEncoder();
+  let n = 0;
+  for (const ch of text.normalize("NFC")) {
+    n += /\p{Extended_Pictographic}|[\u200d\ufe0f\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}]/u.test(ch) ? enc.encode(ch).byteLength : 1;
+  }
+  return n;
+}
+
+/** Why a text can't go on this network as it is, or null. */
+export function metaTooLong(n: MetaNetwork, text: string): string | null {
+  const fix = "Shorten the text (decideCard text) and approve again.";
+  if (n === "threads") {
+    const len = threadsLength(text);
+    return len > 500 ? `Too long for Threads: ${len} of 500 characters (an emoji counts as its bytes). ${fix}` : null;
+  }
+  if (n === "instagram") {
+    const len = [...text].length;
+    if (len > 2200) return `Too long for Instagram: ${len} of 2200 characters. ${fix}`;
+    const tags = (text.match(/(^|\s)#[\p{L}\p{N}_]+/gu) || []).length;
+    if (tags > 30) return `Too many hashtags for Instagram: ${tags} of 30. Edit the text (decideCard text) and approve again.`;
+    const mentions = (text.match(/(^|\s)@[A-Za-z0-9._]+/g) || []).length;
+    if (mentions > 20) return `Too many @mentions for Instagram: ${mentions} of 20. Edit the text (decideCard text) and approve again.`;
+    return null;
+  }
+  return text.length > 63206 ? `Too long for Facebook: ${text.length} of 63206 characters. ${fix}` : null;
+}
+
+/** Why the card's media don't fit the network (by count), or null. */
+export function metaMediaCount(n: MetaNetwork, media: string[]): string | null {
+  if (n === "instagram" && !media.length) return "Instagram needs an image or a video: the card's payload.media (a JPEG, or an MP4/MOV video). Propose the post again with media.";
+  if (n === "facebook" && media.length > 1) return "A Facebook Page post here takes one photo: propose it again with one in payload.media, or post the others by hand.";
+  if (media.length > MAX_POST_MEDIA) return `At most ${MAX_POST_MEDIA} images or videos in one post.`;
+  return null;
+}
+
+export interface MediaItem {
+  path: string;
+  /** doc: an image document (the company DO); file: a company or app file (R2) */
+  kind: "doc" | "file";
+  contentType: string;
+  size: number;
+}
+/** An image document's type, size and bytes (base64), read in the company DO. */
+export type DocLookup = (path: string) => { contentType: string; size: number; base64: string } | null;
+
+const IMAGE_TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+
+/** An image document (uploadLink keeps small images as documents, the
+ *  content base64): in the company DO's SQL. */
+export function docImage(sql: any, path: string): { contentType: string; size: number; base64: string } | null {
+  if (!isImagePath(path)) return null;
+  const row = [...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", path)][0] as { content?: string } | undefined;
+  const b64 = typeof row?.content === "string" ? row.content.replace(/\s+/g, "") : "";
+  if (!b64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return null;
+  const ext = (path.match(/\.([a-z]+)$/i)?.[1] || "").toLowerCase();
+  return { contentType: IMAGE_TYPES[ext] || "application/octet-stream", size: Math.floor((b64.length * 3) / 4) - (b64.match(/=+$/)?.[0].length || 0), base64: b64 };
+}
+
+const apiPath = (path: string) => "/" + path.split("/").map(encodeURIComponent).join("/");
+
+async function tierOf(db: D1Database, companyId: string): Promise<FilesTier> {
+  const b = await db
+    .prepare(`SELECT b.subscription_status AS s FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
+    .bind(companyId)
+    .first<{ s: string }>()
+    .catch(() => null);
+  return b?.s === "active" ? "paid" : "free";
+}
+
+/** The card's media as stored: an image document, else a file. */
+export async function resolveMedia(env: Env, companyId: string, paths: string[], docs?: DocLookup): Promise<MediaItem[] | { error: string }> {
+  const out: MediaItem[] = [];
+  let tier: FilesTier | null = null;
+  for (const raw of paths) {
+    const path = String(raw).replace(/^\/+/, "");
+    const doc = docs && isImagePath(path) ? docs(path) : null;
+    if (doc) {
+      out.push({ path, kind: "doc", contentType: doc.contentType, size: doc.size });
+      continue;
+    }
+    const t = parseFilesTarget(apiPath(path));
+    if ("error" in t || t.folder) return { error: `payload.media: ${path} isn't a file (listFiles, or an image uploaded with uploadLink).` };
+    if (!env.FILES) return { error: "Files aren't available right now: approve again later." };
+    tier ??= await tierOf(env.DB, companyId);
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier, scope: t.scope });
+    const f = await files.head(t.path).catch((e) => (e instanceof FilesError ? { error: e.message } : null));
+    if (f && "error" in f) return { error: `payload.media: ${f.error}` };
+    if (!f) return { error: `payload.media: there is no ${path} (listFiles, or an image uploaded with uploadLink).` };
+    out.push({ path, kind: "file", contentType: f.contentType.split(";")[0].trim().toLowerCase(), size: f.size });
+  }
+  return out;
+}
+
+const VIDEO_TYPES = ["video/mp4", "video/quicktime"];
+const isVideo = (m: MediaItem) => VIDEO_TYPES.includes(m.contentType);
+
+/** Why these media can't go on the network (types and sizes), or null. */
+export function metaMediaProblem(n: MetaNetwork, items: MediaItem[]): string | null {
+  for (const m of items) {
+    const name = m.path.split("/").pop();
+    if (isVideo(m)) {
+      if (n === "facebook") return `${name}: a Facebook Page post here takes a photo, not a video.`;
+      if (n === "instagram" && m.size > 300 * MB) return `${name}: Instagram takes videos up to 300 MB.`;
+      continue;
+    }
+    const ok = n === "instagram" ? ["image/jpeg"] : n === "threads" ? ["image/jpeg", "image/png"] : ["image/jpeg", "image/png", "image/gif"];
+    if (!ok.includes(m.contentType)) {
+      return `${name} (${m.contentType}): ${META_LABEL[n]} takes ${n === "instagram" ? "JPEG images" : n === "threads" ? "JPEG or PNG images" : "JPEG, PNG or GIF photos"}${n === "facebook" ? "" : " and MP4/MOV videos"}.`;
+    }
+    const max = n === "facebook" ? 4 * MB : 8 * MB;
+    if (m.size > max) return `${name}: ${META_LABEL[n]} takes images up to ${max / MB} MB.`;
+  }
+  return null;
+}
+
+// ---------- Media links (Meta fetches the files from us) ----------
+
+interface MediaLinkData {
+  /** company id */
+  c: string;
+  /** path */
+  p: string;
+  k: "doc" | "file";
+  /** expires (ms) */
+  e: number;
+}
+const mediaOrigin = (env: Partial<Env>) => {
+  try {
+    return new URL(env.BETTER_AUTH_URL || "").origin;
+  } catch {
+    return "https://openpolsia.com";
+  }
+};
+const mediaSig = async (secret: string, payload: string) => b64url(await hmac(secret, "social-media-link:" + payload));
+
+/** A link Meta can fetch the file from, for MEDIA_LINK_TTL_MS. */
+export async function mediaLink(env: Env, companyId: string, m: MediaItem): Promise<string> {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + MEDIA_LINK_TTL_MS } satisfies MediaLinkData)));
+  return `${mediaOrigin(env)}${META_MEDIA_PATH}${payload}.${await mediaSig(env.BETTER_AUTH_SECRET, payload)}`;
+}
+
+/** GET /connect/meta/media/<payload>.<sig>: the file, if the link is ours,
+ *  in time, its company still there, and the file an image or video. */
+export async function handleMetaMedia(request: Request, env: Env, url: URL): Promise<Response> {
+  const fail = (status: number) => new Response(status === 405 ? "Method not allowed" : "Not found", { status, headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Content-Type": "text/plain; charset=utf-8" } });
+  if (request.method !== "GET" && request.method !== "HEAD") return fail(405);
+  const m = url.pathname.slice(META_MEDIA_PATH.length).match(/^([A-Za-z0-9_-]{10,2000})\.([A-Za-z0-9_-]{43})$/);
+  if (!m || !env.BETTER_AUTH_SECRET || !timingSafeEqual(await mediaSig(env.BETTER_AUTH_SECRET, m[1]), m[2])) return fail(404);
+  let d: MediaLinkData;
+  try {
+    d = JSON.parse(new TextDecoder().decode(fromB64url(m[1])));
+  } catch {
+    return fail(404);
+  }
+  if (!d || typeof d.e !== "number" || d.e < Date.now() || typeof d.c !== "string" || typeof d.p !== "string") return fail(404);
+  const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?`).bind(d.c).first().catch(() => null);
+  if (!company) return fail(404);
+  const headers = (type: string, size: number) =>
+    new Headers({
+      "Content-Type": type,
+      "Content-Length": String(size),
+      "Cache-Control": "private, max-age=600",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "X-Robots-Tag": "noindex",
+      "Referrer-Policy": "no-referrer"
+    });
+  const media = (type: string) => type.startsWith("image/") || VIDEO_TYPES.includes(type);
+  try {
+    if (d.k === "doc") {
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(d.c)) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
+      const doc = await stub.socialMedia(d.p);
+      if (!doc || !media(doc.contentType)) return fail(404);
+      const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
+      return new Response(request.method === "HEAD" ? null : bytes, { headers: headers(doc.contentType, bytes.byteLength) });
+    }
+    const t = parseFilesTarget(apiPath(d.p));
+    if ("error" in t || t.folder || !env.FILES) return fail(404);
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: d.c, tier: await tierOf(env.DB, d.c), scope: t.scope });
+    const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
+    if (!f || !media(f.contentType.split(";")[0].trim().toLowerCase())) return fail(404);
+    const res = download(f, {});
+    for (const [k, v] of headers(f.contentType, f.size)) res.headers.set(k, v);
+    return res;
+  } catch (e) {
+    console.error("meta media link failed", String((e as Error)?.message || e).slice(0, 200));
+    return fail(404);
+  }
+}
+
+// ---------- Posting ----------
+
+type Posted = { url: string } | { error: string };
+
+function refused(n: MetaNetwork, status: number): string {
+  const l = META_LABEL[n];
+  if (status === 0) return `${l} didn't answer. Approve again to retry.`;
+  if (status === 429) return `${l} is limiting posts right now (429). Approve again later.`;
+  if (status === 403) return `${l} refused the post (403): the account may not post this.`;
+  if (status === 400) return `${l} refused the post (400): check the text and media, and approve again.`;
+  return `${l} refused the post (${status}). Approve again to retry.`;
+}
+
+/** A container's state, polled until it can be published. */
+async function waitReady(check: () => Promise<Answer>, field: "status" | "status_code", video: boolean): Promise<string> {
+  const budget = video ? metaTiming.videoBudgetMs : metaTiming.imageBudgetMs;
+  let spent = 0;
+  for (let i = 0; ; i++) {
+    const r = await check();
+    if (tokenDead(r)) return "DEAD";
+    const s = r.status === 200 ? String(r.json?.[field] || "") : "";
+    if (s === "FINISHED" || s === "PUBLISHED" || s === "ERROR" || s === "EXPIRED") return s;
+    const w = metaTiming.waits[Math.min(i, metaTiming.waits.length - 1)];
+    if (spent + w > budget) return "TIMEOUT";
+    await metaTiming.sleep(w);
+    spent += w;
+  }
+}
+
+/** The account's own daily publishing limit at Meta: false when used up. */
+async function quotaLeft(r: Answer): Promise<boolean> {
+  const d = Array.isArray(r.json?.data) ? r.json.data[0] : null;
+  const used = Number(d?.quota_usage);
+  const total = Number(d?.config?.quota_total);
+  return !(r.status === 200 && Number.isFinite(used) && Number.isFinite(total) && total > 0 && used >= total);
+}
+
+/** Threads and Instagram: containers, ready, published, its permalink. */
+async function postContainers(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[]): Promise<Posted> {
+  const n = row.network as "threads" | "instagram";
+  const label = META_LABEL[n];
+  const g = n === "threads" ? THREADS_API.graph : igGraph(env);
+  const uid = row.account_id;
+  const dead = async () => {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine(n) };
+  };
+  const limit = await get(`${g}/${uid}/${n === "threads" ? "threads_publishing_limit" : "content_publishing_limit"}`, { fields: "quota_usage,config", access_token: token });
+  if (tokenDead(limit)) return dead();
+  if (!(await quotaLeft(limit))) return { error: `${label}'s own limit of posts a day for this account is used. Approve again tomorrow.` };
+
+  const urls = await Promise.all(items.map((m) => mediaLink(env, row.company_id, m)));
+  const create = async (params: Record<string, string>): Promise<string | Posted> => {
+    const r = await post(`${g}/${uid}/${n === "threads" ? "threads" : "media"}`, { ...params, access_token: token });
+    if (tokenDead(r)) return dead();
+    const id = idOf(r.json?.id);
+    if (r.status !== 200 || !ID.test(id)) {
+      console.log(`${n} container failed`, r.status);
+      return { error: refused(n, r.status === 200 ? 0 : r.status) };
+    }
+    return id;
+  };
+  const field = n === "threads" ? "status" : "status_code";
+  const ready = async (id: string, video: boolean): Promise<Posted | null> => {
+    const s = await waitReady(() => get(`${g}/${id}`, { fields: n === "threads" ? "status,error_message" : "status_code", access_token: token }), field, video);
+    if (s === "FINISHED") return null;
+    if (s === "DEAD") return dead();
+    if (s === "TIMEOUT") return { error: `${label} is still processing the ${video ? "video" : "media"}. Approve again in a few minutes.` };
+    if (s === "ERROR") return { error: `${label} couldn't process the media: check its format (${n === "instagram" ? "JPEG; MP4 or MOV with H.264 and AAC" : "JPEG or PNG; MP4 or MOV"}) and size, then propose the post again.` };
+    return { error: `${label} let the post expire before it was published. Approve again to retry.` };
+  };
+  const one = (m: MediaItem, url: string, carousel: boolean): Record<string, string> => {
+    const video = isVideo(m);
+    const base: Record<string, string> = carousel ? { is_carousel_item: "true" } : {};
+    if (n === "threads") return { ...base, media_type: video ? "VIDEO" : "IMAGE", [video ? "video_url" : "image_url"]: url };
+    return video ? { ...base, media_type: carousel ? "VIDEO" : "REELS", video_url: url } : { ...base, image_url: url };
+  };
+  const words = n === "threads" ? "text" : "caption";
+
+  let creation: string;
+  let video = false;
+  if (!items.length) {
+    // Threads only: Instagram always has media (metaMediaCount)
+    const c = await create({ media_type: "TEXT", text });
+    if (typeof c !== "string") return c;
+    creation = c;
+  } else if (items.length === 1) {
+    video = isVideo(items[0]);
+    const c = await create({ ...one(items[0], urls[0], false), [words]: text });
+    if (typeof c !== "string") return c;
+    creation = c;
+  } else {
+    const children: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const c = await create(one(items[i], urls[i], true));
+      if (typeof c !== "string") return c;
+      const wait = await ready(c, isVideo(items[i]));
+      if (wait) return wait;
+      children.push(c);
+    }
+    const c = await create({ media_type: "CAROUSEL", children: children.join(","), [words]: text });
+    if (typeof c !== "string") return c;
+    creation = c;
+  }
+  const wait = await ready(creation, video);
+  if (wait) return wait;
+
+  const pub = await post(`${g}/${uid}/${n === "threads" ? "threads_publish" : "media_publish"}`, { creation_id: creation, access_token: token });
+  if (tokenDead(pub)) return dead();
+  const id = idOf(pub.json?.id);
+  if (pub.status !== 200 || !ID.test(id)) {
+    console.log(`${n} publish failed`, pub.status);
+    return { error: refused(n, pub.status === 200 ? 0 : pub.status) };
+  }
+  // The post's address: Meta's permalink, else the profile
+  const link = await get(`${g}/${id}`, { fields: "permalink", access_token: token });
+  const permalink = String(link.json?.permalink || "");
+  const host = n === "threads" ? /^https:\/\/(www\.)?threads\.(com|net)\/[^\s<>"]{1,300}$/ : /^https:\/\/(www\.)?instagram\.com\/[^\s<>"]{1,300}$/;
+  if (link.status === 200 && host.test(permalink)) return { url: permalink };
+  const { profileUrl } = metaProfileOf(n, row);
+  return { url: profileUrl || (n === "threads" ? "https://www.threads.com/" : "https://www.instagram.com/") };
+}
+
+/** A Page: /feed (text; a link gets its preview) or /photos (one photo). */
+async function postPage(env: Env, row: AccountRow, token: string, text: string, items: MediaItem[]): Promise<Posted> {
+  const k = appKeys(env, "facebook")!;
+  const auth = { access_token: token, appsecret_proof: await proof(k.secret, token) };
+  const page = row.account_id;
+  const r = items.length
+    ? await post(`${fbGraph(env)}/${page}/photos`, { url: await mediaLink(env, row.company_id, items[0]), message: text, ...auth })
+    : await post(`${fbGraph(env)}/${page}/feed`, { message: text, ...auth });
+  if (tokenDead(r)) {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine("facebook") };
+  }
+  const id = String(r.json?.post_id || r.json?.id || "");
+  if (r.status !== 200 || !/^\d{1,30}(_\d{1,30})?$/.test(id)) {
+    console.log("facebook post failed", r.status);
+    return { error: refused("facebook", r.status === 200 ? 0 : r.status) };
+  }
+  return { url: `https://www.facebook.com/${id}` };
+}
+
+/** Post one text (and its media) from the company's account on a Meta
+ *  network (social.ts publishPost has checked the account and the day's
+ *  limit). */
+export async function publishMeta(env: Env, row: AccountRow, text: string, media: string[], docs?: DocLookup): Promise<Posted> {
+  const n = row.network as MetaNetwork;
+  const count = metaMediaCount(n, media);
+  if (count) return { error: count };
+  const items = await resolveMedia(env, row.company_id, media, docs);
+  if ("error" in items) return items;
+  const bad = metaMediaProblem(n, items);
+  if (bad) return { error: bad };
+  const token = await accessToken(env, row);
+  if (typeof token !== "string") return token;
+  return n === "facebook" ? postPage(env, row, token, text, items) : postContainers(env, row, token, text, items);
+}
+
+/** Before anything is posted: what keeps this card off the network (text,
+ *  media count, types and sizes), or null. */
+export async function metaPostProblem(env: Env, companyId: string, n: MetaNetwork, text: string, media: string[], docs?: DocLookup): Promise<string | null> {
+  const long = metaTooLong(n, text) || metaMediaCount(n, media);
+  if (long) return long;
+  if (!media.length) return null;
+  const items = await resolveMedia(env, companyId, media, docs);
+  if ("error" in items) return items.error;
+  return metaMediaProblem(n, items);
+}
+
+// ---------- Meta's deauthorize and data deletion callbacks ----------
+
+/** A signed_request (base64url signature "." base64url JSON payload)
+ *  checked with an app secret: its user id, or null. */
+export async function verifySignedRequest(secret: string, signed: string): Promise<{ userId: string; issuedAt?: number } | null> {
+  const dot = signed.indexOf(".");
+  if (dot < 1 || signed.length > 8192) return null;
+  const sig = signed.slice(0, dot).replace(/=+$/, "");
+  const payload = signed.slice(dot + 1);
+  if (!/^[A-Za-z0-9_-]+$/.test(sig) || !/^[A-Za-z0-9_-]+=*$/.test(payload)) return null;
+  if (!timingSafeEqual(b64url(await hmac(secret, payload)), sig)) return null;
+  try {
+    const d = JSON.parse(new TextDecoder().decode(fromB64url(payload.replace(/=+$/, ""))));
+    if (String(d?.algorithm || "").toUpperCase() !== "HMAC-SHA256") return null;
+    const userId = idOf(d.user_id);
+    if (!ID.test(userId)) return null;
+    return { userId, issuedAt: typeof d.issued_at === "number" ? d.issued_at : undefined };
+  } catch {
+    return null;
+  }
+}
+
+/** Meta says a user removed the app or asks for their data to go: every
+ *  stored account of theirs on the networks whose app secret signed it is
+ *  deleted (and Page choices). null: no app of ours signed it. */
+export async function metaUserGone(env: Env, signed: string): Promise<{ networks: MetaNetwork[]; userId: string; companies: { company_id: string; network: MetaNetwork }[] } | null> {
+  const networks: MetaNetwork[] = [];
+  let userId = "";
+  for (const n of META_NETWORKS) {
+    const k = appKeys(env, n);
+    const v = k ? await verifySignedRequest(k.secret, signed) : null;
+    if (v) {
+      networks.push(n);
+      userId = v.userId;
+    }
+  }
+  if (!networks.length) return null;
+  const companies: { company_id: string; network: MetaNetwork }[] = [];
+  for (const n of networks) {
+    // Facebook: the user (owner_id), never a Page id; Threads and Instagram: either id
+    const stmt =
+      n === "facebook"
+        ? env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND owner_id = ? RETURNING company_id, network`).bind(n, userId)
+        : env.DB.prepare(`DELETE FROM social_account WHERE network = ? AND (owner_id = ? OR account_id = ?) RETURNING company_id, network`).bind(n, userId, userId);
+    const { results } = await stmt.all<{ company_id: string; network: MetaNetwork }>();
+    companies.push(...(results || []));
+    await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = ? AND owner_id = ?`).bind(n, userId).run();
+  }
+  return { networks, userId, companies };
+}
+
+/** The confirmation code of a deletion (alphanumeric, signed): when and
+ *  on which networks. The status page checks it; nothing is stored. */
+export async function deletionCode(secret: string, at: number, networks: MetaNetwork[]): Promise<string> {
+  const body = at.toString(36).padStart(9, "0") + networks.map((n) => n[0]).join("");
+  return body + hex(await hmac(secret, "social-meta-deletion:" + body)).slice(0, 20);
+}
+export async function readDeletionCode(secret: string, code: string): Promise<{ at: number; networks: MetaNetwork[] } | null> {
+  if (!/^[0-9a-z]{9}[tif]{1,3}[0-9a-f]{20}$/.test(code)) return null;
+  const body = code.slice(0, -20);
+  if (!timingSafeEqual(hex(await hmac(secret, "social-meta-deletion:" + body)).slice(0, 20), code.slice(-20))) return null;
+  const networks = [...body.slice(9)].map((c) => META_NETWORKS.find((n) => n[0] === c)!).filter(Boolean);
+  return { at: parseInt(body.slice(0, 9), 36), networks };
+}

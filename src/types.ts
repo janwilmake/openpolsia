@@ -62,6 +62,20 @@ export interface Env {
   LINKEDIN_API_VERSION?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
+  /** Meta's networks (social-meta.ts), each off until its pair is set.
+   *  Facebook Pages: the Meta app (Facebook Login); META_LOGIN_CONFIG_ID
+   *  when the app uses Facebook Login for Business (its configuration's
+   *  permissions replace the scope). Threads and Instagram: the app id and
+   *  secret Meta shows in each use case's settings. META_API_VERSION
+   *  (vNN.N) overrides the Graph API version of Instagram and Facebook. */
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  META_LOGIN_CONFIG_ID?: string;
+  META_API_VERSION?: string;
+  THREADS_APP_ID?: string;
+  THREADS_APP_SECRET?: string;
+  INSTAGRAM_APP_ID?: string;
+  INSTAGRAM_APP_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
