@@ -545,8 +545,8 @@ export function stripeTools(c: StripeToolsContext) {
           ...(fromStripe.errors.length ? { paymentsCheckError: fromStripe.errors.join("; ") } : {}),
           // What the founder decided about apps' live requests that need approval
           appApprovals: {
-            allowed: s.rules.map((r) => `${r.app} may ${r.allows} (${r.request}); the founder can revoke it`),
-            refused: s.refused.map((r) => `${r.app} may not ${r.allows} (${r.request}); not asked again until ${dayText(r.at)}, unless the founder allows it in the Payments section`)
+            allowed: s.rules.map((r) => `${r.app} may ${r.allows} (${r.request}); the founder can revoke it${c.founderDriving ? ` (stripeRule kind ${r.id})` : ""}`),
+            refused: s.refused.map((r) => `${r.app} may not ${r.allows} (${r.request}); not asked again until ${dayText(r.at)}, unless the founder allows it ${c.founderDriving ? `(stripeRule kind ${r.id})` : "in the Payments section"}`)
           }
         };
       }

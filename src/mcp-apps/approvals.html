@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approvals</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --rust-bg: rgba(154, 59, 29, 0.08);
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="dark"] { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+  h1 { font: 400 20px/1.2 var(--serif); margin: 0; }
+  .count { color: var(--muted); font-size: 13px; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--paper); touch-action: pan-y; user-select: none; transition: transform .2s ease, opacity .2s ease; position: relative; }
+  .card.dragging { transition: none; }
+  .card.money { border-color: var(--rust); }
+  .tag { display: inline-block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--forest); background: var(--leaf); border-radius: 999px; padding: 2px 9px; }
+  .money .tag { color: var(--rust); background: var(--rust-bg); }
+  .from { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  h2 { font: 400 22px/1.25 var(--serif); margin: 10px 0 6px; overflow-wrap: anywhere; }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
+  .rows { margin: 8px 0; font-size: 13px; }
+  .row { display: flex; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .k { color: var(--muted); min-width: 64px; flex: none; }
+  .v { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--leaf); border-radius: 8px; padding: 10px 12px; margin: 8px 0; max-height: 260px; overflow-y: auto; user-select: text; }
+  textarea, input[type=text] { width: 100%; font: 14px/1.5 var(--sans); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin: 8px 0; resize: vertical; }
+  .does { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+  .does b { color: var(--ink); font-weight: 600; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button { font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; min-height: 44px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--ink); }
+  button.small { min-height: 32px; padding: 5px 10px; font-size: 13px; }
+  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); flex: 1; }
+  .money button.go { background: var(--rust); border-color: var(--rust); }
+  button.go.confirm { outline: 2px solid var(--ink); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .skip { background: none; border: 0; color: var(--muted); font-size: 13px; min-height: 32px; padding: 4px 0; margin-top: 6px; }
+  .err { color: var(--rust); font-size: 13px; margin-top: 8px; white-space: pre-wrap; }
+  .note { font-size: 13px; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--leaf); overflow-wrap: anywhere; user-select: text; }
+  .hint { position: absolute; top: 14px; font: 600 13px var(--sans); padding: 2px 8px; border-radius: 6px; opacity: 0; }
+  .hint.yes { right: 14px; color: var(--forest); border: 2px solid var(--forest); }
+  .hint.no { left: 14px; color: var(--rust); border: 2px solid var(--rust); }
+  .empty { text-align: center; padding: 28px 8px; }
+  .empty .big { font: 400 22px var(--serif); }
+  .empty .small { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .working { color: var(--muted); font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="top"><h1>Needs you</h1><span class="count" id="count"></span></div>
+<div id="main"><div class="empty"><div class="small">Loading…</div></div></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    if (!c) return;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+    var s = c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  var lastW = 0, lastH = 0, sizeQueued = false;
+  function sendSize() {
+    if (sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  function callTool(name, args) {
+    return request("tools/call", { name: name, arguments: args || {} }).then(function (r) {
+      var text = r && r.content && r.content[0] && r.content[0].text || "";
+      if (r && r.isError) {
+        var msg = text;
+        try { msg = JSON.parse(text).error || text; } catch (e) {}
+        throw { message: msg };
+      }
+      return r || {};
+    });
+  }
+  function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
+
+  // ---------- State ----------
+  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = false, note = null, error = null, answers = {}, texts = {}, stored = {};
+  // Text drafted from a customer email arrives between untrusted markers
+  // (for the model): shown without them. The edit box gets the stored text
+  // (the result's _meta), never this cleaned form.
+  function plain(s) {
+    return String(s == null ? "" : s)
+      .replace(/^<<<UNTRUSTED INPUT id=[0-9a-f]+:[^\n]*>>>\n?/gm, "")
+      .replace(/\n?<<<END UNTRUSTED INPUT id=[0-9a-f]+>>>/g, "");
+  }
+  function keepStored(r) {
+    var m = r && r._meta && r._meta["com.openpolsia/editable"];
+    if (m && typeof m === "object") Object.keys(m).forEach(function (k) { if (typeof m[k] === "string") stored[k] = m[k]; });
+  }
+  function editable(c) { return stored[c.id] != null ? stored[c.id] : c.text ? plain(c.text.value) : ""; }
+  function gotResult(r) {
+    var s = r && r.structuredContent;
+    keepStored(r);
+    if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; render(); }
+    else load();
+  }
+  function load() {
+    return callTool("pendingApprovals", {}).then(function (r) {
+      keepStored(r);
+      cards = (r.structuredContent && r.structuredContent.cards) || [];
+      at = 0; render();
+    }).catch(function (e) { error = e && e.message || "Couldn't load the cards."; cards = cards || []; render(); });
+  }
+  function current() { return cards && cards.length ? cards[at % cards.length] : null; }
+  // The model learns which cards were decided (ids and kinds only: no text
+  // from the cards), and a decision's follow-up, which is for it to do
+  function tellModel() {
+    if (!done.length) return;
+    var text = "In the approvals app the founder decided: " + done.map(function (d) {
+      return "card " + d.id + " (" + d.kind + ") " + d.decision + (d.followUp ? ", follow-up for you: " + JSON.stringify(d.followUp) : "");
+    }).join("; ") + ".";
+    request("ui/update-model-context", { content: [{ type: "text", text: text }] }).catch(function () {});
+  }
+
+  // ---------- Rendering (DOM nodes, never HTML from data) ----------
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function button(label, cls, fn) {
+    var b = el("button", cls, label);
+    b.type = "button";
+    b.disabled = busy;
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function render() {
+    var main = document.getElementById("main");
+    main.textContent = "";
+    var c = current();
+    document.getElementById("count").textContent = cards && cards.length ? (at % cards.length + 1) + " of " + cards.length : "";
+    if (!c) {
+      var empty = el("div", "empty");
+      empty.appendChild(el("div", "big", cards ? "Nothing waits for you." : "Loading…"));
+      if (done.length) empty.appendChild(el("div", "small", done.length + " decided just now."));
+      if (error) empty.appendChild(el("div", "err", error));
+      if (note) empty.appendChild(noteNode());
+      main.appendChild(empty);
+      sendSize();
+      return;
+    }
+    var card = el("div", "card" + (c.money ? " money" : ""));
+    card.appendChild(el("span", "hint yes", c.approve.label));
+    card.appendChild(el("span", "hint no", c.reject.label));
+    var head = el("div");
+    head.appendChild(el("span", "tag", c.tag));
+    if (c.from !== "company AI") head.appendChild(el("span", "from", "from " + c.from));
+    card.appendChild(head);
+    card.appendChild(el("h2", null, plain(c.title)));
+    if (c.body) card.appendChild(el("p", "body", plain(c.body)));
+    if (c.details && c.details.length) {
+      var rows = el("div", "rows");
+      c.details.forEach(function (d) {
+        var r = el("div", "row");
+        r.appendChild(el("span", "k", d[0]));
+        r.appendChild(el("span", "v", plain(d[1])));
+        rows.appendChild(r);
+      });
+      card.appendChild(rows);
+    }
+    var editable = c.text && !c.answer;
+    if (editable) {
+      if (editing) {
+        var ta = el("textarea");
+        ta.rows = 8;
+        ta.value = texts[c.id] != null ? texts[c.id] : editable(c);
+        ta.addEventListener("input", function () { texts[c.id] = ta.value; sendSize(); });
+        card.appendChild(ta);
+        setTimeout(function () { ta.focus(); }, 0);
+      } else {
+        card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : editable(c)));
+      }
+    }
+    if (c.answer) {
+      var input = el("textarea");
+      input.rows = 2;
+      input.placeholder = "Your answer (optional)";
+      input.value = answers[c.id] || "";
+      input.addEventListener("input", function () { answers[c.id] = input.value; });
+      card.appendChild(input);
+    }
+    if (c.links && c.links.length) {
+      var links = el("div", "links");
+      c.links.forEach(function (l) { links.appendChild(button(l.label, "small", function () { openLink(l.url); })); });
+      card.appendChild(links);
+    }
+    var does = el("div", "does");
+    var b1 = el("b", null, c.approve.label + ": "); does.appendChild(b1); does.appendChild(document.createTextNode(c.approve.does + " "));
+    var b2 = el("b", null, c.reject.label + ": "); does.appendChild(b2); does.appendChild(document.createTextNode(c.reject.does));
+    card.appendChild(does);
+    if (c.error) card.appendChild(el("div", "err", "Last try failed: " + c.error));
+    if (c.status === "sending") {
+      card.appendChild(el("div", "working", "Being sent or run now…"));
+    } else {
+      var btns = el("div", "btns");
+      var confirming = confirmUntil > Date.now();
+      var rejecting = rejectUntil > Date.now();
+      btns.appendChild(button(rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
+      if (editable && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
+      if (editing) {
+        btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
+        btns.appendChild(button("Save", "", function () { decide("edit"); }));
+      }
+      var go = button(confirming ? "Tap again: " + c.approve.label : c.approve.label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
+      btns.appendChild(go);
+      card.appendChild(btns);
+    }
+    if (error) card.appendChild(el("div", "err", error));
+    if (note) card.appendChild(noteNode());
+    if (cards.length > 1 && c.status !== "sending") card.appendChild(button("Later", "skip", function () { at++; reset(); render(); }));
+    main.appendChild(card);
+    swipe(card, c);
+    sendSize();
+  }
+  function noteNode() {
+    var n = el("div", "note");
+    n.appendChild(document.createTextNode(note.text));
+    if (note.url) { n.appendChild(document.createTextNode(" ")); n.appendChild(button("Open", "small", function () { openLink(note.url); })); }
+    return n;
+  }
+  function reset() { editing = false; confirmUntil = 0; rejectUntil = 0; error = null; }
+
+  // ---------- Deciding ----------
+  function approve() {
+    var c = current();
+    if (!c || busy) return;
+    if (c.secretName) return addKey(c);
+    if (c.confirm && confirmUntil < Date.now()) { confirmUntil = Date.now() + 5000; render(); setTimeout(render, 5100); return; }
+    decide("approve");
+  }
+  // A refused app rule isn't asked again for 7 days: it asks once more
+  function reject() {
+    var c = current();
+    if (!c || busy) return false;
+    if (c.confirmReject && rejectUntil < Date.now()) { rejectUntil = Date.now() + 5000; confirmUntil = 0; render(); setTimeout(render, 5100); return false; }
+    decide("reject");
+    return true;
+  }
+  function addKey(c) {
+    busy = true; error = null; render();
+    callTool("uploadSecretLink", { name: c.secretName }).then(function (r) {
+      var url = "";
+      try { url = JSON.parse(r.content[0].text).url || ""; } catch (e) {}
+      busy = false;
+      note = { text: "A one-time link to paste " + c.secretName + " (15 minutes). The card closes once the key is saved.", url: url };
+      if (url) openLink(url);
+      render();
+    }).catch(function (e) { busy = false; error = e && e.message || "That didn't work."; render(); });
+  }
+  function decide(decision) {
+    var c = current();
+    if (!c || busy) return;
+    var args = { id: c.id, decision: decision };
+    if (decision !== "reject" && texts[c.id] != null && c.text && !c.answer) args.text = texts[c.id];
+    if (c.answer && answers[c.id] && answers[c.id].trim()) args.answer = answers[c.id].trim();
+    busy = true; error = null; note = null; render();
+    callTool("decideCard", args).then(function (r) {
+      busy = false;
+      var s = r.structuredContent || {};
+      var reply = s.reply || {};
+      keepStored(r);
+      if (decision === "edit") {
+        if (s.card) cards[at % cards.length] = s.card;
+        delete texts[c.id];
+        editing = false;
+        render();
+        return;
+      }
+      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? "marked as posted" : "approved", followUp: s.followUp || null });
+      tellModel();
+      if (reply.url) note = { text: "Open Stripe's verification:", url: reply.url };
+      else if (reply.link && reply.link.url) note = { text: "Clone link for " + (reply.link.customer || "the customer") + " (shown once): " + reply.link.url };
+      cards.splice(at % cards.length, 1);
+      if (cards.length) at = at % cards.length;
+      reset();
+      if (!cards.length) load(); else render();
+    }).catch(function (e) { busy = false; confirmUntil = 0; error = e && e.message || "That didn't work."; render(); });
+  }
+
+  // ---------- Swipe: right approves, left rejects ----------
+  function swipe(card, c) {
+    if (c.status === "sending") return;
+    var x0 = null, y0 = 0, dx = 0, id = null;
+    var yes = card.querySelector(".hint.yes"), no = card.querySelector(".hint.no");
+    card.addEventListener("pointerdown", function (e) {
+      if (busy || editing || e.button > 0 || /^(BUTTON|TEXTAREA|INPUT|A)$/.test(e.target.tagName)) return;
+      x0 = e.clientX; y0 = e.clientY; dx = 0; id = e.pointerId;
+    });
+    card.addEventListener("pointermove", function (e) {
+      if (x0 === null || e.pointerId !== id) return;
+      dx = e.clientX - x0;
+      if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - y0)) return;
+      if (!card.classList.contains("dragging")) { card.classList.add("dragging"); try { card.setPointerCapture(id); } catch (err) {} }
+      card.style.transform = "translateX(" + dx + "px) rotate(" + dx / 30 + "deg)";
+      yes.style.opacity = Math.max(0, Math.min(1, dx / 100));
+      no.style.opacity = Math.max(0, Math.min(1, -dx / 100));
+    });
+    function end() {
+      if (x0 === null) return;
+      x0 = null;
+      card.classList.remove("dragging");
+      var far = Math.abs(dx) > 110;
+      if (far && dx < 0 && !c.confirmReject) { card.style.transform = "translateX(-120%) rotate(-8deg)"; card.style.opacity = "0"; reject(); return; }
+      card.style.transform = ""; yes.style.opacity = 0; no.style.opacity = 0;
+      // A refusal that holds for 7 days asks once more: the button does
+      if (far && dx < 0) reject();
+      // A card that can't be undone asks once more: the button does
+      if (far && dx > 0) approve();
+    }
+    card.addEventListener("pointerup", end);
+    card.addEventListener("pointercancel", end);
+  }
+
+  // ---------- Start ----------
+  new ResizeObserver(sendSize).observe(document.body);
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-approvals", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    notify("ui/notifications/initialized", {});
+    // No result from the host soon (opened again later): ask for it
+    setTimeout(function () { if (!cards) load(); }, 2500);
+  }).catch(function () { error = "This view needs a host with MCP Apps."; cards = []; render(); });
+  sendSize();
+})();
+</script>
+</body>
+</html>

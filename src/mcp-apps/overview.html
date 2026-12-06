@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --amber: #9a6b00;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="dark"] { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --amber: #e0b85c; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --amber: #e0b85c; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  h1 { font: 400 22px/1.2 var(--serif); margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; margin: 2px 0 12px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .tile .n { font: 400 22px/1.3 var(--serif); font-variant-numeric: tabular-nums; }
+  .tile .s { color: var(--muted); font-size: 12px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--forest); }
+  .bar.warn i { background: var(--amber); }
+  .bar.full i { background: var(--rust); }
+  h2 { font: 400 15px var(--serif); margin: 14px 0 4px; }
+  .row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; align-self: center; }
+  .dot.live { background: var(--forest); }
+  .dot.off { background: var(--rust); }
+  .name { font-weight: 600; }
+  .addr { color: var(--forest); background: none; border: 0; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; text-align: left; }
+  .m { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .bad { color: var(--rust); font-size: 13px; }
+  .full { flex-basis: 100%; }
+  button.go { font: 500 13px var(--sans); border-radius: 8px; padding: 6px 12px; min-height: 32px; cursor: pointer; border: 1px solid var(--forest); background: var(--forest); color: var(--paper); margin-top: 6px; }
+</style>
+</head>
+<body>
+<div id="main"><div class="sub">Loading…</div></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") { if (m.params && m.params.structuredContent) render(m.params.structuredContent); else load(); }
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    if (!c) return;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+    var s = c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  var lastW = 0, lastH = 0, sizeQueued = false;
+  function sendSize() {
+    if (sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  var shown = false;
+  function load() {
+    request("tools/call", { name: "overview", arguments: {} }).then(function (r) { if (r && r.structuredContent) render(r.structuredContent); }).catch(function () {});
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function num(n) { return Number(n || 0).toLocaleString("en-US"); }
+  function money(cents, cur) {
+    var zero = ["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"];
+    var v = zero.indexOf(String(cur).toLowerCase()) >= 0 ? cents : cents / 100;
+    try { return new Intl.NumberFormat("en", { style: "currency", currency: String(cur).toUpperCase() }).format(v); } catch (e) { return v.toFixed(2) + " " + String(cur).toUpperCase(); }
+  }
+  function usd(n) { return n >= 100 ? "$" + n.toFixed(0) : "$" + n.toFixed(2); }
+  function tile(k, n, s, extra) {
+    var t = el("div", "tile");
+    t.appendChild(el("div", "k", k));
+    t.appendChild(el("div", "n", n));
+    if (s) t.appendChild(el("div", "s", s));
+    if (extra) t.appendChild(extra);
+    return t;
+  }
+  function link(url, label) {
+    var b = el("button", "addr", label || url.replace(/^https?:\/\//, ""));
+    b.type = "button";
+    b.addEventListener("click", function () { request("ui/open-link", { url: url }).catch(function () {}); });
+    return b;
+  }
+  function ask(text) {
+    var b = el("button", "go", text);
+    b.type = "button";
+    b.addEventListener("click", function () {
+      request("ui/message", { role: "user", content: [{ type: "text", text: text + "." }] }).catch(function () {});
+    });
+    return b;
+  }
+  function render(d) {
+    shown = true;
+    var main = document.getElementById("main");
+    main.textContent = "";
+    main.appendChild(el("h1", null, d.company.name));
+    var p = d.plan || {};
+    main.appendChild(el("div", "sub", (p.subscribed ? "Subscribed · " + (p.active ? "active" : "inactive") : "Free plan" + (p.tier === "paid" ? " · trial" : "")) + " · " + d.company.slug));
+
+    var apps = d.apps || [];
+    var visitors = 0, before = 0, signups = 0;
+    apps.forEach(function (a) { visitors += a.visitors || 0; before += a.visitorsBefore || 0; signups += a.signups || 0; });
+    var tiles = el("div", "tiles");
+    tiles.appendChild(tile("Visitors · 7 days", num(visitors), before ? num(before) + " the week before" : ""));
+    tiles.appendChild(tile("Sign-ups", num(signups)));
+    var r = d.revenue;
+    if (r) {
+      var lines = r.liveRevenue.length ? r.liveRevenue : [];
+      tiles.appendChild(tile("Revenue · this month", lines.length ? lines.map(function (l) { return money(l.gross, l.currency); }).join(" + ") : "—",
+        lines.length ? "net " + lines.map(function (l) { return money(l.net, l.currency); }).join(" + ") + ", fee " + lines.map(function (l) { return money(l.fee, l.currency); }).join(" + ")
+            + (r.brackets || []).filter(function (b) { return b.fee !== null; }).map(function (b) { return " · by the brackets " + money(b.fee, b.currency) + " (" + b.effectivePercent + "%), the rest back next month"; }).join("")
+          : r.live === "none" ? "Live payments not set up" : r.live === "setting_up" ? "Verifying with Stripe" : "No payments yet"));
+    }
+    var w = d.waiting || {};
+    var waitTile = tile("Waiting for you", num((w.cards || 0) + (w.mail || 0)), num(w.cards) + " card" + (w.cards === 1 ? "" : "s") + " · " + num(w.mail) + " email" + (w.mail === 1 ? "" : "s"));
+    if (w.cards) waitTile.appendChild(ask("Show my pending approvals"));
+    tiles.appendChild(waitTile);
+    var u = d.usage;
+    if (u) {
+      var bar = el("div", "bar" + (u.reached ? " full" : u.warn ? " warn" : ""));
+      var fill = el("i");
+      fill.style.width = Math.min(100, u.budgetUsd ? (u.usd / u.budgetUsd) * 100 : 0).toFixed(1) + "%";
+      bar.appendChild(fill);
+      tiles.appendChild(tile("Usage · this month", usd(u.usd), "of " + usd(u.budgetUsd) + (u.reached ? " · paused" : ""), bar));
+    }
+    main.appendChild(tiles);
+
+    main.appendChild(el("h2", null, "Apps"));
+    apps.forEach(function (a) {
+      var row = el("div", "row");
+      row.appendChild(el("span", "dot " + (a.state === "live" ? "live" : a.state === "off" ? "off" : "")));
+      row.appendChild(el("span", "name", a.main ? "Website" : a.name));
+      if (a.address) row.appendChild(link(a.address));
+      else if (a.previewAddress) row.appendChild(link(a.previewAddress, "preview"));
+      if (a.state !== "live") row.appendChild(el("span", "m", a.state === "preview" ? "preview only" : a.state === "off" ? "turned off" : "not made yet"));
+      if (a.previewNewer && a.previewAddress) row.appendChild(link(a.previewAddress, "newer preview"));
+      if (a.visitors != null && (a.visitors || a.views)) row.appendChild(el("span", "m", num(a.visitors) + " visitors · " + num(a.views) + " views"));
+      if (a.signups) row.appendChild(el("span", "m", num(a.signups) + " sign-ups"));
+      if (a.errors) row.appendChild(el("span", "bad", num(a.errors) + " error" + (a.errors === 1 ? "" : "s") + " for visitors"));
+      if (a.lastError) row.appendChild(el("span", "bad full", "Last error: " + (a.lastError.message || "")));
+      main.appendChild(row);
+    });
+
+    if (d.domains && d.domains.length) {
+      main.appendChild(el("h2", null, "Domains"));
+      d.domains.forEach(function (x) {
+        var row = el("div", "row");
+        row.appendChild(el("span", "dot " + (x.live ? "live" : "")));
+        if (x.live) row.appendChild(link("https://" + x.hostname, x.hostname)); else row.appendChild(el("span", "name", x.hostname));
+        row.appendChild(el("span", "m", (x.app === "site" ? "website" : x.app) + (x.env === "preview" ? " · preview" : "")));
+        if (!x.live) row.appendChild(el("span", "bad", x.problem || "setting up"));
+        main.appendChild(row);
+      });
+    }
+    sendSize();
+  }
+
+  new ResizeObserver(sendSize).observe(document.body);
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-overview", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    notify("ui/notifications/initialized", {});
+    setTimeout(function () { if (!shown) load(); }, 2500);
+  }).catch(function () {});
+  sendSize();
+})();
+</script>
+</body>
+</html>

@@ -33,12 +33,19 @@ export interface McpCaller {
 
 export interface McpToolDef {
   name: string;
+  title?: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+  /** An MCP app's view (mcp-apps.ts: _meta.ui.resourceUri) */
+  _meta?: Record<string, unknown>;
 }
 
-/** One tools/call: the result as MCP text content (JSON), or no such tool. */
-export type McpCallAnswer = { content: { type: "text"; text: string }[]; isError: boolean } | { unknownTool: true };
+/** One tools/call: the result as MCP text content (JSON; mcp-apps.ts adds
+ *  structuredContent for its views), or no such tool. */
+export type McpCallAnswer =
+  | { content: { type: "text"; text: string }[]; isError: boolean; structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> }
+  | { unknownTool: true };
 
 /** What the DO passes in. */
 export interface McpDeps {

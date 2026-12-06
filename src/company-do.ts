@@ -29,14 +29,11 @@ import {
   CARD_TABLE_SQL,
   createCard,
   listCards,
-  decideCard,
-  editCard,
   waitingReplyCount,
   pendingCardCount,
   MAX_PENDING_CARDS,
   MAX_PENDING_EMAIL_REPLIES,
   resetInterruptedActionCards,
-  type CardEdits,
   type SiteRef
 } from "./cards";
 import { sendCompanyEmail, sendPlatformEmail, shortHash, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
@@ -72,6 +69,8 @@ import { stripeCardActions, askApproval } from "./stripe-tools";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
+import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
+import { appDataInDo, companyRequest, type McpAppCompany } from "./mcp-apps";
 
 const FILES_CACHE_MS = 30_000;
 
@@ -390,6 +389,55 @@ export class CompanyDO extends DurableObject<Env> {
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
     return mcpRunTool(mcpContext(await this.mcpDeps(), caller), String(name), args);
+  }
+
+  /** The founder decides or edits a card over MCP (decideCard, mcp-apps.ts),
+   *  after the worker checked the grant and that its user owns the company:
+   *  the dashboard's own path (founder-cards.ts), with the same headers. */
+  async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer> {
+    await this.ensureInit();
+    // No company AI task from a decision made over MCP (founder-cards.ts)
+    const deps = { ...(await this.founderCardDeps(companyRequest(company))), addTask: undefined };
+    return founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+  }
+
+  /** The DO's part of the MCP apps (mcp-apps.ts): the open cards, or the
+   *  apps, cards, mail and usage of the overview. */
+  async mcpAppData(company: McpAppCompany, what: "cards" | "overview") {
+    await this.ensureInit();
+    // Counted visits first, as before the dashboard reads numbers
+    if (what === "overview") this.flushAnalytics();
+    const request = companyRequest(company);
+    await this.apps.ownDomains().catch(() => ({}));
+    return appDataInDo({ sql: this.ctx.storage.sql, apps: this.apps, slug: await this.slug(request), site: await this.site(request) }, what === "overview" ? "overview" : "cards");
+  }
+
+  /** What deciding a card needs (founder-cards.ts), from the request's
+   *  x-company-* headers (the worker's, after it checked the owner). Only
+   *  the founder's decision passes the founder-only card actions. */
+  private async founderCardDeps(request: Request): Promise<FounderCardDeps> {
+    const sql = this.ctx.storage.sql;
+    const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
+    return {
+      sender: {
+        sql,
+        resendApiKey: this.env.RESEND_API_KEY,
+        companySlug: await this.slug(request),
+        companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
+        mailDryRun: await this.isEvalCompany(),
+        db: this.env.DB,
+        companyId: (await companyId()) || undefined
+      },
+      site: () => this.site(request),
+      actions: async () => ({
+        ...this.apps.cardActions(),
+        ...repoCardActions(await this.repoCtx(request)),
+        // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
+        ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe })
+      }),
+      notify: (type) => this.notifySSE("update", { type }),
+      addTask: (title, description) => this.addTask(title, description)
+    };
   }
 
   /** A note in the chat about an account tool's write over MCP
@@ -1075,49 +1123,12 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ cards: listCards(sql, await this.site(request)) });
     }
 
+    // The founder's decision: the same path as decideCard over MCP (founder-cards.ts)
     const cardMatch = url.pathname.match(/^\/cards\/([^/]+)\/(decide|edit)$/);
     if (cardMatch && request.method === "POST") {
-      const b = await request.json<{ action?: string; edits?: CardEdits; answer?: string }>().catch(() => ({}) as any);
-      const edits = b.edits && typeof b.edits === "object" ? b.edits : undefined;
-      if (cardMatch[2] === "edit") {
-        const out = editCard(sql, await this.site(request), cardMatch[1], edits || {});
-        if ("error" in out) return Response.json(out, { status: 400 });
-        this.notifySSE("update", { type: "card" });
-        return Response.json(out);
-      }
-      const out = await decideCard(
-        {
-          sql,
-          resendApiKey: this.env.RESEND_API_KEY,
-          companySlug: await this.slug(request),
-          companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
-          mailDryRun: await this.isEvalCompany(),
-          db: this.env.DB,
-          companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || undefined
-        },
-        cardMatch[1],
-        String(b.action || ""),
-        edits,
-        typeof b.answer === "string" ? b.answer : undefined,
-        // Founder-only card actions (payload._action): only this handler,
-        // the founder's own decision, passes them
-        {
-          ...this.apps.cardActions(),
-          ...repoCardActions(await this.repoCtx(request)),
-          // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
-          ...stripeCardActions({ env: this.env, sql, companyId: async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null, stripe: this.apps.stripe })
-        }
-      );
-      if ("error" in out) {
-        if (out.card) this.notifySSE("update", { type: "card" });
-        return Response.json(out, { status: 400 });
-      }
-      if (out.card.kind === "email_reply") this.notifySSE("update", { type: "email" });
-      this.notifySSE("update", { type: "card" });
-      // The AI acts on the founder's decision in a follow-up task
-      if (out.followUp) await this.addTask(out.followUp.title, out.followUp.description);
-      // reply: for the founder's browser only (a clone link), never stored
-      return Response.json({ card: out.card, ...(out.reply || {}) });
+      const b = await request.json<FounderCardInput>().catch(() => ({}) as FounderCardInput);
+      const out = await founderCard(await this.founderCardDeps(request), cardMatch[1], cardMatch[2] as "decide" | "edit", b && typeof b === "object" ? b : {});
+      return Response.json(out.body, { status: out.status });
     }
 
     // --- The trash (trash.ts): the owner restores what the AI deleted
