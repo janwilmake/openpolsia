@@ -143,6 +143,7 @@ export interface RegistrantContact {
   phone: string;
   street: string;
   city: string;
+  /** State or province: required by the registrar (cleanContact asks for it; never sent empty) */
   state?: string;
   postalCode: string;
   /** ISO 3166-1 alpha-2, e.g. NL */

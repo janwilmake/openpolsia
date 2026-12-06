@@ -60,6 +60,7 @@ import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
+import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import {
   addDns,
   checkDomains,
@@ -443,39 +444,39 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   };
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
   if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
+  const saved = await completeIdentity(env.DB, o.companyId);
   return {
     ...out,
     buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
+    // The registrant: the company's saved details (updateCompany identity), or the form on the page once
+    registrant: saved ? "saved: the page shows them with one Buy button" : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     note:
-      "Give the founder buyUrl: on that page (signed in) they enter the registrant's name and address (the domain is theirs), accept Cloudflare's registration agreement and pay on Stripe's page. Nothing is bought until they pay. " +
+      `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, accept Cloudflare's registration agreement and pay. Nothing is bought until they pay. ` +
       `Price: Cloudflare's + $${DOMAIN_SALES.marginCents / 100} a year; not refundable once registered. Renews yearly: their card is charged ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
 
 // ---------- The purchase ----------
 
-const PHONE = /^\+[1-9]\d{6,14}$/;
-const EMAIL = /^[^\s@<>"]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
-
-/** The registrant contact from the form, or what's wrong. */
+/** The registrant contact from the form (or the API's names), or what's
+ *  wrong: the company identity's checks (company-identity.ts). */
 export function cleanContact(f: Record<string, unknown>): { contact: RegistrantContact } | { error: string } {
-  const s = (k: string, max: number) => String(f[k] ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().replace(/\s+/g, " ").slice(0, max);
-  const name = s("name", 100);
-  const email = s("email", 254).toLowerCase();
-  const phone = s("phone", 30).replace(/[\s().-]/g, "").replace(/^00/, "+");
-  const street = s("street", 200);
-  const city = s("city", 100);
-  const postalCode = s("postal_code", 20);
-  const countryCode = s("country", 3).toUpperCase();
-  if (name.length < 2) return { error: "Enter the registrant's full name." };
-  if (!EMAIL.test(email)) return { error: "Enter a working email address: the registrar sends a verification email there." };
-  if (!PHONE.test(phone)) return { error: "Enter the phone number with the country code, e.g. +31 6 12345678." };
-  if (street.length < 2 || city.length < 1 || postalCode.length < 2) return { error: "Enter the full address: street, city and postal code." };
-  if (!/^[A-Z]{2}$/.test(countryCode)) return { error: "Enter the country as its two-letter code, e.g. NL or US." };
-  const organization = s("organization", 100);
-  const state = s("state", 100);
-  return { contact: { name, email, phone, street, city, postalCode, countryCode, ...(organization ? { organization } : {}), ...(state ? { state } : {}) } };
+  const c = cleanIdentity(f);
+  if ("error" in c) return c;
+  return { contact: contactOf(c.identity) };
 }
+
+/** The registrant contact of a company identity. */
+export function contactOf(i: CompanyIdentity): RegistrantContact {
+  return { name: i.name, email: i.email, phone: i.phone, street: i.street, city: i.city, postalCode: i.postalCode, countryCode: i.country, state: i.state, ...(i.organization ? { organization: i.organization } : {}) };
+}
+
+/** A registrant contact as a company identity (saving it for next time). */
+export function identityOf(c: RegistrantContact): CompanyIdentity {
+  return { name: c.name, email: c.email, phone: c.phone, street: c.street, city: c.city, postalCode: c.postalCode, country: c.countryCode, state: c.state || "", ...(c.organization ? { organization: c.organization } : {}) };
+}
+
+export { STATE_HINT, normalizePhone };
 
 export interface CheckoutInput {
   customer: string;
@@ -567,6 +568,18 @@ export const domainStripe = {
     const t = await getStripe(env).tax.transactions.createFromCalculation({ calculation: o.calculation, reference: o.paymentIntent }, { idempotencyKey: `domain-tax-${o.paymentIntent}` });
     return t.id;
   },
+  /** "Visa •••• 4242" of a saved card. */
+  async cardLabel(env: Env, paymentMethod: string): Promise<string | null> {
+    const pm = await getStripe(env).paymentMethods.retrieve(paymentMethod);
+    return pm.card ? `${pm.card.brand.charAt(0).toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : null;
+  },
+  /** The customer's default card (the plan's), or null. */
+  async defaultCard(env: Env, customer: string): Promise<string | null> {
+    const c = await getStripe(env).customers.retrieve(customer);
+    if ((c as { deleted?: boolean }).deleted) return null;
+    const pm = (c as { invoice_settings?: { default_payment_method?: string | { id: string } | null } }).invoice_settings?.default_payment_method;
+    return typeof pm === "string" ? pm : pm?.id || null;
+  },
   /** A full reversal of a tax transaction (its payment refunded). */
   async taxReverse(env: Env, o: { transaction: string; reference: string }): Promise<string> {
     const t = await getStripe(env).tax.transactions.createReversal({ mode: "full", original_transaction: o.transaction, reference: o.reference });
@@ -623,7 +636,16 @@ export async function startPurchase(
   const years = Number(o.form.years);
   if (!Number.isInteger(years) || years < 1 || years > DOMAIN_SALES.maxYears) return { ok: false, error: `Years: 1 to ${DOMAIN_SALES.maxYears}.` };
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to accept the registration agreement." };
-  const contact = cleanContact(o.form);
+  // The registrant: the company identity saved before (one click), or the form
+  let contact: { contact: RegistrantContact } | { error: string };
+  if (o.form.use_saved === "1") {
+    const saved = await completeIdentity(env.DB, o.companyId);
+    contact = saved ? { contact: contactOf(saved) } : { error: "The saved company details are incomplete: fill in the form." };
+  } else {
+    contact = cleanContact(o.form);
+    // "Save for next time" (on by default): the company identity
+    if ("contact" in contact && o.form.save === "1") await saveIdentity(env.DB, o.companyId, identityOf(contact.contact), "purchase").catch((e) => console.log("company identity not saved", String(e).slice(0, 120)));
+  }
   if ("error" in contact) return { ok: false, error: contact.error };
   const app = String(o.form.app || MAIN_APP).slice(0, 63);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(app)) return { ok: false, error: "Unknown app." };
@@ -667,9 +689,19 @@ export async function startPurchase(
     // The sandbox: the click is the payment (nothing is billed anywhere)
     const row = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', paid_at = ?1, updated_at = ?1 WHERE id = ?2 AND state = 'checkout' RETURNING *`).bind(nowIso(), id).first<RegRow>();
     if (row) await registerPaid(env, row);
-    return { ok: true, url: `${page}?done=bought` };
+    return { ok: true, url: `${page}?done=bought&domain=${encodeURIComponent(c.domain)}` };
   }
   const metadata = { op_kind: PURCHASE_KIND, registration_id: id, domain: c.domain, company_id: o.companyId, user_id: o.userId };
+  // One click with a card saved from an earlier purchase (the founder's
+  // click on our page, never a tool call). Declined or needs authentication
+  // (SCA): Stripe's Checkout page instead
+  if (o.form.pay === "saved") {
+    const card = await savedCard(env, o.userId);
+    if (card) {
+      const paid = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years });
+      if (paid) return { ok: true, url: `${page}?done=paid&domain=${encodeURIComponent(c.domain)}` };
+    }
+  }
   try {
     const customer = await domainStripe.customer(env, o.userId, o.userEmail);
     const s = await domainStripe.checkout(env, {
@@ -678,7 +710,7 @@ export async function startPurchase(
       name: `Domain ${c.domain}, ${years} year${years > 1 ? "s" : ""}`,
       description: `Registration of ${c.domain} for ${years} year${years > 1 ? "s" : ""} (registrar: Cloudflare, Inc.)`,
       metadata,
-      successUrl: `${page}?done=paid`,
+      successUrl: `${page}?done=paid&domain=${encodeURIComponent(c.domain)}`,
       cancelUrl: `${page}?buy=${encodeURIComponent(c.domain)}&years=${years}`,
       brand: o.brand
     });
@@ -688,6 +720,72 @@ export async function startPurchase(
     console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
     await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout'`).bind(nowIso(), id).run();
     return { ok: false, error: "Stripe's payment page couldn't be made. Try again in a minute." };
+  }
+}
+
+export interface SavedCard {
+  customer: string;
+  paymentMethod: string;
+  /** "Visa •••• 4242", or "your saved card" */
+  label: string;
+}
+
+/** A card the founder saved with us before, for one click: the latest
+ *  domain purchase's, else the usage wallet's (auto-recharge), else the
+ *  plan's default card at Stripe. Null when none. */
+export async function savedCard(env: Env, userId: string): Promise<SavedCard | null> {
+  const d = await env.DB.prepare(
+    `SELECT payment_method_id AS pm, stripe_customer_id AS customer FROM domain_registration WHERE user_id = ? AND sandbox = 0 AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL ORDER BY paid_at DESC LIMIT 1`
+  )
+    .bind(userId)
+    .first<{ pm: string; customer: string }>()
+    .catch(() => null);
+  const labelOf = async (pm: string) => (await domainStripe.cardLabel(env, pm).catch(() => null)) || "your saved card";
+  if (d) return { customer: d.customer, paymentMethod: d.pm, label: await labelOf(d.pm) };
+  const w = await env.DB.prepare(
+    `SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ? AND w.payment_method_id IS NOT NULL AND b.stripe_customer_id IS NOT NULL`
+  )
+    .bind(userId)
+    .first<{ pm: string; label: string | null; customer: string }>()
+    .catch(() => null);
+  if (w) return { customer: w.customer, paymentMethod: w.pm, label: w.label || "your saved card" };
+  const b = await env.DB.prepare(`SELECT stripe_customer_id AS customer FROM user_billing WHERE user_id = ? AND stripe_customer_id IS NOT NULL`).bind(userId).first<{ customer: string }>().catch(() => null);
+  if (!b || !env.STRIPE_SECRET_KEY) return null;
+  const pm = await domainStripe.defaultCard(env, b.customer).catch(() => null);
+  return pm ? { customer: b.customer, paymentMethod: pm, label: await labelOf(pm) } : null;
+}
+
+/** Pay a purchase with the saved card (off-session, as the card was saved
+ *  for; one PaymentIntent per purchase: idempotency key). With Stripe Tax,
+ *  the tax from the customer's saved address first. True when paid (then
+ *  settled at once, as the webhook would); false: Stripe's Checkout page
+ *  instead (declined, authentication needed, no address for the tax). */
+async function payWithSavedCard(env: Env, o: { regId: string; card: SavedCard; cents: number; metadata: Record<string, string>; domain: string; years: number }): Promise<boolean> {
+  let tax: { calculation: string; totalCents: number; taxCents: number } | null = null;
+  if (taxOn(env)) {
+    try {
+      tax = await domainStripe.taxQuote(env, { customer: o.card.customer, cents: o.cents, reference: `domain-purchase-${o.regId}` });
+    } catch {
+      return false;
+    }
+  }
+  await env.DB.prepare(`UPDATE domain_registration SET stripe_customer_id = ? WHERE id = ?`).bind(o.card.customer, o.regId).run();
+  try {
+    const pi = await domainStripe.charge(env, {
+      customer: o.card.customer,
+      paymentMethod: o.card.paymentMethod,
+      cents: tax ? tax.totalCents : o.cents,
+      description: `Registration of ${o.domain} for ${o.years} year${o.years > 1 ? "s" : ""} (registrar: Cloudflare, Inc.)`,
+      metadata: { ...o.metadata, ...(tax ? { tax_calculation: tax.calculation, tax_cents: String(tax.taxCents) } : {}) },
+      key: `domain-buy-${o.regId}`
+    });
+    if (pi.status === "processing") return true; // the webhook settles it
+    if (pi.status !== "succeeded") return false;
+    await settlePurchase(env, o.regId, pi.id).catch((e) => console.error("domain purchase paid, settle left to the webhook", String((e as Error)?.message || e).slice(0, 200)));
+    return true;
+  } catch (e) {
+    console.log("domain saved-card payment not made, to Checkout", String((e as { code?: string })?.code || (e as Error)?.message || e).slice(0, 120));
+    return false;
   }
 }
 
@@ -845,7 +943,15 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     await env.DB.prepare(`UPDATE domain_registration SET error = ? WHERE id = ?`).bind(why, over.id).run();
     return refundPurchase(env, { ...over, error: why }, why, { force: true });
   }
-  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id });
+  // A one-click purchase with Stripe Tax (Checkout's own tax Stripe records): its calculation becomes a tax transaction
+  let taxTransaction: string | null = null;
+  if (pi.metadata?.tax_calculation) {
+    taxTransaction = await domainStripe.taxRecord(env, { calculation: pi.metadata.tax_calculation, paymentIntent: pi.id }).catch(async (e) => {
+      await alertOwner(env, `domain_tax_record:${pi.id}`, `Domain ${claimed!.domain}: purchase tax not recorded`, `<p>${escapeHtml(pi.id)}: record Stripe Tax calculation ${escapeHtml(pi.metadata.tax_calculation)} by hand (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}).</p>`, 60_000);
+      return null;
+    });
+  }
+  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id, taxCents: pi.metadata?.tax_cents ? Number(pi.metadata.tax_cents) : null, taxTransaction });
   // The plan again, at payment (it may have ended while the page was open)
   const el = await eligibility(env, claimed.company_id);
   if (!el.ok) return refundPurchase(env, claimed, `the company can't buy domains now: ${el.error}`);
@@ -1099,6 +1205,15 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
         .run();
       await addPayment(env.DB, { reg: failed, kind: "refund", state: "succeeded", cents: refundedCents, pi: failed.payment_intent_id, note: why });
       refunded = true;
+      // A one-click purchase's recorded tax: reversed with it
+      const t = await env.DB.prepare(`SELECT tax_transaction_id FROM domain_payment WHERE payment_intent_id = ? AND kind = 'purchase' AND tax_transaction_id IS NOT NULL LIMIT 1`)
+        .bind(failed.payment_intent_id)
+        .first<{ tax_transaction_id: string }>();
+      if (t) {
+        await domainStripe.taxReverse(env, { transaction: t.tax_transaction_id, reference: `refund-${failed.payment_intent_id}` }).catch(async (e) => {
+          await alertOwner(env, `domain_tax_reverse:${failed.payment_intent_id}`, `Domain ${failed.domain}: purchase tax not reversed`, `<p>Reverse Stripe Tax transaction ${escapeHtml(t.tax_transaction_id)} by hand (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}).</p>`, 60_000);
+        });
+      }
     }
   }
   const outcome = refunded

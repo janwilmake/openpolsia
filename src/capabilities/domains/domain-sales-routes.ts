@@ -30,24 +30,28 @@ import {
   requestTransferOut,
   startPurchase,
   startRenewal,
+  savedCard,
   taxOn,
-  type Quote
+  type Quote,
+  type RegRow
 } from "./domain-sales";
 import { registrarConfigured, salesOn, salesOnFor, sandboxOn } from "./registrar";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
 import { reserveDailyLimit } from "../../platform/caps";
+import { clearIdentity, completeIdentity, getIdentity, updateIdentity, type CompanyIdentity } from "../../platform/company-identity";
 
 type Auth = ReturnType<typeof createAuth>;
 
 const PAGE_RE = /^\/dashboard\/([^/]+)\/domains\/?$/;
-const API_RE = /^\/api\/company\/([^/]+)\/registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns))$/;
+const API_RE = /^\/api\/company\/([^/]+)\/(?:registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns))|(identity))$/;
 
 const DONE: Record<string, string> = {
   paid: "Paid. The domain is being registered: this page shows it in a minute.",
-  bought: "Registered (sandbox).",
   renewed: "Renewal paid.",
   transfer: "Transfer requested: you get the authorization code by email within 5 days.",
-  dns: "DNS record saved."
+  dns: "DNS record saved.",
+  identity: "Company details saved.",
+  identity_deleted: "Saved company details deleted."
 };
 
 export async function handleDomainSalesRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
@@ -74,7 +78,9 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   if (page) {
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
     const done = url.searchParams.get("done") || "";
-    return render(env, url, company, user, { notice: DONE[done] ? { ok: true, text: DONE[done] } : null });
+    // Back from a purchase (Stripe's page, or the sandbox's button): the banner says what really happened
+    const bought = (done === "paid" || done === "bought") && /^[a-z0-9.-]{3,253}$/.test(url.searchParams.get("domain") || "") ? url.searchParams.get("domain")! : null;
+    return render(env, url, company, user, { notice: !bought && DONE[done] ? { ok: true, text: DONE[done] } : null, purchaseOf: bought });
   }
 
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -89,6 +95,15 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     if (r.ok) return Response.redirect(r.url, 303);
     const years = Number(form.years) || 1;
     return render(env, url, company, user, { notice: { ok: false, text: r.error }, buyName: form.domain, years, form }, 400);
+  }
+  // The company's details (its identity: the registrant of new domains): save, or delete
+  if (api![5] === "identity") {
+    if (form.op === "delete") {
+      await clearIdentity(env.DB, company.id);
+      return back("identity_deleted");
+    }
+    const r = await updateIdentity(env.DB, company.id, { ...form, postalCode: form.postal_code }, "page");
+    return "error" in r ? render(env, url, company, user, { notice: { ok: false, text: r.error }, identityForm: form }, 400) : back("identity");
   }
   const domain = api![3];
   const action = api![4];
@@ -117,12 +132,39 @@ function safeJson(raw: string): Record<string, string> {
   }
 }
 
+/** The banner after a purchase, from the purchase's state now (the newest
+ *  row of that name): being registered, registered, or not (with why, and
+ *  the refund for a real one). */
+export function purchaseNotice(domain: string, row: RegRow | null): { ok: boolean; text: string } {
+  const box = row?.sandbox ? " (sandbox)" : "";
+  if (!row || row.state === "paid" || row.state === "registering") return { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
+  if (row.state === "registered") return { ok: true, text: `${domain} is registered${box}.` };
+  const money = row.sandbox ? "" : row.refunded_at ? " Your payment is refunded." : " Your payment will be refunded.";
+  return { ok: false, text: `${domain} couldn't be registered${box}: ${row.error || "the registrar refused it"}.${money} Fix it below and try again.` };
+}
+
+/** The purchase form's fields from the saved details (or just the founder's email). */
+function formOf(i: Partial<CompanyIdentity> | null, email: string): Record<string, string> {
+  if (!i) return { email };
+  return {
+    name: i.name || "",
+    organization: i.organization || "",
+    email: i.email || email,
+    phone: i.phone || "",
+    street: i.street || "",
+    city: i.city || "",
+    postal_code: i.postalCode || "",
+    state: i.state || "",
+    country: i.country || ""
+  };
+}
+
 async function render(
   env: Env,
   url: URL,
   company: Company,
   user: { id: string; email: string },
-  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string> },
+  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string>; purchaseOf?: string | null; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
   // Registrations still running: finished here only when Cloudflare says it
@@ -133,7 +175,11 @@ async function render(
     for (const r of regs) if (r.state === "registering") await peekRegistration(env, r).catch((e) => console.log("domain peek failed", String(e).slice(0, 120)));
     regs = await companyRegs(env.DB, company.id);
   }
+  if (o.purchaseOf) o = { ...o, notice: purchaseNotice(o.purchaseOf, regs.find((r) => r.domain === o.purchaseOf) || null) };
   const buyName = o.buyName ?? url.searchParams.get("buy");
+  // The company's saved details: the summary (one button) when complete, else the form prefilled
+  const savedRaw = await getIdentity(env.DB, company.id);
+  const saved = await completeIdentity(env.DB, company.id);
   let buy: BuyView | null = null;
   if (buyName && salesOnFor(env, company)) {
     const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
@@ -151,7 +197,11 @@ async function render(
       refusal: el.ok ? null : el.error,
       sandbox: sandboxOn(env),
       tax: taxOn(env),
-      form: o.form || { email: user.email }
+      form: o.form || formOf(savedRaw, user.email),
+      saved,
+      // A failed submit, or the founder's "change": the full form
+      edit: !!o.form || url.searchParams.get("edit") === "1",
+      card: saved && !sandboxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
     };
   }
   const renewName = url.searchParams.get("renew");
@@ -160,6 +210,9 @@ async function render(
   const items = await Promise.all(
     regs.map(async (r) => ({ view: regView(r), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
   );
-  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items });
+  const identity = salesOnFor(env, company) || savedRaw
+    ? { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm }
+    : null;
+  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }
