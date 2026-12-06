@@ -81,6 +81,7 @@ import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, 
 import { fileTrashHandler } from "./files";
 import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
 import { uploadLinkTool, keepEditVersion } from "./mcp-upload";
+import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "./mcp-dashboard";
 import { uploadSecretLinkTool } from "./mcp-secret";
 
 /** The company's trash with each kind's handler (trash.ts): documents here,
@@ -215,13 +216,15 @@ export const TOOL_SCOPES = {
   // (MCP only, see mcp-upload.ts); repoCloneLink for the founder only;
   // testApp with every method. Each tool's own plan checks apply as for
   // the company AI (a free company deploys static apps only).
+  // MCP only, step 7: the company AI's generateImage (same monthly limit),
+  // restoreAppDb (still a founder-only card) and deleteRepo (into the
+  // trash), and what the dashboard did (mcp-dashboard.ts, mcp-files.ts).
   // Never over MCP: decideCard (a person decides cards on the dashboard),
   // createTask and editTask (a task runs the company AI with all its
   // tools: an outside agent's text never becomes one), requestSecret
   // (uploadSecretLink instead), setSecret (a value never goes through the
-  // chat), restoreAppDb (a founder-only card), deleteRepo,
-  // justBash, webFetch and webSearch (the agent has its own shell and web),
-  // generateImage (it costs us money).
+  // chat), justBash, webFetch and webSearch (the agent has its own shell
+  // and web).
   mcp: [
     "whoami",
     "readFile",
@@ -268,7 +271,12 @@ export const TOOL_SCOPES = {
     "assignDomain",
     "updateCompany",
     "stripeRequest",
-    "stripeBranding"
+    "stripeBranding",
+    // MCP only, step 7
+    "generateImage",
+    "restoreAppDb",
+    "deleteRepo",
+    ...MCP_DASHBOARD_TOOLS
   ]
 } as const;
 
@@ -311,7 +319,7 @@ export function scopedTools(ctx: OperatorContext) {
   const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
   let out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
   if (ctx.toolScope === "mcp") {
-    out = { whoami: whoamiTool(ctx), ...out, uploadLink: uploadLinkTool(ctx), ...mcpOnlyTools(ctx) };
+    out = { whoami: whoamiTool(ctx), ...out, uploadLink: uploadLinkTool(ctx), ...mcpOnlyTools(ctx), ...mcpDashboardTools(ctx) };
     // A customer's clone link gives code to someone else: only the
     // founder's here
     if (out.repoCloneLink) {
@@ -863,7 +871,11 @@ function createTools(ctx: OperatorContext) {
           .describe("Short file name without extension, for example \"hero\", \"logo\" or \"post-launch\"")
       }),
       execute: async ({ prompt, name }) => {
-        const result = await generateImage({ ...ctx, ownDomains: own() }, { prompt, name });
+        const mcp = ctx.mcp;
+        const result = await generateImage(
+          { ...ctx, ownDomains: own(), keepVersion: mcp ? (existing) => keepEditVersion(sql, ctx.db, mcp.grantId, existing) : undefined },
+          { prompt, name }
+        );
         if (!result.error) {
           docChanged(String(result.title || ""));
           ctx.onDataChange?.("document");

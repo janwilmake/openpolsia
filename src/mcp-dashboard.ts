@@ -1,0 +1,355 @@
+// What the dashboard did that no other MCP tool does (MCP only, step 7:
+// research/mcp-only.md), for outside agents, with the dashboard routes'
+// own checks and effects:
+//
+// - setAppEnabled: turn an app off and on again (apps.ts setDisabled). The
+//   dashboard had no such button, only OpenPolsia's kill switch
+//   (/apps/:id/disable, admin API): the founder turns off and on only what
+//   they turned off themselves; an app OpenPolsia turned off stays off.
+// - listRepos: the repos the dashboard's documents pane listed (GET /repos).
+// - domainSteps: the domain page's steps and status of one domain, as text
+//   (status route, domain-setup.ts and domain-guide.ts): its addresses, the
+//   records to add, what DNS shows now, "*" and email on it; the Connect
+//   with Cloudflare and share links.
+// - setupDomain, removeDomain: the domain page's set-up (what the founder
+//   ticked) and its Remove buttons (an address, the bare domain, "*").
+// - setupMailDomain, mailDomainStatus, removeMailDomain: email on the
+//   company's own domain (mail-domain-routes.ts).
+// Files (listFiles, fileLink, deleteFile) are in mcp-files.ts.
+//
+// The domain and email tools need the Company plan and an active company,
+// as the routes do (getPlan, isInactive of the company's owner); reading a
+// status works on any plan (the routes only don't refresh it then). Every
+// tool works on this session's company only: rows of another company are
+// never found. Each write is a note in the company chat (DASHBOARD_NOTES).
+import { tool } from "ai";
+import { z } from "zod/v4";
+import { getPlan, isInactive } from "./plan";
+import { MAIN_APP, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "./domain-setup";
+import { diagnosisText, guideText } from "./domain-guide";
+import { removeAppDomain } from "./domains";
+import { companyWildcards, removeWildcard, wildcardStatus } from "./domain-wildcard";
+import { cloudflareConnectAvailable } from "./domain-cloudflare";
+import { checkMailDomain, createMailDomain, getMailDomain, mailDomainView, removeMailDomain, setLocalPart, type MailDomainRow } from "./mail-domain";
+import { usesCloudflare } from "./domain-cloudflare";
+import { listRepos, reposHostUrl } from "./repos";
+import { mcpFileTools } from "./mcp-files";
+import { noteValue } from "./mcp-tools";
+import type { OperatorContext } from "./llm-operator";
+import type { Company } from "./types";
+
+/** The tools mcpDashboardTools makes (TOOL_SCOPES.mcp in llm-operator.ts). */
+export const MCP_DASHBOARD_TOOLS = [
+  "setAppEnabled",
+  "listRepos",
+  "domainSteps",
+  "setupDomain",
+  "removeDomain",
+  "setupMailDomain",
+  "mailDomainStatus",
+  "removeMailDomain",
+  "listFiles",
+  "fileLink",
+  "deleteFile"
+] as const;
+
+/** The chat note of each write here (mcp-tools.ts mcpWriteNote). */
+export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null> = {
+  setAppEnabled: (a, out) => (out?.unchanged ? null : `turned ${noteValue(a.app)} ${a.enabled ? "back on" : "off"}`),
+  setupDomain: (a, out) => `set up the domain ${noteValue(out?.zone || a.domain)} for ${noteValue(a.app)}`,
+  removeDomain: (a, out) => (out?.removed ? `removed ${noteValue(out.removed)} (${String(out.what || "domain").slice(0, 20)})` : null),
+  setupMailDomain: (a, out) => (out?.localPartChanged ? `changed the company's email address to ${noteValue(out.address)}` : `set up email on ${noteValue(a.domain)}`),
+  removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
+  deleteFile: (a) => `deleted the file ${noteValue(a.path)} (in the trash)`,
+  // The tools the company AI had, now over MCP too
+  generateImage: (a) => `created the image ${noteValue(a.name)}`,
+  restoreAppDb: (a) => `asked you to put the live database of ${noteValue(a.app)} back to before run ${noteValue(a.run, 12)} (a card)`,
+  deleteRepo: (a) => `deleted the repo ${noteValue(a.repo)} (in the trash)`
+};
+
+/** The domain and email routes' rule: the Company plan, this company
+ *  active (one the plan covers). */
+async function planOf(ctx: OperatorContext): Promise<{ eligible: boolean; refusal: string }> {
+  const company = await ctx.db.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(ctx.companyId).first<Company>();
+  const plan = company ? await getPlan(ctx.env!, company.user_id) : { subscribed: false, count: 0, lastSwitchAt: null };
+  const eligible = !!company && plan.subscribed && !isInactive(plan, company);
+  return {
+    eligible,
+    refusal: plan.subscribed
+      ? "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)."
+      : "Own domains and email on them come with the Company plan (billing gives the founder the link)."
+  };
+}
+
+/** A domain as typed: lowercase, no scheme, path or trailing dot. "*." is
+ *  kept (removeDomain tells "*" apart). */
+function cleanDomain(input: unknown): string | null {
+  const d = String(input ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, "")
+    .split(/[/?#]/)[0]
+    .replace(/:\d+$/, "")
+    .replace(/\.$/, "");
+  return /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) && d.length <= 253 ? d : null;
+}
+
+/** One address as the domain page shows it, in text. */
+function addressView(s: DomainStatus, links: { cloudflare?: string; share?: string }) {
+  return {
+    app: s.app,
+    env: s.env,
+    hostname: s.hostname,
+    live: s.live,
+    status: s.live ? "live" : s.stageLabel,
+    provider: s.provider.name,
+    problem: s.problem || undefined,
+    bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, note: s.bare.note || undefined } : undefined,
+    steps: s.live ? undefined : guideText(s.guide),
+    dns: s.live || !s.diagnosis ? undefined : diagnosisText(s.diagnosis),
+    connectWithCloudflare: links.cloudflare,
+    shareLink: links.share
+  };
+}
+
+async function stepsOf(ctx: OperatorContext, input: unknown, share: boolean) {
+  const env = ctx.env!;
+  const d = cleanDomain(input);
+  if (!d) return { error: "Give a domain, e.g. example.com or www.example.com." };
+  const host = d.replace(/^\*\./, "");
+  const { eligible } = await planOf(ctx);
+  const origin = ctx.mcp?.origin || "https://openpolsia.com";
+  const cf = cloudflareConnectAvailable(env) && eligible;
+  // Its addresses: the hostname itself, every address in the zone, or the
+  // www address of a bare domain
+  const { results } = await ctx.db
+    .prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR zone = ?2 OR hostname IN (SELECT primary_hostname FROM domain_alias WHERE hostname = ?2 AND company_id = ?1)) ORDER BY created_at`)
+    .bind(ctx.companyId, host)
+    .all<DomainRow>();
+  const addresses = [];
+  for (const row of results || []) {
+    const s = await domainStatus(env, row, { refresh: eligible });
+    if (!s) continue;
+    const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env });
+    addresses.push(
+      addressView(s, {
+        cloudflare: cf && !s.live && s.provider.key === "cloudflare" ? `${origin}/api/domains/cloudflare/start?${q}` : undefined,
+        share: share ? `${origin}/domain-steps/${await shareToken(ctx.db, row)}` : undefined
+      })
+    );
+  }
+  const zones = new Set([host, ...(results || []).map((r) => r.zone).filter((z): z is string => !!z)]);
+  const wildcards = [];
+  for (const w of (await companyWildcards(ctx.db, ctx.companyId)).filter((w) => zones.has(w.zone) || host.endsWith("." + w.zone))) {
+    const s = await wildcardStatus(env, w, { refresh: eligible });
+    wildcards.push({
+      name: s.name,
+      live: s.live,
+      status: s.live ? "live: assignDomain puts apps on subdomains here" : s.verified ? "waiting for the record" : "waiting for the ownership record",
+      records: s.live ? undefined : s.records.map((r) => `${s.labels.type}: ${r.type} | ${s.labels.name}: ${r.name} | ${s.labels.value}: ${r.value}${s.proxy && r.type === "CNAME" ? " | Proxy status: DNS only" : ""}`)
+    });
+  }
+  const m = await getMailDomain(ctx.db, ctx.companyId);
+  const mail = m && (zones.has(m.domain) || host.endsWith("." + m.domain)) ? await mailView(ctx, m) : undefined;
+  if (!addresses.length && !wildcards.length && !mail) {
+    const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
+    return {
+      domain: host,
+      connected: false,
+      note: `${host} isn't connected to this company. setupDomain connects it (Company plan).`,
+      companyDomains: (own || []).map((r) => r.hostname)
+    };
+  }
+  return {
+    domain: host,
+    addresses,
+    ...(wildcards.length ? { wildcard: wildcards } : {}),
+    ...(mail ? { email: mail } : {}),
+    note:
+      "The founder (or whoever manages the domain) adds the records at the domain's provider; you can't. Changes usually show within minutes. " +
+      "Connect with Cloudflare adds them in one click: the founder opens the link in the browser where they are signed in to OpenPolsia. " +
+      (share ? "The share link shows only the steps (nothing about the company) to whoever manages the domain." : "share: true gives a link with only the steps, for whoever manages the domain.")
+  };
+}
+
+async function mailView(ctx: OperatorContext, row: MailDomainRow) {
+  const v = await mailDomainView(row, ctx.companySlug);
+  return {
+    domain: v.domain,
+    address: v.address,
+    status: v.status === "verified" ? "verified: sendMail sends from this address" : v.status === "pending" ? "waiting for the records" : "failed: set it up again",
+    receiving: v.receiving,
+    provider: v.provider.name,
+    records: v.status === "verified" ? undefined : v.records.map((r) => ({ ok: r.ok, purpose: r.purpose, type: r.type, name: r.name, value: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}), ...(r.note ? { note: r.note } : {}) })),
+    giveUpAt: v.giveUpAt || undefined,
+    checkedAt: v.checkedAt || undefined
+  };
+}
+
+export function mcpDashboardTools(ctx: OperatorContext) {
+  const noEnv = { error: "This can't be changed from here." };
+  return {
+    setAppEnabled: tool({
+      description:
+        "Turn an app off (visitors get \"This app is turned off\", its crons and payment keys stop; nothing is deleted) or back on. Only an app the founder turned off can be turned back on here; one OpenPolsia turned off stays off.",
+      inputSchema: z.object({ app: z.string().describe('App name ("site" is the website)'), enabled: z.boolean().describe("false: turn it off; true: turn it back on") }),
+      execute: async ({ app, enabled }) => {
+        if (!ctx.apps?.hasApp(app)) return { error: `No app named "${app}".` };
+        const out = ctx.apps.setDisabled(app, !enabled, enabled ? undefined : "Turned off by the founder", "founder");
+        if (out.error) return out;
+        await ctx.apps.ownDomains(true).catch(() => null);
+        ctx.onDataChange?.("app");
+        return { app, enabled, ...(out.unchanged ? { unchanged: true, note: `It was already ${enabled ? "on" : "off"}.` } : {}) };
+      }
+    }),
+
+    listRepos: tool({
+      description: "The company's Git repos: name, folder, last commit, public or private, and its page on the repos host (where the founder makes a repo public, revokes links or deletes it at once). repoHistory lists a repo's commits.",
+      inputSchema: z.object({}),
+      execute: async () => ({
+        repos: listRepos(ctx.sql).map((r) => ({ ...r, page: reposHostUrl(ctx.companySlug, r.name) })),
+        reposHost: reposHostUrl(ctx.companySlug)
+      })
+    }),
+
+    domainSteps: tool({
+      description:
+        "The domain page for one of the company's own domains, as text: each address on it (app, live or not, what is wrong), the records to add at the domain's provider (steps), what DNS shows now, the bare domain, \"*\" and email on it, and a Connect with Cloudflare link when the domain is at Cloudflare. Use it after setupDomain and whenever the founder asks how to connect a domain or why it isn't live.",
+      inputSchema: z.object({
+        domain: z.string().describe("e.g. example.com or www.example.com"),
+        share: z.boolean().default(false).describe("Also a link with only the steps, for whoever manages the domain")
+      }),
+      execute: async ({ domain, share }) => (ctx.env ? stepsOf(ctx, domain, share) : noEnv)
+    }),
+
+    setupDomain: tool({
+      description:
+        "Connect the company's own domain to an app, as the founder's domain page does (Company plan, active company): www.example.com, the bare example.com, preview.example.com (the app's preview), \"*\" (assignDomain then puts apps on subdomains by itself) and email (website only: hello@example.com). Each part on its own; a subdomain typed (shop.example.com) is that address. Answers with the steps (domainSteps): the founder adds the records at the provider.",
+      inputSchema: z.object({
+        app: z.string().default(MAIN_APP).describe('App name ("site" is the website)'),
+        domain: z.string().describe("e.g. example.com, or shop.example.com for an app"),
+        www: z.boolean().default(true),
+        bare: z.boolean().default(true).describe("example.com itself (redirects to www when www is ticked)"),
+        preview: z.boolean().default(false),
+        wildcard: z.boolean().default(false).describe('"*": apps on subdomains without a step for the founder'),
+        email: z.boolean().default(false).describe("Email on the domain (website only); setupMailDomain does the same with a chosen address")
+      }),
+      execute: async ({ app, domain, www, bare, preview, wildcard, email }) => {
+        if (!ctx.env) return noEnv;
+        const p = await planOf(ctx);
+        if (!p.eligible) return { error: p.refusal };
+        const name = cleanAppName(app);
+        if (!name) return { error: "Unknown app name." };
+        if (name !== MAIN_APP && !ctx.apps?.hasApp(name)) return { error: `There is no app called ${name}.` };
+        const r = await setupDomain(ctx.env, ctx.companyId, name, domain, { www, bare, preview, wildcard, email: email && name === MAIN_APP });
+        if (!r.ok) return { error: r.error };
+        await ctx.apps?.ownDomains(true).catch(() => null);
+        ctx.onDataChange?.("app");
+        return { zone: r.zone, ...(r.errors.length ? { notSetUp: r.errors } : {}), ...(await stepsOf(ctx, r.zone, false)) };
+      }
+    }),
+
+    removeDomain: tool({
+      description:
+        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app goes back to its openpolsia.app address), only the bare domain (example.com of a www address), or \"*\" (*.example.com: apps already on subdomains keep them). Right away, no trash: setupDomain connects it again.",
+      inputSchema: z.object({ hostname: z.string().describe("www.example.com, example.com, or *.example.com") }),
+      execute: async ({ hostname }) => {
+        if (!ctx.env) return noEnv;
+        const h = cleanDomain(hostname);
+        if (!h) return { error: "Give the address, e.g. www.example.com or *.example.com." };
+        const done = async (out: Record<string, unknown>) => {
+          await ctx.apps?.ownDomains(true).catch(() => null);
+          ctx.onDataChange?.("app");
+          return out;
+        };
+        if (h.startsWith("*.")) {
+          const zone = h.slice(2);
+          if (!(await companyWildcards(ctx.db, ctx.companyId)).some((w) => w.zone === zone)) return { error: `"*" isn't set up on ${zone} for this company.` };
+          await removeWildcard(ctx.db, ctx.companyId, zone);
+          return done({ removed: h, what: '"*"' });
+        }
+        const row = await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<DomainRow>();
+        if (row) {
+          const r = await removeAppDomain(ctx.env, ctx.companyId, { app: row.app_name || MAIN_APP, env: row.env === "preview" ? "preview" : "production" });
+          if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
+          return done({ removed: h, what: "address", app: row.app_name || MAIN_APP, env: row.env || "production" });
+        }
+        const alias = await ctx.db.prepare(`SELECT * FROM domain_alias WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<{ primary_hostname: string }>();
+        if (alias) {
+          const a = await getAlias(ctx.db, alias.primary_hostname);
+          const r = a ? await releaseAlias(ctx.env, a, false) : { ok: true as const };
+          if (!r.ok) return { error: "Couldn't remove the domain: " + r.error };
+          return done({ removed: h, what: "bare domain", stillUsed: alias.primary_hostname });
+        }
+        return { error: `${h} isn't one of this company's domains (domainSteps shows them).` };
+      }
+    }),
+
+    setupMailDomain: tool({
+      description:
+        "Email on the company's own domain (Company plan, active company), as the domain page does: the company sends from and receives at <localPart>@<domain> instead of its openpolsia.app address once the records are in. Answers with the records the founder adds at the provider (mailDomainStatus checks them). For the domain already set up, a new localPart only changes the address.",
+      inputSchema: z.object({
+        domain: z.string().describe("e.g. example.com"),
+        localPart: z.string().optional().describe('The part before the @ (default "hello")')
+      }),
+      execute: async ({ domain, localPart }) => {
+        if (!ctx.env) return noEnv;
+        const p = await planOf(ctx);
+        if (!p.eligible) return { error: p.refusal };
+        const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
+        const mine = await getMailDomain(ctx.db, ctx.companyId);
+        if (mine && d && mine.domain === d && mine.status !== "failed") {
+          if (localPart === undefined) return { error: `Email on ${d} is already set up (mailDomainStatus shows it).` };
+          const r = await setLocalPart(ctx.db, ctx.companyId, localPart);
+          if (!r.ok) return { error: r.error };
+          const now = (await getMailDomain(ctx.db, ctx.companyId))!;
+          return { localPartChanged: true, ...(await mailView(ctx, now)) };
+        }
+        const r = await createMailDomain(ctx.env, ctx.companyId, { domain, localPart });
+        if (!r.ok) {
+          // Another company's claim that never finished: proving the zone with Cloudflare takes it over
+          if ("takeover" in r && r.takeover && d && cloudflareConnectAvailable(ctx.env) && (await usesCloudflare(d))) {
+            const q = new URLSearchParams({ company: ctx.companyId, domain: d, local: localPart || "" });
+            return { error: r.error, takeover: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-claim?${q}`, note: "The founder opens the takeover link in the browser where they are signed in to OpenPolsia." };
+          }
+          return { error: r.error };
+        }
+        return mailView(ctx, r.row);
+      }
+    }),
+
+    mailDomainStatus: tool({
+      description: "Email on the company's own domain: the address, whether it is verified, receiving, and each record (ok or not) the founder adds at the provider. Checks the records at the mail provider first (at most every 20 seconds). Includes a Connect with Cloudflare link when that adds them.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        if (!ctx.env) return noEnv;
+        let row = await getMailDomain(ctx.db, ctx.companyId);
+        if (!row) return { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupMailDomain sets one up (Company plan)." };
+        // At most every 20 seconds (the mail provider's rate limit is for the whole account)
+        if (!row.last_checked_at || Date.now() - Date.parse(row.last_checked_at) > 20_000) row = (await checkMailDomain(ctx.env, row)) || row;
+        const view = await mailView(ctx, row);
+        const { eligible } = await planOf(ctx);
+        const cf = eligible && row.status === "pending" && !!row.resend_domain_id && cloudflareConnectAvailable(ctx.env);
+        return {
+          set: true,
+          ...view,
+          ...(cf ? { connectWithCloudflare: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: ctx.companyId })}` } : {})
+        };
+      }
+    }),
+
+    removeMailDomain: tool({
+      description: "Stop email on the company's own domain: the company sends from and receives at its openpolsia.app address again. Right away; setupMailDomain sets it up again (the records are checked again).",
+      inputSchema: z.object({}),
+      execute: async () => {
+        if (!ctx.env) return noEnv;
+        const row = await getMailDomain(ctx.db, ctx.companyId);
+        if (!row) return { error: "There is no email domain to remove." };
+        const r = await removeMailDomain(ctx.env, ctx.companyId);
+        return r.ok ? { removed: row.domain } : { error: r.error };
+      }
+    }),
+
+    ...mcpFileTools(ctx)
+  };
+}
