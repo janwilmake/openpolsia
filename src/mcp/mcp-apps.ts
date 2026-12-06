@@ -65,12 +65,12 @@ import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
 import { analyticsSummary } from "../capabilities/analytics/analytics";
-import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueLine } from "../capabilities/payments/stripe-connect";
+import { appRules, changeAppRule, paymentsSummary, type RevenueLine } from "../capabilities/payments/stripe-connect";
 import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
 import { getPlan, isInactive } from "../platform/plan";
 import { PLAN_PRICE, trialEndsAtOf, trialEndsIn } from "../platform/paywall";
-import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, monthText } from "../capabilities/payments/stripe-tools";
+import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION } from "../capabilities/payments/stripe-tools";
 import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
@@ -259,10 +259,9 @@ const OVERVIEW_OUTPUT = obj({
       month: STR,
       live: { type: "string", enum: ["none", "setting_up", "ready"] },
       liveRevenue: { type: "array", items: REVENUE_LINE },
-      testRevenue: { type: "array", items: REVENUE_LINE },
-      brackets: { type: "array", items: obj({ currency: STR, revenue: NUM, fee: orNull("number"), effectivePercent: orNull("number"), ratePercent: orNull("number"), next: {}, text: STR }) }
+      testRevenue: { type: "array", items: REVENUE_LINE }
     },
-    required: ["month", "live", "liveRevenue", "testRevenue", "brackets"]
+    required: ["month", "live", "liveRevenue", "testRevenue"]
   },
   waiting: obj({ cards: NUM, mail: NUM }),
   social: {
@@ -1096,19 +1095,7 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
           month: monthStart().slice(0, 7),
           live: payments.live.state,
           liveRevenue: revenue(payments.revenue.live),
-          testRevenue: revenue(payments.revenue.test),
-          // The platform fee by monthly revenue (fee-tiers.ts), as the
-          // Payments section and stripeStatus show it: Stripe takes 20% of
-          // each payment, the brackets' difference comes back next month
-          brackets: (payments.thisMonth?.live || []).map((l: MonthLine) => ({
-            currency: l.currency,
-            revenue: l.revenue,
-            fee: l.tier ? l.tier.fee : null,
-            effectivePercent: l.tier ? l.tier.effectivePercent : null,
-            ratePercent: l.tier ? l.tier.ratePercent : null,
-            next: l.tier ? l.tier.next : null,
-            text: monthText("live", l)
-          }))
+          testRevenue: revenue(payments.revenue.test)
         }
       : null,
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
@@ -1143,7 +1130,7 @@ function overviewText(d: any): string {
     !r
       ? "Revenue: payments aren't available here."
       : r.liveRevenue.length
-        ? `Revenue this month (live): ${money(r.liveRevenue)}.${r.brackets.length ? ` Platform fee by the brackets: ${r.brackets.map((b: { text: string }) => b.text).join(" ")}` : ""}`
+        ? `Revenue this month (live): ${money(r.liveRevenue)}.`
         : `Revenue this month: none live${r.live === "none" ? " (live payments not set up: setupPayments)" : r.live === "setting_up" ? " (Stripe verification not finished)" : ""}${r.testRevenue.length ? `; test mode: ${money(r.testRevenue)}` : ""}.`,
     `Waiting: ${d.waiting.cards} card${d.waiting.cards === 1 ? "" : "s"} (pendingApprovals), ${d.waiting.mail} customer email${d.waiting.mail === 1 ? "" : "s"} to answer (listMail).`,
     ...(d.social?.length ? [`Posts, last 30 days: ${d.social.map((s: { line: string }) => s.line).join("; ")}.`] : []),

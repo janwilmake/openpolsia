@@ -20,7 +20,7 @@ OpenPolsia starts and runs an online company for you with AI agents: a website, 
    You can leave at any time: clone the repo, keep the domain, export the data.
 2. **You can check it.**
    - The code that acts in your name is public.
-   - The revenue share (20%) and every price are public, and the share is calculated in code you can read.
+   - The revenue share (10%) and every price are public, and the share is calculated in code you can read.
    - Every action the AI takes is visible to you, and anything that sends, spends or publishes waits for your approval.
 3. **One account for everything.** OpenPolsia holds the accounts with outside services (email, hosting, payments, and more over time) and gives your company and its agents limited access. No sign-ups, no API keys to paste. Where a human step is required by law or by a platform, such as verifying who gets paid, you do it once, at the moment it pays off.
 

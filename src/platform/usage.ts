@@ -133,14 +133,14 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
 };
 
 /** What the plan includes each month (USD), and when the owner hears about
- *  it (warnAt: of the included amount). A paid company's included $50 is
- *  spent first; above it the founder's wallet pays (wallet.ts), up to the
+ *  it (warnAt: of the included amount). A paid company's included $10 (Jan,
+ *  6 Dec 2026: was $50) is spent first; above it the founder's wallet pays (wallet.ts), up to the
  *  company's wallet cap, while reconciliation runs (raiseAllowed). Founders
  *  don't set the included amount (no field, no tool); the admin API can
  *  lower it (to `min`) and, for a paid company, raise it above the default
  *  (up to `raised`, a gift) only once reconciliation with Cloudflare's
  *  numbers runs (RECONCILE_OK, see raiseAllowed). */
-export const USAGE_CAPS = { free: 1, paid: 50, min: 1, raised: 500, warnAt: 0.8 } as const;
+export const USAGE_CAPS = { free: 1, paid: 10, min: 1, raised: 500, warnAt: 0.8 } as const;
 
 /** The wallet's part of a company's month, as the company DO last saw it
  *  (wallet.ts CompanyWallet): what the budget may add above the included

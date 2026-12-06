@@ -215,19 +215,25 @@
       Stripe's rules. Stripe may hold, delay or reverse payouts, for example after a dispute.
     </p>
     <p>
-      <strong>Our fee</strong> goes by each company's revenue in a calendar month (UTC), counted like tax
-      brackets: 20% of the first €100, 10% of the part up to €1,000, 7.5% of the part up to €10,000 and 5% of
-      the part above. €150 in a month costs €25. Revenue is what customers paid less what was refunded and what
-      was lost in disputes. Stripe deducts 20% of each payment; early the next month we refund the
-      difference to the company's Stripe account. Another currency counts at the exchange rate Stripe used for
-      our fee; without one, the 20% stays. We pay Stripe's own processing fees out of our fee.
+      <strong>Our fee</strong> is 10% of each payment a company takes, for payments made from {{FEE_FLAT_DATE}}.
+      We pay Stripe's own processing fees out of it. Stripe deducts it from the payment. Selling more than
+      $10,000 a month? Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.
     </p>
     <p>
-      When you refund a payment, our fee on the refunded part goes back to you: at once for payments of the
-      current month, with the monthly refund for earlier months. A lost dispute (chargeback) counts like a refund:
-      our fee on the disputed amount goes back to you; an open or won dispute changes nothing. The fee
-      comes on top of the subscription.
-      We tell you at least 30 days before we raise it.
+      When you refund a payment, our fee on the refunded part goes back to you. A lost dispute (chargeback)
+      counts like a refund: our fee on the disputed amount goes back to you; an open or won dispute changes
+      nothing. The fee comes on top of the subscription. We tell you at least 30 days before we raise it.
+    </p>
+    <p>
+      <strong>Before {{FEE_FLAT_DATE}}</strong> our fee went by each company's revenue in a calendar month
+      (UTC), counted like tax brackets: 20% of the first €100, 10% of the part up to €1,000, 7.5% of the part
+      up to €10,000 and 5% of the part above. Revenue is what customers paid less what was refunded and what
+      was lost in disputes. Stripe deducted 20% of each payment, and early the next month we refund the
+      difference to the company's Stripe account; another currency counts at the exchange rate Stripe used for
+      our fee (without one, what Stripe deducted stays). Payments made before that date keep this fee. And up
+      to the end of {{FEE_BRACKETS_UNTIL}}, no calendar month costs more than these brackets on its whole
+      revenue would: what was taken above them comes back early the next month. For the payments of those
+      months, a refund or lost dispute after the month is settled with that month's refund.
     </p>
     <p>
       Live money waits for you: a live Stripe request from your assistant runs only after you confirm it, and an
@@ -242,6 +248,11 @@
       and you pay nothing.
     </p>
     <p>
+      Prices exclude VAT. Where VAT or a similar tax applies, it is added at checkout and on each invoice, also
+      on wallet top-ups. If you buy as an EU business and give a valid VAT number, you pay no VAT and account
+      for it yourself (reverse charge).
+    </p>
+    <p>
       You can cancel any time in Stripe's billing portal (ask your assistant for the billing link). When the
       subscription ends, or a payment fails, your companies go back to the Free plan: the website, documents and
       email address stay, and the Company plan's features, such as apps with code and own domains, stop.
@@ -251,7 +262,7 @@
       before we raise the price.
     </p>
     <p>
-      Usage credit. Each company on the Company plan includes an amount of app usage a month, at our provider's list
+      Usage credit. Each company on the Company plan includes an amount of app usage a month (now $10), at our provider's list
       prices. Above it, usage is paid from prepaid credit you add to your account's wallet, up to the monthly cap you
       set per company. Credit can only be used for our own services. It can't be transferred to anyone else or paid
       out, and it doesn't earn interest. It stays valid for 24 months after you buy it. When you close your account,

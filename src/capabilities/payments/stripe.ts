@@ -61,9 +61,57 @@ export async function createOrGetCustomer(
   return customer.id;
 }
 
+// ---------- VAT on our own sales (Stripe Tax) ----------
+// Jan, 6 Dec 2026: Stripe Tax on everything founders buy from us on our own
+// Stripe account (the Company plan, wallet top-ups and recharges), behind
+// STRIPE_TAX = "1" until Stripe Tax is set up in the Dashboard (head
+// office, NL and EU OSS registrations, default tax code). Prices are
+// exclusive of VAT: the Company plan's price (STRIPE_PRICE_COMPANY) must
+// have tax_behavior "exclusive". Checkout asks for the billing address
+// (kept on the customer, so off-session recharges can be taxed) and a tax
+// id: an EU business with a valid VAT id gets the reverse charge.
+// Founders' own sales (Connect accounts) are not touched: their tax is
+// their own setup.
+
+/** Stripe Tax on our own checkouts is on (Jan turns it on once the Dashboard is set up). */
+export const stripeTaxOn = (env: Pick<Env, "STRIPE_TAX">) => env.STRIPE_TAX === "1";
+/** Stripe's tax code for what we sell: Software as a service (SaaS) - business use */
+export const SAAS_TAX_CODE = "txcd_10103001";
+
+/** The Checkout Session parameters for VAT (none while STRIPE_TAX is off). */
+export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
+  automatic_tax?: { enabled: true };
+  billing_address_collection?: "required";
+  tax_id_collection?: { enabled: true };
+  customer_update?: { address: "auto"; name: "auto" };
+} {
+  if (!stripeTaxOn(env)) return {};
+  return {
+    automatic_tax: { enabled: true },
+    billing_address_collection: "required",
+    tax_id_collection: { enabled: true },
+    customer_update: { address: "auto", name: "auto" }
+  };
+}
+
+/** The Company plan's Checkout Session (without the customer's URLs). */
+export function planCheckoutParams(env: Pick<Env, "STRIPE_PRICE_COMPANY" | "STRIPE_TAX">, customerId: string, quantity: number, returnUrl: string, opts: { trial?: boolean } = {}) {
+  return {
+    customer: customerId,
+    mode: "subscription" as const,
+    line_items: [{ price: env.STRIPE_PRICE_COMPANY, quantity }],
+    ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
+    ...checkoutTaxParams(env),
+    success_url: `${returnUrl}?billing=success`,
+    cancel_url: `${returnUrl}?billing=cancelled`
+  };
+}
+
 /** Checkout for the Company plan. trial: the 3-day trial (TRIAL_DAYS),
  *  only for a founder who never had a subscription or a trial
- *  (mcp-account.ts checkoutFor decides). */
+ *  (mcp-account.ts checkoutFor decides). With STRIPE_TAX on, VAT is added
+ *  (checkoutTaxParams) and the subscription keeps automatic tax on its
+ *  invoices. */
 export async function createCheckoutSession(
   env: Env,
   customerId: string,
@@ -72,19 +120,7 @@ export async function createCheckoutSession(
   opts: { trial?: boolean } = {}
 ): Promise<string> {
   const stripe = getStripe(env);
-  const session = await stripe.checkout.sessions.create({
-    customer: customerId,
-    mode: "subscription",
-    line_items: [
-      {
-        price: env.STRIPE_PRICE_COMPANY,
-        quantity,
-      },
-    ],
-    ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
-    success_url: `${returnUrl}?billing=success`,
-    cancel_url: `${returnUrl}?billing=cancelled`,
-  });
+  const session = await stripe.checkout.sessions.create(planCheckoutParams(env, customerId, quantity, returnUrl, opts));
   return session.url!;
 }
 

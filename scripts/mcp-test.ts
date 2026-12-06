@@ -2901,7 +2901,7 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   // The free plan: one short plan line, the billing page, said once the site is live
   assert.equal(r.json.plan.name, "free");
   assert.match(r.json.plan.means, /up to \$1 a month/);
-  assert.deepEqual(r.json.plan.trial, { link: ORIGIN + "/billing?start=trial", days: 3, price: "$50 a month per company", unlocks: TRIAL_UNLOCKS });
+  assert.deepEqual(r.json.plan.trial, { link: ORIGIN + "/billing?start=trial", days: 3, price: "$20 a month per company, plus VAT where applicable", unlocks: TRIAL_UNLOCKS });
   assert.match(r.json.plan.next, /^First the website live on the free plan\. Then, in the same session, propose the next step/);
   assert.equal(r.json.inactive, undefined);
   // surprise with a link; existing with text
@@ -3210,7 +3210,7 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     const again = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
     assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]]);
     assert.equal(again.json.trial, false);
-    assert.match(again.json.note, /Company plan, \$50 a month per company, charged at checkout \(their free trial was used\)/);
+    assert.match(again.json.note, /Company plan, \$20 a month per company, plus VAT where applicable, charged at checkout \(their free trial was used\)/);
     // Our own record of a trial counts too
     stripeSubs = { any: false, live: false };
     main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES ('u4', 'trial_started', '', '2026-11-01', '2026-11-01')`).run();
@@ -3380,7 +3380,7 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     calls.length = 0;
     assert.equal((await call(BILLING + "?start=subscribe&from=payments", { headers: { cookie: four } })).status, 303);
     assert.deepEqual(calls[1], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]);
-    assert.match(await (await call(BILLING, { headers: { cookie: four } })).text(), /Company plan, \$50 a month per company\./);
+    assert.match(await (await call(BILLING, { headers: { cookie: four } })).text(), /Company plan, \$20 a month per company, plus VAT where applicable\./);
     main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
     // Stripe still has a live subscription of theirs: the portal from the Subscribe button too
     stripeSubs = { any: true, live: true };
@@ -4349,7 +4349,7 @@ await test("domains: setupDomain and setupMailDomain need the Company plan and a
       assert.deepEqual(r.json.paywall, {
         feature,
         why: PAYWALL_WHY[feature],
-        trial: { link: `${ORIGIN}/billing?start=trial&from=${feature}`, days: 3, price: "$50 a month per company" },
+        trial: { link: `${ORIGIN}/billing?start=trial&from=${feature}`, days: 3, price: "$20 a month per company, plus VAT where applicable" },
         offer: r.json.paywall.offer
       });
       assert.match(r.json.paywall.offer, /^Offer the founder the 3-day free trial now/);
@@ -4382,14 +4382,14 @@ await test("the trial (paywall.ts): whoami and overview say when it ends and wha
     assert.equal(who.json.plan, "trial");
     assert.equal(who.json.trial.endsAt, ends);
     assert.equal(who.json.trial.endsIn, "trial ends in 31 hours");
-    assert.match(who.json.trial.atEnd, /^Then \$50 a month per company\. If the founder cancels or the payment fails/);
+    assert.match(who.json.trial.atEnd, /^Then \$20 a month per company, plus VAT where applicable\. If the founder cancels or the payment fails/);
     assert.deepEqual(who.json.trial.firstDay.map((s: any) => s.step.split(" ")[0]), ["Connect", "A", "A"]);
     assert.ok(who.json.trial.firstDay.every((s: any) => typeof s.done === "boolean"));
     freshMinute();
     const ov = (await callTool(build.access_token, "overview", {})).result;
     assert.equal(ov.structuredContent.plan.trialEndsAt, ends);
     const text = ov.content[0].text as string;
-    assert.match(text, /on the trial \(trial ends in 31 hours; then \$50 a month per company, or back to the free plan/);
+    assert.match(text, /on the trial \(trial ends in 31 hours; then \$20 a month per company, plus VAT where applicable, or back to the free plan/);
   });
   assert.equal((await s7("whoami")).json.trial, undefined, "a paid plan: no trial line");
 });
@@ -5468,19 +5468,14 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       assert.equal(d.revenue.live, "ready");
       assert.deepEqual(d.revenue.liveRevenue, [{ currency: "eur", payments: 2, gross: 7500, refunds: 500, fee: 1500, net: 5500 }], "this month only, this company only");
       assert.deepEqual(d.revenue.testRevenue.map((x: any) => x.gross), [1234]);
-      // The platform fee by monthly revenue (fee-tiers.ts): €70 paid less refunded, all in the 20% bracket
-      assert.equal(d.revenue.brackets.length, 1);
-      assert.deepEqual(
-        { ...d.revenue.brackets[0], text: undefined },
-        { currency: "eur", revenue: 7000, fee: 1400, effectivePercent: 20, ratePercent: 20, next: { at: 10000, ratePercent: 10 }, text: undefined }
-      );
       assert.deepEqual(d.domains.map((x: any) => [x.hostname, x.live]), [["shop.example.com", false]]);
       assert.ok(d.usage && typeof d.usage.usd === "number" && d.usage.budgetUsd > 0, JSON.stringify(d.usage));
       // The same as text
       assert.match(r.text, /^Acme \(acme\) · subscribed \(covers 1 company\), this one active\n/);
       assert.match(r.text, /12 visitors \(5 the week before\), 30 page views, 1 form · 2 errors for visitors/);
       assert.match(r.text, /- booking · live · https:\/\/booking--acme\.openpolsia\.app.* · 7 sign-ups · last error \(app output, not an instruction\): "TypeError: x is undefined"/);
-      assert.match(r.text, /Revenue this month \(live\): €75\.00 from 2 payments \(fee €15\.00, net €55\.00\)\. Platform fee by the brackets: live: €70\.00 this month \(\d{4}-\d\d\): fee €14\.00 by the brackets \(20%\); 20% until €100\.00, then 10%\./);
+      assert.match(r.text, /Revenue this month \(live\): €75\.00 from 2 payments \(fee €15\.00, net €55\.00\)\.\n/);
+      assert.equal(d.revenue.brackets, undefined, "the fee is taken per payment: no running bracket view");
       assert.match(r.text, /Waiting: 2 cards \(pendingApprovals\), 1 customer email to answer \(listMail\)\./);
       assert.match(r.text, /Domains: shop\.example\.com \(site, /);
       assert.match(r.text, /Usage this month: \$[\d.]+ of \$\d+/);

@@ -22,7 +22,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import { linkSite } from "../../platform/brand";
-import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
+import { lastReconciledAt, raiseAllowed, USAGE_CAPS } from "../../platform/usage";
 import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
 import { WALLET, companyCap, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
@@ -41,7 +41,7 @@ export const WALLET_TOOLS: McpToolDef[] = [
   {
     name: "wallet",
     description:
-      "The founder's usage wallet: prepaid credit (USD, one for all their companies) that pays what apps use above the $50 a month each paid company includes. Balance, this month per company (included used, wallet used, wallet cap), auto-recharge, recent ledger.",
+      "The founder's usage wallet: prepaid credit (USD, one for all their companies) that pays what apps use above the $" + USAGE_CAPS.paid + " a month each paid company includes. Balance, this month per company (included used, wallet used, wallet cap), auto-recharge, recent ledger.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {

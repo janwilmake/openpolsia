@@ -350,17 +350,17 @@ await test("raising: only for paid companies, with RECONCILE_OK \"true\" and a r
   assert.equal(raiseAllowed(ok, "paid", 0, now), false, "never reconciled");
   assert.equal(raiseAllowed(ok, "paid", now - RECONCILE_FRESH_MS - 1, now), false, "stale: the job broke");
   const u = usage();
-  assert.match(String((u.setCap(100, "paid", false) as any).error), /only be lowered: between \$1 and \$50/);
+  assert.match(String((u.setCap(100, "paid", false) as any).error), /only be lowered: between \$1 and \$10/);
   assert.deepEqual(u.setCap(100, "paid", true), { cap: 100 });
   assert.match(String((u.setCap(501, "paid", true) as any).error), /between \$1 and \$500/);
   assert.match(String((u.setCap(2, "free", true) as any).error), /between \$1 and \$1/, "free stays at its default");
   assert.equal(u.capOf("paid", true), 100);
   assert.equal(u.capOf("paid", false), USAGE_CAPS.paid, "a raised budget falls back to the default while raising isn't allowed");
   assert.equal(u.status("paid", now, true).capMax, 500);
-  assert.equal(u.status("paid", now, false).capMax, 50);
+  assert.equal(u.status("paid", now, false).capMax, 10);
 });
 
-await test("raising (the admin API, CompanyDO.appSetBudget; founders have no field): refused while RECONCILE_OK is off or no run is known; allowed after a run (the company hears of it from D1 when it had nothing to reconcile); turning RECONCILE_OK off puts it back to $50", async () => {
+await test("raising (the admin API, CompanyDO.appSetBudget; founders have no field): refused while RECONCILE_OK is off or no run is known; allowed after a run (the company hears of it from D1 when it had nothing to reconcile); turning RECONCILE_OK off puts it back to $10", async () => {
   const c = fakeCompany();
   try {
     const { d1, db } = fakeD1();
@@ -384,17 +384,17 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     // Never told by a run (no usage to reconcile): the raise holds as long
     // as D1 has a recent successful run, and lapses when it hasn't
     db.exec("DELETE FROM usage_reconcile_run WHERE id = 'new'");
-    assert.equal((await c.apps.usageStatus(true)).cap, 50, "the last successful run is 5 days old");
+    assert.equal((await c.apps.usageStatus(true)).cap, 10, "the last successful run is 5 days old");
     db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('partial', 'cron', ?, ?, 2)").run(new Date().toISOString(), new Date().toISOString());
-    assert.equal((await c.apps.usageStatus(true)).cap, 50, "a partial run doesn't count");
+    assert.equal((await c.apps.usageStatus(true)).cap, 10, "a partial run doesn't count");
     db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('new2', 'cron', ?, ?, 1)").run(new Date().toISOString(), new Date().toISOString());
     assert.equal((await c.apps.usageStatus(true)).cap, 100, "a new run: the raise is back without the company being told");
     // RECONCILE_OK off again: back to the default at once
     c.workerEnv.RECONCILE_OK = "false";
     const s = await c.apps.usageStatus(true);
-    assert.equal(s.cap, 50);
-    assert.equal(s.capMax, 50);
-    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$50\.00 a month; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
+    assert.equal(s.cap, 10);
+    assert.equal(s.capMax, 10);
+    assert.match(String((await c.apps.usageReport()).note), /The plan includes \$10\.00 a month; above it the founder's prepaid wallet pays.*Wallet spending is paused/);
   } finally {
     c.cleanup();
   }

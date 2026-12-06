@@ -336,7 +336,7 @@ await test('"/" is the landing page (public/mcp.html), /mcp too for browsers; /n
   assert.ok(mcpHtml.includes('<a href="/dashboard">Sign in</a>'));
 });
 
-await test("the public pages (docs too): no start or chat on the dashboard, no AI credits; pricing keeps the fee brackets and the subscription", async () => {
+await test("the public pages (docs too): no start or chat on the dashboard, no AI credits; pricing has the flat fee, big volume and the subscription", async () => {
   for (const name of ["", "pricing", "terms", "privacy", "docs"]) {
     const res = await call("/" + name);
     assert.equal(res.status, 200, name);
@@ -349,11 +349,17 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.ok(!/credit/i.test(pricing), "no AI credits");
   assert.ok(!/AI employee|chat with/i.test(pricing), "no company AI");
   assert.ok(!pricing.includes('href="/dashboard">Start'), "no trial button on the dashboard");
-  assert.match(pricing, /\$50 <small>per company \/ month<\/small>/);
+  assert.match(pricing, /\$20 <small>per company \/ month, excl. VAT<\/small>/);
   assert.match(pricing, /3-day free trial/);
-  assert.match(pricing, /20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000 and 5% above/);
+  assert.match(pricing, /10% of each payment, Stripe's own fees included/);
+  assert.match(pricing, /Selling more than \$10,000 a month\?<\/dt>\s*<dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
+  assert.ok(!/20% of the first €100/.test(pricing), "no brackets");
   assert.match(pricing, /up to \$1 a month/);
-  assert.match(pricing, /\$50 a month included per company, then from your prepaid wallet/);
+  assert.match(pricing, /\$10 a month included per company, then from your prepaid wallet/);
+  // The terms name the flat fee's start (here no migration 0069: not known yet), never a placeholder
+  const termsHtml = await (await call("/terms")).text();
+  assert.ok(!termsHtml.includes("{{FEE_"), "no placeholder left");
+  assert.match(termsHtml, /10% of each payment a company takes, for payments made from the date we announce by email/);
   // The landing page and pricing: the same GitHub pill in the menu
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
   assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));

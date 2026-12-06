@@ -163,7 +163,8 @@ async function main() {
     ["POST", "/admin/api/eval/company"],
     ["GET", "/admin/api/eval/companies"],
     ["DELETE", "/admin/api/eval/company/co1"],
-    ["GET", "/admin/api/company/co1/apps/site/logs"]
+    ["GET", "/admin/api/company/co1/apps/site/logs"],
+    ["POST", "/admin/api/company/co1/stripe/fee-rate"]
   ];
   for (const [m, p] of NEW_ENDPOINTS) {
     const noAuth = await call(m, p, { token: null });
@@ -182,6 +183,14 @@ async function main() {
 
   const logs = await call("GET", "/admin/api/company/acme/apps/site/logs?env=preview&limit=500");
   ok(logs.status === 200 && logs.data.app === "site" && logs.data.env === "preview" && logs.data.limit === "200", "app logs: the app's lines (env and limit passed on, limit capped)", logs.data);
+  // A big-volume deal: the company's own rate (migration 0069), only through this route
+  main.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
+  const rate = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: 750 } });
+  ok(rate.status === 200 && rate.data.feeBps === 750 && /^7.5% of each payment/.test(rate.data.fee) && /Platform pricing/.test(rate.data.note), "fee rate: set, and says to set it in Stripe too", rate.data);
+  ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");
+  for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
+  const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
+  ok(cleared.status === 200 && cleared.data.fee === "10% of each payment, Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
   // Eval companies
   const made = await call("POST", "/admin/api/eval/company", { body: { name: "Kettle & Kiln", description: "Made-up pottery studio", tier: "paid", documents: [{ title: "a.md", content: "x" }] } });
   ok(made.status === 200 && /^ev-[0-9a-f]{10}$/.test(made.data.slug), "eval company made", made);

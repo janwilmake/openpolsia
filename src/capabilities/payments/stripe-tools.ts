@@ -45,10 +45,10 @@ import {
   moneyText,
   type StripeMode,
   type PaymentsSummary,
-  type MonthLine,
   type FeeMonthLine
 } from "./stripe-connect";
-import { FEE_TEXT } from "./fee-tiers";
+import { BIG_VOLUME_TEXT, FEE_BPS, FEE_TEXT, feeText } from "./fee";
+import { bracketNote } from "./fee-tiers";
 import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "../files/images";
 import { filePathError } from "../files/files";
@@ -610,18 +610,10 @@ export function stripeRequestAlias(args: Record<string, unknown>): { name: "stri
   return { name: "stripeWrite", args };
 }
 
-/** This month in the brackets, in one line ("live: €150.00 this month ...") */
-export function monthText(mode: StripeMode, l: MonthLine): string {
+/** A bracket month that is over, in one line (fee-tiers.ts) */
+export function pastMonthText(mode: StripeMode, l: FeeMonthLine): string {
   const m = (n: number) => moneyText(n, l.currency);
-  const head = `${mode}${mode === "test" ? " (no real money)" : ""}: ${m(l.revenue)} this month (${l.month})`;
-  if (!l.tier) return `${head}. ${l.note || ""}`.trim();
-  const t = l.tier;
-  const next = t.next ? `; ${t.ratePercent}% until ${m(t.next.at)}, then ${t.next.ratePercent}%` : `; ${t.ratePercent}% from here on`;
-  return `${head}: fee ${m(t.fee)} by the brackets (${t.effectivePercent}%)${next}. Stripe took 20%; the difference comes back early next month.`;
-}
-function pastMonthText(mode: StripeMode, l: FeeMonthLine): string {
-  const m = (n: number) => moneyText(n, l.currency);
-  return `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} by the brackets, ${m(l.refunded)} of Stripe's 20% came back`;
+  return `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} (at most the earlier brackets), ${m(l.refunded)} came back after the month`;
 }
 
 export function stripeTools(c: StripeToolsContext) {
@@ -645,16 +637,14 @@ export function stripeTools(c: StripeToolsContext) {
         // arrived (a missing endpoint), and the AI is asked "did it come in?"
         const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000, timeoutMs: 5_000 });
         const s = await paymentsSummary(env, c.companyId);
+        const note = await bracketNote(env);
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: liveModeText(s),
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
-          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else about 20%), less what went back on refunds and lost disputes and in the monthly refunds; net is what goes to the founder. OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${FEE_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`,
-          ...(s.thisMonth.live.length || s.thisMonth.test.length
-            ? { feeThisMonth: [...s.thisMonth.live.map((l) => monthText("live", l)), ...s.thisMonth.test.map((l) => monthText("test", l))] }
-            : {}),
+          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes${note ? " and after the month" : ""}; net is what goes to the founder. OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}`,
           ...(s.pastMonths.live.length || s.pastMonths.test.length
             ? { feeLastMonths: [...s.pastMonths.live.map((l) => pastMonthText("live", l)), ...s.pastMonths.test.map((l) => pastMonthText("test", l))] }
             : {}),
@@ -694,7 +684,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: "Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is 20% of the first €100 a month, less above (down to 5%); the rest goes to your bank.",
+            body: `Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${FEE_TEXT}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",

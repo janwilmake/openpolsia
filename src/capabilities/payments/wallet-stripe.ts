@@ -5,10 +5,18 @@
 //
 // - topUpSession: the founder's Stripe customer (the subscription's,
 //   created if needed), one line "<brand> usage credit", $10 to $1,000,
-//   an invoice after payment (as the subscription has invoices), no tax
-//   collected at top-up: prepaid credit for several services is a payment
-//   on account, VAT is due when it is spent (research/company-credits.md).
+//   an invoice after payment (as the subscription has invoices).
 //   saveCard: setup_future_usage off_session, for auto-recharge.
+// - VAT (Jan, 6 Dec 2026, behind STRIPE_TAX: stripe.ts checkoutTaxParams):
+//   taxed at top-up, on top of the credit (the credit is only for our own
+//   SaaS, one kind of supply; research/company-credits.md had "no VAT at
+//   top-up, VAT when spent", but nothing taxed the spending). A top-up's
+//   Checkout adds it (automatic_tax; Stripe records the transaction and
+//   reverses it on refunds); a recharge first asks Stripe Tax for a
+//   calculation on the customer's saved address and links it to the
+//   PaymentIntent (hooks.inputs.tax.calculation: Stripe records the
+//   transaction and refund reversals itself). The credit is credit_cents,
+//   never the tax; a refund debits its share of the credit.
 // - Credit only from the verified webhook (stripe.ts handleWebhook passes
 //   the event here first): checkout.session.completed and
 //   checkout.session.async_payment_succeeded of a top-up's session, and
@@ -25,11 +33,11 @@
 //   and emails the owner once.
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
-import { getStripe, createOrGetCustomer } from "./stripe";
+import { getStripe, createOrGetCustomer, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { reserveDailyCap } from "../../platform/caps";
 import { sendPlatformEmail } from "../email/mail";
 import { brandOf, type Brand } from "../../platform/brand";
-import { monthOf } from "../../platform/usage";
+import { monthOf, USAGE_CAPS } from "../../platform/usage";
 import {
   WALLET,
   creditDisputeWon,
@@ -49,7 +57,7 @@ import type { Env } from "../../platform/types";
 export const TOPUP_KIND = "wallet_topup";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO">;
+type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX">;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -63,42 +71,87 @@ export interface WalletPayment {
   payment_method: { id: string; card?: { brand?: string; last4?: string } } | string | null;
 }
 
+/** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
+ *  credit (an exclusive price with the SaaS tax code, stripe.ts
+ *  checkoutTaxParams). Pure. */
+export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX">, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
+  const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
+  const tax = stripeTaxOn(env);
+  return {
+    mode: "payment" as const,
+    customer: o.customer,
+    line_items: [
+      {
+        quantity: 1,
+        price_data: {
+          currency: "usd",
+          unit_amount: o.cents,
+          product_data: { name: `${o.brand.name} usage credit`, ...(tax ? { tax_code: SAAS_TAX_CODE } : {}) },
+          ...(tax ? { tax_behavior: "exclusive" as const } : {})
+        }
+      }
+    ],
+    payment_intent_data: { metadata, description: `${o.brand.name} usage credit`, ...(o.saveCard ? { setup_future_usage: "off_session" as const } : {}) },
+    metadata,
+    invoice_creation: { enabled: true, invoice_data: { description: `Prepaid usage credit for ${o.brand.name}'s services`, metadata } },
+    custom_text: { submit: { message: CREDIT_TERMS(o.brand) } },
+    ...checkoutTaxParams(env),
+    success_url: `${o.returnUrl}?wallet=topped-up`,
+    cancel_url: `${o.returnUrl}?wallet=cancelled`
+  };
+}
+
+/** A recharge's PaymentIntent: the credit, plus the VAT of a Stripe Tax
+ *  calculation when there is one (linked, so Stripe records the tax
+ *  transaction and reverses it on refunds). Pure. */
+export function rechargeParams(o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null) {
+  return {
+    amount: tax ? tax.amountTotal : o.cents,
+    currency: "usd",
+    customer: o.customer,
+    payment_method: o.paymentMethod,
+    off_session: true,
+    confirm: true,
+    description: `${o.brand.name} usage credit (auto-recharge)`,
+    metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key, ...(tax ? { tax_calculation: tax.id } : {}) },
+    ...(tax ? { hooks: { inputs: { tax: { calculation: tax.id } } } } : {})
+  };
+}
+
+/** A Stripe Tax calculation: its id and the total with tax. */
+export interface TaxCalculation {
+  id: string;
+  amountTotal: number;
+}
+
 /** Stripe for the wallet, replaced in the checks (no network there). */
 export const walletStripe = {
   customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
   /** A Checkout Session for a top-up: its URL. */
   async topUpSession(env: WalletEnv, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }): Promise<string> {
     const stripe = getStripe(env as Env);
-    const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      customer: o.customer,
-      line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.cents, product_data: { name: `${o.brand.name} usage credit` } } }],
-      payment_intent_data: { metadata, description: `${o.brand.name} usage credit`, ...(o.saveCard ? { setup_future_usage: "off_session" } : {}) },
-      metadata,
-      invoice_creation: { enabled: true, invoice_data: { description: `Prepaid usage credit for ${o.brand.name}'s services`, metadata } },
-      custom_text: { submit: { message: CREDIT_TERMS(o.brand) } },
-      success_url: `${o.returnUrl}?wallet=topped-up`,
-      cancel_url: `${o.returnUrl}?wallet=cancelled`
-    });
+    const session = await stripe.checkout.sessions.create(topUpSessionParams(env, o));
     return session.url!;
   },
-  /** An off-session charge of the saved card (auto-recharge). */
-  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }): Promise<WalletPayment> {
+  /** VAT on a recharge of `cents` (exclusive, the SaaS tax code) for the
+   *  customer's saved address and tax ids. Throws Stripe's error (e.g.
+   *  customer_tax_location_invalid: no address saved). */
+  async taxCalculation(env: WalletEnv, o: { customer: string; cents: number; key: string }): Promise<TaxCalculation> {
     const stripe = getStripe(env as Env);
-    const pi = await stripe.paymentIntents.create(
+    const calc = await stripe.tax.calculations.create(
       {
-        amount: o.cents,
         currency: "usd",
         customer: o.customer,
-        payment_method: o.paymentMethod,
-        off_session: true,
-        confirm: true,
-        description: `${o.brand.name} usage credit (auto-recharge)`,
-        metadata: { op_kind: RECHARGE_KIND, user_id: o.userId, credit_cents: String(o.cents), claim: o.key }
+        line_items: [{ amount: o.cents, reference: "usage-credit", tax_behavior: "exclusive", tax_code: SAAS_TAX_CODE }]
       },
-      { idempotencyKey: o.key }
+      { idempotencyKey: `tax-${o.key}` }
     );
+    return { id: String(calc.id), amountTotal: Number(calc.amount_total) };
+  },
+  /** An off-session charge of the saved card (auto-recharge). */
+  async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
+    const stripe = getStripe(env as Env);
+    const pi = await stripe.paymentIntents.create(rechargeParams(o, tax) as any, { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
@@ -192,7 +245,7 @@ export async function walletCheck(env: WalletEnv, userId: string, now = Date.now
     userId,
     `Your usage wallet is low: ${money(left)} left`,
     [
-      `Your OpenPolsia wallet has ${money(left)} available. It pays what your apps use above the amount each Company plan includes ($50 a month per company).`,
+      `Your OpenPolsia wallet has ${money(left)} available. It pays what your apps use above the amount each Company plan includes ($${USAGE_CAPS.paid} a month per company).`,
       "When it is empty, apps that need it pause (visitors see a \"paused for this month\" page) until you add credit or the month ends. Your websites' pages and files stay online.",
       "In Claude, ask OpenPolsia for a top-up link (topUpLink), or to turn on auto-recharge (autoRecharge)."
     ],
@@ -250,13 +303,22 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   }
   let pi: WalletPayment;
   try {
-    pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) });
+    // VAT (STRIPE_TAX): calculated on the customer's saved address, under
+    // the claim's own key, so a retry of the same claim sends the same
+    // amount and calculation (and its Idempotency-Key still matches)
+    const tax = stripeTaxOn(env) ? await walletStripe.taxCalculation(env, { customer: billing.stripe_customer_id, cents: Number(row.cents), key: claim }) : null;
+    pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) }, tax);
   } catch (e) {
     const err = e as { type?: string; code?: string; param?: string; message?: string };
     // The card can't be charged (declined, needs authentication, detached
     // or gone): off, and the owner hears of it once
     if (cardUnusable(err)) {
       await rechargeFailed(env, userId, claim, err.code || "declined");
+      return "failed";
+    }
+    // No address to tax by (no top-up through Checkout saved one): off too
+    if (err?.code === "customer_tax_location_invalid") {
+      await rechargeFailed(env, userId, claim, "no billing address for VAT; a top-up saves one");
       return "failed";
     }
     console.error("wallet: recharge not sent", String(err?.message || e).slice(0, 200));
@@ -362,7 +424,8 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
     case "charge.refunded": {
       const pi = await paymentOf(env, o, o.id);
       if (!pi) return false;
-      const r = await debitRefund(env.DB, { paymentIntent: pi, charge: String(o.id), refundedCents: Number(o.amount_refunded) || 0 });
+      // paidCents: with VAT the payment is more than the credit; a refund debits its share of the credit
+      const r = await debitRefund(env.DB, { paymentIntent: pi, charge: String(o.id), refundedCents: Number(o.amount_refunded) || 0, paidCents: Number(o.amount) || 0 });
       if (r) await notifyCompanies(env, r.userId);
       return !!r;
     }

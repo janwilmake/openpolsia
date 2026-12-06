@@ -1,9 +1,21 @@
 // The monthly refund that makes OpenPolsia's fee the bracket price
-// (fee-tiers.ts). Stripe's Platform pricing tool takes 20% of every
+// (fee-tiers.ts). Stripe's Platform pricing tool took 20% of every
 // payment; after a month is over, OpenPolsia refunds per company and mode
 // what it kept above the brackets: POST /v1/application_fees/<fee>/refunds
 // as the platform, the same call that returns the fee on refunds
 // (stripe-connect.ts).
+//
+// Retiring (6 Dec 2026): the fee is a flat 10% from feeFlatFrom on (fee.ts).
+// Only the months of fee-tiers.ts bracketMonths are checked: December 2026
+// up to the month 30 days after the flat start. In them the bracket fee is
+// a ceiling: the month's fee (monthTarget) is the lower of the brackets on
+// its whole revenue and the brackets on the payments from before the flat
+// start plus 10% of those from it. So payments from before keep the
+// brackets, and no month of the notice period costs more than the brackets
+// would. Payments that Stripe took at 10% need nothing here unless the
+// brackets come lower (above about €1,400 a month), or Stripe still took
+// 20% of them. Later months get no row and no check; a refund of a payment
+// from a bracket month still marks that month.
 //
 // What is owed is read from Stripe every time, never from what we wrote:
 // - the month's payments: the company's charges created in that month
@@ -59,7 +71,8 @@
 
 import type { Env } from "../../platform/types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
-import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS } from "./fee-tiers";
+import { bracketFee, bracketMonths, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
+import { FEE_BPS, feeFlatFrom } from "./fee";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
  *  in a run: Stripe calls; how long a check may take; the wait after a
@@ -107,6 +120,8 @@ export interface PlanCurrency {
   /** Payments that settle in it, and their revenue */
   payments: number;
   revenue: number;
+  /** Of the revenue: payments from the flat fee's start (fee.ts) */
+  flatRevenue: number;
   /** Fees in it: what was kept, the bracket fee's share, owed */
   kept: number;
   target: number;
@@ -121,6 +136,8 @@ export interface PlanCurrency {
 export interface MonthPlan {
   /** The month in euro cents (0 when skipped) */
   revenueEur: number;
+  /** Of it, payments from the flat fee's start */
+  flatRevenueEur: number;
   keptEur: number;
   targetEur: number;
   currencies: PlanCurrency[];
@@ -128,43 +145,56 @@ export interface MonthPlan {
 }
 
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-/** kept * 5 >= revenue: at least 20% kept */
-const STRIPE_FEE_BPS_DIV = 10_000 / STRIPE_FEE_BPS;
 
-/** One company's month: the brackets once on the revenue of all currencies
- *  in euro cents, the bracket fee split over the currencies in proportion
- *  to what was kept in each, and in each currency the fees with the most
- *  left first (fewest calls). `rates`: euro cents per unit. A currency
- *  without a rate stays at 20% on its own when what was kept in it is at
- *  least 20% of its revenue, else the whole month does. Pure. */
-export function planMonth(input: { payments: { currency: string; revenue: number }[]; fees: MonthFee[]; rates: Record<string, number> }): MonthPlan {
+/** A month's fee in euro cents: the brackets on its whole revenue, or, when
+ *  lower, the brackets on the payments from before the flat fee's start
+ *  plus 10% (rounded up) of those from it (fee.ts). Without flat payments:
+ *  the brackets. */
+export function monthTarget(revenueEur: number, flatRevenueEur: number): number {
+  const flat = Math.max(0, Math.min(revenueEur, flatRevenueEur));
+  return Math.min(bracketFee(revenueEur), bracketFee(revenueEur - flat) + Math.ceil((flat * FEE_BPS) / 10_000));
+}
+
+/** One company's month: its fee (monthTarget) once on the revenue of all
+ *  currencies in euro cents, split over the currencies in proportion to
+ *  what was kept in each, and in each currency the fees with the most left
+ *  first (fewest calls). `rates`: euro cents per unit. A currency without a
+ *  rate stays as Stripe took it on its own when what was kept in it is at
+ *  least the most its revenue can add to the month's fee (20% of the part
+ *  from before the flat start, 10% of the rest), else the whole month
+ *  does. Pure. */
+export function planMonth(input: { payments: { currency: string; revenue: number; flat?: boolean }[]; fees: MonthFee[]; rates: Record<string, number> }): MonthPlan {
   const fees = input.fees.filter((f) => Number.isInteger(f.remaining) && f.remaining > 0);
   const cur = new Map<string, PlanCurrency>();
   const line = (c: string) => {
-    if (!cur.has(c)) cur.set(c, { currency: c, payments: 0, revenue: 0, kept: 0, target: 0, owed: 0, eurPerUnit: input.rates[c] > 0 ? input.rates[c] : null, refunds: [] });
+    if (!cur.has(c)) cur.set(c, { currency: c, payments: 0, revenue: 0, flatRevenue: 0, kept: 0, target: 0, owed: 0, eurPerUnit: input.rates[c] > 0 ? input.rates[c] : null, refunds: [] });
     return cur.get(c)!;
   };
   for (const p of input.payments) {
     const l = line(p.currency);
     l.payments++;
     l.revenue += Math.max(0, p.revenue);
+    if (p.flat) l.flatRevenue += Math.max(0, p.revenue);
   }
   for (const f of fees) line(f.currency).kept += f.remaining;
   const currencies = [...cur.values()].sort((a, b) => (a.currency < b.currency ? -1 : 1));
   for (const l of currencies) l.target = l.kept;
   const missing = currencies.filter((l) => l.eurPerUnit === null && (l.revenue > 0 || l.kept > 0));
-  // Without a rate a currency's revenue can't join the brackets. Leaving it
-  // out is safe only when it keeps 20% of it: the bracket fee of the rest
-  // plus that is never below the bracket fee of all
-  const unsafe = missing.filter((l) => l.kept * STRIPE_FEE_BPS_DIV < l.revenue);
-  if (unsafe.length) return { revenueEur: 0, keptEur: 0, targetEur: 0, currencies, skipped: `no exchange rate to euros for ${unsafe.map((l) => l.currency).join(", ")}: Stripe's 20% stands` };
-  for (const l of missing) l.skipped = `no exchange rate to euros for ${l.currency}: Stripe's 20% stands for it`;
+  // Without a rate a currency's revenue can't join the month. Leaving it out
+  // is safe only when it keeps the most it can add: each unit of revenue
+  // adds at most 20% to the bracket fee, and one from the flat start at most
+  // 10% to the other term, so the month's fee of the rest plus that is never
+  // below the month's fee of all
+  const unsafe = missing.filter((l) => l.kept * 10_000 < (l.revenue - l.flatRevenue) * STRIPE_FEE_BPS + l.flatRevenue * FEE_BPS);
+  if (unsafe.length) return { revenueEur: 0, flatRevenueEur: 0, keptEur: 0, targetEur: 0, currencies, skipped: `no exchange rate to euros for ${unsafe.map((l) => l.currency).join(", ")}: what Stripe took stands` };
+  for (const l of missing) l.skipped = `no exchange rate to euros for ${l.currency}: what Stripe took stands for it`;
   const rated = currencies.filter((l) => l.eurPerUnit !== null);
-  // Revenue rounded up (a higher bracket fee), kept rounded down: never more than owed
+  // Revenue rounded up (a higher fee), kept rounded down: never more than owed
   const revenueEur = Math.ceil(rated.reduce((n, l) => n + l.revenue * (l.eurPerUnit || 0), 0) - 1e-9);
+  const flatRevenueEur = Math.max(0, Math.min(revenueEur, Math.ceil(rated.reduce((n, l) => n + l.flatRevenue * (l.eurPerUnit || 0), 0) - 1e-9)));
   const keptEur = rated.reduce((n, l) => n + l.kept * (l.eurPerUnit || 0), 0);
-  const targetEur = bracketFee(revenueEur);
-  const plan: MonthPlan = { revenueEur, keptEur: Math.floor(keptEur + 1e-9), targetEur, currencies };
+  const targetEur = monthTarget(revenueEur, flatRevenueEur);
+  const plan: MonthPlan = { revenueEur, flatRevenueEur, keptEur: Math.floor(keptEur + 1e-9), targetEur, currencies };
   if (!(keptEur > targetEur)) return plan;
   const share = targetEur / keptEur;
   for (const l of rated) {
@@ -193,6 +223,8 @@ export interface RebateResult {
   mode: StripeMode;
   apply: boolean;
   revenueEur: number;
+  /** Of it, payments from the flat fee's start */
+  flatRevenueEur: number;
   keptEur: number;
   targetEur: number;
   currencies: RebateCurrency[];
@@ -236,6 +268,12 @@ async function allOf(call: Call, env: Env, mode: StripeMode, path: string, param
   throw new Error(`more than 1,000 items at ${path}`);
 }
 
+/** Why a month gets no check (outside the bracket months), or null. */
+function notBracketMonth(env: Pick<Env, "FEE_TIERS_FROM">, b: BracketMonths | null, month: string): string | null {
+  if (inBrackets(b, month)) return null;
+  return `${month} doesn't go by the brackets (FEE_TIERS_FROM is ${feeTiersFrom(env) || "not set"}${b?.until ? `; the last month is ${b.until}, the end of the flat fee's notice period` : ""}).`;
+}
+
 /** One company's month, one mode: read from Stripe, and with `apply` the
  *  refunds made. Throws for a Stripe failure while reading (nothing was
  *  refunded then) and RebateBudgetError when out of calls; a failure while
@@ -250,9 +288,10 @@ export async function rebateMonth(
   if (!isMonth(month)) throw new Error("month is like 2026-12");
   const nowMs = opts.nowMs ?? Date.now();
   if (month >= monthOf(nowMs / 1000)) throw new Error(`${month} isn't over yet.`);
-  const from = feeTiersFrom(env);
-  if (!from || month < from) throw new Error(`${month} doesn't go by the brackets (FEE_TIERS_FROM is ${from || "not set"}).`);
-  const result: RebateResult = { month, mode, apply: opts.apply, revenueEur: 0, keptEur: 0, targetEur: 0, currencies: [], pending: false };
+  const flatFrom = await feeFlatFrom(env);
+  const outside = notBracketMonth(env, bracketMonths(env, flatFrom), month);
+  if (outside) throw new Error(outside);
+  const result: RebateResult = { month, mode, apply: opts.apply, revenueEur: 0, flatRevenueEur: 0, keptEur: 0, targetEur: 0, currencies: [], pending: false };
   const hold = opts.holdPending !== false;
   if (!hold) result.released = true;
   const acct = await getAccount(env.DB, companyId, mode);
@@ -293,7 +332,7 @@ export async function rebateMonth(
     after = String(data[data.length - 1].id);
   }
 
-  const payments: { currency: string; revenue: number }[] = [];
+  const payments: { currency: string; revenue: number; flat: boolean }[] = [];
   const fees: MonthFee[] = [];
   const feeObjects = new Map<string, any>();
   const units: Record<string, number> = {};
@@ -335,8 +374,10 @@ export async function rebateMonth(
       chUnits[chCur] = (chUnits[chCur] || 0) + captured;
       chCents[chCur] = (chCents[chCur] || 0) + bt.amount;
     }
-    if (currency === chCur) payments.push({ currency, revenue: net });
-    else if (bt && Number.isInteger(bt.amount) && bt.amount > 0) payments.push({ currency, revenue: Math.round((bt.amount * net) / captured) });
+    // From the flat fee's start: 10% of it in the month's fee, unless the brackets come lower
+    const flat = Number(ch.created) >= flatFrom;
+    if (currency === chCur) payments.push({ currency, revenue: net, flat });
+    else if (bt && Number.isInteger(bt.amount) && bt.amount > 0) payments.push({ currency, revenue: Math.round((bt.amount * net) / captured), flat });
     else unmeasured.push(ch.id);
     // OpenPolsia's fee on it, as the platform
     const feeId = typeof ch.application_fee === "string" ? ch.application_fee : typeof ch.application_fee?.id === "string" ? ch.application_fee.id : null;
@@ -394,9 +435,10 @@ export async function rebateMonth(
 
   const plan = planMonth({ payments, fees, rates });
   result.revenueEur = plan.revenueEur;
+  result.flatRevenueEur = plan.flatRevenueEur;
   result.keptEur = plan.keptEur;
   result.targetEur = plan.targetEur;
-  result.skipped = unmeasured.length ? `payments not measurable in what they settle in (${unmeasured.slice(0, 3).join(", ")}): Stripe's 20% stands` : plan.skipped;
+  result.skipped = unmeasured.length ? `payments not measurable in what they settle in (${unmeasured.slice(0, 3).join(", ")}): what Stripe took stands` : plan.skipped;
   result.currencies = plan.currencies.map((l) => ({ ...l, rebatedBefore: rebatedBefore[l.currency] || 0, done: [] }));
   if (result.skipped) for (const l of result.currencies) Object.assign(l, { target: l.kept, owed: 0, refunds: [] });
   if (!opts.apply) return result;
@@ -572,8 +614,9 @@ export async function adminRebateMonth(
   // The same checks as the dry run before a row is made
   if (!isMonth(month)) return { error: "month is like 2026-12" };
   const nowMs = opts.nowMs ?? Date.now();
-  const from = feeTiersFrom(env);
-  if (month >= monthOf(nowMs / 1000) || !from || month < from) return { error: `${month} isn't a month that is over and goes by the brackets (FEE_TIERS_FROM is ${from || "not set"}).` };
+  if (month >= monthOf(nowMs / 1000)) return { error: `${month} isn't over yet.` };
+  const outside = notBracketMonth(env, await feeBrackets(env), month);
+  if (outside) return { error: outside };
   const r = await checkMonth(env, { companyId, mode, month }, { nowMs, budget: { calls }, fullAllotment: false });
   return r.outcome === "busy" ? { ...r, error: `needs more than ${calls} Stripe calls: what went back stays; pass a higher calls` } : r;
 }
@@ -582,17 +625,21 @@ export async function adminRebateMonth(
 
 /** The hourly cron: months that are over get a row per connected account
  *  (a day after they end), and due rows are checked, live first, each with
- *  at most callsPerMonth calls. Nothing at all without FEE_TIERS_FROM. */
+ *  at most callsPerMonth calls. Only the bracket months (fee-tiers.ts
+ *  bracketMonths: none without FEE_TIERS_FROM, none after the flat fee's
+ *  notice period). */
 export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBATE_LIMITS): Promise<{ checked: number; refunded: number; errors: number; busy: number }> {
   const out = { checked: 0, refunded: 0, errors: 0, busy: 0 };
-  const from = feeTiersFrom(env);
-  if (!from) return out;
+  const b = await feeBrackets(env);
+  if (!b) return out;
+  const { from } = b;
+  const until = b.until || "9999-12";
   const modes = STRIPE_MODES.filter((m) => platformKey(env, m));
   if (!modes.length) return out;
-  // Months over for a day, from FEE_TIERS_FROM, at most a year back
+  // Months over for a day, from FEE_TIERS_FROM up to the last bracket month, at most a year back
   const months: string[] = [];
   for (let m = previousMonth(monthOf(nowMs / 1000)); m >= from && months.length < 12; m = previousMonth(m)) {
-    if (nowMs >= monthRange(m).end * 1000 + limits.graceMs) months.push(m);
+    if (m <= until && nowMs >= monthRange(m).end * 1000 + limits.graceMs) months.push(m);
   }
   for (const mode of modes) {
     for (const m of months) {
@@ -604,13 +651,13 @@ export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBAT
         .run();
     }
   }
-  // Only rows this run can check (a month from FEE_TIERS_FROM on, a mode with a key)
+  // Only rows this run can check (a bracket month, a mode with a key)
   const { results } = await env.DB.prepare(
     `SELECT company_id, mode, month FROM stripe_fee_month
-     WHERE state != 'done' AND due_at <= ? AND (lease_until IS NULL OR lease_until < ?) AND month >= ? AND mode IN (${modes.map(() => "?").join(", ")})
+     WHERE state != 'done' AND due_at <= ? AND (lease_until IS NULL OR lease_until < ?) AND month >= ? AND month <= ? AND mode IN (${modes.map(() => "?").join(", ")})
      ORDER BY mode = 'live' DESC, due_at LIMIT ?`
   )
-    .bind(iso(nowMs), iso(nowMs), from, ...modes, limits.monthsPerRun)
+    .bind(iso(nowMs), iso(nowMs), from, until, ...modes, limits.monthsPerRun)
     .all<{ company_id: string; mode: StripeMode; month: string }>();
   let left = limits.callsPerRun;
   for (const row of results || []) {

@@ -27,6 +27,7 @@ import { gapReport } from "./business-fit";
 import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/payments/stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
+import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../capabilities/payments/fee";
 import { adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
@@ -668,6 +669,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       } catch (e) {
         return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
       }
+    }
+
+    // POST /admin/api/company/:id/stripe/fee-rate {bps: 750 | null}: the
+    // company's own rate on its sales for a big-volume deal (fee.ts), in
+    // basis points from 0 to the standard 1000 (10%); null back to the
+    // standard. Only what the founder and the AI are told and what the
+    // estimate uses: Stripe takes what its Platform pricing rule for the
+    // account says, so set the deal there too (/admin/metrics lists
+    // payments where Stripe took more than the rate).
+    if (sub === "/stripe/fee-rate" && method === "POST") {
+      const bps = body?.bps;
+      if (bps !== null && !validFeeBps(bps)) return json({ error: `bps is a whole number from 0 to ${FEE_BPS} (${percentText(FEE_BPS)}), or null for the standard fee` }, 400);
+      try {
+        await env.DB.prepare(`UPDATE "company" SET fee_bps = ? WHERE id = ?`).bind(bps, company.id).run();
+      } catch (e) {
+        return json({ error: `not saved (migration 0069 applied?): ${String((e as Error)?.message || e).slice(0, 200)}` }, 500);
+      }
+      const now = await companyFeeBps(env.DB, company.id);
+      return json({ company: company.id, feeBps: bps, fee: feeText(now), note: "Set the same rate for this company's Stripe account in Stripe's Platform pricing (live and test); Stripe takes what that rule says." });
     }
 
     // POST /admin/api/company/:id/stripe/fee-rebate {month: "2026-12", mode?: "live"|"test", apply?: true, calls?}:

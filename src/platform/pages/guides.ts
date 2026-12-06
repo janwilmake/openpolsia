@@ -331,8 +331,8 @@ const vsPolsia = comparePage({
     <div class="tbl"><div class="tbl-scroll"><table>
       <tr><th></th><th>Polsia</th><th>OpenPolsia</th></tr>
       <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, or your Claude routines on company events. We run no AI</td></tr>
-      <tr><td>Start</td><td>Free to start, no card</td><td>Free plan; Company plan US$50 per company per month (<a href="/pricing">pricing</a>)</td></tr>
-      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td>By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's fees included</td></tr>
+      <tr><td>Start</td><td>Free to start, no card</td><td>Free plan; Company plan US$20 per company per month (<a href="/pricing">pricing</a>)</td></tr>
+      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td>10% of each payment, Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.cc">Talk to us</a> for a lower rate</td></tr>
       <tr><td>Payouts</td><td>To a Stripe Connect Express account, after a 31-day settlement period</td><td>Each company has its own Stripe account in your name; Stripe pays out to your bank</td></tr>
       <tr><td>Ads</td><td>Runs ads from a shared account; 20% fee on ad spend. Meta Ads: campaigns, budgets, creatives</td><td>No ads</td></tr>
       <tr><td>Website</td><td>yourcompany.polsia.app</td><td>name.openpolsia.app, or your own domain</td></tr>
@@ -373,7 +373,7 @@ const vsDiy = comparePage({
       <tr><td>Analytics</td><td>A script, often a cookie banner</td><td>Cookie-free visitor stats, sign-ups and revenue</td></tr>
       <tr><td>Secrets</td><td>Keys in each host's settings</td><td>By a one-time link, never in the chat</td></tr>
       <tr><td>Your AI</td><td>Needs each service's CLI, keys or connector</td><td>One connector for all of it</td></tr>
-      <tr><td>Cost</td><td>Each service's own plan</td><td>Free, or US$50 per company per month, plus a fee on sales (<a href="/pricing">pricing</a>)</td></tr>
+      <tr><td>Cost</td><td>Each service's own plan</td><td>Free, or US$20 per company per month, plus a fee on sales (<a href="/pricing">pricing</a>)</td></tr>
     </table></div></div>
     <h2 style="margin-top:48px">Do it yourself when</h2>
     <ul>

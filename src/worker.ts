@@ -47,6 +47,7 @@ import {
 } from "./capabilities/payments/stripe-connect";
 import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
+import { withFeeDates } from "./capabilities/payments/fee-tiers";
 import { reconcileUsage } from "./platform/usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { rollupFounderActivity } from "./platform/retention";
@@ -631,7 +632,9 @@ export default {
       // A first visit remembers where it came from (signup-source.ts)
       // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
       // pages, nothing from the request in them
-      return withFirstTouch(request, url, new Response(brandText(staticPage, brandOfHost(hostname)), {
+      // The terms name the flat fee's start (fee-tiers.ts withFeeDates)
+      const html = url.pathname === "/terms" ? await withFeeDates(staticPage, env) : staticPage;
+      return withFirstTouch(request, url, new Response(brandText(html, brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));
     }

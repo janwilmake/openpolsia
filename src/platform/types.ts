@@ -77,6 +77,12 @@ export interface Env {
   /** The first month ("2026-12", UTC) whose platform fee goes by monthly
    *  revenue (fee-tiers.ts); unset: Stripe's 20% stands, nothing refunded */
   FEE_TIERS_FROM?: string;
+  /** From when (ISO time: when Stripe's Platform pricing rule became 10%)
+   *  the flat fee applies (fee.ts: feeFlatFrom); unset: when migration 0069 ran */
+  FEE_FLAT_FROM?: string;
+  /** "1": Stripe Tax (VAT) on our own checkouts and recharges (stripe.ts
+   *  checkoutTaxParams); off until Stripe Tax is set up in the Dashboard */
+  STRIPE_TAX?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */

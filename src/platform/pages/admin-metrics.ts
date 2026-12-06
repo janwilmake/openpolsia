@@ -8,6 +8,7 @@ import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../../capabilities/payments/stripe-connect";
 import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/payments/stripe-fee-rebates";
+import { feeFlatFrom, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
 import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics, trialOn } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
@@ -65,6 +66,17 @@ export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
     )
     .join("");
   return `<div class="warn"><p><strong>Fees returned for refunds that didn't go through</strong> (not taken back by themselves):</p><ul>${items}</ul></div>`;
+}
+
+/** Payments from the flat fee's start where Stripe took more than the
+ *  company's rate (fee.ts feeOverRate): Stripe's Platform pricing rule, or
+ *  a deal's rule for that account, isn't set right. */
+export function feeOverRateWarningsHTML(rows: FeeOverRate[]): string {
+  if (!rows.length) return "";
+  const items = rows
+    .map((r) => `<li>${esc(r.mode)} · company ${esc(r.company_id)} · ${Number(r.payments) || 0} payment${Number(r.payments) === 1 ? "" : "s"} · ${esc(moneyText(Number(r.over) || 0, r.currency || ""))} above the rate · last ${esc(String(r.last || "").slice(0, 16).replace("T", " "))} UTC</li>`)
+    .join("");
+  return `<div class="warn"><p><strong>Stripe took more than the fee</strong> (standard ${esc(percentText(FEE_BPS))}, or the company's own rate): set Stripe's Platform pricing rule (or the account's rule) right. In the bracket months the monthly refund gives the difference back; after them, return it by hand:</p><ul>${items}</ul></div>`;
 }
 
 /** Months whose fee check (the refund above the brackets) failed: tried
@@ -389,6 +401,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   });
   const feeProblems = await feeReturnProblems(db).catch(() => [] as FeeReturnProblem[]);
   const rebateProblems = await feeRebateProblems(db).catch(() => [] as FeeMonthProblem[]);
+  const overRate = await feeOverRate(db, await feeFlatFrom(env)).catch(() => [] as FeeOverRate[]);
   const reconcile = await reconcileReport(db).catch((e) => {
     console.error("reconcile report failed", String(e).slice(0, 200));
     return null;
@@ -489,6 +502,7 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 ${webhookWarningsHTML(webhooks)}
 ${feeReturnWarningsHTML(feeProblems)}
 ${feeRebateWarningsHTML(rebateProblems)}
+${feeOverRateWarningsHTML(overRate)}
 <h1>Revenue vs cost</h1>
 <p class="note">Live tracking since 29 Nov 2026. Earlier weeks are backfilled: revenue from Stripe, the company AI's cost estimated. Cost includes the company AI's runs until it was removed (December 2026). Totals below cover the whole period.</p>
 <h2>Subscriptions now (Stripe)</h2>

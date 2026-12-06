@@ -59,6 +59,8 @@
         "FEE_RETURNS_FROM": "",
         "DISPUTE_FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
+        "FEE_FLAT_FROM": "",
+        "STRIPE_TAX": "",
         "RECONCILE_OK": "true",
         "RECONCILE_ENFORCE": "false",
         "AI_GATEWAY_ID": "firmkit-apps",

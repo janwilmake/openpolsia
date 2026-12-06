@@ -68,9 +68,10 @@ import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
 import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, disputeFeeReturnsFrom, forgetDisputeFeeStart, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
 import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/platform/pages/admin-metrics";
-import { askApproval, liveModeText, monthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
-import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/capabilities/payments/fee-tiers";
-import { planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/capabilities/payments/stripe-fee-rebates";
+import { askApproval, liveModeText, pastMonthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
+import { bracketFee, bracketMonths, bracketNote, inBrackets, monthOf, monthRange, previousMonth, settledMonth, withFeeDates } from "../src/capabilities/payments/fee-tiers";
+import { FEE_BPS, FEE_TEXT, feeFlatFrom, forgetFeeFlatFrom, feeOverRate, companyFeeBps, feeText, validFeeBps } from "../src/capabilities/payments/fee";
+import { monthTarget, planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/capabilities/payments/stripe-fee-rebates";
 import { webhookWarningsHTML } from "../src/platform/pages/admin-metrics";
 
 let passed = 0;
@@ -122,6 +123,7 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"),
 d1db.exec(readFileSync(join(ROOT, "migrations/0035_stripe_fee_refunded.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0043_stripe_fee_tiers.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0062_stripe_dispute_lost.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -3226,23 +3228,54 @@ await test("the brackets: 20% of the first €100 a month, 10% up to €1,000, 7
   assert.equal(bracketFee(150_00, 0.9), 2612, "$150 at 0.90 €/$ = €135: €23.50 = $26.11, rounded up");
   assert.equal(bracketFee(20_000, 0.6), 3667, "¥20,000 at 0.6 euro cent per yen = €120: €22 = ¥3,666.67");
   assert.equal(bracketFee(100_00, 1e-6), 20_00, "a tiny rate: never more than 20%");
-  assert.deepEqual(tierView(150_00), { revenue: 150_00, fee: 25_00, effectivePercent: 16.7, ratePercent: 10, next: { at: 1_000_00, ratePercent: 7.5 } });
-  assert.deepEqual(tierView(0), { revenue: 0, fee: 0, effectivePercent: 20, ratePercent: 20, next: { at: 100_00, ratePercent: 10 } });
-  assert.deepEqual(tierView(100_00).next, { at: 1_000_00, ratePercent: 7.5 }, "at €100 the next euro is at 10%");
-  assert.deepEqual(tierView(20_000_00), { revenue: 20_000_00, fee: 1_285_00, effectivePercent: 6.4, ratePercent: 5, next: null });
   // Months in UTC
   assert.equal(monthOf(Date.UTC(2026, 11, 31, 23, 59, 59) / 1000), "2026-12");
   assert.equal(monthOf(Date.UTC(2027, 0, 1) / 1000), "2027-01");
   assert.equal(previousMonth("2027-01"), "2026-12");
   assert.deepEqual(monthRange("2026-12"), { start: Date.UTC(2026, 11, 1) / 1000, end: Date.UTC(2027, 0, 1) / 1000 });
-  // A payment's month is the monthly check's once it is over, from FEE_TIERS_FROM on
+  // A payment's month is the monthly check's once it is over, from FEE_TIERS_FROM to the end of the flat fee's notice period
   const dec = Date.UTC(2026, 11, 15) / 1000;
   const inJan = Date.UTC(2027, 0, 3);
-  assert.equal(settledMonth({ FEE_TIERS_FROM: "2026-12" }, dec, inJan), "2026-12");
-  assert.equal(settledMonth({ FEE_TIERS_FROM: "2026-12" }, dec, Date.UTC(2026, 11, 20)), null, "this month: not yet");
-  assert.equal(settledMonth({ FEE_TIERS_FROM: "2027-01" }, dec, inJan), null, "before the brackets");
-  assert.equal(settledMonth({ FEE_TIERS_FROM: undefined }, dec, inJan), null, "off");
-  assert.equal(settledMonth({ FEE_TIERS_FROM: "soon" }, dec, inJan), null, "not a month: off");
+  const flat = Date.UTC(2026, 11, 10, 12) / 1000; // the flat fee from 10 Dec: brackets up to January (30 days)
+  const b = (FEE_TIERS_FROM: string | undefined, flatFrom = Infinity) => bracketMonths({ FEE_TIERS_FROM }, flatFrom);
+  assert.deepEqual(b("2026-12"), { from: "2026-12", until: null }, "no flat start: no end");
+  assert.deepEqual(b("2026-12", flat), { from: "2026-12", until: "2027-01" });
+  assert.deepEqual(b("2026-12", Date.UTC(2026, 11, 1) / 1000), { from: "2026-12", until: "2026-12" }, "1 Dec + 30 days is still December");
+  assert.equal(b("2027-03", flat), null, "the notice ends before the brackets would start: none");
+  assert.equal(b(undefined, flat), null);
+  assert.equal(settledMonth(b("2026-12"), dec, inJan), "2026-12");
+  assert.equal(settledMonth(b("2026-12", flat), dec, inJan), "2026-12", "December stays a bracket month");
+  assert.equal(settledMonth(b("2026-12", flat), Date.UTC(2027, 0, 20) / 1000, Date.UTC(2027, 1, 2)), "2027-01", "January: the notice period");
+  assert.equal(settledMonth(b("2026-12", flat), Date.UTC(2027, 1, 5) / 1000, Date.UTC(2027, 2, 2)), null, "February: the flat fee alone");
+  assert.equal(settledMonth(b("2026-12"), dec, Date.UTC(2026, 11, 20)), null, "this month: not yet");
+  assert.equal(settledMonth(b("2027-01"), dec, inJan), null, "before the brackets");
+  assert.equal(settledMonth(b(undefined), dec, inJan), null, "off");
+  assert.equal(settledMonth(b("soon"), dec, inJan), null, "not a month: off");
+  assert.ok(inBrackets(b("2026-12", flat), "2027-01") && !inBrackets(b("2026-12", flat), "2027-02") && !inBrackets(null, "2026-12"));
+});
+
+await test("the flat fee: 10% of each payment, Stripe's fees included; a month in the notice period costs the lower of the brackets and the old rules for payments before the change plus 10% after", () => {
+  assert.equal(FEE_BPS, 1000);
+  assert.equal(FEE_TEXT, "10% of each payment, Stripe's fees included");
+  assert.equal(feeText(750), "7.5% of each payment (this company's own rate), Stripe's fees included");
+  assert.ok(validFeeBps(0) && validFeeBps(750) && validFeeBps(1000) && !validFeeBps(1001) && !validFeeBps(7.5) && !validFeeBps(-1) && !validFeeBps("500"));
+  // Without payments from the flat start: the brackets, as before
+  for (const r of [0, 50_00, 150_00, 2_000_00, 20_000_00]) assert.equal(monthTarget(r, 0), bracketFee(r), String(r));
+  // Only flat payments: 10% unless the brackets come lower (above €1,400 a month)
+  assert.equal(monthTarget(50_00, 50_00), 5_00, "€50: 10%, not the brackets' €10");
+  assert.equal(monthTarget(1_000_00, 1_000_00), 100_00, "€1,000: 10% (brackets €110)");
+  assert.equal(monthTarget(1_400_00, 1_400_00), 140_00, "€1,400: the same either way");
+  assert.equal(monthTarget(2_000_00, 2_000_00), bracketFee(2_000_00), "€2,000: the brackets' €185, not €200 (the notice period)");
+  // Before and after the change in one month: payments before keep the brackets
+  assert.equal(monthTarget(150_00, 50_00), bracketFee(100_00) + 5_00, "€100 before (€20) + €50 after (€5)");
+  assert.equal(monthTarget(4_000_00, 2_000_00), Math.min(bracketFee(4_000_00), bracketFee(2_000_00) + 200_00), "never more than the brackets on the whole month");
+  // Never above the brackets, never above the old rules plus 10%
+  for (let r = 0; r <= 3_000_000; r += 9_973)
+    for (const share of [0, 0.3, 1]) {
+      const f = Math.round(r * share);
+      const t = monthTarget(r, f);
+      assert.ok(t <= bracketFee(r) && t <= bracketFee(r - f) + Math.ceil(f / 10) && t >= 0, `${r} ${f}`);
+    }
 });
 
 await test("the plan for a month: the brackets once on all currencies in euros, split by what was kept; from the fees with the most left; never more than was kept, never below the bracket fee", () => {
@@ -3695,7 +3728,7 @@ await test("the cron: one huge company doesn't hold up the others (its own call 
   assert.deepEqual((await feeRebateProblems(env2.DB)).filter((x) => x.company_id === "kstuck"), []);
 });
 
-await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old payments get 20% back as before; the founder and the AI see the brackets", async () => {
+await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old payments get 20% back as before; the founder and the AI see the bracket months' refunds", async () => {
   const saved = env.FEE_TIERS_FROM;
   try {
     env.FEE_TIERS_FROM = undefined;
@@ -3709,27 +3742,149 @@ await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old paymen
     await feeEv("evt_tier_off", "refund.created", r, "live");
     assert.equal(feeOf(ch).amount_refunded, 10_00);
     const s = await paymentsSummary(env, "c9");
-    assert.deepEqual([s.thisMonth, s.pastMonths], [{ test: [], live: [] }, { test: [], live: [] }]);
+    assert.equal(s.feeBps, FEE_BPS);
+    assert.ok(!("thisMonth" in s), "no running bracket view: the fee is taken per payment");
 
     env.FEE_TIERS_FROM = M3;
     const on = await paymentsSummary(env, "c9");
-    for (const l of [...on.thisMonth.live, ...on.thisMonth.test]) {
-      assert.equal(l.month, THIS_MONTH);
-      if (l.currency === "eur") assert.deepEqual(l.tier, tierView(l.revenue));
-      else assert.match(l.note!, /converted at Stripe's rate/);
-    }
-    assert.ok(on.thisMonth.test.some((l) => l.currency === "eur" && l.revenue > 0), "this month's test payments");
     assert.deepEqual(
       on.pastMonths.live.find((l) => l.month === LAST_MONTH),
       { month: LAST_MONTH, currency: "eur", revenue: 100_00, fee: 20_00, refunded: 10_00 }
     );
     assert.equal(
-      monthText("live", { month: "2026-12", currency: "eur", revenue: 150_00, tier: tierView(150_00) }),
-      "live: €150.00 this month (2026-12): fee €25.00 by the brackets (16.7%); 10% until €1,000.00, then 7.5%. Stripe took 20%; the difference comes back early next month."
+      pastMonthText("live", { month: "2026-12", currency: "eur", revenue: 150_00, fee: 25_00, refunded: 5_00 }),
+      "live 2026-12: €150.00 revenue, fee €25.00 (at most the earlier brackets), €5.00 came back after the month"
     );
-    assert.match(monthText("test", { month: "2026-12", currency: "usd", revenue: 100, note: "The brackets are in euros: converted at Stripe's rate when the month is over." }), /^test \(no real money\): \$1\.00 this month \(2026-12\)\. The brackets are in euros/);
   } finally {
     env.FEE_TIERS_FROM = saved;
+  }
+});
+
+await test("the change to the flat fee: payments before it keep the brackets (their month's refund once), a notice month never costs more than the brackets, Stripe's late 20% comes back, later months get no check and refunds get their fee back at once", async () => {
+  const savedTiers = env.FEE_TIERS_FROM;
+  const savedFlat = env.FEE_FLAT_FROM;
+  // Months far back, so other tests' rows are no bracket months here: the brackets from P2,
+  // the flat fee from the 15th of P2, its notice period up to P1; P0 is the flat fee alone
+  const P0 = previousMonth(previousMonth(previousMonth(M6)));
+  const P1 = previousMonth(P0);
+  const P2 = previousMonth(P1);
+  const flatAt = monthRange(P2).start + 14 * 86400;
+  try {
+    env.FEE_TIERS_FROM = P2;
+    // First as it was before the change (no flat start yet): P2 by the brackets
+    env.FEE_FLAT_FROM = "9999-01-01T00:00:00Z";
+    const a = tierCharge(1_000_00, { month: P2, created: monthRange(P2).start + 3600 }); // before: Stripe took €200
+    const b = tierCharge(1_000_00, { month: P2, created: flatAt + 5 * 86400, fee: 100_00 }); // after: Stripe took €100
+    let plan = await rebateMonth(env, "live", "c9", P2, { apply: false, nowMs: JOB_NOW });
+    assert.deepEqual([plan.revenueEur, plan.flatRevenueEur, plan.keptEur, plan.targetEur], [2_000_00, 0, 300_00, 185_00], "all by the brackets");
+    // The change: the same month's fee is the lower of the brackets (€185) and €110 + 10% of €1,000 (€210)
+    env.FEE_FLAT_FROM = new Date(flatAt * 1000).toISOString();
+    assert.equal(await feeFlatFrom(env), flatAt);
+    plan = await rebateMonth(env, "live", "c9", P2, { apply: false, nowMs: JOB_NOW });
+    assert.deepEqual([plan.revenueEur, plan.flatRevenueEur, plan.keptEur, plan.targetEur], [2_000_00, 1_000_00, 300_00, 185_00]);
+    // P1, all after the change: €50 at 10% (€5), and €100 Stripe still took 20% of (the rule changed late)
+    const c = tierCharge(50_00, { month: P1, fee: 5_00 });
+    const d = tierCharge(100_00, { month: P1 });
+    // P0, after the notice period: €100 at 10%
+    const e = tierCharge(100_00, { month: P0, fee: 10_00 });
+
+    const n = rebatePosts().length;
+    await quietly(() => runFeeRebates(env, JOB_NOW, ALL_MONTHS));
+    assert.equal(keptOf(a, b), 185_00, "P2: the brackets of the whole month");
+    assert.equal(keptOf(c, d), 15_00, "P1: 10% of €150 (Stripe's extra 10% of €100 back)");
+    assert.equal(keptOf(e), 10_00, "P0: final at 10%");
+    assert.equal(monthRow("live", P0), undefined, "no row for a month after the notice period");
+    assert.ok(monthRow("live", P2) && monthRow("live", P1));
+    // The second look a week later, then nothing more: never refunded twice
+    await quietly(() => runFeeRebates(env, JOB_LATER, ALL_MONTHS));
+    await quietly(() => runFeeRebates(env, JOB_LATER + 30 * 86400_000, ALL_MONTHS));
+    const posts = rebatePosts().length - n;
+    assert.deepEqual([monthRow("live", P2).state, monthRow("live", P1).state], ["done", "done"]);
+    feeIdem.clear();
+    const again = await rebateMonth(env, "live", "c9", P2, { apply: true, nowMs: JOB_LATER });
+    assert.deepEqual(again.currencies.map((x) => x.owed), [0], "read from Stripe again: nothing owed");
+    assert.equal(rebatePosts().length - n, posts);
+    await assert.rejects(rebateMonth(env, "live", "c9", P0, { apply: false, nowMs: JOB_NOW }), /doesn't go by the brackets.*the last month is/);
+    assert.match(String((await adminRebateMonth(env, "c9", "live", P0, { apply: true, nowMs: JOB_NOW })).error), /doesn't go by the brackets/);
+
+    // A refund of P0's payment: 10% of the refunded part back at once, no month marked
+    const r = dashRefund(e, 50_00);
+    assert.equal((await feeEv("evt_flat_r1", "refund.created", r, "live")).status, 200);
+    assert.equal(feeOf(e).amount_refunded, 5_00, "half the €10 fee");
+    assert.equal(monthRow("live", P0), undefined);
+    // The rest of it, then a second event: never more than the fee
+    const r2 = dashRefund(e, 50_00);
+    await feeEv("evt_flat_r2", "refund.created", r2, "live");
+    await feeEv("evt_flat_r2b", "charge.refunded", e, "live");
+    assert.equal(feeOf(e).amount_refunded, 10_00);
+    // A refund of P1's payment after its month: the month is checked again (not 10% of it on the spot)
+    const before = feeOf(c).amount_refunded;
+    await feeEv("evt_flat_r3", "refund.created", dashRefund(c, 50_00), "live");
+    assert.equal(feeOf(c).amount_refunded, before);
+    assert.equal(monthRow("live", P1).state, "due");
+    await quietly(() => runFeeRebates(env, JOB_LATER + 31 * 86400_000, ALL_MONTHS));
+    assert.equal(keptOf(c, d), 10_00, "P1 is €100 now: 10%");
+  } finally {
+    env.FEE_TIERS_FROM = savedTiers;
+    env.FEE_FLAT_FROM = savedFlat;
+  }
+});
+
+await test("the flat fee's start: FEE_FLAT_FROM, else when migration 0069 ran, else never (the brackets go on); the terms show it; a company's own rate and the estimate", async () => {
+  const saved = env.FEE_FLAT_FROM;
+  try {
+    env.FEE_FLAT_FROM = "2026-12-08T09:00:00Z";
+    assert.equal(await feeFlatFrom(env), Date.parse("2026-12-08T09:00:00Z") / 1000);
+    env.FEE_FLAT_FROM = "";
+    forgetFeeFlatFrom();
+    const stamped = Date.parse((d1db.prepare("SELECT at FROM stripe_fee_flat_start WHERE id = 1").get() as any).at) / 1000;
+    assert.equal(await feeFlatFrom(env), stamped, "the migration's time");
+    forgetFeeFlatFrom();
+    assert.equal(await quietly(() => feeFlatFrom({ DB: fakeD1(new DatabaseSync(":memory:")), FEE_FLAT_FROM: undefined } as any)), Infinity, "no migration: never");
+    forgetFeeFlatFrom();
+
+    // The terms page's dates
+    const terms = readFileSync(join(ROOT, "public/terms.html"), "utf8");
+    assert.ok(terms.includes("{{FEE_FLAT_DATE}}") && terms.includes("{{FEE_BRACKETS_UNTIL}}"));
+    const dated = await withFeeDates(terms, { ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" });
+    assert.ok(!dated.includes("{{FEE_"));
+    assert.match(dated, /10% of each payment a company takes, for payments made from 8 December 2026/);
+    assert.match(dated, /up\s+to the end of January 2027, no calendar month costs more/);
+    assert.match(dated, /Selling more than\s+\$10,000 a month\? Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
+    assert.match(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2026, 11, 20)), /Payments from before 8 December 2026 went by the earlier monthly brackets.*Up to the end of January 2027/);
+    assert.equal(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2027, 2, 2)), null, "gone once the last bracket month is settled");
+
+    // A company's own rate (the admin route sets it): the estimate and the AI use it
+    assert.equal(await companyFeeBps(DB, "c2"), FEE_BPS);
+    d1db.prepare("UPDATE company SET fee_bps = 750 WHERE id = 'c2'").run();
+    assert.equal(await companyFeeBps(DB, "c2"), 750);
+    d1db.prepare("UPDATE company SET fee_bps = 5000 WHERE id = 'c2'").run();
+    assert.equal(await companyFeeBps(DB, "c2"), FEE_BPS, "an impossible value counts as none");
+    d1db.prepare("UPDATE company SET fee_bps = 750 WHERE id = 'c2'").run();
+    env.FEE_FLAT_FROM = new Date((NOW_S - 86400) * 1000).toISOString();
+    const at = new Date(NOW_S * 1000).toISOString();
+    const old = new Date((NOW_S - 2 * 86400) * 1000).toISOString();
+    const row = d1db.prepare(
+      "INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, description, created_at, updated_at) VALUES (?, 'c2', 'live', 'usd', ?, 0, ?, NULL, ?, ?)"
+    );
+    row.run("ch_rate_new", 100_00, null, at, at); // fee unknown, after the change: 7.5%
+    row.run("ch_rate_old", 100_00, null, old, old); // fee unknown, before: about 20%
+    const s = await paymentsSummary(env, "c2");
+    const usd = s.revenue.live.find((l) => l.currency === "usd")!;
+    assert.equal(s.feeBps, 750);
+    assert.deepEqual([usd.fee, usd.feeEstimated], [7_50 + 20_00, true]);
+    // Payments where Stripe took more than the rate (its rule not set): listed for /admin/metrics
+    row.run("ch_rate_over", 100_00, 10_00, at, at); // 10% where 7.5% was agreed
+    row.run("ch_rate_ok", 100_00, 7_50, at, at);
+    const over = await feeOverRate(DB, await feeFlatFrom(env));
+    assert.deepEqual(over.filter((o) => o.company_id === "c2").map((o) => ({ ...o, last: undefined })), [{ company_id: "c2", mode: "live", currency: "usd", payments: 1, over: 2_50, last: undefined }]);
+    const { feeOverRateWarningsHTML } = await import("../src/platform/pages/admin-metrics");
+    assert.match(feeOverRateWarningsHTML(over), /Stripe took more than the fee.*live · company c2 · 1 payment · \$2\.50 above the rate/);
+    assert.deepEqual(await feeOverRate(DB, Infinity), []);
+  } finally {
+    env.FEE_FLAT_FROM = saved;
+    d1db.prepare("UPDATE company SET fee_bps = NULL WHERE id = 'c2'").run();
+    d1db.prepare("DELETE FROM stripe_charge WHERE charge_id LIKE 'ch_rate_%'").run();
   }
 });
 

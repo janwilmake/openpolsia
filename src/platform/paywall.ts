@@ -9,7 +9,7 @@
 //   paywall: {
 //     feature: "payments",
 //     why: "Taking payments in an app needs the Company plan.",
-//     trial: { link: "<origin>/billing?start=trial&from=payments", days: 3, price: "$50 a month per company" },
+//     trial: { link: "<origin>/billing?start=trial&from=payments", days: 3, price: "$20 a month per company, plus VAT where applicable" },
 //     offer: "Offer the founder the 3-day free trial now: ..."
 //   }
 //
@@ -20,7 +20,7 @@
 // subscription or a trial before (trialUsedOf here; Checkout also asks
 // Stripe) gets the plan without a trial. Who sees what:
 // - no subscription, never had one: the trial offer;
-// - no subscription now, had one or a trial before: subscribe, $50 a month;
+// - no subscription now, had one or a trial before: subscribe, $20 a month;
 // - a subscription whose last payment failed (past_due, unpaid): the
 //   billing page to fix the card, no new checkout;
 // - a subscriber whose plan doesn't cover this company: activateCompany or
@@ -35,7 +35,8 @@ import type { McpCallAnswer } from "../mcp/mcp-tools";
 import { billingUrl, pricingUrl } from "../mcp/mcp-chatgpt";
 
 export const TRIAL_DAYS = 3;
-export const PLAN_PRICE = "$50 a month per company";
+/** The Company plan (Jan, 6 Dec 2026: was $50); Stripe charges the price STRIPE_PRICE_COMPANY names */
+export const PLAN_PRICE = "$20 a month per company, plus VAT where applicable";
 
 /** Each paywall: one plain sentence the agent can say as it is. */
 export const PAYWALL_WHY = {

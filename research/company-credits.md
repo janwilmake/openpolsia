@@ -43,7 +43,7 @@ Can every company have a balance that the founder adds money to, or that fills f
 | Route | Verdict |
 |---|---|
 | Account debits | Not possible: only where the platform is liable for negative balances ([docs](https://docs.stripe.com/connect/account-debits)). Stripe's alternative is billing the account through a subscription. |
-| Pay with Stripe balance | Preview, Accounts v2 only, "only… subscription payments"; only revenue from payments counts; NL supported ([docs](https://docs.stripe.com/payments/pay-with-balance)). Can pay the $50/month subscription; whether it can pay metered usage invoices for resold services is a question for Stripe. |
+| Pay with Stripe balance | Preview, Accounts v2 only, "only… subscription payments"; only revenue from payments counts; NL supported ([docs](https://docs.stripe.com/payments/pay-with-balance)). Can pay the $20/month subscription; whether it can pay metered usage invoices for resold services is a question for Stripe. |
 | Redirecting payouts | Not available: payouts go to the account holder's own bank account (general knowledge, no doc page found). |
 | Issuing cards on connected accounts | Only for accounts "where your platform is responsible for requirements collection and loss liability" (Custom); other accounts are "a new feature. Contact Stripe support" ([docs](https://docs.stripe.com/issuing/connect)). Local issuing: EEA account holders only, NL listed ([docs](https://docs.stripe.com/issuing/global)). Revenue can fund the card balance through the Balance Transfer API (private beta, 1 business day in the euro area, [docs](https://docs.stripe.com/issuing/connect/funding)). About €0.10 per virtual card; cross-border 1% + €0.30, plus 2% for currency conversion (verify). |
 | Issuing for agents | Private preview since September 2026: single-use cards, merchant-category and per-transaction limits, real-time approve/decline webhooks with a 2-second timeout ([docs](https://docs.stripe.com/issuing/agents)). Two tracks: cards for your own business (apply in the Dashboard) and cards for your platform (contact sales). |
@@ -93,7 +93,7 @@ Only Airwallex and Wise realistically cover founders outside the EEA.
 
 ## Built: the usage wallet (December 2026)
 
-The first use of credits, for our own infrastructure only: what a paid company's apps use above the $50 a month the plan includes (Cloudflare's list prices, 1:1). One wallet per user account; top-ups by Stripe Checkout ($10 to $1,000, no tax at top-up, an invoice), auto-recharge off by default; a monthly cap per company; an append-only ledger in D1; expiry after 24 months; refund on closing by an admin adjustment. Code: `src/wallet.ts`, `src/wallet-stripe.ts`, `src/wallet-tools.ts`; terms: section 10 of /terms.
+The first use of credits, for our own infrastructure only: what a paid company's apps use above the $10 a month the plan includes (was $50 until 6 Dec 2026) (Cloudflare's list prices, 1:1). One wallet per user account; top-ups by Stripe Checkout ($10 to $1,000, an invoice; VAT at top-up since 6 Dec 2026 behind STRIPE_TAX, see wallet-stripe.ts), auto-recharge off by default; a monthly cap per company; an append-only ledger in D1; expiry after 24 months; refund on closing by an admin adjustment. Code: `src/wallet.ts`, `src/wallet-stripe.ts`, `src/wallet-tools.ts`; terms: section 10 of /terms.
 
 ## Open questions
 
