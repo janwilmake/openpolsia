@@ -1,10 +1,8 @@
 import { createAuth, googleSignInRedirect } from "./auth";
-import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt } from "./plan";
-import { TASK_CREDITS, type Env, type Company } from "./types";
-import { dashboardHTML } from "./pages/dashboard";
-import { documentsPageHTML } from "./pages/documents";
-import { tasksPageHTML } from "./pages/tasks";
-import { emailsPageHTML } from "./pages/emails";
+import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation } from "./plan";
+import type { Env, Company } from "./types";
+import { movedPageHTML, movedNotice } from "./pages/moved";
+import { companyAiEnabled, companyAiGone } from "./company-ai";
 import {
   createOrGetCustomer,
   createCheckoutSession,
@@ -59,13 +57,12 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listCompanyGrants, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
-import { handleDeleteLink, markCompanyUsed, DELETE_LINK_PATH } from "./mcp-account";
+import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
-import indexPageHTML from "../public/index.html";
-import newPageHTML from "../public/new.html";
+import mcpPageHTML from "../public/mcp.html";
 import aboutPageHTML from "../public/about.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
@@ -199,7 +196,8 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
 }
 
 export default {
-  // Monitoring: daily report at 07:00 UTC, AI health check every hour;
+  // Monitoring: daily report at 07:00 UTC, AI health check every hour (off
+  // with the company AI, company-ai.ts);
   // custom domains that aren't live yet are checked every 15 minutes.
   // Hourly too: the monthly refund of OpenPolsia's fee above the brackets
   // (stripe-fee-rebates.ts), a few companies per run.
@@ -590,6 +588,12 @@ export default {
       if (!company)
         return Response.json({ error: "Not found" }, { status: 404 });
 
+      // The chat with the company AI and running a task again: gone with
+      // the company AI (company-ai.ts; open dashboard tabs get this)
+      if (!companyAiEnabled() && (doPath === "/chat" || doPath.startsWith("/chat/") || /^\/tasks\/[^/]+\/retry$/.test(doPath))) {
+        return companyAiGone();
+      }
+
       const doId = env.COMPANY_DO.idFromName(companyId);
       const stub = env.COMPANY_DO.get(doId);
 
@@ -685,117 +689,37 @@ export default {
       return doRes;
     }
 
-    // --- Dashboard routes: /dashboard, /dashboard/:id, /dashboard/:id/(documents|emails|tasks|domain) ---
-    const dashboardMatch = url.pathname.match(
-      /^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?$/
-    );
+    // --- The dashboard since the move to Claude (research/mcp-only.md step
+    // 8): /dashboard and /dashboard/:id/... are one screen (pages/moved.ts),
+    // also where Stripe's and Cloudflare's return addresses land. Only
+    // /dashboard/:id/domain stays a page of its own: Connect with Cloudflare
+    // comes back there (its result, the question whether to replace a DNS
+    // record, email on the domain; domain-routes.ts) ---
+    const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?\/?$/);
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
-
       if (!session) {
-        return (await googleSignInRedirect(auth, request, url.pathname)) || Response.redirect(url.origin, 302);
+        return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302);
       }
-
-      const { results: companies } = await env.DB.prepare(
-        `SELECT * FROM "company" WHERE user_id = ? ORDER BY created_at DESC`
-      )
-        .bind(session.user.id)
-        .all<Company>();
-
-      const companyIdParam = dashboardMatch[1];
-      const subpage = dashboardMatch[2]; // "documents", "emails", "tasks", "domain", or undefined
-
-      // /dashboard — the most recently activated active company, else the
-      // newest company (free users: no active flag), or show empty
-      const defaultCompany =
-        companies
-          .filter((c) => c.active === 1)
-          .sort((a, b) => ((b.activated_at || b.created_at || "") > (a.activated_at || a.created_at || "") ? 1 : -1))[0] ||
-        companies[0];
-      const selectedId = companyIdParam || defaultCompany?.id || null;
-      const selectedCompany =
-        companies.find((c) => c.id === selectedId) || null;
-
-      // If a company ID was given but doesn't exist, redirect to /dashboard
-      if (companyIdParam && !selectedCompany) {
-        return Response.redirect(url.origin + "/dashboard", 302);
+      if (dashboardMatch[2] === "domain") {
+        const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(dashboardMatch[1], session.user.id).first<Company>();
+        if (!company) return Response.redirect(url.origin + "/dashboard", 302);
+        return domainPage(env, url, session.user, company);
       }
-      // The founder works on it: a new MCP session starts on the latest
-      // used paid and active company (mcp-account.ts; once an hour at most)
-      if (selectedCompany) ctx.waitUntil(markCompanyUsed(env.DB, selectedCompany.id, 3600_000).catch(() => {}));
-
-      // /dashboard/:id/domain?app=<name>: one app's own-domain setup (domain-routes.ts)
-      if (subpage === "domain" && selectedCompany) {
-        return domainPage(env, url, session.user, selectedCompany);
-      }
-
-      // /dashboard/:id/documents
-      if (subpage === "documents" && selectedCompany) {
-        return new Response(documentsPageHTML(selectedCompany), {
-          headers: { "Content-Type": "text/html;charset=utf-8" }
-        });
-      }
-
-      // /dashboard/:id/emails
-      if (subpage === "emails" && selectedCompany) {
-        return new Response(emailsPageHTML(selectedCompany), {
-          headers: { "Content-Type": "text/html;charset=utf-8" }
-        });
-      }
-
-      // /dashboard/:id/tasks
-      if (subpage === "tasks" && selectedCompany) {
-        return new Response(tasksPageHTML(selectedCompany), {
-          headers: { "Content-Type": "text/html;charset=utf-8" }
-        });
-      }
-
-      // /dashboard or /dashboard/:id
-      let companyData = null;
-      if (selectedCompany) {
-        const doId = env.COMPANY_DO.idFromName(selectedCompany.id);
-        const stub = env.COMPANY_DO.get(doId);
-        const res = await stub.fetch(new Request("https://do/data"));
-        companyData = await res.json();
-        // Custom domains as stored (the dashboard refreshes them from Cloudflare)
-        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, (p) => ctx.waitUntil(p)));
-      }
-
-      // Fetch billing status
-      const billing = await env.DB.prepare(
-        `SELECT task_credits, tasks_used, subscription_status, subscribed_company_count, last_company_switch_at FROM user_billing WHERE user_id = ?`
-      )
-        .bind(session.user.id)
-        .first<{ task_credits: number; tasks_used: number; subscription_status: string; subscribed_company_count: number; last_company_switch_at: string | null }>();
-
-      const billingData = {
-        hasActiveSubscription: billing?.subscription_status === "active",
-        taskCredits: billing?.task_credits ?? TASK_CREDITS,
-        tasksUsed: billing?.tasks_used ?? 0,
-        subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
-        paymentFailed: billing?.subscription_status === "past_due" || billing?.subscription_status === "unpaid",
-        nextSwitchAt: nextSwitchAt({
-          subscribed: billing?.subscription_status === "active",
-          count: billing?.subscribed_company_count ?? 0,
-          lastSwitchAt: billing?.last_company_switch_at ?? null,
-        }),
-      };
-
-      // No company: the founder can still see and revoke their agents
-      const mcpGrants = selectedCompany ? undefined : await listUserGrants(env.DB, session.user.id).catch(() => undefined);
-      const name = session.user.name || session.user.email;
-      return new Response(
-        dashboardHTML(name, companies, selectedCompany, companyData, url.host, billingData, mcpGrants),
-        {
-          headers: { "Content-Type": "text/html;charset=utf-8" }
-        }
-      );
+      const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
+      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams) }), {
+        headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }
+      });
     }
 
-    // --- Static pages ---
+    // --- The old "start a company" page: companies start in Claude now
+    // (createCompany and the start-my-business skill) ---
+    if (url.pathname === "/new" || url.pathname === "/new.html") return Response.redirect(url.origin + "/", 302);
+
+    // --- Static pages ("/" is the page that says how to add OpenPolsia to
+    // Claude, also at /mcp for browsers: mcp.ts) ---
     const staticPages: Record<string, string> = {
-      "/": indexPageHTML,
-      "/new": newPageHTML,
+      "/": mcpPageHTML,
       "/about": aboutPageHTML,
       "/terms": termsPageHTML,
       "/privacy": privacyPageHTML,

@@ -51,7 +51,7 @@ export const CONSENT_HEADERS = {
 
 /** What a connected agent can do, in one line. */
 export const ACCESS_LINE =
-  "It works on all your companies, one at a time, and can do what you do on the dashboard: new companies, documents, apps and deploys, repos, email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money. Paying OpenPolsia, changing your plan and deleting a company take your click on a link. It can't start tasks for the company AI.";
+  "It works on all your companies, one at a time, and can do what you did on the dashboard: new companies, documents, apps and deploys, repos, email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money. Paying OpenPolsia, changing your plan and deleting a company take your click on a link. It can't start tasks for the company AI.";
 
 export interface ConsentView {
   clientName: string;

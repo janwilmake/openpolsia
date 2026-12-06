@@ -59,4 +59,4 @@ A routine can also start when something happens: a customer email (email), mail 
 
 ## 6. The old routines
 
-The company AI's routines keep running until OpenPolsia moves fully to Claude; then they stop. Until then both would do the same work (two weekly emails). The founder can turn the old ones off on their OpenPolsia dashboard (Routines, the on/off switch); you can't from here. Say so, and don't claim the old ones are off.
+The company AI's routines no longer run: OpenPolsia moved to Claude, and they stay in `listTasks` only as a record of what the company did. Nothing needs turning off. The scheduled tasks you set up here are what runs now.

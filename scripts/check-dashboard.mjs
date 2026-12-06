@@ -1,4 +1,12 @@
 // Dashboard checks (no browser needed): node scripts/check-dashboard.mjs
+// Since the move to Claude (research/mcp-only.md step 8) /dashboard serves
+// one screen (pages/moved.ts, checked first below; the worker's routes in
+// scripts/move-test.ts). The old dashboard's renderers stay until step 9
+// deletes them (open tabs still call its API), so their checks stay too.
+// - The moved screen: OpenPolsia moved to Claude, Add to Claude with the
+//   landing page's own link, the Code tab hint, connected agents with
+//   Revoke (escaped), Billing, Sign out; a notice only from the fixed list;
+//   no paragraphs of explanation; its inline script parses.
 // - Server and browser renderers give byte-identical HTML for the same data:
 //   the Apps column (apps-card.ts, with one line per own domain), the Email
 //   box (email-box.ts) and the left panel panes (side-panel.ts), the
@@ -47,7 +55,7 @@
 //   followed only while the reader is there; a scroll up stops it and new
 //   content shows "New messages"; older rows keep the view in place.
 import { build } from "esbuild";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -71,7 +79,8 @@ writeFileSync(
     `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`,
     `export { usageHTML, USAGE_SCRIPT } from ${JSON.stringify(join(root, "src/pages/usage-panel.ts"))};`,
     `export { CHAT_ITEMS_SCRIPT } from ${JSON.stringify(join(root, "src/pages/chat-items.ts"))};`,
-    `export { tasksPageHTML } from ${JSON.stringify(join(root, "src/pages/tasks.ts"))};`
+    `export { tasksPageHTML } from ${JSON.stringify(join(root, "src/pages/tasks.ts"))};`,
+    `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/pages/moved.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -91,6 +100,40 @@ const firstDiff = (a, b) => {
   while (i < a.length && a[i] === b[i]) i++;
   return `at ${i}:\n  server: ${JSON.stringify(a.slice(Math.max(0, i - 60), i + 80))}\n  client: ${JSON.stringify(b.slice(Math.max(0, i - 60), i + 80))}`;
 };
+
+// ---------- The moved screen (what /dashboard serves now) ----------
+{
+  const grants = [
+    { id: "g1", client: 'Claude <img src=x onerror="alert(1)">', createdAt: "2026-12-01T00:00:00Z", lastUsedAt: "2026-12-05T10:00:00Z" },
+    { id: 'g"2', client: "Cursor", createdAt: "2026-12-01T00:00:00Z", lastUsedAt: null }
+  ];
+  const html = m.movedPageHTML({ user: "Ada <b>", grants, notice: m.movedNotice(new URLSearchParams("billing=success")) });
+  const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
+  check("moved screen: the title says it moved to Claude", html.includes("<h1>OpenPolsia moved to <em>Claude</em></h1>"));
+  check(
+    "moved screen: Add to Claude uses the landing page's own link (new tab), with the Code tab hint",
+    landing.includes(m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")) &&
+      html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
+      html.includes("Then open the Code tab in the Claude app.")
+  );
+  check(
+    "moved screen: one compact row per agent, escaped, with Revoke",
+    html.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !html.includes("<img src=x") && html.includes('data-grant="g&quot;2"') && html.includes("not used yet") && html.includes("used 2026-12-05") && (html.match(/>Revoke<\/button>/g) || []).length === 2
+  );
+  check("moved screen: Billing (Stripe's portal) and Sign out", html.includes("fetch('/api/billing/portal'") && html.includes(">Billing</a>") && html.includes("fetch('/api/auth/sign-out'") && html.includes(">Sign out</a>"));
+  check("moved screen: the user's name escaped", html.includes("Ada &lt;b&gt;") && !html.includes("Ada <b>"));
+  check("moved screen: one notice line, nothing else to read", (html.match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
+  check("moved screen: unknown return values show nothing", m.movedNotice(new URLSearchParams("billing=<script>&payments=x")) === null);
+  let parses = true;
+  for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    try {
+      new Function(js);
+    } catch {
+      parses = false;
+    }
+  }
+  check("moved screen: its inline script parses", parses);
+}
 
 // Browser scripts in one scope, like the dashboard page
 const client = new Function(

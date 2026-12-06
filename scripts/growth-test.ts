@@ -227,7 +227,8 @@ test("company-do: added for new companies and, once, for existing ones", () => {
   const create = doSrc.indexOf("addGrowthRoutine(sql, Date.now(), 2 * 24 * 3600 * 1000)");
   assert.ok(create > -1, "new companies");
   assert.ok(doSrc.indexOf("this.addWeeklyUpdate(2 * 24 * 3600 * 1000)") < create, "after the weekly update it lines up with");
-  const existing = doSrc.match(/if \(!\(await this\.ctx\.storage\.get\("growthRoutineAdded"\)\) && \(await this\.ctx\.storage\.get\("companyId"\)\)\) \{\s*addGrowthRoutine\(sql, Date\.now\(\), [^)]*\);\s*await this\.ctx\.storage\.put\("growthRoutineAdded", true\);/);
+  // (only while the company AI runs: aiOn, company-ai.ts)
+  const existing = doSrc.match(/if \(aiOn && !\(await this\.ctx\.storage\.get\("growthRoutineAdded"\)\) && \(await this\.ctx\.storage\.get\("companyId"\)\)\) \{\s*addGrowthRoutine\(sql, Date\.now\(\), [^)]*\);\s*await this\.ctx\.storage\.put\("growthRoutineAdded", true\);/);
   assert.ok(existing, "existing companies, behind a flag (a deleted routine stays deleted)");
   assert.ok(doSrc.indexOf('this.addWeeklyUpdate(24 * 3600 * 1000)') < existing!.index!, "after the weekly update");
   assert.ok(doSrc.indexOf('put("growthRoutineAdded", true)', create) > create, "the flag is set for new companies too");

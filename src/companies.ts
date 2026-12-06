@@ -36,10 +36,10 @@ export function newCompanyName(method: string, sourceInput: string | undefined, 
 }
 
 /**
- * A new company: its row, then the company DO's /init. From the dashboard
- * /init makes the setup tasks and the default routines (the company AI does
- * them). mcpOnly (createCompany over MCP): no setup tasks and no routines,
- * the founder's own agent does that work.
+ * A new company: its row, then the company DO's /init. mcpOnly
+ * (createCompany over MCP): no setup tasks and no routines, the founder's
+ * own agent does that work. Since the company AI is gone (company-ai.ts),
+ * /init makes none for POST /api/companies either.
  */
 export async function createCompanyRecord(
   env: Env,
@@ -68,7 +68,7 @@ export async function createCompanyRecord(
     .bind(user.id, id, name, slug, sourceInput || null, method, now)
     .first<{ active: number | null }>();
 
-  // Initialize the Durable Object (and, from the dashboard, its first tasks)
+  // Initialize the Durable Object
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
   await stub.fetch(
     new Request("https://do/init", {

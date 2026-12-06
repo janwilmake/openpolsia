@@ -11,6 +11,7 @@ type QueuedFounderEmail = { id: string; runId: string; b: FounderEmail; tries: n
 
 const CHAT_BUSY_TEXT = "I'm still answering your last message. Send this one when I'm done.";
 import { recordFailure, recordTaskEvent } from "./metrics";
+import { companyAiEnabled, companyAiGone } from "./company-ai";
 import {
   visitorHash,
   ensureAnalytics,
@@ -377,7 +378,7 @@ export class CompanyDO extends DurableObject<Env> {
     if (woke.chat) this.notifySSE("update", { type: "chat" });
     if (woke.tasks) {
       this.notifySSE("update", { type: "task" });
-      await this.ctx.storage.setAlarm(Date.now() + 1000);
+      if (companyAiEnabled()) await this.ctx.storage.setAlarm(Date.now() + 1000);
     }
   }
 
@@ -436,7 +437,9 @@ export class CompanyDO extends DurableObject<Env> {
         ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe })
       }),
       notify: (type) => this.notifySSE("update", { type }),
-      addTask: (title, description) => this.addTask(title, description)
+      // No company AI to follow up (company-ai.ts): the follow-up comes back
+      // in the answer, as over MCP
+      addTask: companyAiEnabled() ? (title, description) => this.addTask(title, description) : undefined
     };
   }
 
@@ -638,18 +641,20 @@ export class CompanyDO extends DurableObject<Env> {
       refreshRoutineTexts(sql, { weekly_update: WEEKLY_UPDATE_DESCRIPTION, [GROWTH_ROUTINE]: GROWTH_DESCRIPTION });
       await this.ctx.storage.put("routineTexts93", true);
     }
-    // Existing companies get the weekly founder update once (first run in a day)
-    if (!(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
+    // Existing companies get the weekly founder update once (first run in a
+    // day); these default routines only while the company AI runs (company-ai.ts)
+    const aiOn = companyAiEnabled();
+    if (aiOn && !(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       this.addWeeklyUpdate(24 * 3600 * 1000);
       await this.ctx.storage.put("weeklyRoutineAdded", true);
     }
     // ... and the daily customer email routine (first run in an hour)
-    if (!(await this.ctx.storage.get("emailRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
+    if (aiOn && !(await this.ctx.storage.get("emailRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       this.addEmailReplies(3600 * 1000);
       await this.ctx.storage.put("emailRoutineAdded", true);
     }
     // ... and the weekly growth routine, a few hours before the weekly update
-    if (!(await this.ctx.storage.get("growthRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
+    if (aiOn && !(await this.ctx.storage.get("growthRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       addGrowthRoutine(sql, Date.now(), 24 * 3600 * 1000);
       await this.ctx.storage.put("growthRoutineAdded", true);
     }
@@ -675,8 +680,10 @@ export class CompanyDO extends DurableObject<Env> {
     // A chat turn cut off by the restart: its text so far stays, an empty
     // placeholder goes
     settleRunning(sql);
-    // Founder emails that were waiting when the object stopped
-    if (((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
+    // Founder emails that were waiting when the object stopped (the company
+    // AI gone: they stay in the inbox, unanswered)
+    if (!aiOn) await this.ctx.storage.delete("founderEmailQueue");
+    else if (((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
 
     this.initialized = true;
     await this.scheduleDueAlarm();
@@ -686,13 +693,14 @@ export class CompanyDO extends DurableObject<Env> {
   private async scheduleDueAlarm() {
     this.alarmsChecked = true;
     const sql = this.ctx.storage.sql;
-    const pending = [...sql.exec(
+    // Tasks only while the company AI runs (company-ai.ts)
+    const pending = companyAiEnabled() && [...sql.exec(
       `SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`,
       new Date().toISOString()
     )][0];
     if (pending) {
       await this.ctx.storage.setAlarm(Date.now() + 1000);
-    } else {
+    } else if (companyAiEnabled()) {
       const future = [...sql.exec(
         `SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`,
         new Date().toISOString()
@@ -841,6 +849,7 @@ export class CompanyDO extends DurableObject<Env> {
     // and run first. mode "read" (the default) gives it only the admin_read
     // tools; "write" all tools.
     if (url.pathname === "/tasks" && request.method === "POST") {
+      if (!companyAiEnabled()) return companyAiGone();
       const b = await request.json<{ title?: unknown; description?: unknown; mode?: unknown }>().catch(() => ({}) as Record<string, unknown>);
       const title = typeof b.title === "string" ? b.title.trim().slice(0, 300) : "";
       if (!title) return Response.json({ error: "title is required" }, { status: 400 });
@@ -866,6 +875,7 @@ export class CompanyDO extends DurableObject<Env> {
     // POST /admin/chat: one chat turn of the company AI for OpenPolsia
     // support or evals (see adminChat)
     if (url.pathname === "/admin/chat" && request.method === "POST") {
+      if (!companyAiEnabled()) return companyAiGone();
       const b = await request.json<AdminChatRequest>().catch(() => null);
       if (!b || typeof b !== "object") return Response.json({ error: "message is required" }, { status: 400 });
       const out = await this.adminChat(b);
@@ -944,7 +954,8 @@ export class CompanyDO extends DurableObject<Env> {
         mcpOnly?: boolean;
       }>();
 
-      if (body.mcpOnly === true) {
+      // ... and so is every new company once the company AI is gone (company-ai.ts)
+      if (body.mcpOnly === true || !companyAiEnabled()) {
         await this.ctx.storage.put({
           companyId: body.companyId,
           companySlug: body.companySlug,
@@ -1278,6 +1289,7 @@ export class CompanyDO extends DurableObject<Env> {
     // POST /tasks/:id/retry — retry a failed task
     const taskRetryMatch = url.pathname.match(/^\/tasks\/([^/]+)\/retry$/);
     if (taskRetryMatch && request.method === "POST") {
+      if (!companyAiEnabled()) return companyAiGone();
       const taskId = taskRetryMatch[1];
       const task = sql.exec("SELECT * FROM task WHERE id = ?", taskId).one() as any;
       if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
@@ -1341,6 +1353,7 @@ export class CompanyDO extends DurableObject<Env> {
 
     // POST /chat — send a message
     if (url.pathname === "/chat" && request.method === "POST") {
+      if (!companyAiEnabled()) return companyAiGone();
       const body = await request.json<{ content: string }>();
       const id = crypto.randomUUID();
       sql.exec(
@@ -1353,6 +1366,7 @@ export class CompanyDO extends DurableObject<Env> {
 
     // POST /chat/stream — LLM operator streaming chat
     if (url.pathname === "/chat/stream" && request.method === "POST") {
+      if (!companyAiEnabled()) return companyAiGone();
       // Block chat for companies over the subscription limit
       if (request.headers.get("x-company-over-limit") === "1") {
         return Response.json(
@@ -1390,6 +1404,8 @@ export class CompanyDO extends DurableObject<Env> {
     // chat turn like one typed on the dashboard, answered by email.
     // Internal: blocked in the owner proxy.
     if (url.pathname === "/inbound/founder-email" && request.method === "POST") {
+      // (inbound-mail.ts no longer sends it once the company AI is gone)
+      if (!companyAiEnabled()) return companyAiGone();
       const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean; background?: boolean }>();
       // From Resend's webhook: taken now, run here in the background (the
       // webhook answers right away; the reply goes out by email when done)
@@ -1519,6 +1535,8 @@ export class CompanyDO extends DurableObject<Env> {
     description: string,
     opts: { routine?: string; delayMs?: number } = {}
   ): Promise<string> {
+    // No company AI to run it (company-ai.ts): the founder's own Claude acts
+    if (!companyAiEnabled()) return "";
     const id = crypto.randomUUID();
     const delay = opts.delayMs || 0;
     this.ctx.storage.sql.exec(
@@ -1768,6 +1786,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
   /** While emails wait: an alarm within 2 minutes (wakes an evicted object). */
   private async keepFounderEmailAlarm() {
+    if (!companyAiEnabled()) return;
     const q = (await this.ctx.storage.get("founderEmailQueue")) as QueuedFounderEmail[] | undefined;
     if (!q || !q.length) return;
     const at = earlierAlarm(await this.ctx.storage.getAlarm(), Date.now() + 2 * 60 * 1000);
@@ -1878,7 +1897,7 @@ export class CompanyDO extends DurableObject<Env> {
     const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
     const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
     // What the founder sees next: the plan's budget is fixed (no field)
-    const next = `It starts again on ${resets}. Your dashboard shows what costs most.`;
+    const next = `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`;
     // Counted with Cloudflare's own numbers, which were higher than ours
     // (only while it counts: RECONCILE_ENFORCE)
     const cloud = s.cloudCost !== null && s.cost > s.ourCost
@@ -1896,10 +1915,9 @@ export class CompanyDO extends DurableObject<Env> {
     }
     const to = (await this.ctx.storage.get("userEmail")) as string;
     if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "usage_email"))) return;
-    const origin = (this.env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
     await sendPlatformEmail(
       this.env.RESEND_API_KEY,
-      { to, subject: title, text: ["Hi,", "", line, "", next, "", `Your dashboard: ${origin}/dashboard/${companyId}`, "", "OpenPolsia"].join("\n") },
+      { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n") },
       `usage-${kind}-${companyId}-${s.month}`
     );
   }
@@ -1943,7 +1961,10 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
     let at: number | null = null;
-    if ([...sql.exec(`SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`, now)][0]) {
+    // Tasks only while the company AI runs (company-ai.ts)
+    if (!companyAiEnabled()) {
+      // none
+    } else if ([...sql.exec(`SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`, now)][0]) {
       at = Date.now() + 1000;
     } else {
       const future = [...sql.exec(`SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`, now)][0] as any;
@@ -2025,12 +2046,15 @@ export class CompanyDO extends DurableObject<Env> {
     await alarmWithCrons({
       runDueCrons: () => this.apps.runDueCrons(() => this.cronsAllowed()),
       nextCronAt: () => this.apps.nextCronAt(),
-      runTasks: () => this.taskAlarm(),
+      // No tasks, routines or setup tasks once the company AI is gone (company-ai.ts)
+      runTasks: async () => {
+        if (companyAiEnabled()) await this.taskAlarm();
+      },
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
     // Founder emails still waiting: answered now, and their alarm comes back
-    if (((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
+    if (companyAiEnabled() && ((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
     await this.keepFounderEmailAlarm();
     // The trash: what is past its 7 days is deleted for good, and the alarm
     // comes back for the next one (trash.ts)

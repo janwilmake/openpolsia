@@ -7,7 +7,9 @@
 // Both become an InboundMail and go to handleInboundMail:
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
-// 2. An email from the founder (isFromOwner) is an instruction: a chat
+// 2. An email from the founder (isFromOwner) is an instruction (only while
+//    the company AI runs, company-ai.ts; once it is gone the email just
+//    stays in the inbox): a chat
 //    turn, answered by email in the same thread (/inbound/founder-email;
 //    from the webhook the company runs it in the background, so the webhook
 //    answers right away). Strict, and when in doubt it's not the founder:
@@ -58,6 +60,7 @@ import { isCompanyInactive } from "./plan";
 import { companiesForRecipients } from "./mail-domain";
 import { companyAddress } from "./hosts";
 import { routineEvent, oneLine, type RoutineEvent } from "./routine-triggers";
+import { companyAiEnabled } from "./company-ai";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -322,8 +325,8 @@ export async function handleInboundMail(
   // address apart as untrusted; never the subject or body (the run reads it
   // with readMail, marked untrusted). founder_email only when the founder
   // check above passed (DMARC for the founder's domain); otherwise the mail
-  // is an email event. Automated mail starts nothing. A founder's email also
-  // still goes to the company AI below (until step 9 of research/mcp-only.md)
+  // is an email event. Automated mail starts nothing. It fires whether or
+  // not the company AI runs (company-ai.ts)
   if (!automated && env.BETTER_AUTH_SECRET) {
     const emailId = await stored
       .clone()
@@ -341,7 +344,9 @@ export async function handleInboundMail(
     else await fired;
   }
 
-  if (fromFounder && !automated) {
+  // Once the company AI is gone (company-ai.ts), the founder's email stays
+  // in the inbox like any other (listMail shows it; the routine above fired)
+  if (fromFounder && !automated && companyAiEnabled()) {
     // A chat turn, answered by email in the same thread. Drop the quoted
     // earlier conversation.
     const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);

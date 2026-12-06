@@ -100,6 +100,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
+import { setCompanyAiForTests } from "../src/company-ai";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp-tools";
 import { TOOL_SCOPES, toolNamesFor } from "../src/llm-operator";
@@ -616,7 +617,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="primary">Allow<\/button>/);
-  assert.match(html, /It works on all your companies, one at a time, and can do what you do on the dashboard: .*email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money\. Paying OpenPolsia, changing your plan and deleting a company take your click on a link\. It can't start tasks for the company AI\./);
+  assert.match(html, /It works on all your companies, one at a time, and can do what you did on the dashboard: .*email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money\. Paying OpenPolsia, changing your plan and deleting a company take your click on a link\. It can't start tasks for the company AI\./);
   assert.doesNotMatch(html, /name="preset"/, "no access level to pick");
 
   const allowed = await consent(authUrl, founder);
@@ -2564,7 +2565,7 @@ await test("createCompany: the dashboard's creation without setup tasks or routi
   await revokeGrant(DB, g3.grant);
 });
 
-await test("the company DO's /init with mcpOnly: no setup tasks, no routines (also after a restart), a note; the dashboard's /init still makes them", async () => {
+await test("the company DO's /init with mcpOnly: no setup tasks, no routines (also after a restart), a note; the dashboard's /init makes them only while the company AI runs", async () => {
   const { CompanyDO } = await import("../src/company-do");
   function doStorage() {
     const kv = new Map<string, any>();
@@ -2625,12 +2626,21 @@ await test("the company DO's /init with mcpOnly: no setup tasks, no routines (al
   // A restart: ensureInit must not add the default routines either
   await makeDO(st).fetch(new Request("https://do/stats"));
   assert.deepEqual(tasks(), [], "still none after a restart");
-  // The dashboard's /init: setup tasks and routines as before
-  const st2 = doStorage();
-  const dash = (await (await init(makeDO(st2), {})).json()) as any;
-  assert.ok(dash.tasks_created >= 4);
-  assert.ok([...st2.sql.exec("SELECT 1 FROM task WHERE setup = 1")].length >= 4);
-  assert.ok([...st2.sql.exec("SELECT 1 FROM task WHERE routine IS NOT NULL")].length >= 2, "and its routines");
+  // The dashboard's /init: none either, now that the company AI is gone (company-ai.ts)
+  const st0 = doStorage();
+  assert.deepEqual(await (await init(makeDO(st0), {})).json(), { ok: true, tasks_created: 0 });
+  assert.deepEqual([...st0.sql.exec("SELECT title FROM task")], []);
+  // ... with it on (its own checks until step 9): setup tasks and routines as before
+  setCompanyAiForTests(true);
+  try {
+    const st2 = doStorage();
+    const dash = (await (await init(makeDO(st2), {})).json()) as any;
+    assert.ok(dash.tasks_created >= 4);
+    assert.ok([...st2.sql.exec("SELECT 1 FROM task WHERE setup = 1")].length >= 4);
+    assert.ok([...st2.sql.exec("SELECT 1 FROM task WHERE routine IS NOT NULL")].length >= 2, "and its routines");
+  } finally {
+    setCompanyAiForTests(null);
+  }
 });
 
 await test("activateCompany: a free slot, or a swap once a day with replace; notes in both companies' chats; refused on the free plan", async () => {
@@ -2831,16 +2841,15 @@ await test("listConnections and revokeConnection: the founder's own grants only;
   await revokeGrant(DB, other.grant);
 });
 
-await test("the dashboard without a company still lists the founder's agents, with Revoke on the account's route", async () => {
+await test("the dashboard (the moved screen, step 8) lists the founder's agents, with Revoke on the account's route", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'u5', 'five@example.com', 1, ?, ?)`).run(now, now);
   const five = await sessionCookie("u5");
   const none = await (await call(ORIGIN + "/dashboard", { headers: { cookie: five } })).text();
-  assert.match(none, /No companies yet/);
-  assert.doesNotMatch(none, /id="agents-box"/, "no agents: nothing extra");
+  assert.match(none, /OpenPolsia moved to <em>Claude<\/em>/);
+  assert.match(none, /<li class="none">None yet\.<\/li>/, "no agents: one line");
   const g = await rawConnect(five, stepClient);
   const html = await (await call(ORIGIN + "/dashboard", { headers: { cookie: five } })).text();
-  assert.match(html, /No companies yet/);
-  assert.match(html, /id="agents-box"><div class="section agents"><h3>Connected agents/);
+  assert.match(html, /<h2>Connected agents<\/h2>/);
   assert.match(html, new RegExp(`data-grant="${g.grant}"`));
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.equal((await call(`${ORIGIN}/api/mcp/grants/${g.grant}/revoke`, { method: "POST", headers: sameSite(five) })).status, 200);
