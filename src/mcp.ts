@@ -36,7 +36,8 @@
 // activateCompany, billing, deleteCompany) run here (mcp-account.ts), the
 // rest in the company DO (mcp-tools.ts: the company AI's own tools under the
 // "mcp" scope), the app tools (pendingApprovals, decideCard, stripeRule,
-// overview) here with the DO's help (mcp-apps.ts). Every call is logged in mcp_call (arguments in short,
+// overview) here with the DO's help (mcp-apps.ts). Every tool's title and
+// annotations: mcp-tool-meta.ts. Every call is logged in mcp_call (arguments in short,
 // secrets, secret values and Stripe request bodies masked; 30 days).
 import { reserveDailyLimit } from "./caps";
 import { grantForAccessToken, issuerOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
@@ -59,6 +60,7 @@ import {
 import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
+import { withToolMeta } from "./mcp-tool-meta";
 import type { Env } from "./types";
 import mcpPageHTML from "../public/mcp.html";
 
@@ -362,7 +364,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     }
     case "tools/list": {
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
-      return done({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)] }, PRIVATE_CACHE);
+      // Every tool with its title and annotations (mcp-tool-meta.ts)
+      return done({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }, PRIVATE_CACHE);
     }
     case "tools/call": {
       const name = msg.params?.name;
