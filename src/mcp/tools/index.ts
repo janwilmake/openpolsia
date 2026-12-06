@@ -26,6 +26,7 @@ import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
+import { teamTools } from "../../capabilities/social/social-team";
 import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
@@ -97,6 +98,7 @@ export const MCP_TOOL_NAMES = [
   "testRoutineTrigger",
   "sendWeeklyUpdate",
   "connectSocial",
+  "inviteSocial",
   "listSocialAccounts",
   "disconnectSocial",
   "listPosts",
@@ -176,6 +178,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...mcpDashboardTools(ctx),
     // The founder's social accounts: approved post cards post from them (social.ts)
     ...socialTools(ctx),
+    // A colleague's own accounts: their invite link (social-team.ts)
+    ...teamTools(ctx),
     // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
     ...socialPostTools(ctx),
     // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)

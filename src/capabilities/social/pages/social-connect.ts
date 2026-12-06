@@ -18,6 +18,8 @@ export interface ConnectView {
   label: string;
   companyName: string;
   ownerEmail: string;
+  /** A colleague connecting through an invite (social-team.ts) */
+  colleague?: boolean;
   minutesLeft: number;
   /** The handle typed before an error (never the password) */
   handle?: string;
@@ -30,7 +32,7 @@ export function connectFormHTML(v: ConnectView): string {
   return page(
     `Connect ${v.label}`,
     `<h1>Connect ${escapeHtml(v.label)}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when you approve them.</p>
+<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="handle" aria-label="Bluesky handle" placeholder="you.bsky.social" value="${escapeHtml(v.handle || "")}" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
@@ -47,7 +49,7 @@ export function mastodonFormHTML(v: Omit<ConnectView, "handle"> & { instance?: s
   return page(
     `Connect ${v.label}`,
     `<h1>Connect ${escapeHtml(v.label)}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when you approve them.</p>
+<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="instance" aria-label="Mastodon server" placeholder="mastodon.social" value="${escapeHtml(v.instance || "")}" autocomplete="url" autocapitalize="off" spellcheck="false" required autofocus>

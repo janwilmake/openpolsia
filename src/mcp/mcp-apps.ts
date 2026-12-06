@@ -53,6 +53,8 @@ import {
   TIKTOK_PRIVACY_LABEL,
   MAX_POST_MEDIA,
   postSchedule,
+  channelNetwork,
+  networksOf,
   type Card,
   type SiteRef,
   type TikTokPrivacy
@@ -74,7 +76,7 @@ import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } fr
 import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { linkSite } from "../platform/brand";
-import { connectedNetworks, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
+import { connectedChannels, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
 import approvalsHTML from "./mcp-apps/approvals.html";
@@ -586,9 +588,11 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
  *  text. Text of a reply drafted from a customer email is wrapped in the
  *  untrusted markers (as listCards over MCP: the model reads it).
  *  origin: where its confirm link goes (the connection's issuer), so the
- *  text names the host the link is on. connected: the networks with a
- *  connected account (social.ts): approving a post posts it there. */
-export function cardView(c: Card, origin?: string, connected: string[] = []): CardView {
+ *  text names the host the link is on. connected: the channels with a
+ *  connected account (social.ts connectedChannels: a network for the
+ *  founder's own, "<network>:<key>" for each account): approving a post
+ *  posts it there; labels: how each reads ("LinkedIn (Anna)"). */
+export function cardView(c: Card, origin?: string, connected: string[] = [], labels: Record<string, string> = {}): CardView {
   const p = (c.payload || {}) as Record<string, any>;
   const action = actionOf(c);
   const untrusted = c.origin === "customer_email";
@@ -631,19 +635,30 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
     // Approving posts on the card's channels with a connected account, not
     // yet posted on, or whose thread stopped part way (payload._errors)
     const unfinished = (ch: string) => !!(p._errors && typeof p._errors === "object" && p._errors[ch]);
-    const postsTo = channels.filter((ch) => connected.includes(ch) && (!posted.includes(ch) || unfinished(ch)) && postsFromAccount(ch, p));
-    const name = (ch: string) => NETWORK_LABEL[ch as SocialNetwork] || ({ reddit: "Reddit", facebook: "Facebook" } as Record<string, string>)[ch] || ch;
+    const postsTo = channels.filter((ch) => connected.includes(ch) && (!posted.includes(ch) || unfinished(ch)) && postsFromAccount(channelNetwork(ch) || ch, p));
+    // A colleague's account reads with their name ("LinkedIn (Anna)"); one no longer connected, with its id
+    const name = (ch: string) => {
+      if (labels[ch]) return labels[ch];
+      const n = channelNetwork(ch) || ch;
+      const base = NETWORK_LABEL[n as SocialNetwork] || ({ reddit: "Reddit", facebook: "Facebook" } as Record<string, string>)[n] || n;
+      return n === ch ? base : `${base} (${ch})`;
+    };
+    // The networks, for their settings (an account's channel counts as its network)
+    const nets: string[] = networksOf(channels);
+    const postNets: string[] = networksOf(postsTo);
     const names = (list: string[]) => list.map(name).join(", ").replace(/, ([^,]*)$/, " and $1");
     // The rest go by hand, where a link opens the network (Instagram, a
     // LinkedIn company page and Mastodon have none)
     const linked = (((c as any).links || []) as { channel?: string }[]).map((l) => String(l.channel));
-    const rest = channels.filter((ch) => !postsTo.includes(ch) && !posted.includes(ch) && linked.includes(ch));
+    // (one link per network: an account's channel goes by its network's link)
+    const byHand = (ch: string) => !postsTo.includes(ch) && !posted.includes(ch);
+    const rest = channels.filter((ch) => byHand(ch) && linked.includes(channelNetwork(ch) || ch));
     // A link only for what approving doesn't post
     const links = (((c as any).links || []) as { channel?: string; label: unknown; url: unknown }[])
-      .filter((l) => !postsTo.includes(String(l.channel)))
+      .filter((l) => channels.some((ch) => (channelNetwork(ch) || ch) === String(l.channel) && byHand(ch)))
       .map((l) => ({ label: String(l.label), url: String(l.url) }));
     // TikTok: the founder's settings, what is still missing, and TikTok's consent line
-    const tiktok = channels.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
+    const tiktok = nets.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
     const tiktokRow: [string, string][] = tiktok
       ? [
           [
@@ -658,14 +673,14 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         ]
       : [];
     const tiktokNote =
-      (tiktok && postsTo.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "") + moreNote(p, postsTo);
+      (tiktok && postNets.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "") + moreNote(p, postNets);
     // When it goes out (scheduledAt), its thread and first comment
     const when = postSchedule(p);
     const passed = !!when && Date.parse(when.at) <= Date.now() + 30_000;
     const thread: string[] = Array.isArray(p.thread) ? p.thread.map(String) : [];
     const firstComment = p.firstComment ? String(p.firstComment) : null;
     // The view's short form: no field table, one settings line
-    const linkOf = (ch: string) => ((c as any).links || []).find((l: { channel?: string }) => l.channel === ch)?.url;
+    const linkOf = (ch: string) => ((c as any).links || []).find((l: { channel?: string }) => l.channel === (channelNetwork(ch) || ch))?.url;
     const post: PostView = {
       networks: channels.map((ch) => ({
         id: ch,
@@ -686,13 +701,13 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
             ...(tiktok.is_aigc ? ["AI-generated"] : [])
               ].join(" · ")
             : null,
-          moreShort(p, channels)
+          moreShort(p, nets)
         ]
           .filter(Boolean)
           .join(" · ") || null,
-      consent: tiktok && postsTo.includes("tiktok") ? tiktokConsent(tiktok) : null,
+      consent: tiktok && postNets.includes("tiktok") ? tiktokConsent(tiktok) : null,
       hold:
-        tiktok && postsTo.includes("tiktok") && tiktokMissing(p)
+        tiktok && postNets.includes("tiktok") && tiktokMissing(p)
           ? !tiktok.privacy_level
             ? "Who can see it on TikTok? Say it in the chat first."
             : !p.video
@@ -700,7 +715,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
               : "Branded content can't be private on TikTok."
           : passed && postsTo.length
             ? "Its time passed: say a new time in the chat."
-            : moreHold(p, postsTo),
+            : moreHold(p, postNets),
       schedule: when ? { at: when.at, label: when.label, timeZone: when.zoneKnown ? when.timeZone : null } : null,
       thread,
       firstComment
@@ -732,7 +747,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
         ...(Array.isArray(p.media) && p.media.length ? ([["Media", p.media.map(String).join(", ")]] as [string, string][]) : []),
         ...tiktokRow,
-        ...moreRows(p, channels),
+        ...moreRows(p, nets),
         ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])
       ],
       links,
@@ -889,8 +904,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   switch (name) {
     case "pendingApprovals": {
       const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
-      const connected = await connectedNetworks(x.env, company.id);
-      const views = cards.map((c) => cardView(c, x.origin, connected));
+      const conn = await connectedChannels(x.env, company.id);
+      const views = cards.map((c) => cardView(c, x.origin, conn.channels, conn.labels));
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
@@ -932,12 +947,13 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
   const action = actionOf(card);
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
-  if (tiktok && !(card.kind === "post" && Array.isArray((card.payload as any)?.channels) && (card.payload as any).channels.includes("tiktok"))) {
+  const cardNets: string[] = card.kind === "post" && Array.isArray((card.payload as any)?.channels) ? networksOf((card.payload as any).channels) : [];
+  if (tiktok && !cardNets.includes("tiktok")) {
     return fail("tiktok is for a post card on TikTok.");
   }
   if (schedule && card.kind !== "post") return fail("scheduledAt and timeZone are for a post card.");
   for (const k of Object.keys(settings)) {
-    if (!(card.kind === "post" && Array.isArray((card.payload as any)?.channels) && (card.payload as any).channels.includes(k))) return fail(`${k} is for a post card on ${k === "youtube" ? "YouTube" : "Reddit"}.`);
+    if (!cardNets.includes(k)) return fail(`${k} is for a post card on ${k === "youtube" ? "YouTube" : "Reddit"}.`);
   }
   if (decision === "edit" && text === undefined && !hasSettings && !schedule) return fail('decision "edit" needs text: the new text.');
   if (text !== undefined && action) return fail("This card can't be edited: approving it does exactly what it says.");
@@ -978,11 +994,12 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
           : { body: text };
   // A post: approving posts it from the connected accounts (social.ts; the
   // DO checks again), or, with none, marks it as posted by the founder
-  const connected = card.kind === "post" ? await connectedNetworks(x.env, company.id) : [];
+  const conn = card.kind === "post" ? await connectedChannels(x.env, company.id) : { channels: [] as string[], labels: {} as Record<string, string> };
+  const connected = conn.channels;
   // As the card will be once this call's edits are in (a subreddit named
   // with the approval makes Reddit post from the account)
   const edited = card.kind === "post" && edits && "payload" in edits ? { ...card, payload: { ...((card.payload as Record<string, unknown>) || {}), ...edits.payload } } : card;
-  const posts = card.kind === "post" && ((cardView(edited, x.origin, connected).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
+  const posts = card.kind === "post" && ((cardView(edited, x.origin, connected, conn.labels).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
   const input: FounderCardInput =
     decision === "edit"
       ? { edits }
@@ -991,7 +1008,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
-  const view = cardView(out.body.card, x.origin, connected);
+  const view = cardView(out.body.card, x.origin, connected, conn.labels);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";

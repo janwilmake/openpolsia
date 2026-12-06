@@ -23,6 +23,13 @@
 //   put in a note or shown on a page. listSocialAccounts gives the account
 //   (handle, the network's name for it, wrapped as outside text) and its
 //   state; disconnectSocial deletes it and revokes the token at the network.
+// - Team accounts (social-team.ts, migration 0060): several accounts per
+//   network. A post card's bare network is the founder's own account there
+//   (their first); "<network>:<account key>" names one account (another of
+//   the founder's: connectSocial add; a colleague's: inviteSocial). A
+//   colleague may approve a card for their own accounts by email; the
+//   founder decides any card. Posts a day: POSTS_PER_DAY per account,
+//   COMPANY_POSTS_FACTOR times that per company and network.
 // - Posting is approve-to-post only: the agent drafts a post card
 //   (proposeCard kind post), and only the founder's approval (decideCard
 //   approve, the approvals view: founder-cards.ts) posts it, through
@@ -65,8 +72,8 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
-import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
+import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
 import { BRANDS, siteBrandOf } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
@@ -479,54 +486,124 @@ export const linkedInPagePosting = (t: Tokens) => !t.scopes || t.scopes.split(/[
 
 export const tokenName = (network: SocialNetwork, which: "token" | "refresh") => `social:${network}:${which}`;
 
-/** Store (or replace) the company's account on a network, tokens sealed. */
+/** Accounts a company may have on one network, and in all (team accounts:
+ *  the founder's, their extra ones, each colleague's) */
+export const MAX_ACCOUNTS_PER_NETWORK = 10;
+export const MAX_ACCOUNTS = 40;
+
+/** Who an account is stored for: the company's owner (connectSocial), or a
+ *  colleague through an invite (social-team.ts): their name, the email
+ *  their approval links go to, the invite. */
+export type AccountOwner = { kind: "founder" } | { kind: "colleague"; label: string; email: string | null; inviteId: string; emailVerifiedAt?: number | null };
+
+/** A colleague's name as shown (from the founder's invite): letters,
+ *  digits, spaces and . ' - only, 40 characters at most. */
+export const cleanLabel = (v: unknown) =>
+  String(v ?? "")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N} .'-]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
+
+/** Store an account for the company, tokens sealed. The same account
+ *  (network and id) again: its tokens renewed in place, only for the same
+ *  owner (else refused: it is connected by someone else). Another account:
+ *  the founder's replaces their own on that network (their first: the
+ *  default), unless add; a colleague's is added. The key ("<network>:<key>"
+ *  names it on a post card), or why not. Replaced tokens are revoked. */
 export async function saveAccount(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string }
-): Promise<void> {
+  a: { profile: Profile; tokens: Tokens; pds?: string; grantId: string; owner?: AccountOwner; add?: boolean }
+): Promise<{ key: string; replaced: boolean } | { error: string; keep?: string[] }> {
+  const owner: AccountOwner = a.owner || { kind: "founder" };
   const secret = env.BETTER_AUTH_SECRET;
   const now = new Date().toISOString();
   const tokenEnc = await seal(secret, companyId, tokenName(network, "token"), a.tokens.access);
   const refreshEnc = a.tokens.refresh ? await seal(secret, companyId, tokenName(network, "refresh"), a.tokens.refresh) : null;
-  // A replaced account's token is revoked (the founder connected another).
-  // SELECT *: client_id (Mastodon's, migration 0058) is read where it exists
-  const old = await env.DB.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<SealedRow & { account_id: string }>();
-  await env.DB.prepare(
-    `INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error, owner_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-     ON CONFLICT(company_id, network) DO UPDATE SET account_id = excluded.account_id, handle = excluded.handle, name = excluded.name, token_enc = excluded.token_enc,
-       refresh_enc = excluded.refresh_enc, expires_at = excluded.expires_at, refresh_expires_at = excluded.refresh_expires_at, scopes = excluded.scopes, pds = excluded.pds,
-       grant_id = excluded.grant_id, connected_at = excluded.connected_at, updated_at = excluded.updated_at, last_error = NULL, owner_id = excluded.owner_id`
-  )
-    .bind(
-      companyId,
-      network,
-      a.profile.id,
-      a.profile.handle ?? null,
-      a.profile.name ?? null,
-      tokenEnc,
-      refreshEnc,
-      a.tokens.expiresAt ?? null,
-      a.tokens.refreshExpiresAt ?? null,
-      a.tokens.scopes ?? null,
-      a.pds ?? null,
-      a.grantId,
-      now,
-      now,
-      a.profile.ownerId ?? null
+  const same = await env.DB.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ? AND account_id = ?`).bind(companyId, network, a.profile.id).first<AccountRow>();
+  // The row this sign-in writes into: the same account, or the founder's
+  // own on this network (replaced), or none (a new one)
+  let old: AccountRow | null = same;
+  if (same && !sameOwner(same, owner)) {
+    // keep: the stored account's own tokens (the network may give the same
+    // ones again): the caller never revokes those
+    const keep: string[] = [];
+    for (const [which, v] of [["token", same.token_enc], ["refresh", same.refresh_enc]] as const) {
+      const t = v ? await open(secret, companyId, tokenName(network, which), v).catch(() => null) : null;
+      if (t) keep.push(t);
+    }
+    return { error: `This ${NETWORK_LABEL[network]} account is connected to the company already, by ${same.owner_kind === "colleague" ? cleanLabel(same.label) || "a colleague" : "the company's owner"}.`, keep };
+  }
+  if (!same && owner.kind === "founder" && !a.add) old = await founderAccount(env.DB, companyId, network);
+  const colleague = owner.kind === "colleague" ? owner : null;
+  const fields = {
+    account_id: a.profile.id,
+    handle: a.profile.handle ?? null,
+    name: a.profile.name ?? null,
+    token_enc: tokenEnc,
+    refresh_enc: refreshEnc,
+    expires_at: a.tokens.expiresAt ?? null,
+    refresh_expires_at: a.tokens.refreshExpiresAt ?? null,
+    scopes: a.tokens.scopes ?? null,
+    pds: a.pds ?? null,
+    grant_id: a.grantId,
+    connected_at: now,
+    updated_at: now,
+    last_error: null,
+    owner_id: a.profile.ownerId ?? null,
+    // Mastodon: the app the token was given to (only this network has one)
+    client_id: network === "mastodon" ? (a.tokens.clientId ?? null) : (old?.client_id ?? null),
+    owner_kind: owner.kind,
+    label: colleague ? colleague.label : null,
+    owner_email: colleague ? colleague.email : null,
+    email_verified_at: colleague && colleague.email ? (colleague.emailVerifiedAt ?? null) : null,
+    invite_id: colleague ? colleague.inviteId : null
+  };
+  const cols = Object.keys(fields) as (keyof typeof fields)[];
+  let key: string;
+  if (old) {
+    // In place: the account keeps its key (cards naming it), and only the
+    // row as read is written (a sign-in at the same moment loses)
+    const done = await env.DB.prepare(`UPDATE social_account SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE company_id = ? AND account_key = ? AND updated_at = ? RETURNING account_key`)
+      .bind(...cols.map((c) => fields[c]), companyId, old.account_key, old.updated_at)
+      .first<{ account_key: string }>();
+    if (!done) return { error: "Another sign-in changed this account a moment ago: try again." };
+    key = done.account_key;
+  } else {
+    // Within the limits, in the one statement that adds it (two sign-ins at
+    // once can't both pass a count read before)
+    const done = await env.DB.prepare(
+      `INSERT INTO social_account (company_id, network, ${cols.join(", ")}) SELECT ?, ?, ${cols.map(() => "?").join(", ")}
+       WHERE (SELECT COUNT(*) FROM social_account WHERE company_id = ? AND network = ?) < ? AND (SELECT COUNT(*) FROM social_account WHERE company_id = ?) < ? RETURNING account_key`
     )
-    .run();
-  // Mastodon: the app the token was given to (only this network writes the column)
-  if (network === "mastodon") {
-    await env.DB.prepare(`UPDATE social_account SET client_id = ? WHERE company_id = ? AND network = 'mastodon'`).bind(a.tokens.clientId ?? null, companyId).run();
+      .bind(companyId, network, ...cols.map((c) => fields[c]), companyId, network, MAX_ACCOUNTS_PER_NETWORK, companyId, MAX_ACCOUNTS)
+      .first<{ account_key: string }>();
+    if (!done) {
+      const here = await env.DB.prepare(`SELECT COUNT(*) AS n FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<{ n: number }>();
+      return Number(here?.n) >= MAX_ACCOUNTS_PER_NETWORK
+        ? { error: `The company has ${MAX_ACCOUNTS_PER_NETWORK} ${NETWORK_LABEL[network]} accounts, the most: disconnect one first.` }
+        : { error: `The company has ${MAX_ACCOUNTS} social accounts, the most: disconnect one first.` };
+    }
+    key = done.account_key;
   }
   // TikTok's revoke ends the whole authorization of our app by that
   // account, the tokens just stored too: the same account connected again
   // keeps it (its old token simply runs out)
   const sameTikTok = network === "tiktok" && old?.account_id === a.profile.id;
   if (old && network !== "bluesky" && !sameTikTok) await revokeSealed(env, companyId, network, old, a.tokens);
+  return { key, replaced: !!old && old.account_id !== a.profile.id };
+}
+
+/** Whether a stored account belongs to this owner (a colleague: the same
+ *  email, or the same name when the invite had no email). */
+function sameOwner(row: AccountRow, owner: AccountOwner): boolean {
+  if (owner.kind === "founder") return row.owner_kind !== "colleague";
+  if (row.owner_kind !== "colleague") return false;
+  if (owner.email || row.owner_email) return String(row.owner_email || "").toLowerCase() === String(owner.email || "").toLowerCase();
+  return cleanLabel(row.label).toLowerCase() === owner.label.toLowerCase();
 }
 
 /** Tokens just given that won't be stored (the link was taken by another
@@ -546,8 +623,8 @@ export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: T
  *  end its working connection too. */
 export async function tiktokWithoutPosting(env: Env, companyId: string, t: Tokens): Promise<string | null> {
   if (String(t.scopes || "").split(/[\s,]+/).includes("video.publish")) return null;
-  const stored = await accountRow(env.DB, companyId, "tiktok").catch(() => null);
-  if (!stored || (t.openId && stored.account_id !== t.openId)) await revokeAt(env, "tiktok", t.access).catch(() => {});
+  const stored = (await companyAccounts(env.DB, companyId)).filter((r) => r.network === "tiktok");
+  if (!stored.length || (t.openId && !stored.some((r) => r.account_id === t.openId))) await revokeAt(env, "tiktok", t.access).catch(() => {});
   return "TikTok's permission to post videos was turned off on its screen: leave it on.";
 }
 
@@ -592,37 +669,112 @@ export interface AccountRow {
   owner_id?: string | null;
   /** What the network said was granted (space- or comma-separated), when it says */
   scopes?: string | null;
+  /** Mastodon: our app on the account's server (migration 0058) */
+  client_id?: string | null;
+  /** The account's short id here (migration 0060): "<network>:<key>" on a post card */
+  account_key: string;
+  /** founder (connectSocial) or colleague (an invite: social-team.ts) */
+  owner_kind: "founder" | "colleague";
+  /** A colleague's name, from the founder's invite */
+  label: string | null;
+  /** Where a colleague's approval links go (from the invite), or null */
+  owner_email: string | null;
+  /** When the colleague proved owner_email is theirs (only then do approval emails go there) */
+  email_verified_at?: number | null;
+  invite_id: string | null;
 }
 
 /** Whether the account's stored grant includes a permission (a network
  *  that doesn't say: no). */
 export const hasScope = (row: Pick<AccountRow, "scopes"> | null | undefined, scope: string) => String(row?.scopes || "").split(/[\s,]+/).includes(scope);
 
-export async function accountRow(db: D1Database, companyId: string, network: SocialNetwork): Promise<AccountRow | null> {
-  return db.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<AccountRow>();
+/** The founder's own account on a network (their first: the one a post
+ *  card's bare network posts from), or null. */
+export async function founderAccount(db: D1Database, companyId: string, network: SocialNetwork): Promise<AccountRow | null> {
+  return db.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ? AND owner_kind = 'founder' ORDER BY rowid LIMIT 1`).bind(companyId, network).first<AccountRow>();
+}
+/** A network's default account (the founder's own): what a post card's bare network means */
+export const accountRow = founderAccount;
+
+/** One account by its key, or null. */
+export async function accountByKey(db: D1Database, companyId: string, key: string): Promise<AccountRow | null> {
+  if (!/^[a-f0-9]{10}$/.test(key)) return null;
+  return db.prepare(`SELECT * FROM social_account WHERE company_id = ? AND account_key = ?`).bind(companyId, key).first<AccountRow>();
 }
 
-/** The networks with a working account for this company (available, not
- *  refused for good). [] when the table isn't there yet. */
-export async function connectedNetworks(env: Partial<Env> | undefined, companyId: string): Promise<SocialNetwork[]> {
-  if (!env?.DB) return [];
+/** The account a post card's channel posts from: "<network>:<key>" that
+ *  account (of that network), a bare network the founder's own; null: none. */
+export async function channelAccount(db: D1Database, companyId: string, channel: string): Promise<AccountRow | null> {
+  const network = channelNetwork(channel);
+  if (!network || !isSocialNetwork(network)) return null;
+  if (!isAccountChannel(channel)) return founderAccount(db, companyId, network);
+  const row = await accountByKey(db, companyId, channel.slice(channel.indexOf(":") + 1));
+  return row && row.network === network ? row : null;
+}
+/** An account's channel on a post card */
+export const accountChannel = (row: Pick<AccountRow, "network" | "account_key">) => `${row.network}:${row.account_key}`;
+
+/** How a channel reads (on cards and in results): the founder's own
+ *  account its network ("LinkedIn"); another of theirs with its handle (or
+ *  key); a colleague's with their name ("LinkedIn (Anna)"). Never the
+ *  network's display name (outside text). */
+export function accountLabel(row: AccountRow, isDefault: boolean): string {
+  const n = NETWORK_LABEL[row.network] || row.network;
+  if (row.owner_kind === "colleague") return `${n} (${cleanLabel(row.label) || "colleague"})`;
+  if (isDefault) return n;
+  const h = row.handle && /^[A-Za-z0-9_.@-]{1,60}$/.test(row.handle) ? row.handle : "";
+  return `${n} (${h ? (h.startsWith("@") ? h : "@" + h) : row.account_key})`;
+}
+
+/** Every account of the company, the founder's first (by network, first
+ *  connected first). [] when the table isn't there yet. */
+export async function companyAccounts(db: D1Database, companyId: string): Promise<AccountRow[]> {
   try {
-    const { results } = await env.DB.prepare(`SELECT network FROM social_account WHERE company_id = ? AND (last_error IS NULL OR last_error != 'reconnect')`)
-      .bind(companyId)
-      .all<{ network: string }>();
-    return SOCIAL_NETWORKS.filter((n) => results.some((r) => r.network === n) && socialAvailable(env, n));
+    const { results } = await db.prepare(`SELECT * FROM social_account WHERE company_id = ? ORDER BY owner_kind = 'colleague', network, rowid`).bind(companyId).all<AccountRow>();
+    return results || [];
   } catch {
     return [];
   }
 }
 
+/** The channels a post card can post on now (available, not refused for
+ *  good): a bare network where the founder has an account there, and every
+ *  account's own "<network>:<key>"; with how each reads (accountLabel). */
+export async function connectedChannels(env: Partial<Env> | undefined, companyId: string): Promise<{ channels: string[]; labels: Record<string, string> }> {
+  const out = { channels: [] as string[], labels: {} as Record<string, string> };
+  if (!env?.DB) return out;
+  const rows = await companyAccounts(env.DB, companyId);
+  const defaults = new Set<string>();
+  for (const r of rows) {
+    if (!isSocialNetwork(r.network) || !socialAvailable(env, r.network)) continue;
+    const first = r.owner_kind === "founder" && !defaults.has(r.network);
+    if (first) defaults.add(r.network);
+    if (r.last_error === "reconnect") continue;
+    if (first) {
+      out.channels.push(r.network);
+      out.labels[r.network] = accountLabel(r, true);
+    }
+    out.channels.push(accountChannel(r));
+    out.labels[accountChannel(r)] = accountLabel(r, first);
+  }
+  return out;
+}
+
+/** The channels with a working account (connectedChannels' channels). */
+export async function connectedNetworks(env: Partial<Env> | undefined, companyId: string): Promise<string[]> {
+  return (await connectedChannels(env, companyId)).channels;
+}
+
 /** A company deleted: its accounts go (tokens revoked, best effort), its
- *  links, and a LinkedIn Page choice in progress (its token revoked). */
+ *  links and invites, and a LinkedIn Page choice in progress (its token revoked). */
 export async function forgetSocialAccounts(env: Env, companyId: string): Promise<void> {
   const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING *`)
     .bind(companyId)
     .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
+  await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // The copy migration 0060 kept of the old table: its tokens go too
+  await env.DB.prepare(`DELETE FROM social_account_v1 WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
 }
@@ -631,6 +783,7 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
 export async function pruneSocialLinks(db: D1Database): Promise<void> {
   await db.prepare(`DELETE FROM social_connect_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
   await db.prepare(`DELETE FROM social_oauth_state WHERE expires_at < ?`).bind(Date.now()).run();
+  await db.prepare(`DELETE FROM social_invite WHERE expires_at < ?`).bind(Date.now() - 86400_000).run().catch(() => {});
 }
 
 /** The sealed name of a LinkedIn sign-in waiting for the founder's Page */
@@ -802,8 +955,8 @@ export function refused(network: SocialNetwork, status: number): string {
 export const reconnectLine = (network: SocialNetwork) => `The ${NETWORK_LABEL[network]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
 
 export async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
-  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
-    .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
+  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND account_key = ? AND updated_at = ?`)
+    .bind(new Date().toISOString(), row.company_id, row.network, row.account_key, row.updated_at)
     .run();
 }
 
@@ -823,8 +976,8 @@ export async function accessToken(env: Env, row: AccountRow, force = false): Pro
   const t = await refreshTokens(env, row.network, refresh);
   if ("error" in t) {
     // Another post may have renewed it a moment ago (X's refresh tokens work once)
-    const now = await accountRow(env.DB, row.company_id, row.network);
-    if (now && now.updated_at !== row.updated_at && now.token_enc !== row.token_enc) return accessToken(env, now);
+    const now = await accountByKey(env.DB, row.company_id, row.account_key);
+    if (now && now.account_id === row.account_id && now.updated_at !== row.updated_at && now.token_enc !== row.token_enc) return accessToken(env, now);
     if (t.reconnect) await markReconnect(env.DB, row);
     return { error: t.reconnect ? reconnectLine(row.network) : t.error };
   }
@@ -1246,18 +1399,19 @@ async function postTikTok(env: Env, row: AccountRow, text: string, payload: Reco
  *  or why not (within the day's limit). Only the founder's approval of a
  *  post card calls this (cards.ts decideCard). payload: the card's (TikTok's
  *  video and settings; Meta's media). docs: the company's image documents. */
-export async function publishPost(env: Env, companyId: string, network: SocialNetwork, text: string, payload: Record<string, unknown> = {}, docs?: DocLookup): Promise<Posted> {
+export async function publishPost(env: Env, companyId: string, channel: string, text: string, payload: Record<string, unknown> = {}, docs?: DocLookup): Promise<Posted> {
+  const network = channelNetwork(channel);
+  if (!network || !isSocialNetwork(network)) return { error: "No account here." };
   if (!socialAvailable(env, network)) return { error: notAvailable(network) };
-  const row = await accountRow(env.DB, companyId, network);
-  if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected (connectSocial).` };
+  const row = await channelAccount(env.DB, companyId, channel);
+  if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected${isAccountChannel(channel) ? ` as ${channel} (listSocialAccounts)` : " (connectSocial)"}.` };
   if (row.last_error === "reconnect") return { error: reconnectLine(network) };
   if (network === "tiktok") {
     const missing = tiktokMissing(payload);
     if (missing) return { error: missing };
   }
-  if (!(await reserveDailyLimit(env.DB, `social_posts:${companyId}:${network}`, POSTS_PER_DAY[network]))) {
-    return { error: `${POSTS_PER_DAY[network]} posts on ${NETWORK_LABEL[network]} today, the most a day (UTC). Approve again tomorrow.` };
-  }
+  const limit = await reservePost(env, companyId, row);
+  if (limit) return { error: limit };
   if (network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
   if (isMetaNetwork(network)) return publishMeta(env, row, text, mediaOf(payload), docs);
   if (isMoreNetwork(network)) return publishMore(env, row, text, payload, (force) => accessToken(env, row, force), docs);
@@ -1268,6 +1422,29 @@ export async function publishPost(env: Env, companyId: string, network: SocialNe
   return postBluesky(env, row, text);
 }
 
+/** A company's posts on a network a day, over all its accounts there:
+ *  this many times one account's (team accounts don't multiply it without
+ *  bound; the platform caps, e.g. X's, stay as they are) */
+export const COMPANY_POSTS_FACTOR = 3;
+/** The day counters: one account's posts, the company's on the network */
+export const accountPostsKey = (companyId: string, row: Pick<AccountRow, "network" | "account_key">) => `social_posts:${companyId}:${row.network}:${row.account_key}`;
+export const companyPostsKey = (companyId: string, network: string) => `social_posts:${companyId}:${network}`;
+
+/** Take a place of today's posts for this account (POSTS_PER_DAY each) and
+ *  for the company on its network (COMPANY_POSTS_FACTOR times that); why
+ *  not, or null. */
+async function reservePost(env: Env, companyId: string, row: AccountRow): Promise<string | null> {
+  const n = row.network;
+  const per = POSTS_PER_DAY[n];
+  if (!(await reserveDailyLimit(env.DB, accountPostsKey(companyId, row), per))) return `${per} posts from this ${NETWORK_LABEL[n]} account today, the most a day (UTC). Approve again tomorrow.`;
+  if (!(await reserveDailyLimit(env.DB, companyPostsKey(companyId, n), per * COMPANY_POSTS_FACTOR))) {
+    // The account's place back: nothing was posted
+    await releaseDailyAmount(env.DB, accountPostsKey(companyId, row), 1, capDay());
+    return `${per * COMPANY_POSTS_FACTOR} posts on ${NETWORK_LABEL[n]} today for the company (all its accounts), the most a day (UTC). Approve again tomorrow.`;
+  }
+  return null;
+}
+
 // ---------- Replies: a post's thread and its first comment ----------
 
 /** How a network takes a post card's thread and first comment (cards.ts
@@ -1275,11 +1452,12 @@ export async function publishPost(env: Env, companyId: string, network: SocialNe
  *  on LinkedIn (a profile or a company page), and on a Facebook Page when the Page granted commenting
  *  (pages_manage_engagement); elsewhere (Instagram's comments need a
  *  permission we don't ask, TikTok has none) both join the text. */
-export async function replyModeOf(env: Env, companyId: string, network: string): Promise<ReplyMode> {
+export async function replyModeOf(env: Env, companyId: string, channel: string): Promise<ReplyMode> {
+  const network = channelNetwork(channel) || channel;
   if (network === "x" || network === "bluesky" || network === "threads" || network === "mastodon") return "chain";
   if (network === "linkedin" || network === "linkedin_page") return "comment";
   if (network === "facebook") {
-    const row = await accountRow(env.DB, companyId, "facebook").catch(() => null);
+    const row = await channelAccount(env.DB, companyId, channel).catch(() => null);
     return hasScope(row, "pages_manage_engagement") ? "comment" : null;
   }
   return null;
@@ -1308,9 +1486,11 @@ async function commentLinkedIn(env: Env, row: AccountRow, postUrn: string, text:
 /** Post one reply of a post card from the company's account: chain holds
  *  the refs posted so far (the post's first). X bills each one (its daily
  *  cap); they don't count as posts of the day. */
-export async function publishReply(env: Env, companyId: string, network: SocialNetwork, chain: string[], text: string): Promise<{ ref: string } | { error: string }> {
+export async function publishReply(env: Env, companyId: string, channel: string, chain: string[], text: string): Promise<{ ref: string } | { error: string }> {
+  const network = channelNetwork(channel);
+  if (!network || !isSocialNetwork(network)) return { error: "No account here." };
   if (!socialAvailable(env, network)) return { error: notAvailable(network) };
-  const row = await accountRow(env.DB, companyId, network);
+  const row = await channelAccount(env.DB, companyId, channel);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected (connectSocial).` };
   if (row.last_error === "reconnect") return { error: reconnectLine(network) };
   const back = (p: Posted) => ("error" in p ? p : p.ref ? { ref: p.ref } : { error: `${NETWORK_LABEL[network]} didn't say which post it made.` });
@@ -1356,15 +1536,36 @@ const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.med
 /** What the founder's decision on a post card uses (company-do.ts). docs:
  *  the company's image documents (a card's media may be one). */
 export function socialPublisher(env: Env, companyId: () => Promise<string | null>, docs?: DocLookup): PostPublisher {
+  /** How each channel reads (filled by connected: accountLabel) */
+  const labels: Record<string, string> = {};
+  const netOf = (ch: string): SocialNetwork | null => {
+    const n = channelNetwork(ch);
+    return n && isSocialNetwork(n) ? n : null;
+  };
+  /** A Mastodon channel's server (its account's), for the server's own limits */
+  const serverOf = async (id: string, ch: string) => (await channelAccount(env.DB, id, ch).catch(() => null))?.pds ?? null;
   return {
     connected: async (channels) => {
       const id = await companyId();
-      const connected: string[] = id ? await connectedNetworks(env, id) : [];
-      // In the card's order
-      return channels.filter((ch, i) => connected.includes(ch) && channels.indexOf(ch) === i);
+      if (!id) return [];
+      const c = await connectedChannels(env, id);
+      Object.assign(labels, c.labels);
+      // In the card's order; an account named twice (its network and its
+      // own channel) posts once, under the first
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const ch of channels) {
+        if (!c.channels.includes(ch) || out.includes(ch)) continue;
+        const row = await channelAccount(env.DB, id, ch).catch(() => null);
+        if (!row || seen.has(row.account_key)) continue;
+        seen.add(row.account_key);
+        out.push(ch);
+      }
+      return out;
     },
-    cantPost: async (network, text, payload) => {
-      if (!isSocialNetwork(network)) return null;
+    cantPost: async (channel, text, payload) => {
+      const network = netOf(channel);
+      if (!network) return null;
       if (isMoreNetwork(network)) {
         const id = await companyId();
         return id ? morePostProblem(env, id, network, text, payload, docs) : null;
@@ -1374,38 +1575,43 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       // the server's own limits), checked before anything posts
       const id = await companyId();
       if (!id) return null;
-      return network === "mastodon" ? mastodonPostProblem(env, id, text, mediaOf(payload), docs) : metaPostProblem(env, id, network, text, mediaOf(payload), docs);
+      return network === "mastodon" ? mastodonPostProblem(env, id, text, mediaOf(payload), docs, await serverOf(id, channel)) : metaPostProblem(env, id, network, text, mediaOf(payload), docs);
     },
-    publish: async (network, text, payload) => {
+    publish: async (channel, text, payload) => {
       const id = await companyId();
-      if (!id || !isSocialNetwork(network)) return { error: "No account here." };
-      return publishPost(env, id, network, text, payload, docs);
+      if (!id || !netOf(channel)) return { error: "No account here." };
+      return publishPost(env, id, channel, text, payload, docs);
     },
-    label: (network) => (isSocialNetwork(network) ? NETWORK_LABEL[network] : network),
-    replyMode: async (network) => {
+    label: (channel) => {
+      if (labels[channel]) return labels[channel];
+      const n = netOf(channel);
+      return n ? (isAccountChannel(channel) ? `${NETWORK_LABEL[n]} (${channel})` : NETWORK_LABEL[n]) : channel;
+    },
+    replyMode: async (channel) => {
       const id = await companyId();
-      return id ? replyModeOf(env, id, network) : null;
+      return id ? replyModeOf(env, id, channel) : null;
     },
-    reply: async (network, chain, text) => {
+    reply: async (channel, chain, text) => {
       const id = await companyId();
-      if (!id || !isSocialNetwork(network)) return { error: "No account here." };
-      return publishReply(env, id, network, chain, text);
+      if (!id || !netOf(channel)) return { error: "No account here." };
+      return publishReply(env, id, channel, chain, text);
     },
-    cantReply: async (network, text) => {
-      if (!isSocialNetwork(network)) return null;
+    cantReply: async (channel, text) => {
+      const network = netOf(channel);
+      if (!network) return null;
       // A LinkedIn comment: 1,250 characters (its Comments API)
       if (isLinkedIn(network)) return text.length > LINKEDIN_COMMENT_MAX ? `Too long for a LinkedIn comment: ${text.length} of ${LINKEDIN_COMMENT_MAX} characters. Shorten the first comment and approve again.` : null;
       if (isMetaNetwork(network) || network === "mastodon") {
         const id = await companyId();
         if (!id) return null;
-        return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs) : metaTooLong(network, text);
+        return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs, await serverOf(id, channel)) : metaTooLong(network, text);
       }
       return postTooLong(network, text);
     },
-    accountOf: async (network) => {
+    accountOf: async (channel) => {
       const id = await companyId();
-      if (!id || !isSocialNetwork(network)) return null;
-      const row = await accountRow(env.DB, id, network).catch(() => null);
+      if (!id || !netOf(channel)) return null;
+      const row = await channelAccount(env.DB, id, channel).catch(() => null);
       return row && row.last_error !== "reconnect" ? row.account_id : null;
     },
     mediaFingerprint: async (payload) => {
@@ -1419,14 +1625,19 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
 // ---------- The tools (MCP) ----------
 
 /** A new one-time connect link for this grant, company and network. */
-export async function createConnectLink(db: D1Database, origin: string, l: { grantId: string; companyId: string; network: SocialNetwork }): Promise<{ url: string; expiresAt: string }> {
+export async function createConnectLink(
+  db: D1Database,
+  origin: string,
+  l: { grantId: string; companyId: string; network: SocialNetwork; add?: boolean; inviteId?: string; browserHash?: string }
+): Promise<{ url: string; expiresAt: string; path: string }> {
   const token = "opsc_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + CONNECT_LINK_TTL_MS;
   await db
-    .prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires)
+    .prepare(`INSERT INTO social_connect_link (token_hash, grant_id, company_id, network, created_at, expires_at, invite_id, browser_hash, add_account) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(await connectLinkHash(token), l.grantId, l.companyId, l.network, new Date().toISOString(), expires, l.inviteId ?? null, l.browserHash ?? null, l.add ? 1 : null)
     .run();
-  return { url: `${origin}${SOCIAL_CONNECT_PATH}${l.network}/${token}`, expiresAt: new Date(expires).toISOString() };
+  const path = `${SOCIAL_CONNECT_PATH}${l.network}/${token}`;
+  return { url: `${origin}${path}`, path, expiresAt: new Date(expires).toISOString() };
 }
 
 const networkSchema = z
@@ -1467,12 +1678,15 @@ export function socialTools(ctx: ToolContext) {
   return {
     connectSocial: tool({
       description:
-        `Get a one-time link that connects the founder's own LinkedIn profile, the company's LinkedIn page, X, Bluesky, Mastodon, TikTok or Threads account, the company's professional Instagram account or its Facebook Page to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password; Mastodon: their server, then its sign-in; Facebook and a LinkedIn page: then picks the Page). Works once, for ${MINUTES} minutes; connecting again replaces the account. ` +
+        `Get a one-time link that connects the founder's own LinkedIn profile, the company's LinkedIn page, X, Bluesky, Mastodon, TikTok or Threads account, the company's professional Instagram account or its Facebook Page to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password; Mastodon: their server, then its sign-in; Facebook and a LinkedIn page: then picks the Page). Works once, for ${MINUTES} minutes; connecting again replaces the founder's account on that network, unless add (another account next to it, e.g. a second X account). A colleague's own account: inviteSocial. ` +
         "Then a post card (proposeCard kind post, channels) is posted from that account when the founder approves it, never before; tokens are never shown, also not to you. " +
         "Threads: up to 500 characters, images or videos optional. Mastodon: the server's limit (usually 500 characters), up to 4 images or one video optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo. " +
         "Also youtube (the company's channel: payload.video uploaded, the founder chooses who can see it), reddit (the founder's account, in the subreddit they name and whose rules they follow), pinterest (picks a board; Pins with one image and the link), telegram (a channel, through a bot the founder makes with @BotFather: they paste its token and the channel) and discord (they paste a channel's webhook URL).",
-      inputSchema: z.object({ network: networkSchema }),
-      execute: async ({ network }) => {
+      inputSchema: z.object({
+        network: networkSchema,
+        add: z.boolean().optional().describe("Connect another account on this network next to the founder's (it gets its own account id: listSocialAccounts) instead of replacing theirs")
+      }),
+      execute: async ({ network, add }) => {
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!socialAvailable(ctx.env, network)) {
           return {
@@ -1482,16 +1696,17 @@ export function socialTools(ctx: ToolContext) {
         if (!(await reserveDailyLimit(ctx.db, `social_connect_links:${ctx.mcp.grantId}`, CONNECT_LINKS_PER_DAY))) {
           return { error: `This connection made ${CONNECT_LINKS_PER_DAY} connect links today, the most a day (UTC). Try again tomorrow.` };
         }
-        const existing = await accountRow(ctx.db, ctx.companyId, network).catch(() => null);
+        const existing = await founderAccount(ctx.db, ctx.companyId, network).catch(() => null);
         // TikTok's links are on the one site registered with TikTok (TIKTOK_SITE)
         const origin = network === "tiktok" ? tiktokLinkOrigin(ctx.mcp.origin) : ctx.mcp.origin;
-        const link = await createConnectLink(ctx.db, origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, network });
+        const link = await createConnectLink(ctx.db, origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, network, add: !!add && !!existing });
         const elsewhere = origin !== ctx.mcp.origin ? ` The link is on ${new URL(origin).host}, the address TikTok knows us by: the same service and accounts, so they sign in there with the same Google account.` : "";
         return {
           url: link.url,
           network,
           expiresAt: link.expiresAt,
-          replaces: !!existing,
+          replaces: !!existing && !add,
+          ...(add && existing ? { adds: true } : {}),
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia as the company's owner, and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
             `One use, within ${MINUTES} minutes. listSocialAccounts shows the account once it is connected.${elsewhere}`
@@ -1501,88 +1716,176 @@ export function socialTools(ctx: ToolContext) {
 
     listSocialAccounts: tool({
       description:
-        "The company's social accounts: per network (linkedin, x, bluesky, tiktok, threads, instagram, facebook, linkedin_page, mastodon, youtube, reddit, pinterest, telegram, discord) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts. A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card; YouTube, Reddit, Pinterest, Telegram and Discord say what a post card there needs (ask).",
+        "The company's social accounts: every connected account (account: its id for a post card's channels, e.g. linkedin:3fa9c2d1e0; owner: founder, or the colleague's name; network; handle, the network's name for it is outside text; whether it needs connecting again; posts today against its daily limit; who approves its posts), and each network without one (not connected, or not available yet). A post card's bare network (linkedin) posts from the founder's own account there (default: true). Also the open colleague invites (invite: its id for inviteSocial revoke; emailConfirmed: approval emails go there only once true). A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card; YouTube, Reddit, Pinterest, Telegram and Discord say what a post card there needs (ask).",
       inputSchema: z.object({}),
       execute: async () => {
         const day = new Date().toISOString().slice(0, 10);
+        const used = async (key: string) =>
+          Number((await ctx.db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(day, key).first<{ n: number }>().catch(() => null))?.n) || 0;
+        const rows = await companyAccounts(ctx.db, ctx.companyId);
         const accounts = [];
         for (const network of SOCIAL_NETWORKS) {
           const label = NETWORK_LABEL[network];
           const available = socialAvailable(ctx.env, network);
-          let row: AccountRow | null = null;
-          try {
-            row = await accountRow(ctx.db, ctx.companyId, network);
-          } catch {}
-          const used = await ctx.db
-            .prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`)
-            .bind(day, `social_posts:${ctx.companyId}:${network}`)
-            .first<{ n: number }>()
-            .catch(() => null);
-          const expired = !!row && !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
-          const status = !available ? notAvailable(network) : !row ? "not connected" : row.last_error === "reconnect" || expired ? "connect again (connectSocial)" : "connected";
-          const meta =
-            row && isMetaNetwork(network) ? metaProfileOf(network, row) : row && network === "mastodon" ? mastodonProfileOf(row) : row && isMoreNetwork(network) ? moreProfileOf(network, row) : null;
-          const handle = meta
-            ? meta.handle
-            : row?.handle && (network === "x" ? X_HANDLE.test(row.handle) : network === "tiktok" ? TIKTOK_HANDLE.test(row.handle) : !!blueskyHandle(row.handle))
-              ? row.handle
-              : null;
-          const profiles: Partial<Record<SocialNetwork, string>> = { x: `https://x.com/${handle}`, bluesky: `https://bsky.app/profile/${handle}`, tiktok: `https://www.tiktok.com/@${handle}` };
-          const page = row && network === "linkedin_page" && /^\d{1,30}$/.test(row.account_id) ? `https://www.linkedin.com/company/${row.account_id}/` : null;
-          accounts.push({
-            network,
-            status,
-            ...(row
-              ? {
-                  handle,
-                  name: row.name ? wrapUntrusted(`the account's name on ${label}`, row.name) : null,
-                  profileUrl: meta ? meta.profileUrl : page || (handle ? profiles[network] || null : null),
-                  connectedAt: row.connected_at,
-                  ...(row.expires_at && network !== "bluesky" && network !== "mastodon"
-                    ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" || network === "instagram" }
-                    : {}),
-                  ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
-                  ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {})
-                }
-              : {}),
-            postsToday: Number(used?.n) || 0,
-            postsPerDay: POSTS_PER_DAY[network]
-          });
+          const mine = rows.filter((r) => r.network === network);
+          if (!mine.length) {
+            accounts.push({ network, status: available ? "not connected" : notAvailable(network), postsToday: 0, postsPerDay: POSTS_PER_DAY[network] });
+            continue;
+          }
+          const first = mine.find((r) => r.owner_kind === "founder") || null;
+          for (const row of mine) {
+            const expired = !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
+            const colleague = row.owner_kind === "colleague";
+            const status = !available ? notAvailable(network) : row.last_error === "reconnect" || expired ? (colleague ? "connect again (a new inviteSocial)" : "connect again (connectSocial)") : "connected";
+            const meta = isMetaNetwork(network) ? metaProfileOf(network, row) : network === "mastodon" ? mastodonProfileOf(row) : isMoreNetwork(network) ? moreProfileOf(network, row) : null;
+            const handle = meta
+              ? meta.handle
+              : row.handle && (network === "x" ? X_HANDLE.test(row.handle) : network === "tiktok" ? TIKTOK_HANDLE.test(row.handle) : !!blueskyHandle(row.handle))
+                ? row.handle
+                : null;
+            const profiles: Partial<Record<SocialNetwork, string>> = { x: `https://x.com/${handle}`, bluesky: `https://bsky.app/profile/${handle}`, tiktok: `https://www.tiktok.com/@${handle}` };
+            const page = network === "linkedin_page" && /^\d{1,30}$/.test(row.account_id) ? `https://www.linkedin.com/company/${row.account_id}/` : null;
+            const who = cleanLabel(row.label) || "colleague";
+            accounts.push({
+              network,
+              account: accountChannel(row),
+              owner: colleague ? who : "founder",
+              ...(row === first ? { default: true } : {}),
+              status,
+              handle,
+              name: row.name ? wrapUntrusted(`the account's name on ${label}`, row.name) : null,
+              profileUrl: meta ? meta.profileUrl : page || (handle ? profiles[network] || null : null),
+              connectedAt: row.connected_at,
+              ...(row.expires_at && network !== "bluesky" && network !== "mastodon"
+                ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" || network === "instagram" }
+                : {}),
+              approvedBy: colleague
+                ? row.owner_email && row.email_verified_at
+                  ? `${who} (an email per post) or the founder`
+                  : row.owner_email
+                    ? `the founder; ${who} once they confirm their email (the invite email we sent)`
+                    : `the founder (no email for ${who})`
+                : "the founder",
+              ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
+              ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
+              postsToday: await used(accountPostsKey(ctx.companyId, row)),
+              postsPerDay: POSTS_PER_DAY[network]
+            });
+          }
         }
+        const invites = await openInvites(ctx.db, ctx.companyId);
         return {
           accounts,
-          note: "A post card (proposeCard kind post) is posted on its connected channels only when the founder approves it; its other channels stay links the founder posts by hand."
+          ...(invites.length ? { invites } : {}),
+          note: `A post card (proposeCard kind post) names its channels: a network (the founder's own account there) or an account (its id). It is posted from connected accounts only when approved: by the founder, or for a colleague's account by that colleague (their email link); the rest stay links the founder posts by hand. A company posts at most ${COMPANY_POSTS_FACTOR} times an account's daily limit per network, over all its accounts.`
         };
       }
     }),
 
     disconnectSocial: tool({
       description:
-        "Disconnect the company's account on a network (linkedin, linkedin_page, x, bluesky, mastodon, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord): its tokens are deleted, and revoked at the network where it allows that. Post cards then give the founder links again.",
-      inputSchema: z.object({ network: networkSchema }),
-      execute: async ({ network }) => {
-        const label = NETWORK_LABEL[network];
+        "Disconnect one of the company's social accounts: account (its id, listSocialAccounts, e.g. linkedin:3fa9c2d1e0), or network for the founder's own account there (linkedin, linkedin_page, x, bluesky, mastodon, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord). Its tokens are deleted, and revoked at the network where it allows that. The company's other accounts stay. Post cards for it then give the founder links again.",
+      inputSchema: z.object({
+        network: networkSchema.optional(),
+        account: z.string().optional().describe("The account's id (listSocialAccounts), e.g. linkedin:3fa9c2d1e0")
+      }),
+      execute: async ({ network, account }) => {
         const env = ctx.env;
-        const gone = await ctx.db
-          .prepare(`DELETE FROM social_account WHERE company_id = ? AND network = ? RETURNING *`)
-          .bind(ctx.companyId, network)
-          .first<SealedRow>()
-          .catch(() => null);
-        if (!gone) return { error: socialAvailable(env, network) ? `No ${label} account is connected.` : notAvailable(network) };
-        if (env) await revokeSealed(env, ctx.companyId, network, gone);
+        if (!account && !network) return { error: "Give account (listSocialAccounts) or network." };
+        const channel = String(account || network).trim().toLowerCase();
+        const net = channelNetwork(channel);
+        if (!net || !isSocialNetwork(net)) return { error: "account: an account's id from listSocialAccounts, e.g. linkedin:3fa9c2d1e0." };
+        if (network && account && net !== network) return { error: `That account isn't on ${network}.` };
+        const label = NETWORK_LABEL[net];
+        const row = await channelAccount(ctx.db, ctx.companyId, channel).catch(() => null);
+        if (!row) {
+          if (!socialAvailable(env, net)) return { error: notAvailable(net) };
+          const others = (await companyAccounts(ctx.db, ctx.companyId)).filter((r) => r.network === net);
+          return {
+            error: isAccountChannel(channel)
+              ? "No such account (listSocialAccounts lists them)."
+              : others.length
+                ? `The founder has no ${label} account here. Give account: ${others.map((r) => `${accountChannel(r)} (${accountLabel(r, false)})`).join(", ")}.`
+                : `No ${label} account is connected.`
+          };
+        }
+        const gone = await disconnectAccount(env, ctx.db, ctx.companyId, row);
+        if (!gone) return { error: "It was disconnected a moment ago." };
         return {
           disconnected: true,
-          network,
-          note:
-            network === "bluesky"
-              ? "Disconnected. The founder can also delete the app password in Bluesky: Settings → Privacy and security → App passwords."
-              : isMetaNetwork(network)
-                ? META_DISCONNECT_NOTE[network]
-                : isMoreNetwork(network)
-                  ? MORE_DISCONNECT_NOTE[network]
-                  : `Disconnected; ${label} was asked to revoke the access.`
+          network: net,
+          account: accountChannel(row),
+          ...(row.owner_kind === "colleague" ? { owner: cleanLabel(row.label) || "colleague" } : {}),
+          note: disconnectNote(net)
         };
       }
     })
   };
+}
+
+/** One account deleted (only the row as read: a reconnect of it at the
+ *  same moment stays) and its tokens revoked; false: gone already. */
+export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow): Promise<boolean> {
+  const gone = await db
+    .prepare(`DELETE FROM social_account WHERE company_id = ? AND account_key = ? AND account_id = ? RETURNING *`)
+    .bind(companyId, row.account_key, row.account_id)
+    .first<SealedRow>()
+    .catch(() => null);
+  if (!gone) return false;
+  // The copy migration 0060 kept of the old table: this account's tokens go too
+  await db.prepare(`DELETE FROM social_account_v1 WHERE company_id = ? AND network = ? AND account_id = ?`).bind(companyId, row.network, row.account_id).run().catch(() => {});
+  if (env) await revokeSealed(env, companyId, row.network, gone);
+  return true;
+}
+
+/** What disconnecting tells (where the founder or colleague can also remove access) */
+export function disconnectNote(network: SocialNetwork): string {
+  return network === "bluesky"
+    ? "Disconnected. The app password can also be deleted in Bluesky: Settings → Privacy and security → App passwords."
+    : isMetaNetwork(network)
+      ? META_DISCONNECT_NOTE[network]
+      : isMoreNetwork(network)
+        ? MORE_DISCONNECT_NOTE[network]
+        : `Disconnected; ${NETWORK_LABEL[network]} was asked to revoke the access.`;
+}
+
+/** A JSON list of networks as stored (social_invite) */
+export const networkList = (v: unknown): SocialNetwork[] => {
+  try {
+    const l = JSON.parse(String(v || "[]"));
+    return Array.isArray(l) ? SOCIAL_NETWORKS.filter((n) => l.includes(n)) : [];
+  } catch {
+    return [];
+  }
+};
+
+/** The company's invites still open (inviteSocial; social-team.ts): its id
+ *  (inviteSocial revoke takes it), who, whether their email is confirmed,
+ *  the networks left, until when. [] when the table isn't there yet. */
+export async function openInvites(
+  db: D1Database,
+  companyId: string
+): Promise<{ invite: string; name: string | null; email: string | null; emailConfirmed: boolean; networksLeft: SocialNetwork[]; connected: SocialNetwork[]; expiresAt: string }[]> {
+  try {
+    const { results } = await db
+      .prepare(`SELECT id, name, email, email_verified_at, networks, used_networks, expires_at FROM social_invite WHERE company_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 20`)
+      .bind(companyId, Date.now())
+      .all<{ id: string; name: string | null; email: string | null; email_verified_at: number | null; networks: string; used_networks: string; expires_at: number }>();
+    return (results || [])
+      .map((r) => {
+        const used = networkList(r.used_networks);
+        return {
+          invite: r.id,
+          name: cleanLabel(r.name) || null,
+          email: r.email || null,
+          emailConfirmed: !!r.email_verified_at,
+          networksLeft: networkList(r.networks).filter((n) => !used.includes(n)),
+          connected: used,
+          expiresAt: new Date(Number(r.expires_at)).toISOString()
+        };
+      })
+      .filter((r) => r.networksLeft.length);
+  } catch {
+    return [];
+  }
 }

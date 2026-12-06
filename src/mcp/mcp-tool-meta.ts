@@ -164,6 +164,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
 
   // Social accounts (social.ts): only a link; the founder connects at the network
   connectSocial: write("Connect Social Account", false, true),
+  // A link for a colleague: they connect their own account at the network
+  inviteSocial: write("Invite Colleague to Social", false, true),
   listSocialAccounts: read("List Social Accounts"),
   // Deletes the tokens and revokes them at the network
   disconnectSocial: destructive("Disconnect Social Account", true, true),

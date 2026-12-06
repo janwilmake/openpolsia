@@ -284,6 +284,7 @@ export const CAPABILITIES: Capability[] = [
     },
     can: [
       ["Connect your accounts", "A one-time link: you sign in at the network in your browser. Tokens are never shown, not even to your AI.", ["connectSocial", "listSocialAccounts", "disconnectSocial"]],
+      ["Your team's accounts", "Several accounts per network. A colleague connects their own by an invite link and approves posts for it by email, or you do.", ["inviteSocial", "listSocialAccounts"]],
       ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it, and the post's link is kept.", ["proposeCard", "pendingApprovals", "decideCard"]],
       ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["reschedulePost", "deletePost"]],
       ["Numbers per post", "Views, clicks and sign-ups per post; links carry ?ref=<network>, so visits show per network.", ["listPosts", "getAnalytics"]]
@@ -294,8 +295,8 @@ export const CAPABILITIES: Capability[] = [
       { id: "landing", prompt: "Post the new pricing page to Bluesky and Mastodon." }
     ],
     facts: [
-      ["Limits", "10 posts a day per network (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5)"],
-      ["Approval", "Every post waits for your approval"],
+      ["Limits", "10 posts a day per account (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5); a company at most 3 accounts' worth per network"],
+      ["Approval", "Every post waits for your approval (on a colleague's account: theirs or yours)"],
       ["Media", "Threads, Mastodon, Instagram and Facebook post images or videos from your files; TikTok and YouTube post a video"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],

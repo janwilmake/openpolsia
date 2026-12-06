@@ -172,9 +172,10 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // setRoutineTrigger is noted when the token arrives (mcp-secret.ts)
   deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`,
   // connectSocial is noted when the account connects (social-connect.ts)
-  disconnectSocial: (a, out) => (out?.disconnected ? `disconnected the company's ${q(a.network, 12)} account` : null),
+  disconnectSocial: (a, out) => (out?.disconnected ? `disconnected the ${out.owner ? `${q(out.owner, 40)}'s` : "company's"} ${q(out.network || a.network, 14)} account` : null),
+  inviteSocial: (a, out) => (out?.url ? `made an invite for ${q(out.name || a.name, 40)} to connect their own social accounts` : null),
   deletePost: (a, out) => (out?.deleted?.length ? `deleted a post (card ${q(a.card, 40)}) on ${q(out.deleted.join(", "), 80)}` : out?.cancelled?.length ? `cancelled a scheduled post (card ${q(a.card, 40)})` : null),
-  reschedulePost: (a, out) => (out?.scheduled ? `moved a scheduled post (card ${q(a.card, 40)}) to ${q(out.scheduled, 60)}` : out?.unscheduled ? `unscheduled a post (card ${q(a.card, 40)}): it waits for your approval again` : null)
+  reschedulePost: (a, out) => (out?.waitsForApproval ? `moved a post a colleague had approved (card ${q(a.card, 40)}): it waits for approval again` : out?.scheduled ? `moved a scheduled post (card ${q(a.card, 40)}) to ${q(out.scheduled, 60)}` : out?.unscheduled ? `unscheduled a post (card ${q(a.card, 40)}): it waits for your approval again` : null)
 };
 
 /** The note of one tool call (without who did it), or null. */

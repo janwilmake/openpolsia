@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (night).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
 
 ## Waiting for Jan
 
@@ -15,6 +15,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] **Pinterest** ([#191](https://github.com/janwilmake/openpolsia/pull/191)): developers.pinterest.com app, redirect URIs `https://openpolsia.com/connect/pinterest/callback` and `https://firmkit.cc/connect/pinterest/callback`, scopes `boards:read pins:write user_accounts:read`. Then `PINTEREST_CLIENT_ID`/`PINTEREST_CLIENT_SECRET`; `PINTEREST_SANDBOX=1` while the app has Trial access (Pins in the sandbox only), removed once Standard access is granted (needs a demo video).
   - [ ] Telegram and Discord ([#191](https://github.com/janwilmake/openpolsia/pull/191)) need nothing: on with the deploy.
   - [ ] **Scheduling, threads, listPosts, deletePost, numbers per post** ([#192](https://github.com/janwilmake/openpolsia/pull/192)): review and merge (no migration). For numbers and deleting, request at app review: Threads `threads_manage_insights` + `threads_delete` (+ `threads_manage_replies` if replies get refused), Instagram `instagram_business_manage_insights`, Facebook `read_insights` + `pages_manage_engagement`; then add them to `META_SCOPES` / the Login configuration. LinkedIn post numbers need Member Post Analytics (partner-only); TikTok's need `video.list` (not built).
+  - [ ] **Team accounts** ([#196](https://github.com/janwilmake/openpolsia/pull/196)): several accounts per network, colleagues connect their own by an invite link (`inviteSocial`) and approve posts for their account by email. Review (it posts from colleagues' accounts), then **apply `migrations/0060_social_team.sql` to the remote D1 and deploy right after** (in between, connecting an account fails with "try again in a minute"; posting, renewing and disconnecting keep working). Decide: invite links work 7 days, each network once (not one account in all); a colleague's email gets posts only once they confirmed it from the invite email we send; TikTok isn't offered to colleagues; a company posts at most 3 accounts' worth a day per network.
+  - [ ] **Drop `social_account_v1` after a week, with Jan's OK** (0060 renamed the old table instead of dropping it; disconnects and company deletions already delete their rows from it).
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
 - [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?

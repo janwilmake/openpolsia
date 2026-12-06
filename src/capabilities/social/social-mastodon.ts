@@ -509,16 +509,18 @@ export function multipartFile(field: string, filename: string, type: string, src
   return { body: readable, contentType: `multipart/form-data; boundary=${boundary}`, length };
 }
 
-/** The company's Mastodon server, from its account row. */
-async function companyServer(env: Env, companyId: string): Promise<string | null> {
-  const row = await env.DB.prepare(`SELECT pds FROM social_account WHERE company_id = ? AND network = 'mastodon'`).bind(companyId).first<{ pds: string | null }>();
+/** The company's Mastodon server: the account's (pds, given), else the
+ *  founder's own account's. */
+async function companyServer(env: Env, companyId: string, pds?: string | null): Promise<string | null> {
+  if (pds) return mastodonHost(pds);
+  const row = await env.DB.prepare(`SELECT pds FROM social_account WHERE company_id = ? AND network = 'mastodon' AND owner_kind = 'founder' ORDER BY rowid LIMIT 1`).bind(companyId).first<{ pds: string | null }>();
   return mastodonHost(row?.pds);
 }
 
 /** Before anything is posted: what keeps this card off the company's
  *  Mastodon server (its text limit, the media), or null. */
-export async function mastodonPostProblem(env: Env, companyId: string, text: string, media: string[], docs?: DocLookup): Promise<string | null> {
-  const host = await companyServer(env, companyId);
+export async function mastodonPostProblem(env: Env, companyId: string, text: string, media: string[], docs?: DocLookup, pds?: string | null): Promise<string | null> {
+  const host = await companyServer(env, companyId, pds);
   const info = (host && (await instanceInfo(host))) || DEFAULT_INFO;
   const long = mastodonTooLong(text, info) || tooMany(media.length, info);
   if (long || !media.length) return long;
@@ -541,8 +543,8 @@ function refused(status: number): string {
 }
 
 async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
-  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
-    .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
+  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`)
+    .bind(new Date().toISOString(), row.company_id, row.network, row.account_id, row.updated_at)
     .run();
 }
 

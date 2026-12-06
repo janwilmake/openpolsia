@@ -39,6 +39,23 @@ type Channel = (typeof POST_CHANNELS)[number];
  *  only with media (normalizePayload) */
 const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok" && !NAMED_ONLY.includes(c));
 
+/** One account of the company's as a post card's channel:
+ *  "<network>:<account key>" (listSocialAccounts; social-team.ts). A bare
+ *  network is the founder's own account there (their first). */
+export const ACCOUNT_CHANNEL = /^([a-z_]{1,20}):([a-f0-9]{10})$/;
+/** The most accounts one post card names */
+export const MAX_ACCOUNT_CHANNELS = 20;
+/** A channel's network ("x", or "x:3fa9c2d1e0"'s x), or null: not a channel. */
+export function channelNetwork(ch: string): Channel | null {
+  if ((POST_CHANNELS as readonly string[]).includes(ch)) return ch as Channel;
+  const m = ACCOUNT_CHANNEL.exec(ch);
+  return m && (POST_CHANNELS as readonly string[]).includes(m[1]) ? (m[1] as Channel) : null;
+}
+/** A channel that names one account (not a bare network) */
+export const isAccountChannel = (ch: string) => ACCOUNT_CHANNEL.test(ch) && !!channelNetwork(ch);
+/** The networks of these channels, each once, in order */
+export const networksOf = (channels: readonly unknown[]): Channel[] => [...new Set(channels.map((c) => channelNetwork(String(c))).filter((n): n is Channel => !!n))];
+
 /** Posting from the company's own accounts (social.ts socialPublisher):
  *  only the founder's decision gets one (founder-cards.ts). */
 export interface PostPublisher {
@@ -207,7 +224,7 @@ function postRefsOf(v: unknown): Record<string, string[]> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
   const out: Record<string, string[]> = {};
   for (const [k, list] of Object.entries(v as Record<string, unknown>)) {
-    if (!(POST_CHANNELS as readonly string[]).includes(k) || !Array.isArray(list)) continue;
+    if (!channelNetwork(k) || !Array.isArray(list)) continue;
     const refs = list.filter((r): r is string => typeof r === "string" && POST_REF.test(r)).slice(0, MAX_THREAD_PARTS + 2);
     if (refs.length) out[k] = refs;
   }
@@ -232,7 +249,7 @@ const ISO_TIME = (u: string) => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(u);
 function channelMap(v: unknown, ok: (u: string) => boolean): Record<string, string> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
   return Object.fromEntries(
-    Object.entries(v as Record<string, unknown>).filter(([k, u]) => (POST_CHANNELS as readonly string[]).includes(k) && typeof u === "string" && ok(u))
+    Object.entries(v as Record<string, unknown>).filter(([k, u]) => !!channelNetwork(k) && typeof u === "string" && ok(u))
   ) as Record<string, string>;
 }
 
@@ -308,21 +325,31 @@ function normalizePayload(
       }
     }
     const title = str(p.title, 300);
-    const wanted = Array.isArray(p.channels) ? p.channels.map((c) => String(c).toLowerCase()) : [];
+    const wanted = Array.isArray(p.channels) ? p.channels.map((c) => String(c).trim().toLowerCase()) : [];
     const media = postMedia(p.media);
     if ("error" in media) return media;
-    let channels: Channel[] = POST_CHANNELS.filter((c) => wanted.includes(c));
+    // Accounts named one by one ("linkedin:3fa9c2d1e0": a colleague's, or
+    // another of the founder's), after the networks (the founder's own)
+    const accounts: string[] = [];
+    for (const w of wanted) {
+      if (!w.includes(":") || accounts.includes(w)) continue;
+      if (!isAccountChannel(w)) return { error: `post payload.channels: ${JSON.stringify(w.slice(0, 40))} is neither a network nor an account (listSocialAccounts gives them, e.g. linkedin:3fa9c2d1e0).` };
+      accounts.push(w);
+    }
+    if (accounts.length > MAX_ACCOUNT_CHANNELS) return { error: `post payload.channels: at most ${MAX_ACCOUNT_CHANNELS} accounts.` };
+    let channels: string[] = [...POST_CHANNELS.filter((c) => wanted.includes(c)), ...accounts];
     // Instagram only takes posts with an image or video
-    if (channels.includes("instagram") && !media.length) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
+    if (networksOf(channels).includes("instagram") && !media.length) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
     if (!channels.length) channels = DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length);
+    const nets = networksOf(channels);
     // TikTok: a video (a company file's path, as listFiles gives it) and the
     // founder's settings (checked again with TikTok before posting)
     const video = str(p.video, 400).replace(/^\/+/, "");
-    if (channels.includes("tiktok") && !video) return { error: "A post on tiktok needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
+    if (nets.includes("tiktok") && !video) return { error: "A post on tiktok needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
     if (video && (/(^|\/)\.\.?(\/|$)/.test(video) || /[\u0000-\u001f\\]/.test(video))) return { error: "payload.video is a file path as listFiles gives it, e.g. videos/launch.mp4." };
-    const tiktok = channels.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
+    const tiktok = nets.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
     // YouTube's and Reddit's settings; YouTube needs the video, Pinterest an image
-    const more = morePostSettings(p, channels, { video, media });
+    const more = morePostSettings(p, nets, { video, media });
     if ("error" in more) return more;
     // A thread (the posts after the first) and a first comment (postParts)
     const thread = p.thread === undefined || p.thread === null ? [] : Array.isArray(p.thread) ? p.thread.map((t) => str(t, 5000)).filter(Boolean) : null;
@@ -337,6 +364,10 @@ function normalizePayload(
     const refs = keepPosted ? postRefsOf(p._refs) : {};
     const errors = keepPosted ? lineMap(p._errors, (u) => !!u) : {};
     const deleted = keepPosted ? lineMap(p._deleted, ISO_TIME) : {};
+    // The accounts whose owner turned the post down (decidePostForAccounts)
+    const declined = keepPosted ? lineMap(p._declined, ISO_TIME) : {};
+    // The colleague who scheduled it (decidePostForAccounts): a new time asks again
+    const approvedBy = keepPosted ? str(p._approvedBy, 40) : "";
     // What the approval froze (code only): how each network took replies,
     // and for a scheduled post the accounts and media it was approved with
     const modes = keepPosted ? lineMap(p._replyMode, (u) => u === "chain" || u === "comment" || u === "none") : {};
@@ -360,6 +391,8 @@ function normalizePayload(
         ...(Object.keys(refs).length ? { _refs: refs } : {}),
         ...(Object.keys(errors).length ? { _errors: errors } : {}),
         ...(Object.keys(deleted).length ? { _deleted: deleted } : {}),
+        ...(Object.keys(declined).length ? { _declined: declined } : {}),
+        ...(approvedBy ? { _approvedBy: approvedBy } : {}),
         ...(Object.keys(modes).length ? { _replyMode: modes } : {}),
         ...(Object.keys(targets).length || p._targets ? { _targets: targets } : {}),
         ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {})
@@ -437,6 +470,8 @@ function isSiteUrl(url: string, slug: SiteRef) {
 /** A post's text for one channel: links to the company website tagged
  *  ?ref=<channel>, and the card's link at the end when the text lacks it. */
 export function postText(payload: any, slug: SiteRef, channel: string): string {
+  // An account's channel tags its network (?ref=linkedin)
+  channel = channelNetwork(channel) || channel;
   const text = String(payload?.text || "");
   const rawLink = payload?.link ? String(payload.link) : "";
   const link = rawLink ? (isSiteUrl(rawLink, slug) ? tagUrl(rawLink, channel) : rawLink) : "";
@@ -451,6 +486,7 @@ export function postText(payload: any, slug: SiteRef, channel: string): string {
  *  links to the website tagged ?ref=<channel>. */
 export function postParts(payload: any, slug: SiteRef, channel: string, mode: ReplyMode): { text: string; replies: string[] } {
   const text = postText(payload, slug, channel);
+  channel = channelNetwork(channel) || channel;
   const thread = (Array.isArray(payload?.thread) ? payload.thread : []).map((t: unknown) => tagSiteLinks(String(t), slug, channel)).filter(Boolean);
   const first = payload?.firstComment ? tagSiteLinks(String(payload.firstComment), slug, channel) : "";
   if (mode === "chain") return { text, replies: [...thread, ...(first ? [first] : [])] };
@@ -462,7 +498,8 @@ export function postParts(payload: any, slug: SiteRef, channel: string, mode: Re
  *  account connection needed: the founder checks the text and posts it. */
 export function postLinks(payload: any, slug: SiteRef): { channel: Channel; label: string; url: string }[] {
   const rawLink = payload?.link ? String(payload.link) : "";
-  const channels: Channel[] = Array.isArray(payload?.channels) && payload.channels.length ? payload.channels : [...DEFAULT_CHANNELS];
+  // One link per network, also for a network named by its accounts only
+  const channels: Channel[] = Array.isArray(payload?.channels) && payload.channels.length ? networksOf(payload.channels) : [...DEFAULT_CHANNELS];
   const enc = encodeURIComponent;
   const out: { channel: Channel; label: string; url: string }[] = [];
   for (const channel of POST_CHANNELS) {
@@ -813,14 +850,16 @@ async function approvePost(
   slug: SiteRef,
   row: any,
   next: { body: string; payload: Record<string, unknown> },
-  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
+  /** A colleague's approval (decidePostForAccounts): only their channels; who: their name */
+  colleague?: { channels: string[]; who: string }
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
   const card = () => formatCard(getCard(sql, id), slug);
   // What a scheduled approval froze before is decided again now
   const { _targets: _t, _mediaHash: _m, _firedAt: _f, ...fresh } = next.payload;
   next = { ...next, payload: fresh };
-  const plan = await postPlan(next.payload, post);
+  const plan = await postPlan(next.payload, post, undefined, colleague?.channels);
   if ("error" in plan) return { error: plan.error, card: card() };
   // How each network takes the replies, frozen now: a permission granted
   // later can't post the first comment a second time
@@ -844,27 +883,102 @@ async function approvePost(
     next.payload._targets = targets;
     next.payload._mediaHash = media;
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
-    const result = `Scheduled: posts ${when.label}${names ? ` on ${names}` : ""}.`;
+    const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.`;
     const moved = [...sql.exec(
-      "UPDATE card SET body = ?, payload = ?, status = 'scheduled', decided_at = ?, result = ? WHERE id = ? AND status = 'pending' RETURNING id",
+      // Only the card as it was read: an edit or a colleague's decision
+      // meanwhile wins (nothing reverted, no declined account put back)
+      "UPDATE card SET body = ?, payload = ?, status = 'scheduled', decided_at = ?, result = ? WHERE id = ? AND status = 'pending' AND payload = ? RETURNING id",
       next.body,
-      JSON.stringify(next.payload),
+      JSON.stringify(colleague ? { ...next.payload, _approvedBy: colleague.who } : next.payload),
       new Date().toISOString(),
       result,
-      id
+      id,
+      row.payload
     )].length > 0;
     if (!moved) return { error: "This card was just handled by someone else.", card: card() };
     return { card: card() };
   }
   const claimed = [...sql.exec(
-    "UPDATE card SET body = ?, payload = ?, status = 'sending', decided_at = NULL, result = NULL WHERE id = ? AND status = 'pending' RETURNING id",
+    "UPDATE card SET body = ?, payload = ?, status = 'sending', decided_at = NULL, result = NULL WHERE id = ? AND status = 'pending' AND payload = ? RETURNING id",
     next.body,
     JSON.stringify(next.payload),
-    id
+    id,
+    row.payload
   )].length > 0;
   if (!claimed) return { error: "This card was just handled by someone else.", card: card() };
-  const out = await postClaimed(sql, id, next, post.publisher, plan);
+  // A colleague's approval: the card's other channels still wait for the founder
+  const others = colleague ? ((next.payload.channels as string[]) || []).filter((ch) => !colleague.channels.includes(ch)) : [];
+  const out = await postClaimed(sql, id, next, post.publisher, plan, colleague ? { who: colleague.who, others } : undefined);
   return "error" in out ? { error: out.error, card: card() } : { card: card() };
+}
+
+/** What a post card says, as a hash: its text, thread, first comment,
+ *  link, title, media, video, time, channels and per-network settings
+ *  (not what code keeps). A colleague's approval form carries the one
+ *  they read; a card changed since is read again first. */
+export async function postContentHash(payload: Record<string, unknown>): Promise<string> {
+  const keys = ["text", "thread", "firstComment", "link", "title", "media", "video", "scheduledAt", "timeZone", "channels", "tiktok", "youtube", "reddit"];
+  const sorted = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
+  const body = JSON.stringify(keys.map((k) => [k, sorted(payload[k] ?? null)]));
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
+  return [...d.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A colleague's decision on a post card, for their own accounts only
+ *  (social-team.ts: their signed email link; channels: their accounts'
+ *  "<network>:<key>"). approve posts it on those channels (the same
+ *  checks, limits and posting as the founder's approval); the card's other
+ *  channels keep waiting for the founder. A scheduled card is scheduled by
+ *  them only when it goes to their accounts alone. reject takes their
+ *  channels off the card (payload._declined), and closes it when nothing is
+ *  left. The founder can still approve or reject the whole card. */
+export async function decidePostForAccounts(
+  sql: any,
+  slug: SiteRef,
+  id: string,
+  channels: string[],
+  action: "approve" | "reject",
+  who: string,
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
+  /** What the colleague saw (postContentHash of the card when their page was made) */
+  seen?: string
+): Promise<{ card: Card } | { error: string; card?: Card; changed?: true }> {
+  const row = getCard(sql, id);
+  if (!row || row.kind !== "post") return { error: "This post isn't there anymore." };
+  if (row.status !== "pending") return { error: row.status === "scheduled" ? "This post was approved already: it is scheduled." : `This post was handled already (${row.status}).`, card: formatCard(row, slug) };
+  const next = applyEdits(sql, row, undefined);
+  if ("error" in next) return next;
+  const all = ((next.payload.channels as string[]) || []).map(String);
+  const posted = (next.payload._posted as Record<string, string>) || {};
+  const mine = all.filter((ch) => channels.includes(ch));
+  if (!mine.length) return { error: "This post isn't for your account (anymore).", card: formatCard(row, slug) };
+  const open = mine.filter((ch) => !posted[ch]);
+  // They decide what they read: a post edited since is read again first
+  if (seen !== undefined && seen !== (await postContentHash(next.payload))) return { error: "The post changed since you opened it: read it again.", card: formatCard(row, slug), changed: true };
+  if (action === "reject") {
+    if (!open.length) return { error: "It is posted on your account already: delete it there, or ask the company owner.", card: formatCard(row, slug) };
+    const left = all.filter((ch) => !open.includes(ch));
+    const at = new Date().toISOString();
+    const payload = { ...next.payload, channels: left, _declined: { ...((next.payload._declined as Record<string, string>) || {}), ...Object.fromEntries(open.map((ch) => [ch, at])) } };
+    const closed = !left.length;
+    const done = [...sql.exec(
+      "UPDATE card SET payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = 'pending' AND payload = ? RETURNING id",
+      JSON.stringify(payload),
+      closed ? "rejected" : "pending",
+      closed ? at : null,
+      `${who} turned it down for their account.`,
+      id,
+      row.payload
+    )].length > 0;
+    if (!done) return { error: "This post was just handled by someone else.", card: formatCard(getCard(sql, id), slug) };
+    return { card: formatCard(getCard(sql, id), slug) };
+  }
+  if (!open.length) return { error: "It is posted on your account already.", card: formatCard(row, slug) };
+  if (postSchedule(next.payload) && all.some((ch) => !mine.includes(ch))) {
+    return { error: "This post goes out at a set time, also on other accounts: the company owner approves it.", card: formatCard(row, slug) };
+  }
+  return approvePost(sql, slug, row, next, post, { channels: mine, who });
 }
 
 type PostOutcome = { url: string; id?: string; ref?: string; note?: string } | { error: string };
@@ -884,7 +998,9 @@ async function postPlan(
   payload: Record<string, unknown>,
   post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
   /** A scheduled post: only these networks, from these accounts */
-  only?: Record<string, string>
+  only?: Record<string, string>,
+  /** A colleague's approval: only these channels (their own accounts) */
+  restrict?: string[]
 ): Promise<PostPlan | { error: string }> {
   const p = payload as { channels?: string[]; _posted?: Record<string, string>; _refs?: Record<string, string[]>; _replyMode?: Record<string, string> };
   const posted = p._posted || {};
@@ -892,7 +1008,11 @@ async function postPlan(
   const frozen = p._replyMode || {};
   const { publisher } = post;
   // Reddit posts from the account only to the founder's subreddit (else it stays a link)
-  let connected = (await publisher.connected(p.channels || [])).filter((n) => postsFromAccount(n, payload));
+  let connected = (await publisher.connected(p.channels || [])).filter((n) => postsFromAccount(channelNetwork(n) || n, payload));
+  if (restrict) {
+    connected = connected.filter((n) => restrict.includes(n));
+    if (!connected.length && !restrict.some((n) => posted[n])) return { error: "Your account isn't connected to this company anymore." };
+  }
   if (only) {
     for (const n of Object.keys(only)) {
       if (posted[n]) continue;
@@ -939,7 +1059,9 @@ async function postClaimed(
   id: string,
   next: { body: string; payload: Record<string, unknown> },
   publisher: PostPublisher,
-  plan: PostPlan
+  plan: PostPlan,
+  /** A colleague's approval: the card's other channels wait for the founder */
+  colleague?: { who: string; others: string[] }
 ): Promise<{ ok: true } | { error: string }> {
   const p = next.payload as { _posted?: Record<string, string>; _ids?: Record<string, string>; _refs?: Record<string, string[]> };
   const posted: Record<string, string> = { ...(p._posted || {}) };
@@ -1023,6 +1145,11 @@ async function postClaimed(
     const result = [...lines, ...failed.map((f) => `Not posted: ${f}`)].join("\n");
     save("pending", result.slice(0, 1000));
     return { error: result };
+  }
+  const waiting = colleague ? colleague.others.filter((ch) => !posted[ch]) : [];
+  if (colleague && waiting.length) {
+    save("pending", [`Approved by ${colleague.who}:`, ...lines, `The rest waits for you: ${waiting.map((ch) => publisher.label(ch)).join(", ")}.`].join("\n").slice(0, 1000));
+    return { ok: true };
   }
   save("done", lines.join("\n").slice(0, 1000));
   return { ok: true };
@@ -1111,7 +1238,7 @@ export function nextScheduledPostAt(sql: any): number | null {
 
 /** A scheduled post's new time (the founder's word), or none: back to the
  *  approvals (pending: approving again posts it now, or schedules it). */
-export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card } | { error: string } {
+export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card; reapprove?: string } | { error: string } {
   const row = getCard(sql, id);
   if (!row || row.kind !== "post") return { error: "No post card with this id (listPosts lists them)." };
   if (row.status !== "scheduled") return { error: `This post isn't scheduled (it is ${row.status}).` };
@@ -1120,13 +1247,27 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     payload = JSON.parse(row.payload || "{}");
   } catch {}
   if (at === null) {
-    const { scheduledAt: _s, ...rest } = payload;
+    const { scheduledAt: _s, _approvedBy: _a, ...rest } = payload;
     const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
     return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
   }
   const checked = normalizePayload(sql, "post", { ...payload, scheduledAt: at, ...(timeZone !== undefined ? { timeZone } : {}) }, true);
   if ("error" in checked) return checked;
   const when = postSchedule(checked.payload)!;
+  // A colleague approved it for its old time: the new one waits for their
+  // approval again (or the founder's), nothing frozen kept
+  const who = typeof payload._approvedBy === "string" ? payload._approvedBy : "";
+  if (who) {
+    const { _targets: _t, _mediaHash: _m, _approvedBy: _a, ...fresh } = checked.payload;
+    const done = [...sql.exec(
+      "UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id",
+      JSON.stringify(fresh),
+      `Moved to ${when.label}: ${who} approved the old time, so it waits for approval again (theirs or yours).`,
+      id,
+      row.payload
+    )].length > 0;
+    return done ? { card: formatCard(getCard(sql, id), slug), reapprove: who } : { error: "This card was just handled by someone else." };
+  }
   const on = String(row.result || "").match(/ on ([^\n]+)\.$/)?.[1];
   const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.`, id)].length > 0;
   return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
