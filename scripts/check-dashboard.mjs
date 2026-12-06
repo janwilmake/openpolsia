@@ -265,8 +265,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       docs.includes("Add custom MCP server") &&
       !/firmkit\.cc\/(mcp|docs)/.test(docs)
   );
-  const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /openpolsia|firmkit/.test(h) && !h.startsWith("mailto:"));
-  check("docs: links to our own pages are relative", ownLinks.every((h) => h.startsWith("https://github.com/")), ownLinks.join(", "));
+  const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(h));
+  check("docs: links to our own pages are relative", ownLinks.length === 0, ownLinks.join(", "));
   for (const f of ["public/mcp.html", "public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
     check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
   }
