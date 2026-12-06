@@ -1,7 +1,7 @@
 // The newsletter's tools (newsletter.ts): listSubscribers, draftNewsletter
 // and sendToList. The same on both brands. sendToList never sends to the
-// list: it sends a test to the founder, or makes a card that only the
-// founder's approval sends (cards.ts founder-only actions).
+// list by itself: it sends a test to the founder, makes a card that only an
+// approval sends (cards.ts founder-only actions), or stops a send.
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { createCard } from "../../platform/cards";
@@ -14,7 +14,7 @@ export function newsletterTools(ctx: ToolContext) {
   const noApps = { error: "This company has no apps yet: the list starts with a sign-up form (the grow skill's list.md)." };
   return {
     listSubscribers: tool({
-      description: `The company's newsletter list: counts by status and by source (?ref), the newest subscribers, the newsletters and the Turnstile site key for forms. ${NO_IMPORT}`,
+      description: `The company's newsletter list: whether it is on, counts by status and by source (?ref), the newest subscribers, the newsletters and the Turnstile site key for forms. ${NO_IMPORT}`,
       inputSchema: z.object({}),
       execute: async () => {
         const l = list();
@@ -24,17 +24,16 @@ export function newsletterTools(ctx: ToolContext) {
     }),
 
     draftNewsletter: tool({
-      description: `Save a newsletter draft (subject and a markdown or html body), or change one (id). Sends nothing. The footer (postal address, Unsubscribe) is added. ${NO_IMPORT}`,
+      description: `Save a newsletter draft (a subject and a Markdown body), or change one (id). Sends nothing. The footer (postal address, Unsubscribe) is added. ${NO_IMPORT}`,
       inputSchema: z.object({
         subject: z.string().describe("The subject line"),
-        markdown: z.string().optional().describe("The body in Markdown (or html)"),
-        html: z.string().optional().describe("The body as html (or markdown)"),
+        markdown: z.string().describe("The body in Markdown: headings, paragraphs, lists, bold, italic, links"),
         id: z.string().optional().describe("A draft to change")
       }),
-      execute: async (input) => {
+      execute: async ({ subject, markdown, id }) => {
         const l = list();
         if (!l) return noApps;
-        const out = await l.draft(input);
+        const out = await l.draft({ subject, markdown, id });
         if ("newsletter" in out) ctx.onDataChange?.("newsletter");
         return out;
       }
@@ -42,15 +41,21 @@ export function newsletterTools(ctx: ToolContext) {
 
     sendToList: tool({
       description:
-        "test: true emails the draft to the founder only. Without test it never sends: it puts a card (subject, recipient count, preview) in the founder's approvals, and only their approval sends it, in batches. Needs a test of this version and the postal address (updateCompany). " +
+        "test: true emails the founder only; stop: true stops a send. Otherwise it never sends: it makes a card (subject, count, preview) in the founder's approvals; only an approval sends it, 10% first. Needs a tested version and the postal address (updateCompany). " +
         NO_IMPORT,
       inputSchema: z.object({
         id: z.string().describe("The newsletter (draftNewsletter)"),
-        test: z.boolean().optional().describe("Email a test to the founder's own address")
+        test: z.boolean().optional().describe("Email a test to the founder's own address"),
+        stop: z.boolean().optional().describe("Stop sending it now")
       }),
-      execute: async ({ id, test }) => {
+      execute: async ({ id, test, stop }) => {
         const l = list();
         if (!l) return noApps;
+        if (stop) {
+          const out = l.stopSend(id);
+          if ("stopped" in out) ctx.onDataChange?.("newsletter");
+          return out;
+        }
         if (test) return l.test(id);
         const out = await l.requestCard(id, (c) => createCard(ctx.sql, siteOf(ctx), { kind: "newsletter", ...c }, ctx.mcp ? "mcp" : "operator", { allowAction: true }));
         if ("card" in out) ctx.onDataChange?.("card");

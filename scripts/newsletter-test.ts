@@ -16,7 +16,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AppGateway } from "../src/capabilities/hosting/apps";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
-import { APP_MAIL_LIMITS, tripBreaker, resetBreaker } from "../src/capabilities/email/app-mail";
+import { APP_MAIL_LIMITS, tripBreaker, resetBreaker, eventTags } from "../src/capabilities/email/app-mail";
+import { shortHash } from "../src/capabilities/email/mail";
 import {
   LIST_API_HOST,
   NEWSLETTER_LIMITS,
@@ -105,6 +106,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const body = JSON.parse(await req.text());
     if (sent.status !== 200) return Response.json({ statusCode: sent.status, name: "x", message: "refused by resend" }, { status: sent.status });
     if (u.pathname === "/emails/batch") {
+      // An address Resend refuses fails the whole (strict) batch
+      if (body.some((e: any) => String(e.to[0]).startsWith("bad"))) return Response.json({ statusCode: 422, name: "validation_error", message: "Invalid `to` field." }, { status: 422 });
       sent.batches.push({ body, idem: req.headers.get("idempotency-key") });
       return Response.json({ data: body.map((_: unknown, i: number) => ({ id: `re_b${sent.batches.length}_${i}` })) });
     }
@@ -172,8 +175,9 @@ async function signup(t: Awaited<ReturnType<typeof setup>>, fields: Record<strin
   return { status: res.response.status, text: await res.response.text() };
 }
 
+/** The website with the sign-up template, live; the list on (a postal address) unless postal: false. */
 async function withSite(opts: { paid?: boolean; young?: boolean; postal?: boolean } = {}) {
-  const t = await setup(opts);
+  const t = await setup({ ...opts, postal: opts.postal ?? true });
   t.c.write("apps/site/index.js", SIGNUP_WORKER_TEMPLATE);
   t.c.write("apps/site/index.html", "<h1>Acme</h1>");
   const out = await t.c.apps.deploy({ name: "site" }, "acme");
@@ -188,16 +192,18 @@ const page = async (env: any, url: string, method = "GET", now?: number) => {
   return { status: res.status, text: await res.text() };
 };
 
-/** Confirmed subscribers put in directly (as the confirm page leaves them). */
+/** Subscribers put in directly (as the confirm page leaves them; a pending
+ *  one with its confirmation sent). */
 function seed(t: Awaited<ReturnType<typeof setup>>, n: number, status = "confirmed", prefix = "sub") {
   for (let i = 0; i < n; i++) {
     const email = `${prefix}${i}@example.com`;
     t.c.sql.exec(
-      "INSERT INTO list_subscriber (env, address, email, status, app, source, asked_at, confirmed_at) VALUES ('production', ?, ?, ?, 'site', 'launch', ?, ?)",
+      "INSERT INTO list_subscriber (env, address, email, status, app, source, asked_at, confirm_sent_at, confirmed_at) VALUES ('production', ?, ?, ?, 'site', 'launch', ?, ?, ?)",
       email,
       email,
       status,
       Date.now() - 1000 - i,
+      Date.now() - 900 - i,
       status === "confirmed" ? Date.now() - 500 - i : null
     );
   }
@@ -213,18 +219,19 @@ async function readyLetter(t: Awaited<ReturnType<typeof setup>>) {
 
 // ---------- The double opt-in ----------
 
-await test("a ticked box: a pending subscriber with form, page and ?ref, and OpenPolsia's confirmation from the company address (no \"email\": true needed)", async () => {
+await test("a ticked box: a pending subscriber with form, page, ?ref and the consent wording, and OpenPolsia's confirmation from the company address (no \"email\": true needed)", async () => {
   const t = await withSite();
   try {
-    const r = await signup(t, { email: "Ada@Example.com", newsletter: "yes", form: "home-waitlist" }, { ref: "launch" });
+    const r = await signup(t, { email: "Ada@Example.com", newsletter: "yes", form: "home-waitlist", consent: "Email me when it launches. Unsubscribe any time." }, { ref: "launch" });
     assert.equal(r.status, 200);
-    assert.match(r.text, /Check your inbox and confirm your subscription/);
+    assert.match(r.text, /Check your inbox and confirm your subscription \(the email may take a few minutes\)/);
     const [row] = t.rows();
     assert.equal(row.status, "pending");
     assert.equal(row.email, "ada@example.com");
     assert.equal(row.form, "home-waitlist");
     assert.equal(row.source, "launch");
     assert.equal(row.page, "/");
+    assert.equal(row.consent, "Email me when it launches. Unsubscribe any time.");
     assert.ok(row.confirm_sent_at && row.asked_at, "when it was asked and the email sent");
     assert.ok(!("ip" in row), "no IP address stored");
     assert.equal(sent.single.length, 1, "one confirmation");
@@ -238,6 +245,27 @@ await test("a ticked box: a pending subscriber with form, page and ?ref, and Ope
     // A box not ticked: no subscriber, no email
     const plain = await signup(t, { email: "bob@example.com" });
     assert.match(plain.text, /You're on the list/);
+    assert.equal(t.rows().length, 1);
+    assert.equal(sent.single.length, 1);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the list is off until the company has a postal address: a ticked box is only kept with the sign-up (live forms from before don't start mailing)", async () => {
+  const t = await withSite({ postal: false });
+  try {
+    const r = await signup(t, { email: "ada@example.com", newsletter: "yes" });
+    assert.equal(r.status, 200);
+    assert.match(r.text, /You're on the list/);
+    assert.equal(t.rows().length, 0, "no subscriber");
+    assert.equal(sent.single.length, 0, "no email");
+    const o = await t.tool("listSubscribers");
+    assert.equal(o.list.on, false);
+    assert.match(o.note, /off until the company's postal address is set/);
+    t.db.prepare(`UPDATE company SET postal_address = 'Keizersgracht 1, 1015 CJ Amsterdam, NL' WHERE id = 'c1'`).run();
+    await t.list.facts(true);
+    await signup(t, { email: "bo@example.com", newsletter: "yes" });
     assert.equal(t.rows().length, 1);
     assert.equal(sent.single.length, 1);
   } finally {
@@ -272,8 +300,9 @@ await test("confirm link: a button page (scanners only GET), signed, expires aft
     const again = await page(t.c.workerEnv, link, "POST");
     assert.equal(again.status, 200);
     assert.match(again.text, /it already was/);
-    // A confirmed address signing up again: no new email
-    await signup(t, { email: "ada@example.com", newsletter: "yes" });
+    // A confirmed address signing up again: no new email, nothing said about it
+    const repeat = await signup(t, { email: "ada@example.com", newsletter: "yes" });
+    assert.match(repeat.text, /You're on the list/);
     assert.equal(sent.single.length, 1);
     // A newer request replaces the older link (after 24 hours a new email goes out)
     await signup(t, { email: "bo@example.com", newsletter: "yes" });
@@ -316,24 +345,65 @@ await test("preview: the confirmation goes to the founder only; preview subscrib
   }
 });
 
-await test("confirmations are limited: 30 an hour per company, app email's per-recipient limits and suppression", async () => {
+await test("confirmations under a limit wait and go from the alarm (honest message); a suppressed address never gets one; 30 an hour per company", async () => {
   const t = await withSite();
   try {
     t.c.apps.appMailSuppress("bounced@example.com", "bounced");
-    const r = await t.list.subscribe("site", "production", { email: "bounced@example.com" });
-    assert.equal(r.ok, false, "a suppressed address gets no confirmation");
-    // App email's own limits hold too (6 a minute per company): one more now waits
-    for (let i = 0; i < 6; i++) assert.equal((await t.list.subscribe("site", "production", { email: `p${i}@example.com` })).ok, true);
-    const busy = await t.list.subscribe("site", "production", { email: "p6@example.com" });
-    assert.equal(busy.ok, false);
-    assert.match((busy as any).error, /a minute/);
-    // 30 confirmations in the last hour: no more
-    for (let i = 6; i < NEWSLETTER_LIMITS.pendingPerHour; i++) {
+    assert.deepEqual(await t.list.subscribe("site", "production", { email: "bounced@example.com" }), { ok: true, status: "pending" });
+    assert.equal(sent.single.length, 0, "a suppressed address gets no confirmation");
+    assert.equal(t.rows()[0].tries, NEWSLETTER_LIMITS.confirmTries, "and none is tried again");
+    // App email's own limit (6 a minute per company): the 7th waits for the alarm
+    for (let i = 0; i < 6; i++) await t.list.subscribe("site", "production", { email: `p${i}@example.com` });
+    assert.equal(sent.single.length, 6);
+    const r = await signup(t, { email: "p6@example.com", newsletter: "yes" });
+    assert.match(r.text, /may take a few minutes/, "the visitor is told it may take a few minutes");
+    assert.equal(sent.single.length, 6, "not now");
+    const now = Date.now();
+    const at = t.list.nextAt(now)!;
+    assert.ok(at > now && at <= now + NEWSLETTER_LIMITS.confirmRetryMs, "the alarm comes back for it");
+    await t.list.tick(now);
+    assert.equal(sent.single.length, 6, "not before its retry time");
+    // A minute later app email has room again
+    t.c.sql.exec("DELETE FROM app_mail_rcpt");
+    await t.list.tick(now + NEWSLETTER_LIMITS.confirmRetryMs);
+    assert.equal(sent.single.length, 7);
+    assert.deepEqual(sent.single[6].to, ["p6@example.com"]);
+    assert.ok(t.rows().find((x) => x.address === "p6@example.com").confirm_sent_at);
+    assert.equal(t.list.nextAt(now + NEWSLETTER_LIMITS.confirmRetryMs), null, "nothing waits");
+    // 30 confirmations in the last hour: the next one waits
+    t.c.sql.exec("DELETE FROM app_mail_rcpt");
+    for (let i = 7; i < NEWSLETTER_LIMITS.pendingPerHour; i++) {
       t.c.sql.exec("INSERT OR REPLACE INTO list_subscriber (env, address, email, status, app, asked_at, confirm_sent_at) VALUES ('production', ?, ?, 'pending', 'site', ?, ?)", `p${i}@example.com`, `p${i}@example.com`, Date.now(), Date.now());
     }
-    const over = await t.list.subscribe("site", "production", { email: "one-more@example.com" });
-    assert.equal(over.ok, false);
-    assert.match((over as any).error, /Too many sign-ups/);
+    await t.list.subscribe("site", "production", { email: "one-more@example.com" });
+    assert.equal(sent.single.length, 7);
+    const waiting = t.rows().find((x) => x.address === "one-more@example.com");
+    assert.equal(waiting.status, "pending");
+    assert.equal(waiting.confirm_sent_at, null);
+    assert.equal(waiting.tries, 1);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("list bombing: at most 3 confirmations a day to one address across all companies; none in the week after it unsubscribed", async () => {
+  const t = await withSite();
+  try {
+    // Two other companies already sent this address its 3 for today
+    t.db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, 3)`).run(new Date().toISOString().slice(0, 10), `list_confirm:${await shortHash("victim@example.com")}`);
+    await signup(t, { email: "Victim+x@example.com", newsletter: "yes" });
+    assert.equal(sent.single.length, 0, "no fourth today");
+    assert.equal(t.rows()[0].confirm_sent_at, null);
+    // Unsubscribed: no confirmation for a week
+    seed(t, 1, "confirmed", "left");
+    t.list.unsubscribe("left0@example.com");
+    await signup(t, { email: "left0@example.com", newsletter: "yes" });
+    assert.equal(sent.single.length, 0);
+    assert.equal(t.rows().find((x) => x.address === "left0@example.com").status, "unsubscribed");
+    t.c.sql.exec("UPDATE list_subscriber SET unsubscribed_at = ? WHERE address = 'left0@example.com'", Date.now() - 8 * DAY);
+    await signup(t, { email: "left0@example.com", newsletter: "yes" });
+    assert.equal(sent.single.length, 1, "a week later they can sign up again");
+    assert.equal(t.rows().find((x) => x.address === "left0@example.com").status, "pending");
   } finally {
     t.c.cleanup();
   }
@@ -341,7 +411,7 @@ await test("confirmations are limited: 30 an hour per company, app email's per-r
 
 // ---------- Turnstile ----------
 
-await test("Turnstile: off without keys; on the apps domain a newsletter sign-up needs a good token; own domains rely on the limits", async () => {
+await test("Turnstile: only our widget, only for a ticked box on an apps domain; the sign-up is always saved; the founder's own widget is never checked", async () => {
   const t = await withSite();
   try {
     // Off: no token needed, none checked
@@ -351,25 +421,31 @@ await test("Turnstile: off without keys; on the apps domain a newsletter sign-up
     t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
     t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
     const missing = await signup(t, { email: "b@example.com", newsletter: "yes" });
-    assert.equal(missing.status, 400);
-    assert.match(missing.text, /not a robot/);
+    assert.equal(missing.status, 200, "the sign-up is saved");
+    assert.match(missing.text, /For the newsletter, tick &quot;I'm not a robot&quot; and send the form again/);
     const bad = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "forged" });
-    assert.equal(bad.status, 400);
-    assert.equal(t.rows().length, 1, "refused: no subscriber, no email");
-    assert.equal(sent.single.length, 1);
+    assert.equal(bad.status, 200);
+    assert.equal(t.rows().length, 1, "no subscriber");
+    assert.equal(sent.single.length, 1, "no email");
     const good = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
-    assert.equal(good.status, 200);
+    assert.match(good.text, /Check your inbox/);
     assert.equal(t.rows().length, 2);
     // A token solved on another host isn't this form's
     turnstile.hostname = "evil.openpolsia.app";
-    assert.equal((await signup(t, { email: "c@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" })).status, 400);
+    await signup(t, { email: "c@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
+    assert.equal(t.rows().length, 2);
     turnstile.hostname = "acme.openpolsia.app";
-    // A form without the box: no token needed; a wrong token still refuses it
-    assert.equal((await signup(t, { email: "d@example.com" })).status, 200);
-    assert.equal((await signup(t, { email: "e@example.com", "cf-turnstile-response": "forged" })).status, 400);
-    // The company's own domain isn't in the widget: no token needed there
-    assert.equal((await signup(t, { email: "f@example.com", newsletter: "yes" }, { host: "www.acme.example" })).status, 200);
-    // The token isn't kept with the sign-up
+    // A form without the box: its token (the founder's own widget) is never checked
+    const calls = turnstile.calls;
+    const own = await signup(t, { email: "e@example.com", "cf-turnstile-response": "the-founders-own-token" });
+    assert.equal(own.status, 200);
+    assert.match(own.text, /You're on the list/);
+    assert.equal(turnstile.calls, calls, "not sent to Cloudflare");
+    // The company's own domain isn't in our widget: no token needed or checked there
+    const custom = await signup(t, { email: "f@example.com", newsletter: "yes", "cf-turnstile-response": "the-founders-own-token" }, { host: "www.acme.example" });
+    assert.match(custom.text, /Check your inbox/);
+    assert.equal(turnstile.calls, calls);
+    assert.equal(t.rows().length, 3);
     const o = await t.tool("listSubscribers");
     assert.equal(o.turnstile.siteKey, "0x4AAA_site");
   } finally {
@@ -426,7 +502,7 @@ await test("tools: in the MCP list with titles; descriptions say no imported lis
     seed(t, 2);
     t.c.sql.exec("INSERT INTO list_subscriber (env, address, email, status, app, asked_at) VALUES ('production', 'x@example.com', 'x@example.com', 'pending', 'site', 1)");
     const o = await t.tool("listSubscribers");
-    assert.deepEqual(o.list, { confirmed: 2, pending: 1, unsubscribed: 0, suppressed: 0, sendable: 2 });
+    assert.deepEqual(o.list, { on: false, confirmed: 2, pending: 1, unsubscribed: 0, suppressed: 0, sendable: 2 });
     assert.deepEqual(o.bySource[0], { source: "launch", confirmed: 2, pending: 0, unsubscribed: 0 });
     assert.match(o.recent, /^<<<UNTRUSTED INPUT/);
     assert.equal(o.turnstile, null);
@@ -437,10 +513,17 @@ await test("tools: in the MCP list with titles; descriptions say no imported lis
   }
 });
 
-await test("draftNewsletter: subject and one body; no placeholders; sizes; changing a draft undoes its test", async () => {
+await test("draftNewsletter: Markdown only (no html can hide the footer); no placeholders; the whole email under 90 KB (Gmail clips); changing a draft undoes its test", async () => {
   const t = await setup({ postal: true });
   try {
-    assert.match((await t.tool("draftNewsletter", { subject: "Hi", markdown: "a", html: "<p>a</p>" })).error, /one of them/);
+    assert.ok(!("html" in (newsletterTools({} as any).draftNewsletter as any).inputSchema.shape), "no html input");
+    assert.match((await t.tool("draftNewsletter", { subject: "Hi", markdown: "" })).error, /markdown is required/);
+    assert.match((await t.tool("draftNewsletter", { subject: "Hi", markdown: "**b** ".repeat(9000) })).error, /clipped/, "small Markdown, big html");
+    const hidden = await t.tool("draftNewsletter", { subject: "Hi", markdown: '<style>.f{display:none}</style><!-- <div style="display:none"> -->Hi' });
+    assert.ok(hidden.newsletter);
+    const r = renderNewsletter(t.list.get(hidden.newsletter.id)!, { name: "A", postal: "Main St 1, Town", site: "acme", siteHost: "acme.openpolsia.app" }, "https://openpolsia.com/list/unsubscribe?x");
+    assert.doesNotMatch(r.html, /<style>|<!--|<div style="display:none">/, "the author's html is text");
+    assert.match(r.html, />Unsubscribe<\/a>/);
     assert.match((await t.tool("draftNewsletter", { subject: "Hi\nBcc: x", markdown: "a" })).error, /one line/);
     assert.match((await t.tool("draftNewsletter", { subject: "Hi {{first_name}}", markdown: "a" })).error, /placeholders/);
     assert.match((await t.tool("draftNewsletter", { subject: "Hi", markdown: "x".repeat(NEWSLETTER_LIMITS.bodyBytes + 1) })).error, /at most/);
@@ -558,15 +641,22 @@ async function drain(t: Awaited<ReturnType<typeof setup>>, id: string, from = Da
 const emailsSent = () => sent.batches.reduce((n, b) => n + b.body.length, 0);
 const WAIT = NEWSLETTER_LIMITS.sliceWaitMs;
 
-await test("approve: only confirmed, not unsubscribed, not suppressed subscribers; one-click headers and footer per recipient; billed and counted", async () => {
+await test("approve: at most the card's count of confirmed, not unsubscribed, not suppressed subscribers; one-click headers and footer per recipient; billed and counted", async () => {
   const t = await setup({ postal: true });
   try {
     seed(t, 3);
     seed(t, 1, "pending", "pend");
     seed(t, 1, "unsubscribed", "gone");
     t.c.apps.appMailSuppress("sub2@example.com", "bounced");
-    const { id, card } = await approved(t);
+    const id = await readyLetter(t);
+    const asked = await t.tool("sendToList", { id });
+    assert.equal(asked.recipients, 2);
+    // Someone confirms after the card was made: not in this send
+    seed(t, 1, "confirmed", "late");
+    t.c.sql.exec("UPDATE list_subscriber SET confirmed_at = ? WHERE address = 'late0@example.com'", Date.now() + 1000);
+    const card = ((await decideCard(t.sender, asked.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any).card;
     assert.match(card.result, /Sending to 2 subscribers, 100 a minute: first 1, the rest 30 minutes later/);
+    assert.match(card.result, /1 more wait for the next approved send/);
     assert.equal(t.list.get(id)!.status, "sending");
     assert.equal(sent.batches.length, 0, "the alarm sends, not the approval");
     await drain(t, id);
@@ -587,6 +677,11 @@ await test("approve: only confirmed, not unsubscribed, not suppressed subscriber
     assert.equal(billed.amount, 3, "two sent and the test");
     const stat = t.db.prepare("SELECT sent FROM app_mail_stat WHERE scope = 'apps'").get() as any;
     assert.equal(stat.sent, 2, "live app email's count (the breaker's)");
+    // The one who confirmed later: a card for them; once they have it, nobody is left
+    const rest = await t.tool("sendToList", { id });
+    assert.equal(rest.recipients, 1);
+    assert.ok(!((await decideCard(t.sender, rest.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any).error);
+    await drain(t, id);
     assert.match((await t.tool("sendToList", { id })).error, /sent to everyone/);
   } finally {
     t.c.cleanup();
@@ -604,15 +699,17 @@ await test("the first slice: 10% (at least 1, at most 200) first; nothing more w
     await t.list.tick(now);
     assert.equal(emailsSent(), 5);
     assert.equal(t.list.nextAt(), now + WAIT);
-    assert.match(String(t.list.get(id)!.note), /First 5 sent; the other 45 go at \d\d:\d\d UTC if none of these bounce or complain/);
-    // One bounce in the slice: under app email's limits
-    const r = t.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 1").toArray()[0] as any;
-    t.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
+    assert.match(String(t.list.get(id)!.note), /First 5 sent; the other 45 go at \d\d:\d\d UTC if they don't bounce or complain/);
+    // One bounce and one complaint in the slice: under the minimum counts
+    const [r, q] = t.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 2").toArray() as any[];
+    t.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now(), newsletter: true });
+    t.c.apps.appMailEvent({ type: "complained", resendId: q.resend_id, app: "newsletter", env: "production", to: q.email, at: Date.now(), newsletter: true });
     await t.list.tick(now + WAIT - 60_000);
     assert.equal(emailsSent(), 5, "not within the window");
     await t.list.tick(now + WAIT);
-    assert.equal(emailsSent(), 50);
+    assert.equal(emailsSent(), 50, "the rest went");
     assert.equal(t.list.get(id)!.status, "sent");
+    assert.equal(t.c.apps.mail.paused(), null, "a newsletter's bounce and complaint don't count toward app email's pause");
   } finally {
     t.c.cleanup();
   }
@@ -641,37 +738,87 @@ await test("the first slice: 10% (at least 1, at most 200) first; nothing more w
   }
 });
 
-await test("the first slice bounces over app email's limit: the rest never goes, the send stops and the founder gets a card saying why", async () => {
+await test("rates, not counts: a slice over 5% bounces (at least 3) or 0.1% complaints (at least 2) stops the send with a card; app email pauses only when really bad", async () => {
+  const bounce = (t: Awaited<ReturnType<typeof setup>>, n: number, type: "bounced" | "complained" = "bounced") => {
+    const rows = t.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT ?", n).toArray() as any[];
+    for (const r of rows) {
+      t.c.apps.appMailEvent({ type, ...(type === "bounced" ? { bounceType: "Permanent" } : {}), resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now(), newsletter: true });
+    }
+  };
   const t = await setup({ postal: true });
   try {
-    // The company's own app email this week keeps its pause rate low: only the slice's check stops this
-    const day = new Date().toISOString().slice(0, 10);
-    t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_mail', 2000)", day);
     seed(t, 500);
     const { id, out } = await approved(t);
     assert.equal(out.firstSlice, 50);
     const now = Date.now();
     await t.list.tick(now);
     assert.equal(emailsSent(), 50);
-    const rows = t.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 2").toArray() as any[];
-    for (const r of rows) t.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
-    assert.equal(t.c.apps.mail.paused(), null, "the company's email isn't paused");
-    assert.match(String(t.list.sliceReason(id, 0)), /2 of the first 50 bounced \(the limit is under 3%\)/);
+    // 2 of 50 (4%): normal for a list, the send goes on
+    bounce(t, 2);
+    assert.equal(t.list.sendReason(id, 0), null);
+    // A third (6%): over the limit
+    t.c.sql.exec("UPDATE newsletter_send SET status = 'sent' WHERE status = 'bounced'");
+    bounce(t, 3);
+    assert.match(String(t.list.sendReason(id, 0)?.reason), /3 of 50 \(6\.0%\) bounced \(the limit is 5%\)/);
+    assert.equal(t.c.apps.mail.paused(), null, "the apps' email keeps going");
     await t.list.tick(now + WAIT);
     assert.equal(emailsSent(), 50, "the rest didn't go");
     const n = t.list.get(id)!;
     assert.equal(n.status, "stopped");
-    assert.match(String(n.note), /Stopped after the first 50: 2 of the first 50 bounced/);
+    assert.match(String(n.note), /Stopped after 50 of this send: 3 of 50 \(6\.0%\) bounced/);
     const card = t.c.sql.exec("SELECT * FROM card WHERE kind = 'other' AND title LIKE 'Newsletter stopped%'").toArray()[0] as any;
     assert.ok(card, "a card for the founder");
     assert.equal(card.title, "Newsletter stopped: We launched");
-    assert.match(card.body, /went to the first 50 subscribers only: 2 of the first 50 bounced/);
+    assert.match(card.body, /went to 50 subscribers only: 3 of 50 \(6\.0%\) bounced/);
+    assert.doesNotMatch(card.body, /paused too/);
     assert.equal(t.list.nextAt(), null);
-    // Complaints: the same limit as app email's (2)
-    t.c.sql.exec("UPDATE newsletter_send SET status = 'complained' WHERE status = 'sent' AND rowid IN (SELECT rowid FROM newsletter_send WHERE status = 'sent' LIMIT 2)");
-    assert.match(String(t.list.sliceReason(id, 0)), /marked it as spam/);
+    // Complaints: 2 of 50
+    t.c.sql.exec("UPDATE newsletter_send SET status = 'sent' WHERE status = 'bounced'");
+    t.c.sql.exec("UPDATE newsletter_send SET status = 'complained' WHERE rowid IN (SELECT rowid FROM newsletter_send WHERE status = 'sent' LIMIT 2)");
+    assert.match(String(t.list.sendReason(id, 0)?.reason), /2 of 50 \(4\.0%\) marked it as spam/);
   } finally {
     t.c.cleanup();
+  }
+  // Really bad (20 bounces, 40%): the apps' email pauses too
+  const s = await setup({ postal: true });
+  try {
+    seed(s, 500);
+    const { id } = await approved(s);
+    const now = Date.now();
+    await s.list.tick(now);
+    bounce(s, 20);
+    assert.equal(s.list.sendReason(id, 0)?.severe, true);
+    await s.list.tick(now + WAIT);
+    assert.equal(s.list.get(id)!.status, "stopped");
+    assert.match(String(s.c.apps.mail.paused()?.reason), /a newsletter's 20 of 50/);
+    const card = s.c.sql.exec("SELECT body FROM card WHERE title LIKE 'Newsletter stopped%'").toArray()[0] as any;
+    assert.match(card.body, /Your apps' email is paused too/);
+  } finally {
+    s.c.cleanup();
+  }
+  // Checked before every batch, not only after the slice
+  const b = await setup({ postal: true });
+  try {
+    b.c.sql.exec("INSERT INTO newsletter (id, subject, format, body, hash, status, created_at, updated_at, completed_at) VALUES ('old', 'Before', 'markdown', 'x', 'h', 'sent', 1, 1, 1)");
+    seed(b, 2000);
+    const { id } = await approved(b);
+    let now = Date.now();
+    await b.list.tick(now);
+    await b.list.tick((now += NEWSLETTER_LIMITS.tickMs));
+    assert.equal(emailsSent(), 200, "the slice (200: two batches of 100)");
+    await b.list.tick((now += WAIT));
+    await b.list.tick((now += NEWSLETTER_LIMITS.tickMs));
+    assert.equal(emailsSent(), 400, "then two more batches");
+    // 1 complaint in 400: under the minimum; 2: over 0.1% (0.5%)
+    bounce(b, 1, "complained");
+    await b.list.tick((now += NEWSLETTER_LIMITS.tickMs));
+    assert.equal(emailsSent(), 500);
+    bounce(b, 2, "complained");
+    await b.list.tick((now += NEWSLETTER_LIMITS.tickMs));
+    assert.equal(emailsSent(), 500);
+    assert.equal(b.list.get(id)!.status, "stopped");
+  } finally {
+    b.c.cleanup();
   }
 });
 
@@ -814,15 +961,15 @@ await test("breaker, pause and APP_MAIL_OFF stop a newsletter mid-way; sendToLis
     const { id } = await approved(p);
     const now = Date.now();
     await p.list.tick(now);
-    // Two spam complaints from the newsletter: the company's email pauses (app-mail.ts thresholds)
-    const ids = p.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 2").toArray() as any[];
-    for (const r of ids) p.c.apps.appMailEvent({ type: "complained", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
-    assert.ok(p.c.apps.mail.paused(), "paused");
-    for (const r of ids) {
-      assert.equal((p.c.sql.exec("SELECT status FROM newsletter_send WHERE resend_id = ?", r.resend_id).toArray()[0] as any).status, "complained");
-      assert.equal(p.rows().find((s) => s.email === r.email).status, "unsubscribed", "a complaint unsubscribes");
-      assert.ok(p.c.apps.mail.isSuppressed(r.email), "and suppresses");
-    }
+    // A spam complaint from the newsletter: unsubscribed and suppressed, not counted toward app email's pause
+    const [r] = p.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 1").toArray() as any[];
+    p.c.apps.appMailEvent({ type: "complained", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now(), newsletter: true });
+    assert.equal((p.c.sql.exec("SELECT status FROM newsletter_send WHERE resend_id = ?", r.resend_id).toArray()[0] as any).status, "complained");
+    assert.equal(p.rows().find((s) => s.email === r.email).status, "unsubscribed", "a complaint unsubscribes");
+    assert.ok(p.c.apps.mail.isSuppressed(r.email), "and suppresses");
+    assert.equal(p.c.apps.mail.paused(), null);
+    // The company's email paused (its apps' bounces): the newsletter stops
+    p.c.apps.mail.pause("4 of your apps' emails bounced within 10 minutes.");
     await p.list.tick(now + WAIT);
     assert.equal(sent.batches.length, 1);
     assert.equal(p.list.get(id)!.status, "stopped");
@@ -867,7 +1014,7 @@ await test("a refused batch is retried (places given back), then stops after 5; 
     const { id } = await approved(b);
     await b.list.tick();
     const r = b.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 1").toArray()[0] as any;
-    b.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
+    b.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now(), newsletter: true });
     assert.equal((b.c.sql.exec("SELECT status FROM newsletter_send WHERE resend_id = ?", r.resend_id).toArray()[0] as any).status, "bounced");
     assert.ok(b.c.apps.mail.isSuppressed(r.email));
     const o = await b.tool("listSubscribers");
@@ -883,6 +1030,54 @@ await test("a refused batch is retried (places given back), then stops after 5; 
     assert.equal(b.list.get(id)!.status, "sent");
   } finally {
     b.c.cleanup();
+  }
+});
+
+await test("one address Resend refuses fails alone: the batch is split, that one is marked failed, the rest goes", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 9);
+    seed(t, 1, "confirmed", "bad");
+    const { id } = await approved(t);
+    await drain(t, id);
+    assert.equal(t.list.get(id)!.status, "sent");
+    assert.equal(emailsSent(), 9, "everyone but the refused address");
+    const failed = t.c.sql.exec("SELECT email FROM newsletter_send WHERE status = 'failed'").toArray() as any[];
+    assert.deepEqual(failed.map((x) => x.email), ["bad0@example.com"]);
+    const billed = t.c.sql.exec("SELECT amount FROM usage_month WHERE app = 'newsletter' AND metric = 'emails'").toArray()[0] as any;
+    assert.equal(billed.amount, 10, "9 sent and the test");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("sendToList stop ends a send in progress; again makes a card for the rest; the test respects a pause; newsletter events carry their own tag", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 50);
+    const { id } = await approved(t);
+    await t.list.tick();
+    assert.equal(emailsSent(), 5);
+    const stopped = await t.tool("sendToList", { id, stop: true });
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.sent, 5);
+    assert.equal(t.list.get(id)!.status, "stopped");
+    assert.equal(t.list.nextAt(), null);
+    await t.list.tick(Date.now() + WAIT);
+    assert.equal(emailsSent(), 5, "nothing more");
+    assert.match((await t.tool("sendToList", { id, stop: true })).error, /isn't being sent/);
+    const again = await t.tool("sendToList", { id });
+    assert.equal(again.recipients, 45);
+    // A paused company gets no test either
+    t.c.apps.mail.pause("test");
+    assert.match((await t.tool("sendToList", { id: (await t.tool("draftNewsletter", { subject: "Two", markdown: "Hi" })).newsletter.id, test: true })).error, /No test now: the company's email is paused/);
+    // Newsletter email carries op_kind newsletter; the webhook reads it
+    const tags = sent.batches[0].body[0].tags;
+    assert.deepEqual(tags.find((x: any) => x.name === "op_kind"), { name: "op_kind", value: "newsletter" });
+    assert.deepEqual(eventTags(tags), { companyId: "c1", app: "newsletter", env: "production", newsletter: true });
+    assert.deepEqual(eventTags([{ name: "op_company", value: "c1" }, { name: "op_app", value: "newsletter" }, { name: "op_env", value: "production" }]), { companyId: "c1", app: "newsletter", env: "production" }, "an app named newsletter isn't one");
+  } finally {
+    t.c.cleanup();
   }
 });
 

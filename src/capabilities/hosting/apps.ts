@@ -1173,8 +1173,9 @@ export class CompanyApps {
       evalCompany: o.evalCompany,
       // The confirmation: app email of the form's app, with its limits
       sendMail: (app, env, email, idem) => this.mail.send(app, env, email, idem, { system: true }),
-      suppressed: (address) => this.mail.isSuppressed(address),
       paused: () => this.mail.paused(),
+      // A newsletter's really bad rates pause the apps' email too (card, owner alert)
+      pauseAppMail: (reason) => void this.mail.pause(reason),
       bill: (n) => this.usage.add("newsletter", { emails: n }),
       onQueued: () => this.o.onNewsletterQueued?.(),
       // The website for ?ref=newsletter links: its own domain when active

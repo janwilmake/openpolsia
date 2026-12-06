@@ -1,45 +1,55 @@
 // Newsletter / list (research/email-from-apps.md, phase 3; wave 7 in
 // research/tools-roi.md): "launch to your list".
 //
+// The list is on once the company has a postal address (updateCompany
+// postalAddress: every newsletter's footer needs it). Before that a ticked
+// box is only kept with the sign-up, as it always was.
+//
 // Sign-ups: a form that posts to /signup (handleSignup, app-runtime.ts)
-// with a newsletter checkbox (name="newsletter") asks for consent. The
-// runtime hands the address to AppGateway (apps.ts) at LIST_API_HOST, which
-// checks Cloudflare Turnstile (when set up for the form's host) and asks the
-// company DO to add a pending subscriber. OpenPolsia sends the confirmation
-// itself, a fixed email from the company address through app email
-// (app-mail.ts: its limits, suppression, pause and breaker; a preview copy
-// to the founder in preview), so no app can skip the double opt-in. The
+// with a newsletter checkbox (name="newsletter", and its wording in
+// name="consent") asks for consent. The runtime hands the address to
+// AppGateway (apps.ts) at LIST_API_HOST, which checks Cloudflare Turnstile
+// (only for a ticked box on an apps domain with our widget: never the
+// founder's own) and asks the company DO for a pending subscriber.
+// OpenPolsia sends the confirmation itself, a fixed email from the company
+// address through app email (app-mail.ts: its limits, suppression, pause
+// and breaker; a preview copy to the founder in preview), so no app can
+// skip the double opt-in. A confirmation that can't go now (a limit) is
+// tried again from the alarm. Each address gets at most 3 confirmations a
+// day across all companies, and none in the week after it unsubscribed. The
 // subscriber confirms on our page (LIST_CONFIRM_PATH: a signed link, valid
 // confirmDays, a button so link scanners don't confirm). Only confirmed
 // subscribers are on the list. Stored as proof, without IP addresses: when
-// consent was asked and confirmed, the form (its form field, else the
-// page) and the source (?ref). No imported lists.
+// consent was asked and confirmed, its wording, the form (its form field,
+// else the page) and the source (?ref). No imported lists.
 //
-// Sending: the AI drafts (draftNewsletter), sends a test to the founder
-// (sendToList test), then sendToList makes a card ("newsletter",
-// payload._action NEWSLETTER_SEND_ACTION): nothing goes out before the
-// founder approves it. Approving queues the confirmed, not unsubscribed,
-// not suppressed subscribers; the company DO's alarm sends them in Resend
-// batches, one batch a minute (perMinute), within the company's daily limit
-// (by plan, half in its first 7 days) and all companies' (accountDaily).
-// Each send starts with a slice (10%, at most 200) and waits 30 minutes:
-// the rest goes only if the slice stays under app email's bounce and
-// complaint limits; otherwise it stops and the founder gets a card. A
-// company's first newsletter goes to at most 500 (firstSendMax).
-// Every email has the company's postal address in its footer (refused
-// without one: updateCompany postalAddress), an Unsubscribe link and
-// List-Unsubscribe with one-click POST (RFC 8058). Bounces and complaints
-// come back through Resend's webhook (op_app "newsletter") into app email's
-// suppression list and the company's auto-pause; a pause, the circuit
-// breaker or APP_MAIL_OFF stops a newsletter mid-way (sendToList again
+// Sending: the AI drafts (draftNewsletter, Markdown only: no html can hide
+// the footer), sends a test to the founder (sendToList test), then
+// sendToList makes a card ("newsletter", payload._action
+// NEWSLETTER_SEND_ACTION): nothing goes out before the founder approves it.
+// Approving queues at most the card's count of confirmed, not unsubscribed,
+// not suppressed subscribers (a company's first newsletter at most
+// firstSendMax); the company DO's alarm sends them in Resend batches, one a
+// minute (perMinute), within the company's daily limit (by plan, half in
+// its first 7 days) and all companies' (accountDaily). Each send starts
+// with a slice (10%, at most 200) and waits 30 minutes; the rest goes only
+// while the send's bounce and complaint rates stay under NEWSLETTER_PAUSE
+// (checked again before every batch). Over them the send stops and the
+// founder gets a card; really bad rates also pause the company's app
+// email. Every email has the company's postal address in its footer, an
+// Unsubscribe link and List-Unsubscribe with one-click POST (RFC 8058).
+// Bounces and complaints come back through Resend's webhook (tag op_kind
+// "newsletter") into app email's suppression list, not into app email's
+// own pause counts; the circuit breaker counts them. A pause, the breaker,
+// APP_MAIL_OFF or sendToList stop ends a send mid-way (sendToList again
 // sends the rest, after a new approval).
 
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailIdentity, verifiedMailDomain, shortHash, resendSend } from "./mail";
-import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, APP_MAIL_PAUSE, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
-import { reserveDailyAmount, releaseDailyAmount, capDay } from "../../platform/caps";
+import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, NEWSLETTER_KIND, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
+import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { appsBrandOf, brandOf, DEFAULT_BRAND, type Brand } from "../../platform/brand";
 import { wrapUntrusted, tagSiteLinks, createCard, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
@@ -51,7 +61,8 @@ export const LIST_CONFIRM_PATH = "/list/confirm";
 export const LIST_UNSUBSCRIBE_PATH = "/list/unsubscribe";
 /** A newsletter card's action (cards.ts payload._action) */
 export const NEWSLETTER_SEND_ACTION = "newsletter_send";
-/** Newsletter email's op_app tag, and its line in the usage */
+/** Newsletter email's op_app tag, and its line in the usage (op_kind
+ *  NEWSLETTER_KIND tells it apart from an app of that name) */
 export const NEWSLETTER_APP = "newsletter";
 const TURNSTILE_VERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
@@ -72,7 +83,7 @@ export const NEWSLETTER_LIMITS = {
   firstSendMax: 500,
   /** Every send starts with a slice: this share of its recipients (at
    *  least 1, at most sliceMax), then waits sliceWaitMs for their bounces
-   *  and complaints (sliceReason) before the rest */
+   *  and complaints (sendReason) before the rest */
   sliceShare: 0.1,
   sliceMax: 200,
   sliceWaitMs: 30 * 60_000,
@@ -89,18 +100,48 @@ export const NEWSLETTER_LIMITS = {
   /** Confirmation emails per company per hour (sign-up bombing; app
    *  email's per-recipient limits apply too) */
   pendingPerHour: 30,
+  /** Confirmation emails to one address a day, all companies together */
+  confirmsPerAddressDay: 3,
+  /** No confirmation to an address this long after it unsubscribed */
+  unsubscribedCooldownMs: 7 * 86400_000,
+  /** A confirmation that couldn't go: tried again this often, this many
+   *  times, within a day of the sign-up */
+  confirmRetryMs: 5 * 60_000,
+  confirmTries: 5,
+  confirmsPerTick: 5,
   subjectChars: 150,
-  bodyBytes: 200 * 1024,
+  /** The Markdown, and the whole email's html (Gmail clips at ~102 KB, and
+   *  the footer is last) */
+  bodyBytes: 60 * 1024,
+  emailBytes: 90 * 1024,
   previewChars: 280,
+  consentChars: 300,
   /** Drafts kept (the oldest unsent ones go) */
   drafts: 20,
   postalChars: 300,
   recent: 10
 };
 
+/** When a send stops (its own sends since its approval; webhook events),
+ *  and when it also pauses the company's app email. Rates, so a big list's
+ *  normal few bounces don't stop it; Resend's own limits are 4% bounces
+ *  and 0.08% complaints for the whole account. */
+export const NEWSLETTER_PAUSE = {
+  complaintRate: 0.001,
+  complaintsMin: 2,
+  bounceRate: 0.05,
+  bouncesMin: 3,
+  /** Really bad: the company's app email pauses too */
+  severeComplaintRate: 0.005,
+  severeComplaintsMin: 5,
+  severeBounceRate: 0.1,
+  severeBouncesMin: 20
+};
+
 const DAY_MS = 86400_000;
 /** Line breaks and other control characters */
 const CONTROL = /[\u0000-\u001f\u007f\u0085\u2028\u2029]/;
+const plural = (k: number) => (k === 1 ? "" : "s");
 
 // ---------- Turnstile ----------
 
@@ -115,19 +156,23 @@ export function turnstileKeys(env: Partial<Env>, brand: Brand = DEFAULT_BRAND): 
   return site && secret ? { siteKey: site, secret } : null;
 }
 
-/** Whether a sign-up on this host must carry a Turnstile token for the
- *  newsletter: the host is on a brand's apps domain (the widget's
- *  hostnames) and that brand's keys are set. Own domains aren't in the
- *  widget, so they rely on the limits. */
-export function turnstileRequired(env: Partial<Env>, host: string): boolean {
+/** Our widget for a form on this host: the host is on a brand's apps
+ *  domain (the widget's hostnames) and that brand's keys are set. Own
+ *  domains aren't in the widget: there the limits hold. */
+function turnstileFor(env: Partial<Env>, host: string): { siteKey: string; secret: string } | null {
   const brand = appsBrandOf(String(host || "").split(":")[0]);
-  return !!brand && !!turnstileKeys(env, brand);
+  return brand ? turnstileKeys(env, brand) : null;
 }
 
-/** Cloudflare's answer to a token: "ok", "failed", or "off" when there is
- *  no secret to check it with. */
+/** Whether a newsletter sign-up on this host must carry our Turnstile token. */
+export function turnstileRequired(env: Partial<Env>, host: string): boolean {
+  return !!turnstileFor(env, host);
+}
+
+/** Cloudflare's answer to a token for our widget on this host: "ok",
+ *  "failed", or "off" when our widget isn't on this host. */
 export async function verifyTurnstile(env: Partial<Env>, token: string, host: string): Promise<"ok" | "failed" | "off"> {
-  const keys = turnstileKeys(env, appsBrandOf(String(host || "").split(":")[0]) || DEFAULT_BRAND);
+  const keys = turnstileFor(env, host);
   if (!keys) return "off";
   if (!token || token.length > 4096) return "failed";
   try {
@@ -151,8 +196,11 @@ export interface SubscribeInput {
   form?: string | null;
   page?: string | null;
   ref?: string | null;
+  consent?: string | null;
 }
-export type SubscribeAnswer = { ok: true; status: "pending" | "confirmed" } | { ok: false; error: string; status?: number };
+/** pending: a confirmation is on its way (now, or a few minutes later);
+ *  confirmed: already on the list; off: the company's list isn't on yet */
+export type SubscribeAnswer = { ok: true; status: "pending" | "confirmed" | "off" } | { ok: false; error: string; status?: number };
 
 /** The company DO's door for the list (CompanyDO, RPC). */
 export interface ListDoor {
@@ -175,10 +223,11 @@ export function isListApiRequest(request: Request): boolean {
 
 const clean = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "");
 
-/** POST /subscribe from handleSignup: {email, newsletter, form, page, ref,
- *  host, token}. A Turnstile token is checked when given; without one the
- *  newsletter is refused where Turnstile is required. Answers
- *  {ok, turnstile, status} or {error: "turnstile"} (the form is refused). */
+/** POST /subscribe from handleSignup, for a ticked newsletter box: {email,
+ *  newsletter: true, form, page, ref, consent, host, token}. Answers
+ *  {newsletter: "pending" | "confirmed" | "off" | "robot" | "unavailable"};
+ *  the sign-up itself is never refused here. The token is checked only
+ *  where our widget is on the host (never the founder's own widget). */
 export async function handleListApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv }): Promise<Response> {
   const u = new URL(request.url);
   if (request.method !== "POST" || u.pathname !== "/subscribe") return Response.json({ error: "Only POST /subscribe (handleSignup does it)." }, { status: 404 });
@@ -189,28 +238,27 @@ export async function handleListApi(request: Request, env: Env, p: { companyId: 
     const j = JSON.parse(raw);
     if (j && typeof j === "object" && !Array.isArray(j)) b = j;
   } catch {}
+  if (b.newsletter !== true) return Response.json({ newsletter: "off" });
   const host = clean(b.host, 255).toLowerCase();
-  const token = typeof b.token === "string" ? b.token.trim() : "";
-  const newsletter = b.newsletter === true;
-  let turnstile: "ok" | "failed" | "off" | "missing" = "off";
-  if (token) turnstile = await verifyTurnstile(env, token, host);
-  else if (newsletter && turnstileRequired(env, host)) turnstile = "missing";
-  if (turnstile === "failed" || turnstile === "missing") return Response.json({ error: "turnstile", turnstile }, { status: 400 });
-  if (!newsletter) return Response.json({ ok: true, turnstile });
   const email = singleAddress(clean(b.email, 254));
   if (!email) return Response.json({ error: "Not a valid email address." }, { status: 400 });
+  if (turnstileRequired(env, host)) {
+    const token = typeof b.token === "string" ? b.token.trim() : "";
+    if ((await verifyTurnstile(env, token, host)) !== "ok") return Response.json({ newsletter: "robot" });
+  }
   const ref = clean(b.ref, 40).toLowerCase();
   try {
     const out = await listDoor(env, p.companyId).listSubscribe(p.app, p.env, {
       email,
       form: clean(b.form, 60) || null,
       page: clean(b.page, 200) || null,
-      ref: /^[a-z0-9][a-z0-9._-]{0,39}$/.test(ref) ? ref : null
+      ref: /^[a-z0-9][a-z0-9._-]{0,39}$/.test(ref) ? ref : null,
+      consent: clean(b.consent, NEWSLETTER_LIMITS.consentChars) || null
     });
-    return Response.json(out.ok ? { ok: true, turnstile, status: out.status } : { error: out.error }, { status: out.ok ? 200 : out.status || 400 });
+    return Response.json({ newsletter: out.ok ? out.status : "unavailable" });
   } catch (e) {
     console.error("list subscribe failed", String(e).slice(0, 200));
-    return Response.json({ error: "The list is unavailable right now." }, { status: 503 });
+    return Response.json({ newsletter: "unavailable" });
   }
 }
 
@@ -309,7 +357,8 @@ function inline(s: string): string {
 }
 
 /** A small Markdown: headings, paragraphs, lists, bold, italic, code and
- *  links. Everything else is text (escaped). */
+ *  links. Everything else is text (escaped): no html of the author's, so
+ *  nothing can hide the footer. */
 export function markdownToHtml(md: string): string {
   const out: string[] = [];
   for (const block of String(md).replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
@@ -330,25 +379,6 @@ export function markdownToHtml(md: string): string {
   return out.join("\n");
 }
 
-/** Text of html for the plain part and the preview. */
-export function htmlToText(html: string): string {
-  return String(html)
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
-    .replace(/<a\s[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, text: string) => `${text} (${href})`)
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|h[1-6]|li|div|tr)>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 const markdownText = (md: string) => String(md).replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
 
 export interface Rendered {
@@ -357,25 +387,17 @@ export interface Rendered {
   text: string;
 }
 
-/** One newsletter email: the body (links to the website tagged
+/** One newsletter email: the body (Markdown; links to the website tagged
  *  ?ref=newsletter), then the footer: why they get it, the company's name
  *  and postal address, and Unsubscribe (link text, never a raw URL in the
  *  html). */
-export function renderNewsletter(
-  n: { subject: string; format: string; body: string },
-  f: { name: string; postal: string; site: SiteRef; siteHost: string },
-  unsubscribe: string
-): Rendered {
-  const bodyHtml = n.format === "html" ? n.body : markdownToHtml(n.body);
-  const bodyText = n.format === "html" ? htmlToText(n.body) : markdownText(n.body);
+export function renderNewsletter(n: { subject: string; body: string }, f: { name: string; postal: string; site: SiteRef; siteHost: string }, unsubscribe: string): Rendered {
   const tag = (s: string) => tagSiteLinks(s, f.site, "newsletter");
-  const name = escapeHtml(f.name);
-  const postal = escapeHtml(f.postal);
   const html =
     `<!doctype html><html><body style="margin:0;padding:0;background:#ffffff"><div style="max-width:600px;margin:0 auto;padding:24px 16px;font:16px/1.55 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#111">\n` +
-    tag(bodyHtml) +
-    `\n<hr style="border:0;border-top:1px solid #ddd;margin:32px 0 12px">\n<p style="font-size:12px;line-height:1.5;color:#666">You get this email because you subscribed at ${escapeHtml(f.siteHost)}.<br>${name} · ${postal}<br><a href="${escapeHtml(unsubscribe)}" style="color:#666">Unsubscribe</a></p>\n</div></body></html>`;
-  const text = `${tag(bodyText)}\n\n--\nYou get this email because you subscribed at ${f.siteHost}.\n${f.name} · ${f.postal}\nUnsubscribe: ${unsubscribe}\n`;
+    tag(markdownToHtml(n.body)) +
+    `\n<hr style="border:0;border-top:1px solid #ddd;margin:32px 0 12px">\n<p style="font-size:12px;line-height:1.5;color:#666">You get this email because you subscribed at ${escapeHtml(f.siteHost)}.<br>${escapeHtml(f.name)} · ${escapeHtml(f.postal)}<br><a href="${escapeHtml(unsubscribe)}" style="color:#666">Unsubscribe</a></p>\n</div></body></html>`;
+  const text = `${tag(markdownText(n.body))}\n\n--\nYou get this email because you subscribed at ${f.siteHost}.\n${f.name} · ${f.postal}\nUnsubscribe: ${unsubscribe}\n`;
   return { subject: n.subject, html, text };
 }
 
@@ -397,9 +419,11 @@ export function postalAddressOf(v: unknown): { address: string } | { error: stri
 
 // ---------- Resend batch ----------
 
+type BatchAnswer = { ok: true; ids: string[] } | { ok: false; status: number; message: string };
+
 /** One POST /emails/batch (up to 100 emails): the ids in order, or why not.
  *  Never throws: a network error is status 0. */
-export async function resendBatch(apiKey: string, emails: Record<string, unknown>[], idempotencyKey: string): Promise<{ ok: true; ids: string[] } | { ok: false; status: number; message: string }> {
+export async function resendBatch(apiKey: string, emails: Record<string, unknown>[], idempotencyKey: string): Promise<BatchAnswer> {
   let res: Response;
   try {
     res = await fetch("https://api.resend.com/emails/batch", {
@@ -420,6 +444,43 @@ export async function resendBatch(apiKey: string, emails: Record<string, unknown
   return { ok: true, ids: emails.map((_e, i) => String(data[i]?.id || "")) };
 }
 
+/** A refusal about the emails themselves (an invalid address): not a
+ *  busy, down or misconfigured service. */
+const refusesEmails = (status: number) => status >= 400 && status < 500 && status !== 401 && status !== 403 && status !== 409 && status !== 429;
+
+/** One email's outcome in a split batch: sent (its id), refused (Resend
+ *  refused that email) or untried (the service failed before it). */
+type EmailOutcome = { id: string } | "refused" | "untried";
+
+/** A batch, split in halves while Resend refuses the emails themselves, so
+ *  one bad address fails alone. { failed }: the service failed before
+ *  anything went out. Each further request takes a sending slot. */
+async function sendSplitting(apiKey: string, db: D1Database, emails: Record<string, unknown>[], key: string): Promise<{ outcomes: EmailOutcome[]; refused?: string } | { failed: string }> {
+  const r = await resendBatch(apiKey, emails, key);
+  if (r.ok) return { outcomes: r.ids.map((id) => ({ id })) };
+  if (!refusesEmails(r.status)) return { failed: r.message };
+  if (emails.length === 1) return { outcomes: ["refused"], refused: r.message };
+  const half = Math.ceil(emails.length / 2);
+  const parts: [Record<string, unknown>[], string][] = [
+    [emails.slice(0, half), `${key}-a`],
+    [emails.slice(half), `${key}-b`]
+  ];
+  const outcomes: EmailOutcome[] = [];
+  let refused: string | undefined = r.message;
+  for (const [part, k] of parts) {
+    const sub = (await sendSlot(db)) ? await sendSplitting(apiKey, db, part, k) : { failed: "busy" };
+    if ("failed" in sub) {
+      // Nothing out yet: the whole batch is tried again; else the rest waits
+      if (!outcomes.some((o) => typeof o === "object")) return sub;
+      outcomes.push(...part.map(() => "untried" as const));
+      continue;
+    }
+    outcomes.push(...sub.outcomes);
+    if (sub.refused) refused = sub.refused;
+  }
+  return { outcomes, refused };
+}
+
 // ---------- The company DO's part ----------
 
 export const LIST_SQL = `
@@ -432,8 +493,11 @@ export const LIST_SQL = `
     form TEXT,
     page TEXT,
     source TEXT,
+    consent TEXT,
     asked_at INTEGER NOT NULL,
     confirm_sent_at INTEGER,
+    tries INTEGER NOT NULL DEFAULT 0,
+    tried_at INTEGER,
     confirmed_at INTEGER,
     unsubscribed_at INTEGER,
     PRIMARY KEY (env, address)
@@ -476,7 +540,8 @@ export const LIST_SQL = `
   CREATE INDEX IF NOT EXISTS newsletter_send_by_resend ON newsletter_send (resend_id);
 `;
 
-/** What the list needs from the company DO (CompanyApps). */
+/** What the list needs from the company DO (CompanyApps). Suppression is
+ *  read from app email's table (app_mail_suppression, same database). */
 export interface ListHost {
   sql: any;
   env: Env;
@@ -486,13 +551,13 @@ export interface ListHost {
   /** App email's send (the confirmation goes through it, system: no
    *  "email": true needed) */
   sendMail: (app: string, env: AppEnv, email: AppEmail, idempotencyKey: string) => Promise<AppMailAnswer>;
-  /** An address on app email's suppression list (bounced, complained, ...) */
-  suppressed: (address: string) => boolean;
   /** Live app email paused for this company (its reason) */
   paused: () => { reason: string } | null;
+  /** Pause the company's live app email (a newsletter's really bad rates) */
+  pauseAppMail: (reason: string) => void;
   /** Newsletter email sent, for the monthly budget */
   bill: (n: number) => void;
-  /** A newsletter was queued: the alarm should come now */
+  /** Something waits for the alarm (a send, a confirmation to try again) */
   onQueued?: () => void;
   /** The website's address for links in the email (cards.ts SiteRef) */
   site: (slug: string) => SiteRef;
@@ -538,6 +603,8 @@ export interface NewsletterRow {
 }
 
 const SEND_RANK: Record<string, number> = { queued: 0, skipped: 1, sent: 1, failed: 2, delivered: 2, bounced: 3, complained: 4 };
+/** Not on app email's suppression list (by the same address key) */
+const NOT_SUPPRESSED = "NOT EXISTS (SELECT 1 FROM app_mail_suppression m WHERE m.address = s.address)";
 
 export class CompanyList {
   private factsCache: { at: number; value: Facts } | null = null;
@@ -582,29 +649,44 @@ export class CompanyList {
     return { limit: young ? Math.floor(base * L.newCompanyShare) : base, young };
   }
 
+  /** Why no email may go now (APP_MAIL_OFF, the company's pause, the
+   *  breaker), or null. Throws when the breaker can't be read. */
+  private async blocked(now: number): Promise<string | null> {
+    if (appMailOff(this.h.env)) return "email from apps is turned off on OpenPolsia for now";
+    const p = this.h.paused();
+    if (p) return `the company's email is paused (${p.reason})`;
+    if ((await globalMail(this.h.env.DB, now)).breaker) return "email from apps is paused on OpenPolsia for all companies for now";
+    return null;
+  }
+
   // ----- Subscribers -----
 
   private subscriber(env: AppEnv, key: string): any {
     return [...this.sql.exec("SELECT * FROM list_subscriber WHERE env = ? AND address = ?", env, key)][0];
   }
 
-  /** A sign-up asked for the newsletter: a pending subscriber and the
-   *  confirmation email (none when already confirmed, or one was sent in
-   *  the last confirmAgainMs). */
+  /** A sign-up asked for the newsletter: a pending subscriber, and its
+   *  confirmation now or (a limit) from the alarm. Nothing when the list
+   *  isn't on (no postal address), the address is confirmed already, a
+   *  confirmation went out in the last confirmAgainMs, one waits to be
+   *  tried again, or it unsubscribed in the last week. */
   async subscribe(app: string, env: AppEnv, input: SubscribeInput, now = Date.now()): Promise<SubscribeAnswer> {
     const email = singleAddress(String(input.email || ""));
     if (!email) return { ok: false, error: "Not a valid email address." };
+    const facts = await this.facts().catch(() => null);
+    if (!facts) return { ok: false, status: 503, error: "The list is unavailable right now." };
+    if (!facts.postal) return { ok: true, status: "off" };
+    const L = NEWSLETTER_LIMITS;
     const key = addressKey(email);
     const row = this.subscriber(env, key);
     if (row?.status === "confirmed") return { ok: true, status: "confirmed" };
-    if (row?.status === "pending" && row.confirm_sent_at && now - Number(row.confirm_sent_at) < NEWSLETTER_LIMITS.confirmAgainMs) return { ok: true, status: "pending" };
-    const lastHour = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM list_subscriber WHERE confirm_sent_at > ?", now - 3600_000)][0] as any)?.n) || 0;
-    if (lastHour >= NEWSLETTER_LIMITS.pendingPerHour) return { ok: false, status: 429, error: "Too many sign-ups right now. Please try again in an hour." };
-    const facts = await this.facts().catch(() => null);
-    if (!facts) return { ok: false, status: 503, error: "The list is unavailable right now." };
+    if (row?.status === "pending" && row.confirm_sent_at && now - Number(row.confirm_sent_at) < L.confirmAgainMs) return { ok: true, status: "pending" };
+    if (row?.status === "pending" && !row.confirm_sent_at && Number(row.tries) < L.confirmTries && now - Number(row.asked_at) < DAY_MS) return { ok: true, status: "pending" };
+    if (row?.status === "unsubscribed" && now - Number(row.unsubscribed_at || 0) < L.unsubscribedCooldownMs) return { ok: true, status: "pending" };
     this.sql.exec(
-      `INSERT INTO list_subscriber (env, address, email, status, app, form, page, source, asked_at) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)
-       ON CONFLICT(env, address) DO UPDATE SET email = excluded.email, status = 'pending', app = excluded.app, form = excluded.form, page = excluded.page, source = excluded.source, asked_at = excluded.asked_at, confirm_sent_at = NULL, confirmed_at = NULL`,
+      `INSERT INTO list_subscriber (env, address, email, status, app, form, page, source, consent, asked_at) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(env, address) DO UPDATE SET email = excluded.email, status = 'pending', app = excluded.app, form = excluded.form, page = excluded.page, source = excluded.source, consent = excluded.consent,
+         asked_at = excluded.asked_at, confirm_sent_at = NULL, tries = 0, tried_at = NULL, confirmed_at = NULL`,
       env,
       key,
       email,
@@ -612,30 +694,72 @@ export class CompanyList {
       input.form || null,
       input.page || null,
       input.ref || null,
+      input.consent || null,
       now
     );
+    if ((await this.sendConfirmation(env, key, now)) === "later") this.h.onQueued?.();
+    return { ok: true, status: "pending" };
+  }
+
+  /** One try of a pending sign-up's confirmation: sent, later (a limit; the
+   *  alarm tries again) or given up (an address app email refuses). */
+  private async sendConfirmation(env: AppEnv, key: string, now: number): Promise<"sent" | "later" | "gave-up"> {
+    const L = NEWSLETTER_LIMITS;
+    const row = this.subscriber(env, key);
+    if (!row || row.status !== "pending" || row.confirm_sent_at) return "gave-up";
+    const later = () => {
+      this.sql.exec("UPDATE list_subscriber SET tries = tries + 1, tried_at = ? WHERE env = ? AND address = ?", now, env, key);
+      return "later" as const;
+    };
+    const lastHour = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM list_subscriber WHERE confirm_sent_at > ?", now - 3600_000)][0] as any)?.n) || 0;
+    if (lastHour >= L.pendingPerHour) return later();
+    // One address, all companies: list bombing
+    if (!(await reserveDailyLimit(this.h.env.DB, `list_confirm:${await shortHash(key)}`, L.confirmsPerAddressDay))) return later();
+    const facts = await this.facts().catch(() => null);
+    if (!facts) return later();
     const companyId = await this.h.companyId();
-    const link = await confirmUrl(this.h.env.BETTER_AUTH_SECRET, this.origin(facts), companyId, env, email, now);
+    const askedAt = Number(row.asked_at);
+    const link = await confirmUrl(this.h.env.BETTER_AUTH_SECRET, this.origin(facts), companyId, env, row.email, askedAt);
     const name = facts.name;
     const answer = await this.h.sendMail(
-      app,
+      String(row.app),
       env,
       {
-        to: email,
+        to: row.email,
         subject: `Confirm your subscription to ${name}`,
         html:
           `<p>Please confirm that you want email from ${escapeHtml(name)} at this address.</p>` +
           `<p><a href="${escapeHtml(link)}" style="display:inline-block;padding:10px 16px;background:#111;color:#fff;text-decoration:none;border-radius:6px">Confirm subscription</a></p>` +
-          `<p style="color:#666;font-size:13px">If you didn't sign up, ignore this email: you won't hear from us. The link works for ${NEWSLETTER_LIMITS.confirmDays} days.</p>`,
-        text: `Please confirm that you want email from ${name} at this address:\n\n${link}\n\nIf you didn't sign up, ignore this email: you won't hear from us. The link works for ${NEWSLETTER_LIMITS.confirmDays} days.\n`,
+          `<p style="color:#666;font-size:13px">If you didn't sign up, ignore this email: you won't hear from us. The link works for ${L.confirmDays} days.</p>`,
+        text: `Please confirm that you want email from ${name} at this address:\n\n${link}\n\nIf you didn't sign up, ignore this email: you won't hear from us. The link works for ${L.confirmDays} days.\n`,
         fromName: name,
         rewritten: []
       },
-      `list-confirm-${key}-${now}`
+      `list-confirm-${key}-${askedAt}`
     );
-    if (answer.status !== 200) return { ok: false, status: answer.status === 429 ? 429 : 503, error: String(answer.body.message || "The confirmation email couldn't be sent.") };
-    this.sql.exec("UPDATE list_subscriber SET confirm_sent_at = ? WHERE env = ? AND address = ? AND asked_at = ?", now, env, key, now);
-    return { ok: true, status: "pending" };
+    if (answer.status === 200) {
+      this.sql.exec("UPDATE list_subscriber SET confirm_sent_at = ?, tries = tries + 1, tried_at = ? WHERE env = ? AND address = ? AND asked_at = ?", now, now, env, key, askedAt);
+      return "sent";
+    }
+    // Suppressed or not an address it takes: no use trying again
+    if (answer.status === 422) {
+      this.sql.exec("UPDATE list_subscriber SET tries = ?, tried_at = ? WHERE env = ? AND address = ?", L.confirmTries, now, env, key);
+      return "gave-up";
+    }
+    return later();
+  }
+
+  /** Confirmations to try again: pending, none sent, tries left, asked in
+   *  the last day, the last try confirmRetryMs ago. */
+  private retryDue(now: number, limit: number): { env: AppEnv; address: string }[] {
+    const L = NEWSLETTER_LIMITS;
+    return [...this.sql.exec(
+      "SELECT env, address FROM list_subscriber WHERE status = 'pending' AND confirm_sent_at IS NULL AND tries < ? AND asked_at > ? AND COALESCE(tried_at, 0) <= ? ORDER BY asked_at LIMIT ?",
+      L.confirmTries,
+      now - DAY_MS,
+      now - L.confirmRetryMs,
+      limit
+    )] as { env: AppEnv; address: string }[];
   }
 
   /** The confirm link was used (its signature and age checked by the
@@ -661,15 +785,14 @@ export class CompanyList {
   }
 
   /** Confirmed live subscribers a newsletter goes to: not unsubscribed,
-   *  not suppressed, not sent this newsletter yet. */
+   *  not suppressed, not sent this newsletter yet; the earliest first. */
   private recipients(newsletterId: string | null): { address: string; email: string }[] {
-    const rows = [...this.sql.exec(
-      `SELECT s.address, s.email FROM list_subscriber s WHERE s.env = 'production' AND s.status = 'confirmed'
+    return [...this.sql.exec(
+      `SELECT s.address, s.email FROM list_subscriber s WHERE s.env = 'production' AND s.status = 'confirmed' AND ${NOT_SUPPRESSED}
          AND NOT EXISTS (SELECT 1 FROM newsletter_send n WHERE n.newsletter = ? AND n.address = s.address AND n.status != 'queued')
-       ORDER BY s.confirmed_at`,
+       ORDER BY s.confirmed_at, s.address`,
       newsletterId || ""
     )] as { address: string; email: string }[];
-    return rows.filter((r) => !this.h.suppressed(r.email));
   }
 
   /** listSubscribers: counts by status and source, the newest (emails
@@ -677,7 +800,7 @@ export class CompanyList {
   async overview(host?: string): Promise<Record<string, unknown>> {
     const count = (env: string, status: string) => Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM list_subscriber WHERE env = ? AND status = ?", env, status)][0] as any)?.n) || 0;
     const confirmed = count("production", "confirmed");
-    const sendable = this.recipients(null).length;
+    const sendable = Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM list_subscriber s WHERE s.env = 'production' AND s.status = 'confirmed' AND ${NOT_SUPPRESSED}`)][0] as any)?.n) || 0;
     const bySource = [...this.sql.exec(
       `SELECT COALESCE(source, '(none)') AS source, SUM(status = 'confirmed') AS confirmed, SUM(status = 'pending') AS pending, SUM(status = 'unsubscribed') AS unsubscribed
        FROM list_subscriber WHERE env = 'production' GROUP BY COALESCE(source, '(none)') ORDER BY confirmed DESC, pending DESC LIMIT 20`
@@ -692,9 +815,21 @@ export class CompanyList {
     const facts = await this.facts().catch(() => null);
     const brand = (host && appsBrandOf(host)) || facts?.brand || DEFAULT_BRAND;
     const keys = turnstileKeys(this.h.env, brand);
-    const letters = [...this.sql.exec("SELECT id, subject, status, total, test_at, approved_at, finished_at, note, updated_at FROM newsletter ORDER BY updated_at DESC LIMIT 5")].map((n: any) => this.letterView(n));
+    const letters = [...this.sql.exec(
+      `SELECT n.id, n.subject, n.status, n.total, n.test_at, n.note,
+              (SELECT COUNT(*) FROM newsletter_send x WHERE x.newsletter = n.id AND x.status IN ('sent', 'delivered', 'bounced', 'complained')) AS sent,
+              (SELECT COUNT(*) FROM newsletter_send x WHERE x.newsletter = n.id AND x.status = 'queued') AS queued
+       FROM newsletter n ORDER BY n.updated_at DESC LIMIT 5`
+    )].map((n: any) => ({
+      id: n.id,
+      subject: n.subject,
+      status: n.status,
+      ...(n.total ? { recipients: Number(n.total), sent: Number(n.sent) || 0, queued: n.status === "sending" ? Number(n.queued) || 0 : 0 } : {}),
+      tested: !!n.test_at,
+      ...(n.note ? { note: n.note } : {})
+    }));
     return {
-      list: { confirmed, pending: count("production", "pending"), unsubscribed: count("production", "unsubscribed"), suppressed: confirmed - sendable, sendable },
+      list: { on: !!facts?.postal, confirmed, pending: count("production", "pending"), unsubscribed: count("production", "unsubscribed"), suppressed: confirmed - sendable, sendable },
       bySource,
       ...(lines.length ? { recent: wrapUntrusted("subscribers' addresses and form fields, newest first", lines.join("\n")) } : {}),
       previewTests: count("preview", "pending") + count("preview", "confirmed"),
@@ -703,20 +838,7 @@ export class CompanyList {
       turnstile: keys ? { siteKey: keys.siteKey, required: `for the newsletter checkbox on <slug>.${brand.appsDomain}` } : null,
       note:
         "Only people who ticked the newsletter box on a sign-up form and confirmed by email are on the list; there is no import." +
-        (facts?.postal ? "" : " Sending needs the company's postal address first: updateCompany postalAddress.")
-    };
-  }
-
-  private letterView(n: any) {
-    const sent = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status IN ('sent', 'delivered', 'bounced', 'complained')", n.id)][0] as any)?.n) || 0;
-    const queued = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status = 'queued'", n.id)][0] as any)?.n) || 0;
-    return {
-      id: n.id,
-      subject: n.subject,
-      status: n.status,
-      ...(n.total ? { recipients: Number(n.total), sent, queued } : {}),
-      tested: !!n.test_at,
-      ...(n.note ? { note: n.note } : {})
+        (facts?.postal ? "" : " The list is off until the company's postal address is set (updateCompany postalAddress): until then a ticked box is only kept with the sign-up.")
     };
   }
 
@@ -727,41 +849,37 @@ export class CompanyList {
   }
 
   /** draftNewsletter: a new draft, or a draft changed (its test counts no
-   *  more). */
-  async draft(input: { id?: string; subject?: string; markdown?: string; html?: string }, now = Date.now()): Promise<{ newsletter: Record<string, unknown> } | { error: string }> {
+   *  more). Markdown only. */
+  async draft(input: { id?: string; subject?: string; markdown?: string }, now = Date.now()): Promise<{ newsletter: Record<string, unknown> } | { error: string }> {
     const L = NEWSLETTER_LIMITS;
     const subject = String(input.subject || "").trim();
     if (!subject) return { error: "subject is required." };
     if (CONTROL.test(subject) || subject.length > L.subjectChars) return { error: `subject: one line, at most ${L.subjectChars} characters.` };
-    const md = typeof input.markdown === "string" && input.markdown.trim() ? input.markdown : "";
-    const html = typeof input.html === "string" && input.html.trim() ? input.html : "";
-    if (!!md === !!html) return { error: "Give the body as markdown or as html (one of them)." };
-    const body = md || html;
+    const body = typeof input.markdown === "string" ? input.markdown.trim() : "";
+    if (!body) return { error: "markdown is required: the body, in Markdown." };
     if (new TextEncoder().encode(body).length > L.bodyBytes) return { error: `The body is at most ${L.bodyBytes / 1024} KB.` };
     if (/\{\{|\}\}/.test(subject + body)) return { error: "No {{placeholders}}: write the exact text (nothing is filled in per subscriber)." };
-    const format = md ? "markdown" : "html";
-    const hash = await shortHash(`${subject}\n${format}\n${body}`);
+    // The whole email, footer included, stays under what Gmail shows unclipped
+    const sample = renderNewsletter({ subject, body }, { name: "x".repeat(64), postal: "x".repeat(L.postalChars), site: "x".repeat(40), siteHost: "x".repeat(80) }, "https://x".padEnd(220, "x"));
+    if (new TextEncoder().encode(sample.html).length > L.emailBytes) return { error: `The email would be over ${L.emailBytes / 1024} KB and get clipped (the Unsubscribe link is last): shorten it.` };
+    const hash = await shortHash(`${subject}\nmarkdown\n${body}`);
     let id = input.id ? String(input.id) : "";
     if (id) {
       const n = this.get(id);
       if (!n) return { error: `No newsletter ${id} (listSubscribers shows them).` };
       if (n.status === "waiting") return { error: "A card for this newsletter waits for the founder: they reject it first, then it can change." };
-      if (n.status === "sending" || n.status === "sent") return { error: "This newsletter went out (or is going out): draft a new one." };
-      this.sql.exec("UPDATE newsletter SET subject = ?, format = ?, body = ?, hash = ?, updated_at = ? WHERE id = ?", subject, format, body, hash, now, id);
+      if (n.status === "sending" || n.status === "sent" || n.completed_at || n.total > 0) return { error: "This newsletter went out (or is going out): draft a new one." };
+      this.sql.exec("UPDATE newsletter SET subject = ?, format = 'markdown', body = ?, hash = ?, updated_at = ? WHERE id = ?", subject, body, hash, now, id);
     } else {
       id = crypto.randomUUID();
-      this.sql.exec("INSERT INTO newsletter (id, subject, format, body, hash, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)", id, subject, format, body, hash, now, now);
-      this.sql.exec(
-        "DELETE FROM newsletter WHERE status = 'draft' AND id NOT IN (SELECT id FROM newsletter WHERE status = 'draft' ORDER BY updated_at DESC LIMIT ?)",
-        L.drafts
-      );
+      this.sql.exec("INSERT INTO newsletter (id, subject, format, body, hash, status, created_at, updated_at) VALUES (?, ?, 'markdown', ?, ?, 'draft', ?, ?)", id, subject, body, hash, now, now);
+      this.sql.exec("DELETE FROM newsletter WHERE status = 'draft' AND id NOT IN (SELECT id FROM newsletter WHERE status = 'draft' ORDER BY updated_at DESC LIMIT ?)", L.drafts);
     }
     const n = this.get(id)!;
     return {
       newsletter: {
         id,
         subject,
-        format,
         preview: this.preview(n),
         recipients: this.recipients(id).length,
         next: "sendToList {id, test: true} sends a test to the founder's own address; once they like it, sendToList {id} puts it in their approvals."
@@ -769,8 +887,8 @@ export class CompanyList {
     };
   }
 
-  private preview(n: { format: string; body: string }): string {
-    const t = (n.format === "html" ? htmlToText(n.body) : markdownText(n.body)).replace(/\s+/g, " ").trim();
+  private preview(n: { body: string }): string {
+    const t = markdownText(n.body).replace(/\s+/g, " ").trim();
     return t.length > NEWSLETTER_LIMITS.previewChars ? t.slice(0, NEWSLETTER_LIMITS.previewChars - 1) + "…" : t;
   }
 
@@ -783,10 +901,26 @@ export class CompanyList {
     return { ...renderNewsletter(n, { name: f.name, postal, site, siteHost }, unsubscribe), unsubscribe };
   }
 
+  private tags(companyId: string, env: AppEnv) {
+    return [
+      { name: "op_company", value: companyId },
+      { name: "op_app", value: NEWSLETTER_APP },
+      { name: "op_env", value: env },
+      { name: "op_kind", value: NEWSLETTER_KIND }
+    ];
+  }
+
   /** sendToList test: one copy to the founder's own address, now. */
   async test(id: string, now = Date.now()): Promise<Record<string, unknown>> {
     const n = this.get(id);
     if (!n) return { error: `No newsletter ${id}.` };
+    let why: string | null;
+    try {
+      why = await this.blocked(now);
+    } catch {
+      return { error: "Couldn't check the sending limits. Try again in a minute." };
+    }
+    if (why) return { error: `No test now: ${why}.` };
     const f = await this.facts(true).catch(() => null);
     if (!f) return { error: "The company couldn't be read. Try again in a minute." };
     if (!f.founderEmail) return { error: "The founder's address isn't known." };
@@ -803,11 +937,7 @@ export class CompanyList {
         html: r.html,
         text: r.text,
         ...(identity.replyTo ? { reply_to: identity.replyTo } : {}),
-        tags: [
-          { name: "op_company", value: companyId },
-          { name: "op_app", value: NEWSLETTER_APP },
-          { name: "op_env", value: "preview" }
-        ]
+        tags: this.tags(companyId, "preview")
       });
       if (!sent.ok) {
         releaseDailyCount(this.sql, "newsletter_test");
@@ -821,42 +951,66 @@ export class CompanyList {
       to: f.founderEmail,
       subject: `[Test] ${r.subject}`,
       recipients: this.recipients(id).length,
-      next: "Ask the founder to read the test (links, the footer, how it looks on their phone). Then sendToList {id} puts it in their approvals; it goes out only when they approve."
+      next: "Ask the founder to read the test (links, the footer, how it looks on their phone). Then sendToList {id} puts it in their approvals; it goes out only when they approve it."
     };
   }
 
+  /** Whether no newsletter of the company went out to the end yet. */
+  private isFirst(): boolean {
+    return ![...this.sql.exec("SELECT 1 FROM newsletter WHERE completed_at IS NOT NULL LIMIT 1")].length;
+  }
+
+  /** Who a send of this newsletter goes to now: the recipients (at most
+   *  firstSendMax for a company's first newsletter, counting those it
+   *  already reached; at most `max`), how many wait for a later send, and
+   *  its first slice (0: one recipient, no wait). */
+  private plan(id: string, max = Infinity): { list: { address: string; email: string }[]; all: number; count: number; later: number; slice: number } {
+    const L = NEWSLETTER_LIMITS;
+    const all = this.recipients(id);
+    let cap = Math.min(all.length, max);
+    if (this.isFirst()) {
+      const reached = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status NOT IN ('queued', 'skipped')", id)][0] as any)?.n) || 0;
+      cap = Math.max(0, Math.min(cap, L.firstSendMax - reached));
+    }
+    const list = all.slice(0, cap);
+    const slice = Math.max(1, Math.min(Math.ceil(list.length * L.sliceShare), L.sliceMax));
+    return { list, all: all.length, count: list.length, later: all.length - list.length, slice: slice < list.length ? slice : 0 };
+  }
+
   /** sendToList: never sends. A card for the founder (made by makeCard),
-   *  once a test of this exact version went to the founder. */
+   *  once a test of this exact version went to the founder. The checks and
+   *  the card are one synchronous step (no await between): two calls can't
+   *  both make one. */
   async requestCard(id: string, makeCard: (c: { title: string; body: string; payload: Record<string, unknown> }) => { card: { id: string } } | { error: string }): Promise<Record<string, unknown>> {
+    const f = await this.facts(true).catch(() => null);
+    if (!f) return { error: "The company couldn't be read. Try again in a minute." };
+    const tier = await this.h.tier();
+    // From here on synchronous
     const n = this.get(id);
     if (!n) return { error: `No newsletter ${id} (listSubscribers shows them).` };
     if (n.status === "waiting") return { error: "Its card already waits for the founder (pendingApprovals)." };
-    if (n.status === "sending") return { error: "It is being sent now." };
+    if (n.status === "sending") return { error: "It is being sent now (sendToList {id, stop: true} stops it)." };
     if (n.status === "sent" && !this.recipients(id).length) return { error: "It was sent to everyone on the list. Draft a new one for a next newsletter." };
     if (n.test_hash !== n.hash) return { error: "Send a test to the founder first: sendToList {id, test: true}. Then let them read it, and call sendToList {id} again." };
-    const f = await this.facts(true).catch(() => null);
-    if (!f) return { error: "The company couldn't be read. Try again in a minute." };
     if (!f.postal) return { error: "Every newsletter shows the company's postal address (the law asks for it): set it first with updateCompany postalAddress." };
     const p = this.h.paused();
     if (p) return { error: `The company's email is paused: ${p.reason}` };
-    const busy = [...this.sql.exec("SELECT id FROM newsletter WHERE status IN ('waiting', 'sending') AND id != ?", id)][0];
-    if (busy) return { error: "Another newsletter waits for the founder or is being sent: one at a time." };
+    if ([...this.sql.exec("SELECT id FROM newsletter WHERE status IN ('waiting', 'sending') AND id != ?", id)].length) {
+      return { error: "Another newsletter waits for the founder or is being sent: one at a time." };
+    }
     const plan = this.plan(id);
     if (!plan.count) return { error: plan.all ? `A company's first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}, and this one did.` : "Nobody to send it to: the list has no confirmed subscribers (who haven't had it yet)." };
     const { count, later, slice } = plan;
-    const tier = await this.h.tier();
     const { limit } = this.dailyLimit(tier, f.createdAt);
     const days = Math.ceil(count / limit);
-    const preview = this.preview(n);
-    const s = (k: number) => (k === 1 ? "" : "s");
     const wait = NEWSLETTER_LIMITS.sliceWaitMs / 60_000;
     const out = makeCard({
       title: `Newsletter: ${n.subject}`.slice(0, 120),
       body:
-        `To ${count} confirmed subscriber${s(count)} from ${f.name}'s address${days > 1 ? `, over ${days} days (${limit} a day)` : ""}. A test went to ${f.founderEmail}.` +
+        `To ${count} confirmed subscriber${plural(count)} from ${f.name}'s address${days > 1 ? `, over ${days} days (${limit} a day)` : ""}. A test went to ${f.founderEmail}.` +
         (slice ? ` First ${slice}; the rest ${wait} minutes later, only if they don't bounce or complain.` : "") +
         (later ? ` A first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}: the other ${later} wait for the next approved send.` : ""),
-      payload: { _action: NEWSLETTER_SEND_ACTION, newsletter: id, hash: n.hash, subject: n.subject, recipients: count, ...(later ? { later } : {}), preview }
+      payload: { _action: NEWSLETTER_SEND_ACTION, newsletter: id, hash: n.hash, subject: n.subject, recipients: count, ...(later ? { later } : {}), preview: this.preview(n) }
     });
     if ("error" in out) return out;
     this.sql.exec("UPDATE newsletter SET status = 'waiting', card_id = ?, note = NULL, updated_at = ? WHERE id = ?", out.card.id, Date.now(), id);
@@ -870,26 +1024,15 @@ export class CompanyList {
     };
   }
 
-  /** Whether no newsletter of the company went out to the end yet. */
-  private isFirst(): boolean {
-    return ![...this.sql.exec("SELECT 1 FROM newsletter WHERE completed_at IS NOT NULL LIMIT 1")].length;
-  }
-
-  /** Who a send of this newsletter goes to now: the recipients (at most
-   *  firstSendMax for a company's first newsletter, counting those it
-   *  already reached), how many wait for a later send, and its first slice
-   *  (0: one recipient, no wait). */
-  private plan(id: string): { list: { address: string; email: string }[]; all: number; count: number; later: number; slice: number } {
-    const L = NEWSLETTER_LIMITS;
-    const all = this.recipients(id);
-    let cap = all.length;
-    if (this.isFirst()) {
-      const reached = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status NOT IN ('queued', 'skipped')", id)][0] as any)?.n) || 0;
-      cap = Math.max(0, Math.min(cap, L.firstSendMax - reached));
-    }
-    const list = all.slice(0, cap);
-    const slice = Math.max(1, Math.min(Math.ceil(list.length * L.sliceShare), L.sliceMax));
-    return { list, all: all.length, count: list.length, later: all.length - list.length, slice: slice < list.length ? slice : 0 };
+  /** sendToList stop: the send in progress ends now; what went out stays
+   *  out, the rest waits (sendToList again, after a new approval). */
+  stopSend(id: string, now = Date.now()): Record<string, unknown> {
+    const n = this.get(id);
+    if (!n) return { error: `No newsletter ${id}.` };
+    if (n.status === "waiting") return { error: "It isn't sending: its card waits for the founder (they reject it to drop it)." };
+    if (n.status !== "sending") return { error: `It isn't being sent (it is ${n.status}).` };
+    this.stop(id, `Stopped by the founder after ${n.run_sent} of this send.`, now);
+    return { stopped: true, sent: Number(n.run_sent) || 0, note: "Nothing more goes out. sendToList {id} again makes a card for the rest." };
   }
 
   /** The founder-only card actions (decideCard's actions). */
@@ -910,25 +1053,28 @@ export class CompanyList {
     };
   }
 
-  /** The founder approved: queue the recipients; the alarm sends. */
+  /** The founder approved: queue at most the card's count; the alarm sends. */
   private async approve(p: Record<string, unknown>, now = Date.now()): Promise<CardActionDone | CardActionFailed> {
     const id = String(p.newsletter || "");
     const n = this.get(id);
     if (!n || n.status !== "waiting") return { error: "This newsletter isn't waiting to be sent anymore.", close: true };
     if (n.hash !== p.hash) return { error: "The newsletter changed after this card was made: sendToList again.", close: true };
-    if (appMailOff(this.h.env)) return { error: "Email from apps is turned off on OpenPolsia for now. Approve again later." };
-    const paused = this.h.paused();
-    if (paused) return { error: `The company's email is paused: ${paused.reason}` };
+    let why: string | null;
     try {
-      if ((await globalMail(this.h.env.DB, now)).breaker) return { error: "Email from apps is paused on OpenPolsia for all companies for now. Approve again later." };
+      why = await this.blocked(now);
     } catch {
       return { error: "Couldn't check the sending limits. Approve again in a minute." };
     }
+    if (why) return { error: `Not now: ${why}. Approve again later.` };
     const f = await this.facts(true).catch(() => null);
     if (!f) return { error: "The company couldn't be read. Approve again in a minute." };
     if (!f.postal) return { error: "The company's postal address isn't set (updateCompany postalAddress): every newsletter shows it." };
-    const { list, later, slice } = this.plan(id);
+    const tier = await this.h.tier();
+    // From here on synchronous: the queue is this card's
+    if (this.get(id)?.status !== "waiting") return { error: "This newsletter isn't waiting to be sent anymore.", close: true };
+    const { list, all, slice } = this.plan(id, Math.max(0, Math.floor(Number(p.recipients) || 0)));
     if (!list.length) return { error: "Nobody left to send it to (no confirmed subscribers who haven't had it).", close: true };
+    const later = all - list.length;
     // This send's queue only (what an earlier, stopped send left queued is redone)
     this.sql.exec("DELETE FROM newsletter_send WHERE newsletter = ? AND status = 'queued'", id);
     for (const r of list) this.sql.exec("INSERT INTO newsletter_send (newsletter, address, email, status) VALUES (?, ?, ?, 'queued') ON CONFLICT(newsletter, address) DO NOTHING", id, r.address, r.email);
@@ -944,24 +1090,21 @@ export class CompanyList {
       id
     );
     this.h.onQueued?.();
-    const tier = await this.h.tier();
     const { limit, young } = this.dailyLimit(tier, f.createdAt, now);
     const perMinute = young ? NEWSLETTER_LIMITS.perMinuteYoung : NEWSLETTER_LIMITS.perMinute;
-    const s = (k: number) => (k === 1 ? "" : "s");
     return {
       result:
-        `Sending to ${list.length} subscriber${s(list.length)}, ${perMinute} a minute${list.length > limit ? `, ${limit} a day` : ""}` +
+        `Sending to ${list.length} subscriber${plural(list.length)}, ${perMinute} a minute${list.length > limit ? `, ${limit} a day` : ""}` +
         (slice ? `: first ${slice}, the rest ${NEWSLETTER_LIMITS.sliceWaitMs / 60_000} minutes later if they don't bounce or complain.` : ".") +
-        (later ? ` ${later} more wait for the next approved send (a first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}).` : "")
+        (later ? ` ${later} more wait for the next approved send.` : "")
     };
   }
 
-  /** Why the rest of a send shouldn't go, from its slice's hard bounces and
-   *  complaints (the webhook's), or null: app email's own pause limits
-   *  (APP_MAIL_PAUSE): its complaints; a bounce rate from bounceRateMinSends
-   *  sends, else its 10-minute burst (the slice went out within minutes). */
-  sliceReason(id: string, since: number): string | null {
-    const P = APP_MAIL_PAUSE;
+  /** Why a send should stop, from its own sends since `since` (the
+   *  webhook's hard bounces and complaints), or null; severe: the
+   *  company's app email pauses too (NEWSLETTER_PAUSE). */
+  sendReason(id: string, since: number): { reason: string; severe: boolean } | null {
+    const P = NEWSLETTER_PAUSE;
     const r = [...this.sql.exec(
       "SELECT COUNT(*) AS sent, SUM(status = 'bounced') AS bounced, SUM(status = 'complained') AS complained FROM newsletter_send WHERE newsletter = ? AND at >= ? AND status IN ('sent', 'delivered', 'bounced', 'complained', 'failed')",
       id,
@@ -970,22 +1113,29 @@ export class CompanyList {
     const sent = Number(r?.sent) || 0;
     const bounced = Number(r?.bounced) || 0;
     const complained = Number(r?.complained) || 0;
-    if (complained >= P.complaints) return `${complained} of the first ${sent} marked it as spam (the limit is ${P.complaints - 1}).`;
-    if (sent >= P.bounceRateMinSends ? bounced / sent >= P.bounceRate : bounced >= P.burstBounces) {
-      return `${bounced} of the first ${sent} bounced (the limit is ${sent >= P.bounceRateMinSends ? `under ${P.bounceRate * 100}%` : `${P.burstBounces - 1}`}).`;
+    if (!sent) return null;
+    const pct = (k: number) => `${((100 * k) / sent).toFixed(1)}%`;
+    const severe = (complained >= P.severeComplaintsMin && complained / sent >= P.severeComplaintRate) || (bounced >= P.severeBouncesMin && bounced / sent >= P.severeBounceRate);
+    if (complained >= P.complaintsMin && complained / sent > P.complaintRate) {
+      return { reason: `${complained} of ${sent} (${pct(complained)}) marked it as spam (the limit is ${P.complaintRate * 100}%).`, severe };
+    }
+    if (bounced >= P.bouncesMin && bounced / sent >= P.bounceRate) {
+      return { reason: `${bounced} of ${sent} (${pct(bounced)}) bounced (the limit is ${P.bounceRate * 100}%).`, severe };
     }
     return null;
   }
 
-  /** The slice failed its check: stopped, and a card tells the founder why. */
-  private async stopAfterSlice(n: NewsletterRow, reason: string, now: number) {
-    this.stop(n.id, `Stopped after the first ${n.run_sent}: ${reason} The rest didn't go out.`, now);
+  /** The send's rates are too high: stopped, and a card tells the founder
+   *  why; really bad ones pause the company's app email too. */
+  private async stopForRates(n: NewsletterRow, r: { reason: string; severe: boolean }, now: number) {
+    this.stop(n.id, `Stopped after ${n.run_sent} of this send: ${r.reason} The rest didn't go out.`, now);
+    if (r.severe) this.h.pauseAppMail(`a newsletter's ${r.reason}`);
     try {
       const f = await this.facts().catch(() => null);
       createCard(this.sql, this.h.site(f?.slug || ""), {
         kind: "other",
         title: `Newsletter stopped: ${n.subject}`.slice(0, 120),
-        body: `It went to the first ${n.run_sent} subscribers only: ${reason} The rest didn't get it. Addresses that bounced or complained are off the list. Check where the sign-ups come from (listSubscribers) before sending the rest (sendToList again, then your approval).`
+        body: `It went to ${n.run_sent} subscribers only: ${r.reason} The rest didn't get it. Addresses that bounced or complained are off the list.${r.severe ? " Your apps' email is paused too." : ""} Check where the sign-ups come from (listSubscribers) before sending the rest (sendToList again, then your approval).`
       });
     } catch (e) {
       console.error("newsletter stop card failed", String(e).slice(0, 200));
@@ -994,10 +1144,22 @@ export class CompanyList {
 
   // ----- Sending (the company DO's alarm) -----
 
-  /** When the alarm should come for the newsletter being sent, or null. */
-  nextAt(): number | null {
+  /** When the alarm should come: the newsletter being sent, or a
+   *  confirmation to try again; null when nothing waits. */
+  nextAt(now = Date.now()): number | null {
     const r = [...this.sql.exec("SELECT next_at FROM newsletter WHERE status = 'sending' ORDER BY approved_at LIMIT 1")][0] as { next_at: number | null } | undefined;
-    return r ? Number(r.next_at) || Date.now() : null;
+    let at: number | null = r ? Number(r.next_at) || now : null;
+    const L = NEWSLETTER_LIMITS;
+    const c = [...this.sql.exec(
+      "SELECT MIN(COALESCE(tried_at, 0)) AS t FROM list_subscriber WHERE status = 'pending' AND confirm_sent_at IS NULL AND tries < ? AND asked_at > ?",
+      L.confirmTries,
+      now - DAY_MS
+    )][0] as { t: number | null } | undefined;
+    if (c && c.t !== null && c.t !== undefined) {
+      const due = Math.max(Number(c.t) + L.confirmRetryMs, now);
+      at = at === null ? due : Math.min(at, due);
+    }
+    return at;
   }
 
   private stop(id: string, note: string, now: number) {
@@ -1007,33 +1169,49 @@ export class CompanyList {
     this.sql.exec("UPDATE newsletter SET next_at = ?, note = ?, failures = COALESCE(?, failures) WHERE id = ?", at, note, failures ?? null, id);
   }
 
-  /** One batch of the newsletter being sent, when it is due. */
+  /** The alarm: confirmations to try again, then one batch of the
+   *  newsletter being sent when it is due. */
   async tick(now = Date.now()): Promise<void> {
+    for (const r of this.retryDue(now, NEWSLETTER_LIMITS.confirmsPerTick)) {
+      try {
+        await this.sendConfirmation(r.env, r.address, now);
+      } catch (e) {
+        console.error("list confirmation retry failed", String(e).slice(0, 200));
+      }
+    }
+    await this.sendBatch(now);
+  }
+
+  private async sendBatch(now: number): Promise<void> {
     const n = [...this.sql.exec("SELECT * FROM newsletter WHERE status = 'sending' ORDER BY approved_at LIMIT 1")][0] as NewsletterRow | undefined;
     if (!n || (n.next_at && n.next_at > now)) return;
     const L = NEWSLETTER_LIMITS;
     const id = n.id;
     const again = now + L.tickMs;
-    if (appMailOff(this.h.env)) return this.stop(id, "Stopped: email from apps is turned off on OpenPolsia. sendToList again sends the rest, after a new approval.", now);
-    const paused = this.h.paused();
-    if (paused) return this.stop(id, `Stopped: the company's email is paused (${paused.reason}). sendToList again sends the rest once it is back on.`, now);
+    // Claimed before any await: an alarm meanwhile finds it not due
+    this.sql.exec("UPDATE newsletter SET next_at = ? WHERE id = ?", again, id);
+    let why: string | null;
     try {
-      if ((await globalMail(this.h.env.DB, now)).breaker) return this.stop(id, "Stopped: email from apps is paused on OpenPolsia for all companies. sendToList again sends the rest later.", now);
+      why = await this.blocked(now);
     } catch {
       return this.later(id, again, "Waiting: the sending limits couldn't be checked.");
     }
+    if (why) return this.stop(id, `Stopped: ${why}. sendToList again sends the rest, after a new approval.`, now);
     const f = await this.facts().catch(() => null);
     if (!f) return this.later(id, again, "Waiting: the company couldn't be read.");
     const postal = n.postal || f.postal;
     if (!postal) return this.stop(id, "Stopped: the company's postal address isn't set (updateCompany postalAddress).", now);
-    // The first slice is out: the rest only after its window, and only when it stayed clean
+    // The first slice is out: the rest only after its window
     if (n.slice > 0 && n.run_sent >= n.slice) {
       const due = Number(n.slice_at || now) + L.sliceWaitMs;
       if (now < due) return this.later(id, due, n.note);
-      const reason = this.sliceReason(id, Number(n.approved_at) || 0);
-      if (reason) return this.stopAfterSlice(n, reason, now);
       this.sql.exec("UPDATE newsletter SET slice = 0, note = NULL WHERE id = ?", id);
       n.slice = 0;
+    }
+    // This send's bounces and complaints so far (the slice's, then every batch's)
+    if (n.run_sent > 0) {
+      const bad = this.sendReason(id, Number(n.approved_at) || 0);
+      if (bad) return this.stopForRates(n, bad, now);
     }
     const tier = await this.h.tier();
     const { limit, young } = this.dailyLimit(tier, f.createdAt, now);
@@ -1043,18 +1221,20 @@ export class CompanyList {
       return this.later(id, tomorrow, `Waiting: today's limit of ${limit} newsletter emails is reached; the rest goes tomorrow.`);
     }
     const size = Math.min(room, young ? L.perMinuteYoung : L.perMinute, n.slice > 0 ? n.slice - n.run_sent : Infinity);
-    // The next queued ones that are still on the list
-    const picked: { address: string; email: string }[] = [];
-    const rows = [...this.sql.exec("SELECT address, email FROM newsletter_send WHERE newsletter = ? AND status = 'queued' ORDER BY rowid LIMIT ?", id, size * 2)] as { address: string; email: string }[];
-    for (const r of rows) {
-      if (picked.length >= size) break;
-      const s = this.subscriber("production", r.address);
-      if (!s || s.status !== "confirmed" || this.h.suppressed(r.email)) {
-        this.sql.exec("UPDATE newsletter_send SET status = 'skipped', at = ? WHERE newsletter = ? AND address = ?", now, id, r.address);
-        continue;
-      }
-      picked.push(r);
-    }
+    // The next queued ones that are still on the list (and not suppressed)
+    const picked = [...this.sql.exec(
+      `SELECT q.address, q.email FROM newsletter_send q JOIN list_subscriber s ON s.env = 'production' AND s.address = q.address
+       WHERE q.newsletter = ? AND q.status = 'queued' AND s.status = 'confirmed' AND ${NOT_SUPPRESSED} ORDER BY q.rowid LIMIT ?`,
+      id,
+      size
+    )] as { address: string; email: string }[];
+    // Queued ones that left the list meanwhile: skipped
+    this.sql.exec(
+      `UPDATE newsletter_send SET status = 'skipped', at = ? WHERE newsletter = ? AND status = 'queued'
+         AND address NOT IN (SELECT s.address FROM list_subscriber s WHERE s.env = 'production' AND s.status = 'confirmed' AND ${NOT_SUPPRESSED})`,
+      now,
+      id
+    );
     if (!picked.length) {
       const left = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status = 'queued'", id)][0] as any)?.n) || 0;
       if (!left) this.finish(id, now);
@@ -1068,22 +1248,22 @@ export class CompanyList {
     }
     let taken = 0;
     while (taken < picked.length && reserveDailyCount(this.sql, "newsletter", limit)) taken++;
-    const giveBack = async () => {
-      for (let i = 0; i < taken; i++) releaseDailyCount(this.sql, "newsletter");
-      await releaseDailyAmount(this.h.env.DB, "newsletter_all", picked.length, day);
+    const giveBack = async (k: number) => {
+      for (let i = 0; i < Math.min(k, taken); i++) releaseDailyCount(this.sql, "newsletter");
+      await releaseDailyAmount(this.h.env.DB, "newsletter_all", k, day);
     };
     if (taken < picked.length) {
-      await giveBack();
+      await giveBack(picked.length);
       return this.later(id, again, null);
     }
     const companyId = await this.h.companyId();
     const dry = await this.h.evalCompany?.().catch(() => false);
-    let ids: string[];
+    let outcomes: EmailOutcome[];
     if (dry) {
-      ids = picked.map(() => `dry-run-${crypto.randomUUID()}`);
+      outcomes = picked.map(() => ({ id: `dry-run-${crypto.randomUUID()}` }));
     } else {
       if (!(await sendSlot(this.h.env.DB))) {
-        await giveBack();
+        await giveBack(picked.length);
         return this.later(id, again, null);
       }
       const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId));
@@ -1098,37 +1278,48 @@ export class CompanyList {
           text: out.text,
           ...(identity.replyTo ? { reply_to: identity.replyTo } : {}),
           headers: { "List-Unsubscribe": `<${out.unsubscribe}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
-          tags: [
-            { name: "op_company", value: companyId },
-            { name: "op_app", value: NEWSLETTER_APP },
-            { name: "op_env", value: "production" }
-          ]
+          tags: this.tags(companyId, "production")
         });
       }
+      // The same recipients give the same key (a retry after a lost answer
+      // is sent once by Resend); other recipients never reuse it
       const key = `nl-${companyId}-${id}-${await shortHash(picked.map((r) => r.address).join("\n"))}`;
-      const r = await resendBatch(this.h.env.RESEND_API_KEY, emails, key);
-      if (!r.ok) {
-        await giveBack();
+      const r = await sendSplitting(this.h.env.RESEND_API_KEY, this.h.env.DB, emails, key);
+      if ("failed" in r) {
+        await giveBack(picked.length);
         const failures = Number(n.failures || 0) + 1;
-        console.log("newsletter batch refused", r.status, r.message.slice(0, 200));
-        if (failures >= L.failuresBeforeStop) return this.stop(id, `Stopped: the sending service refused ${failures} times (${r.message.slice(0, 200)}). sendToList again sends the rest.`, now);
-        return this.later(id, now + L.tickMs * failures, `Retrying: the sending service refused (${r.message.slice(0, 200)}).`, failures);
+        console.log("newsletter batch refused", r.failed.slice(0, 200));
+        if (failures >= L.failuresBeforeStop) return this.stop(id, `Stopped: the sending service refused ${failures} times (${r.failed.slice(0, 200)}). sendToList again sends the rest.`, now);
+        return this.later(id, now + L.tickMs * failures, `Retrying: the sending service refused (${r.failed.slice(0, 200)}).`, failures);
       }
-      ids = r.ids;
+      outcomes = r.outcomes;
+      if (r.refused) console.log("newsletter: resend refused an email", r.refused.slice(0, 200));
     }
-    picked.forEach((r, i) => this.sql.exec("UPDATE newsletter_send SET status = 'sent', resend_id = ?, at = ? WHERE newsletter = ? AND address = ?", ids[i] || null, now, id, r.address));
-    if (!dry) {
-      this.h.bill(picked.length);
-      await countMailStat(this.h.env.DB, "apps", "sent", now, picked.length).catch((e) => console.error("newsletter stat failed", String(e).slice(0, 200)));
+    // Each one: sent with its id, failed (Resend refused that address), or
+    // left queued (not tried: the service failed part-way)
+    let ok = 0;
+    picked.forEach((r, i) => {
+      const o = outcomes[i] ?? "untried";
+      if (typeof o === "object") {
+        ok++;
+        this.sql.exec("UPDATE newsletter_send SET status = 'sent', resend_id = ?, at = ? WHERE newsletter = ? AND address = ?", o.id || null, now, id, r.address);
+      } else if (o === "refused") {
+        this.sql.exec("UPDATE newsletter_send SET status = 'failed', at = ? WHERE newsletter = ? AND address = ?", now, id, r.address);
+      }
+    });
+    if (picked.length - ok) await giveBack(picked.length - ok);
+    if (!dry && ok) {
+      this.h.bill(ok);
+      await countMailStat(this.h.env.DB, "apps", "sent", now, ok).catch((e) => console.error("newsletter stat failed", String(e).slice(0, 200)));
     }
-    const runSent = Number(n.run_sent || 0) + picked.length;
+    const runSent = Number(n.run_sent || 0) + ok;
     this.sql.exec("UPDATE newsletter SET run_sent = ? WHERE id = ?", runSent, id);
     const left = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status = 'queued'", id)][0] as any)?.n) || 0;
     if (!left) return this.finish(id, now);
     if (n.slice > 0 && runSent >= n.slice) {
       this.sql.exec("UPDATE newsletter SET slice_at = ? WHERE id = ?", now, id);
       const at = new Date(now + L.sliceWaitMs).toISOString().slice(11, 16);
-      return this.later(id, now + L.sliceWaitMs, `First ${runSent} sent; the other ${left} go at ${at} UTC if none of these bounce or complain.`, 0);
+      return this.later(id, now + L.sliceWaitMs, `First ${runSent} sent; the other ${left} go at ${at} UTC if they don't bounce or complain.`, 0);
     }
     this.later(id, again, null, 0);
   }
@@ -1138,10 +1329,9 @@ export class CompanyList {
   }
 
   /** Resend's webhook for a newsletter email: its status; a complaint
-   *  also takes the subscriber off the list (app email suppresses it and
-   *  counts it toward the pause). */
+   *  also takes the subscriber off the list (app email suppresses it). */
   event(ev: AppMailEvent, now = Date.now()): void {
-    if (ev.app !== NEWSLETTER_APP || ev.env !== "production") return;
+    if (!ev.newsletter || ev.env !== "production") return;
     const row = [...this.sql.exec("SELECT newsletter, address, status FROM newsletter_send WHERE resend_id = ?", String(ev.resendId))][0] as { newsletter: string; address: string; status: string } | undefined;
     const status = ev.type === "bounced" ? (ev.bounceType === "Permanent" ? "bounced" : "") : ev.type === "complained" ? "complained" : ev.type === "delivered" ? "delivered" : ev.type === "failed" ? "failed" : "";
     if (row && status && (SEND_RANK[status] || 0) > (SEND_RANK[row.status] || 0)) {

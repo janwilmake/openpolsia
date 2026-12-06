@@ -637,11 +637,19 @@ export interface AppMailEvent {
   bounceSubType?: string;
   message?: string;
   at: number;
+  /** A newsletter's email (tag op_kind NEWSLETTER_KIND, newsletter.ts):
+   *  its address is suppressed, but it counts toward the newsletter's own
+   *  rate limits, not app email's pause */
+  newsletter?: boolean;
 }
+
+/** The op_kind tag of newsletter email (newsletter.ts): an app's email
+ *  never carries it (its tags are OpenPolsia's). */
+export const NEWSLETTER_KIND = "newsletter";
 
 /** Our tags on an event (op_company, op_app, op_env): Resend sends them as
  *  an object, or as [{name, value}]. */
-export function eventTags(tags: unknown): { companyId: string; app: string; env: AppEnv } | null {
+export function eventTags(tags: unknown): { companyId: string; app: string; env: AppEnv; newsletter?: true } | null {
   const map: Record<string, string> = {};
   if (Array.isArray(tags)) {
     for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
@@ -652,7 +660,7 @@ export function eventTags(tags: unknown): { companyId: string; app: string; env:
   const app = map.op_app || "";
   const env = map.op_env;
   if (!/^[A-Za-z0-9-]{1,64}$/.test(companyId) || !/^[a-z0-9-]{2,30}$/.test(app) || (env !== "preview" && env !== "production")) return null;
-  return { companyId, app, env };
+  return { companyId, app, env, ...(map.op_kind === NEWSLETTER_KIND ? { newsletter: true as const } : {}) };
 }
 
 /** An outbound event of the shared account (email.sent, .bounced, ...),
@@ -691,6 +699,7 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
         to,
         ...(type === "email.bounced" ? { bounceType: String(bounce.type || ""), bounceSubType: String(bounce.subType || "") } : {}),
         ...(message ? { message } : {}),
+        ...(tags.newsletter ? { newsletter: true } : {}),
         at
       });
     } catch (e) {
@@ -978,11 +987,10 @@ export class CompanyAppMail {
     return { ok: true };
   }
 
-  /** Live app email sent in the last 7 days (mail_quota "app_mail", and
-   *  "newsletter": newsletter.ts; their bounces and complaints count too). */
+  /** Live app email sent in the last 7 days (mail_quota "app_mail"). */
   private sentInWindow(now: number): number {
     const since = dayOf(now - (APP_MAIL_PAUSE.windowDays - 1) * DAY_MS);
-    const row = [...this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind IN ('app_mail', 'newsletter') AND day >= ?", since)][0] as { n: number } | undefined;
+    const row = [...this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind = 'app_mail' AND day >= ?", since)][0] as { n: number } | undefined;
     return Number(row?.n) || 0;
   }
 
@@ -1217,6 +1225,8 @@ export class CompanyAppMail {
     if (hard) this.suppress(to, "bounced", ev.app);
     else if (ev.type === "complained") this.suppress(to, "complained", ev.app);
     else if (ev.type === "suppressed") this.suppress(to, "suppressed", ev.app);
+    // A newsletter's: its own rates decide (newsletter.ts NEWSLETTER_PAUSE)
+    if (ev.newsletter) return { ok: true };
     const at = Number.isFinite(ev.at) && ev.at <= now ? ev.at : now;
     let counted = false;
     if (hard && ev.bounceSubType !== "Suppressed") {
