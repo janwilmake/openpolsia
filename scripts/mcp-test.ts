@@ -262,6 +262,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"))
 // The first company a brand-new founder chose on the consent page
 main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
+// The founder's social accounts (social.ts; scripts/social-test.ts checks them)
+main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -592,7 +594,9 @@ await test("the company tools are exactly the one access level: the old Build to
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
-      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
+      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
+      // The founder's social accounts (social.ts): posts only on their approval
+      "connectSocial", "listSocialAccounts", "disconnectSocial"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");

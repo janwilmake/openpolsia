@@ -48,6 +48,16 @@ export interface Env {
    *  OAuth client id (a var) and secret (a secret) */
   CF_OAUTH_CLIENT_ID?: string;
   CF_OAUTH_CLIENT_SECRET?: string;
+  /** First-party social posting (social.ts): each network's developer app.
+   *  Unset: that network answers "Not available yet: <network> app pending
+   *  approval" (Bluesky needs no app). The redirect URIs to register:
+   *  https://<brand site>/connect/<network>/callback, per brand site */
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  /** The LinkedIn Posts API version (YYYYMM), when social.ts's is retired */
+  LINKEDIN_API_VERSION?: string;
+  X_CLIENT_ID?: string;
+  X_CLIENT_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

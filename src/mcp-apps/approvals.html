@@ -326,10 +326,14 @@
         render();
         return;
       }
-      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? "marked as posted" : "approved", followUp: s.followUp || null });
+      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? (c.postsTo && c.postsTo.length ? "posted" : "marked as posted") : "approved", followUp: s.followUp || null });
       tellModel();
       if (reply.url) note = { text: "Open Stripe's verification:", url: reply.url };
       else if (reply.link && reply.link.url) note = { text: "Clone link for " + (reply.link.customer || "the customer") + " (shown once): " + reply.link.url };
+      else if (c.postsTo && c.postsTo.length && s.card) {
+        var posted = (s.card.details || []).filter(function (d) { return d[0] === "Posted"; })[0];
+        if (posted) note = { text: "Posted: " + posted[1] };
+      }
       cards.splice(at % cards.length, 1);
       if (cards.length) at = at % cards.length;
       reset();

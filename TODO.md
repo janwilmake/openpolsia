@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (evening).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (night).
 
 ## Waiting for Jan
 
@@ -8,7 +8,11 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Wave 1** ([#168](https://github.com/janwilmake/openpolsia/pull/168)): review and merge `shareLinks` and the launch, legal-page and invoice recipes; have someone read the legal templates (`skills/launch/legal.md`) before it is announced.
 - [ ] **Booking** ([#171](https://github.com/janwilmake/openpolsia/pull/171)): review and merge the add-booking skill (a tested booking app template: slots, iCal busy times, invites, paid bookings via Checkout); its emails switch on once email from apps ships.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
-- [ ] **Social posting approvals** (take weeks, in your name): X developer app, LinkedIn Community Management API, Meta business verification + app review (Threads, Instagram), TikTok audit.
+- [ ] **Social posting apps** (the code is ready and off until the keys are set; Bluesky needs no app):
+  - [ ] **X** developer app: OAuth 2.0, confidential client (Web App), scopes `tweet.read tweet.write users.read offline.access`, callback URLs `https://openpolsia.com/connect/x/callback` and `https://firmkit.cc/connect/x/callback`. Then the secrets `X_CLIENT_ID` and `X_CLIENT_SECRET`.
+  - [ ] **LinkedIn** app: products "Sign In with LinkedIn using OpenID Connect" and "Share on LinkedIn" (scopes `openid profile w_member_social`), redirect URLs `https://openpolsia.com/connect/linkedin/callback` and `https://firmkit.cc/connect/linkedin/callback`. Then the secrets `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`.
+  - [ ] Later: LinkedIn Community Management API (company pages), Meta business verification + app review (Threads, Instagram), TikTok audit.
+- [ ] **Social posting code** ([#172](https://github.com/janwilmake/openpolsia/pull/172); LinkedIn, X, Bluesky; approve-to-post): review and merge, apply `migrations/0054_social_accounts.sql`, deploy. Bluesky works from the deploy.
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.

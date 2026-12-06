@@ -22,6 +22,7 @@ import { uploadLinkTool } from "../mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
 import { routineTriggerTools } from "../routine-triggers";
+import { socialTools } from "../social";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
@@ -87,7 +88,10 @@ export const MCP_TOOL_NAMES = [
   "setRoutineTrigger",
   "listRoutineTriggers",
   "deleteRoutineTrigger",
-  "testRoutineTrigger"
+  "testRoutineTrigger",
+  "connectSocial",
+  "listSocialAccounts",
+  "disconnectSocial"
 ] as const;
 
 /** Every company tool, in the order tools/list shows them. */
@@ -152,7 +156,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     stripeWrite: stripeWriteTool(stripeApi),
     // Events start the founder's Claude routines (routine-triggers.ts)
     ...routineTriggerTools(ctx),
-    ...mcpDashboardTools(ctx)
+    ...mcpDashboardTools(ctx),
+    // The founder's social accounts: approved post cards post from them (social.ts)
+    ...socialTools(ctx)
   };
   // A customer's clone link gives code to someone else: only the
   // founder's here

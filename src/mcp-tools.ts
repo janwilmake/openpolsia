@@ -163,7 +163,9 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
       : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`,
   stripeBranding: () => `changed the branding of the Stripe pages`,
   // setRoutineTrigger is noted when the token arrives (mcp-secret.ts)
-  deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`
+  deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`,
+  // connectSocial is noted when the account connects (social-connect.ts)
+  disconnectSocial: (a, out) => (out?.disconnected ? `disconnected the company's ${q(a.network, 12)} account` : null)
 };
 
 /** The note of one tool call (without who did it), or null. */

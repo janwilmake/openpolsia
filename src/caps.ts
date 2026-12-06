@@ -27,7 +27,10 @@ export const DAILY_CAPS = {
   mcp_register: 20_000,
   /** Client ID metadata documents fetched for MCP (see mcp-oauth.ts; also
    *  30 per IP address or IPv6 /64) */
-  mcp_cimd_fetch: 20_000
+  mcp_cimd_fetch: 20_000,
+  /** Posts to X from founders' accounts (social.ts; X bills each post;
+   *  also POSTS_PER_DAY per company) */
+  x_post: 2000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 
