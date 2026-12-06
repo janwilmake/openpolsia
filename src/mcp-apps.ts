@@ -51,11 +51,13 @@ import overviewHTML from "./mcp-apps/overview.html";
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-2.html";
-export const OVERVIEW_URI = "ui://openpolsia/overview-2.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-3.html";
+export const OVERVIEW_URI = "ui://openpolsia/overview-3.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
-  "ui://openpolsia/overview.html": OVERVIEW_URI
+  "ui://openpolsia/overview.html": OVERVIEW_URI,
+  "ui://openpolsia/approvals-2.html": APPROVALS_URI,
+  "ui://openpolsia/overview-2.html": OVERVIEW_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -75,7 +77,9 @@ export function readAppResource(uri: unknown, domain?: string) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
   if (!r) return null;
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { prefersBorder: true, ...(domain ? { domain } : {}) } } }] };
+  // csp: declared, even empty: claude.ai shows "There was a problem displaying
+  // content" for a view without it (the views load nothing from outside)
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: true, ...(domain ? { domain } : {}) } } }] };
 }
 
 /** Claude (claude.ai, Desktop) shows a view only when the resource's
