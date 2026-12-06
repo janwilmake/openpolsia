@@ -1,0 +1,118 @@
+// Making and deleting a company, the same from the dashboard (worker.ts:
+// POST /api/companies, DELETE /api/companies/:id) and over MCP
+// (mcp-account.ts: createCompany, and deleteCompany's confirm link).
+import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
+import { newCompanySlug } from "./slugs";
+import { forgetMcpCompany } from "./mcp-oauth";
+import { removeCompanyDomains } from "./domains";
+import { removeMailDomain } from "./mail-domain";
+import { removeCompanyStripe } from "./stripe-connect";
+import { cleanupFiles, cleanupPrefix } from "./files";
+import type { Company, Env } from "./types";
+
+export interface NewCompanyUser {
+  id: string;
+  email?: string | null;
+  name?: string | null;
+}
+
+/** The first name of a new company, from how it was started. */
+export function newCompanyName(method: string, sourceInput: string | undefined, id: string): string {
+  if (method === "describe") return (sourceInput || "").slice(0, 60) || "My Company";
+  if (method === "website") {
+    try {
+      return new URL(sourceInput || "").hostname;
+    } catch {
+      return "Website Company";
+    }
+  }
+  if (method === "existing") {
+    const input = (sourceInput || "").trim();
+    const host = input.match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i)?.[1];
+    return host || input.slice(0, 60) || "My Business";
+  }
+  return "Surprise Co. #" + id.slice(0, 4);
+}
+
+/**
+ * A new company: its row, then the company DO's /init. From the dashboard
+ * /init makes the setup tasks and the default routines (the company AI does
+ * them). mcpOnly (createCompany over MCP): no setup tasks and no routines,
+ * the founder's own agent does that work.
+ */
+export async function createCompanyRecord(
+  env: Env,
+  user: NewCompanyUser,
+  method: string,
+  sourceInput: string | undefined,
+  opts: { mcpOnly?: boolean } = {}
+): Promise<{ id: string; name: string; slug: string; active: number | null }> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const name = newCompanyName(method, sourceInput, id);
+  // The slug: host name label and email address, words joined by single
+  // hyphens, with a short id suffix for uniqueness (never a reserved slug,
+  // see slugs.ts)
+  const slug = newCompanySlug(name, id);
+
+  // A subscriber's new company is active when their plan has a free slot,
+  // else inactive: its setup waits until they make it active (see plan.ts).
+  // Decided in the INSERT itself, so two new companies at once can't both
+  // take the last slot. Free plan: NULL (n/a).
+  const row = await env.DB.prepare(
+    `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at)
+     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7 FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a
+     RETURNING active`
+  )
+    .bind(user.id, id, name, slug, sourceInput || null, method, now)
+    .first<{ active: number | null }>();
+
+  // Initialize the Durable Object (and, from the dashboard, its first tasks)
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
+  await stub.fetch(
+    new Request("https://do/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        method,
+        sourceInput: sourceInput || undefined,
+        companyId: id,
+        companyName: name,
+        companySlug: slug,
+        userEmail: user.email || undefined,
+        userName: user.name || undefined,
+        ...(opts.mcpOnly ? { mcpOnly: true } : {})
+      })
+    })
+  );
+  return { id, name, slug, active: row?.active ?? null };
+}
+
+/**
+ * Delete a company and everything of it (the owner was checked by the
+ * caller): outside agents forget it first, then the DO's data, its domains,
+ * email domain and Stripe rows, the row, and its files in R2.
+ */
+export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<unknown>) => void, company: Pick<Company, "id">, userId: string): Promise<void> {
+  const companyId = company.id;
+  // Outside agents (MCP) stop working on it first
+  await forgetMcpCompany(env.DB, companyId).catch((e) => console.log("mcp forget on company delete failed", String(e).slice(0, 120)));
+
+  // Destroy the Durable Object's data
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
+  await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
+
+  // Release its custom domains (Cloudflare custom hostnames + D1 rows)
+  // (force: the rows go even if Cloudflare fails; the failure is logged)
+  await removeCompanyDomains(env, companyId, true).catch((e) => console.log("custom domain release on company delete failed", String(e).slice(0, 120)));
+  // ... and its email domain at Resend
+  await removeMailDomain(env, companyId, true).catch((e) => console.log("mail domain release on company delete failed", String(e).slice(0, 120)));
+  // ... and its payment keys, test account and Stripe rows
+  await removeCompanyStripe(env, companyId).catch((e) => console.log("stripe cleanup on company delete failed", String(e).slice(0, 120)));
+
+  await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).run();
+
+  // Its files in R2 go too, only now that the company row is gone: queued
+  // in D1 first, so the cron finishes what this doesn't (files.ts)
+  waitUntil(cleanupFiles(env, cleanupPrefix(companyId)));
+}

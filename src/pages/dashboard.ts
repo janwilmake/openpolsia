@@ -12,6 +12,7 @@ import { paymentsHTML, PAYMENTS_CSS, PAYMENTS_SCRIPT } from "./payments-panel";
 import { usageHTML, USAGE_CSS, USAGE_SCRIPT } from "./usage-panel";
 import { trashBoxHTML, TRASH_CSS, TRASH_SCRIPT } from "./trash-box";
 import { agentsHTML, AGENTS_CSS, AGENTS_SCRIPT } from "./agents-panel";
+import type { GrantListItem } from "../mcp-oauth";
 
 const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now.</div></div>`;
 
@@ -68,7 +69,9 @@ export function dashboardHTML(
   selectedCompany: Company | null,
   companyData: any,
   host: string,
-  billing?: BillingData
+  billing?: BillingData,
+  /** "Connected agents" when there is no company (with one: companyData) */
+  mcpGrants?: GrantListItem[]
 ) {
   const isLocal = host.includes("localhost");
   // Where the company's apps are (hosts.ts): openpolsia.app, never the
@@ -178,7 +181,9 @@ export function dashboardHTML(
       <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
       <div class="mid-box" id="agents-box">${agentsHTML(companyData.mcpGrants)}</div>
     </section>`
-      : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>`;
+      : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>${
+          mcpGrants?.length ? `<div class="mid-box" id="agents-box">${agentsHTML(mcpGrants)}</div>` : ""
+        }`;
 
   const chatHTML = `<section class="chat-widget" id="chat-widget" aria-label="Chat">
     <div class="chat-header">

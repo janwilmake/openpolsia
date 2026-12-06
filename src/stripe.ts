@@ -81,6 +81,24 @@ export async function createPortalSession(
   return session.url;
 }
 
+/** The billing portal straight at changing the subscription (the number of
+ *  companies): the founder picks it and confirms on Stripe's page, and the
+ *  webhook (customer.subscription.updated) syncs the plan. */
+export async function createSubscriptionUpdateSession(
+  env: Env,
+  customerId: string,
+  subscriptionId: string,
+  returnUrl: string
+): Promise<string> {
+  const stripe = getStripe(env);
+  const session = await stripe.billingPortal.sessions.create({
+    customer: customerId,
+    return_url: returnUrl,
+    flow_data: { type: "subscription_update", subscription_update: { subscription: subscriptionId } },
+  });
+  return session.url;
+}
+
 export async function updateSubscriptionQuantity(
   env: Env,
   userId: string,

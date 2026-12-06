@@ -41,6 +41,7 @@ import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashRep
 import { chatNote } from "./chat-log";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
+import { ownedCompany } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { OperatorContext } from "./llm-operator";
@@ -192,9 +193,11 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
       410
     );
   }
-  // The grant as on every MCP request: live, its user still the owner
+  // The grant as on every MCP request: live, its user still the owner of
+  // the link's company
   const grant = await liveGrant(env.DB, link.grant_id);
-  if (!grant || grant.company_id !== link.company_id) {
+  const owned = grant ? await ownedCompany(env.DB, grant.user_id, link.company_id) : null;
+  if (!grant || !owned) {
     drop();
     return answer({ error: "This connection was revoked, or it lost access to the company." }, 403);
   }
@@ -207,7 +210,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
 
   const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path") };
   const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url) };
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(grant.company_id)) as unknown as UploadStub;
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;
   try {
@@ -223,7 +226,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
     env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(
         new Date(started).toISOString(),
-        grant.company_id,
+        owned.id,
         grant.id,
         grant.client_name,
         "upload",
