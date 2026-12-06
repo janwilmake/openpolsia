@@ -599,7 +599,7 @@ export function stripeWriteTool(c: StripeToolsContext) {
  *  refuses anything but POST and DELETE). */
 export function stripeRequestAlias(args: Record<string, unknown>): { name: "stripeRead" | "stripeWrite"; args: Record<string, unknown> } {
   if (args.method === "GET") {
-    const { method: _get, ...rest } = args;
+    const { method: _get, idempotencyKey: _key, ...rest } = args;
     return { name: "stripeRead", args: rest };
   }
   return { name: "stripeWrite", args };

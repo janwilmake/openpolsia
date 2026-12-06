@@ -164,7 +164,7 @@ export function originAllowed(origin: string | null): boolean {
 /** Arguments masked by tool, whatever their name: a secret's value (setSecret
  *  is gone, but an old client may still send one; it is logged as unknown),
  *  and a Stripe request's body (card numbers, customer details). */
-const MASKED_ARGS: Record<string, string[]> = { setSecret: ["value"], stripeWrite: ["body", "idempotencyKey"], stripeRequest: ["body", "idempotencyKey"] };
+const MASKED_ARGS: Record<string, string[]> = { setSecret: ["value"], stripeRead: ["body", "idempotencyKey"], stripeWrite: ["body", "idempotencyKey"], stripeRequest: ["body", "idempotencyKey"] };
 /** Tools whose path is a Stripe path (stripeRequest: the old name) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest"];
 
