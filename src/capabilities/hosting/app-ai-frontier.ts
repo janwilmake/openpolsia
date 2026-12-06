@@ -17,7 +17,13 @@
 // https://developers.cloudflare.com/ai-gateway/usage/rest-api/
 //
 // Apps send the same shape as Workers AI's text models ({ messages or
-// prompt, max_tokens, temperature, top_p }); text only for now. The answer
+// prompt, max_tokens, temperature, top_p }); text only for now. Claude's
+// and OpenAI's current models take only their default temperature and
+// top_p (any other value is a 400), so those are refused up front with our
+// words; Gemini takes them. Every model here thinks before it answers and
+// the thinking counts as output, so a max_tokens under
+// FRONTIER_MIN_MAX_TOKENS is raised to it (else a small max_tokens can end
+// in an empty answer); only the tokens used are billed. The answer
 // is { response, usage: { prompt_tokens, completion_tokens }, model }
 // whatever the provider answered.
 //
@@ -99,7 +105,12 @@ export function frontierNeurons(model: string, inTokens: number, outTokens: numb
 }
 
 export const FRONTIER_DEFAULT_MAX_TOKENS = 1024;
+/** The least max_tokens sent: room for the thinking before the answer
+ *  (a lower max_tokens from the app is raised to this) */
+export const FRONTIER_MIN_MAX_TOKENS = 1024;
 export const FRONTIER_MAX_TOKENS = 4096;
+/** Providers whose current models refuse a non-default temperature or top_p */
+const NO_SAMPLING: Partial<Record<FrontierModel["provider"], string>> = { anthropic: "Claude", openai: "OpenAI" };
 const FRONTIER_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p"]);
 const ROLES = new Set(["system", "user", "assistant"]);
 
@@ -144,13 +155,14 @@ export function checkFrontierInputs(model: string, inputs: unknown, maxChars: nu
   if (raw.max_tokens !== undefined) {
     const n = raw.max_tokens;
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > FRONTIER_MAX_TOKENS) return { error: `max_tokens must be a whole number from 1 to ${FRONTIER_MAX_TOKENS}.` };
-    maxOut = n;
+    maxOut = Math.max(n, FRONTIER_MIN_MAX_TOKENS);
   }
   const out: FrontierInputs = { messages, max_tokens: maxOut };
   for (const k of ["temperature", "top_p"] as const) {
     if (raw[k] === undefined) continue;
-    // OpenAI's reasoning models take only their default
-    if (m.provider === "openai") return { error: `${k} isn't available for OpenAI's models: leave it out.` };
+    // Only their default (any other value is the provider's 400)
+    const who = NO_SAMPLING[m.provider];
+    if (who) return { error: `${k} isn't available for ${who}'s models: leave it out.` };
     if (typeof raw[k] !== "number" || !Number.isFinite(raw[k] as number) || (raw[k] as number) < 0 || (raw[k] as number) > 2) return { error: `${k} must be a number from 0 to 2.` };
     out[k] = raw[k] as number;
   }
