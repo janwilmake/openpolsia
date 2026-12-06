@@ -25,6 +25,7 @@ import { mailTools } from "../src/tools/mail";
 import {
   FRESH_DAYS,
   NUDGE_MAX,
+  NUDGE_LIFETIME_MAX,
   SETUP_PHRASE,
   STOP_PATH,
   UPDATES_PER_DAY,
@@ -77,10 +78,11 @@ main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, method TEXT, created_at TEXT, active INTEGER, activated_at TEXT, last_used_at TEXT);
   CREATE TABLE eval_company (id TEXT PRIMARY KEY, tier TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
+  CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT);
 `);
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0051_weekly_review.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 
@@ -357,6 +359,42 @@ await test("reminders: a Firmkit company's are Firmkit's: sender, text, docs and
   assert.match(b.text, /Stop these reminders: https:\/\/firmkit\.cc\/weekly-review\/stop\/u2\./);
   assert.match(b.text, /\n\nFirmkit$/);
   assert.doesNotMatch(b.text + b.html + JSON.stringify(b.headers), /OpenPolsia|openpolsia\.com/);
+});
+
+await test("reminders: at most 8 per company in all, also when the weekly review keeps lapsing", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  // Used over MCP all along (the routine's own calls)
+  addCompany("l1", "u1", "Acme", { created: T0 - 2 * DAY, used: T0 + 400 * DAY });
+  resend = [];
+  let day = 0;
+  for (let round = 0; round < 4; round++) {
+    // Four reminders a week apart, then an update, then it lapses again
+    for (let i = 0; i < NUDGE_MAX; i++, day += 7) await cronOn(T0 + day * DAY);
+    await recordWeeklyUpdate(DB, "l1", T0 + day * DAY);
+    day += FRESH_DAYS + 1;
+  }
+  assert.equal(nudgesTo("ann@example.com").length, NUDGE_LIFETIME_MAX);
+  assert.equal(row("l1").total_nudges, NUDGE_LIFETIME_MAX);
+  assert.equal(await cronOn(T0 + (day + 30) * DAY), 0);
+});
+
+await test("reminders: not to a founder whose only live connections are ChatGPT's; one Claude connection, or none, still gets them", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review; DELETE FROM mcp_grant;`);
+  addUser("g1", "Gee", "gee@example.com");
+  addUser("g2", "Hal", "hal@example.com");
+  addCompany("c1", "g1", "OnlyChat", { created: T0 - 2 * DAY, used: T0 });
+  addCompany("c2", "g2", "Mixed", { created: T0 - 2 * DAY, used: T0 });
+  addCompany("c3", "u3", "NoGrants", { created: T0 - 2 * DAY, used: T0 });
+  const grant = (id: string, user: string, clientId: string, name: string, revoked: string | null = null) =>
+    main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, revoked_at) VALUES (?, ?, 'x', 'mcp', ?, ?, ?, ?)`).run(id, user, clientId, name, iso(T0), revoked);
+  grant("a", "g1", "https://chatgpt.com/oauth/client.json", "ChatGPT");
+  grant("b", "g1", "claude-old", "Claude", iso(T0 - DAY)); // revoked: doesn't count
+  grant("c", "g2", "https://chatgpt.com/oauth/client.json", "ChatGPT");
+  grant("d", "g2", "claude-1", "Claude");
+  resend = [];
+  assert.equal(await cronOn(T0), 2);
+  assert.deepEqual(resend.map((s) => s.body.to[0]).sort(), ["cy@example.com", "hal@example.com"]);
+  assert.equal(row("c1"), undefined, "nothing claimed for the ChatGPT-only founder");
 });
 
 // ---------- The stop link ----------

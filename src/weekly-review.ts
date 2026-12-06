@@ -26,9 +26,11 @@
 // the brand's noreply address. The first on the first run at least 24
 // hours after the company was made, then one a week, at most NUDGE_MAX (4)
 // since the last weekly update; a weekly update stops them and sets the
-// count back to 0. Only companies made or used over MCP in the last 30
-// days, not paused (active = 0), not eval companies; one reminder per
-// founder a day; never to a founder who clicked the stop link (or their
+// count back to 0; NUDGE_LIFETIME_MAX (8) in all, lapses included. Only
+// companies made or used over MCP in the last 30 days, not paused
+// (active = 0), not eval companies; not founders whose only connections
+// are ChatGPT's (the text is about Claude's scheduled tasks; mcp-chatgpt.ts
+// isChatGptClient); one reminder per founder a day; never to a founder who clicked the stop link (or their
 // mail client's one-click unsubscribe: List-Unsubscribe-Post). Within the
 // platform cap (caps.ts weekly_nudge_email). Resend itself drops addresses
 // that bounced or complained (its suppression list); OpenPolsia has no
@@ -42,11 +44,14 @@ import { b64url, sha256Hex, timingSafeEqual } from "./encode";
 import { escapeHtml } from "./types";
 import type { Env } from "./types";
 import type { ToolContext } from "./tools/context";
+import { isChatGptClient } from "./mcp-chatgpt";
 
 /** A weekly update this recent: the weekly review counts as set up. */
 export const FRESH_DAYS = 8;
 /** Reminders since the last weekly update (or ever, without one). */
 export const NUDGE_MAX = 4;
+/** Reminders per company in all, never set back. */
+export const NUDGE_LIFETIME_MAX = 8;
 /** The first reminder: this long after the company was made. */
 export const NUDGE_FIRST_AFTER_MS = 24 * 3600_000;
 /** Between reminders: a week (less a few hours: the cron isn't to the second). */
@@ -256,13 +261,14 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
            AND (c.active IS NULL OR c.active = 1)
            AND (w.last_update_at IS NULL OR w.last_update_at < ?3)
            AND COALESCE(w.nudges, 0) < ?4
+           AND COALESCE(w.total_nudges, 0) < ?7
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
          ORDER BY c.created_at
          LIMIT ?6`
       )
-        .bind(iso(now - NUDGE_FIRST_AFTER_MS), iso(now - NUDGE_ACTIVE_DAYS * DAY_MS), iso(now - FRESH_DAYS * DAY_MS), NUDGE_MAX, iso(now - NUDGE_EVERY_MS), NUDGE_BATCH)
+        .bind(iso(now - NUDGE_FIRST_AFTER_MS), iso(now - NUDGE_ACTIVE_DAYS * DAY_MS), iso(now - FRESH_DAYS * DAY_MS), NUDGE_MAX, iso(now - NUDGE_EVERY_MS), NUDGE_BATCH, NUDGE_LIFETIME_MAX)
         .all<NudgeRow>()
     ).results ?? []) as NudgeRow[];
   let sent = 0;
@@ -278,18 +284,19 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
 
 async function nudgeOne(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET">, r: NudgeRow, now: number): Promise<boolean> {
   if (!r.email) return false;
+  if (await onlyChatGpt(env.DB, r.user_id)) return false;
   const at = iso(now);
   const had = Number(r.nudges) || 0;
   // Claim this reminder first (one UPDATE: two runs at once send one); it
   // is given back when nothing goes out
   const claimed = await env.DB.prepare(
-    `INSERT INTO weekly_review (company_id, nudges, last_nudge_at) VALUES (?1, 1, ?2)
-     ON CONFLICT(company_id) DO UPDATE SET nudges = nudges + 1, last_nudge_at = ?2
-       WHERE weekly_review.nudges = ?3 AND weekly_review.last_nudge_at IS ?4
+    `INSERT INTO weekly_review (company_id, nudges, last_nudge_at, total_nudges) VALUES (?1, 1, ?2, 1)
+     ON CONFLICT(company_id) DO UPDATE SET nudges = nudges + 1, total_nudges = total_nudges + 1, last_nudge_at = ?2
+       WHERE weekly_review.nudges = ?3 AND weekly_review.last_nudge_at IS ?4 AND weekly_review.total_nudges < ?6
          AND (weekly_review.last_update_at IS NULL OR weekly_review.last_update_at < ?5)
      RETURNING nudges`
   )
-    .bind(r.id, at, had, r.last_nudge_at, iso(now - FRESH_DAYS * DAY_MS))
+    .bind(r.id, at, had, r.last_nudge_at, iso(now - FRESH_DAYS * DAY_MS), NUDGE_LIFETIME_MAX)
     .first<{ nudges: number }>();
   if (!claimed) return false;
   let ok = false;
@@ -315,12 +322,21 @@ async function nudgeOne(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SE
     return ok;
   } finally {
     if (!ok) {
-      await env.DB.prepare(`UPDATE weekly_review SET nudges = nudges - 1, last_nudge_at = ?1 WHERE company_id = ?2 AND last_nudge_at = ?3`)
+      await env.DB.prepare(`UPDATE weekly_review SET nudges = nudges - 1, total_nudges = total_nudges - 1, last_nudge_at = ?1 WHERE company_id = ?2 AND last_nudge_at = ?3`)
         .bind(r.last_nudge_at, r.id, at)
         .run()
         .catch(() => {});
     }
   }
+}
+
+/** The founder's live connections are all ChatGPT's (none at all: not). */
+async function onlyChatGpt(db: D1Database, userId: string): Promise<boolean> {
+  const grants = ((await db.prepare(`SELECT client_id, client_name FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL`).bind(userId).all<{ client_id: string; client_name: string }>()).results ?? []) as {
+    client_id: string;
+    client_name: string;
+  }[];
+  return grants.length > 0 && grants.every((g) => isChatGptClient(g));
 }
 
 /** The founder clicked the stop link (GET), or their mail client's
