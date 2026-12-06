@@ -1,7 +1,7 @@
 // First-party social posting (research/tools-roi.md, wave 6): the founder
-// connects their own LinkedIn, X, Bluesky, TikTok or Meta (Threads,
-// Instagram, Facebook Page) account to a company once, and a post card they
-// approve goes out from it.
+// connects their own LinkedIn (profile or company page), X, Bluesky,
+// Mastodon, TikTok or Meta (Threads, Instagram, Facebook Page) account to a
+// company once, and a post card they approve goes out from it.
 //
 // - connectSocial {network} gives a one-time link (social-connect.ts): the
 //   founder opens it signed in as the company's owner and signs in at the
@@ -43,6 +43,20 @@
 //   payload.media) and Meta's deauthorize and data deletion callbacks.
 // - YouTube, Reddit, Pinterest, Telegram and Discord are in social-more.ts
 //   (each network in its own module; a card's settings in post-settings.ts).
+// - Mastodon is in social-mastodon.ts: no app of ours until a founder
+//   connects an account on a server (we register one there), so it works
+//   at once, like Bluesky.
+// - A LinkedIn company page (network linkedin_page, apart from the
+//   founder's own profile: a company may have both) posts as the
+//   organization (author urn:li:organization:<id>) through LinkedIn's
+//   Community Management API. It stays off until LINKEDIN_PAGES is "1"
+//   (that API is approved per app, on an app with no other product:
+//   LINKEDIN_PAGES_CLIENT_ID and LINKEDIN_PAGES_CLIENT_SECRET, else the
+//   LinkedIn app's keys). The sign-in asks for w_organization_social and
+//   r_organization_admin, lists the Pages the member administers
+//   (organizationAcls, role ADMINISTRATOR); one is stored at once, several
+//   wait (sealed, single use, 10 minutes: social_page_choice) for the
+//   founder to pick one on our page (social-connect.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
@@ -69,6 +83,7 @@ import {
   type DocLookup,
   type MetaNetwork
 } from "./social-meta";
+import { mastodonPostProblem, mastodonProfileOf, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
 import {
   MORE_ASK,
   MORE_CONNECT_HOW,
@@ -88,17 +103,31 @@ import {
   type MoreNetwork
 } from "./social-more";
 
-export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, ...MORE_NETWORKS] as const;
+export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
 /** The networks signed in to with OAuth here (Bluesky takes an app
- *  password; Meta's networks sign in through social-meta.ts) */
-export type OAuthNetwork = Exclude<SocialNetwork, "bluesky" | MetaNetwork | MoreNetwork>;
-export const NETWORK_LABEL: Record<SocialNetwork, string> = { linkedin: "LinkedIn", x: "X", bluesky: "Bluesky", tiktok: "TikTok", ...META_LABEL, ...MORE_LABEL };
+ *  password; Meta's networks sign in through social-meta.ts, Mastodon's
+ *  through social-mastodon.ts, YouTube, Reddit, Pinterest, Telegram and
+ *  Discord through social-more.ts) */
+export type OAuthNetwork = Exclude<SocialNetwork, "bluesky" | "mastodon" | MetaNetwork | MoreNetwork>;
+/** LinkedIn's two: the member's profile and a company page */
+export type LinkedInNetwork = "linkedin" | "linkedin_page";
+export const isLinkedIn = (n: SocialNetwork): n is LinkedInNetwork => n === "linkedin" || n === "linkedin_page";
+export const NETWORK_LABEL: Record<SocialNetwork, string> = {
+  linkedin: "LinkedIn",
+  x: "X",
+  bluesky: "Bluesky",
+  tiktok: "TikTok",
+  ...META_LABEL,
+  linkedin_page: "LinkedIn Page",
+  mastodon: "Mastodon",
+  ...MORE_LABEL
+};
 export const isSocialNetwork = (v: unknown): v is SocialNetwork => SOCIAL_NETWORKS.includes(v as SocialNetwork);
 
 /** Posts per company, network and UTC day (TikTok's own cap is about 15 a
  *  day per account, shared by every app that posts there) */
-export const POSTS_PER_DAY: Record<SocialNetwork, number> = { linkedin: 10, x: 10, bluesky: 20, tiktok: 5, ...META_POSTS_PER_DAY, ...MORE_POSTS_PER_DAY };
+export const POSTS_PER_DAY: Record<SocialNetwork, number> = { linkedin: 10, x: 10, bluesky: 20, tiktok: 5, ...META_POSTS_PER_DAY, linkedin_page: 10, mastodon: 20, ...MORE_POSTS_PER_DAY };
 /** connectSocial links per connection and UTC day */
 export const CONNECT_LINKS_PER_DAY = 20;
 export const CONNECT_LINK_TTL_MS = 15 * 60_000;
@@ -111,6 +140,9 @@ export const SOCIAL_SCOPES = {
   // Sign In with LinkedIn using OpenID Connect (openid, profile: the member's
   // id and name) and Share on LinkedIn (w_member_social): both self-serve
   linkedin: "openid profile w_member_social",
+  // Community Management API: post as an organization, and list the ones
+  // the member administers (organizationAcls)
+  linkedin_page: "w_organization_social r_organization_admin",
   // Post, read the account's own id and username, and a refresh token
   x: "tweet.read tweet.write users.read offline.access",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
@@ -124,10 +156,13 @@ export const connectLinkHash = (token: string) => sha256Hex("social-connect-link
 
 // ---------- Which networks are on ----------
 
-/** A network works once its app's keys are set (Bluesky has no app). */
+/** A network works once its app's keys are set (Bluesky and Mastodon have
+ *  no app of ours to wait for); a LinkedIn company page also needs
+ *  LINKEDIN_PAGES "1" (its API approved). */
 export function socialAvailable(env: Partial<Env> | undefined, network: SocialNetwork): boolean {
   if (!env?.BETTER_AUTH_SECRET) return false;
   if (network === "linkedin") return !!env.LINKEDIN_CLIENT_ID && !!env.LINKEDIN_CLIENT_SECRET;
+  if (network === "linkedin_page") return env.LINKEDIN_PAGES === "1" && !!linkedInKeys(env, "linkedin_page");
   if (network === "x") return !!env.X_CLIENT_ID && !!env.X_CLIENT_SECRET;
   if (network === "tiktok") return !!env.TIKTOK_CLIENT_KEY && !!env.TIKTOK_CLIENT_SECRET;
   if (isMetaNetwork(network)) return metaAvailable(env, network);
@@ -135,6 +170,14 @@ export function socialAvailable(env: Partial<Env> | undefined, network: SocialNe
   return true;
 }
 export const notAvailable = (network: SocialNetwork) => `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;
+
+/** The LinkedIn app of a LinkedIn network: a company page's has keys of its
+ *  own when set (the Community Management API is approved on an app with
+ *  no other product), else the LinkedIn app's. */
+export function linkedInKeys(env: Partial<Env>, network: LinkedInNetwork): { id: string; secret: string } | null {
+  if (network === "linkedin_page" && env.LINKEDIN_PAGES_CLIENT_ID && env.LINKEDIN_PAGES_CLIENT_SECRET) return { id: env.LINKEDIN_PAGES_CLIENT_ID, secret: env.LINKEDIN_PAGES_CLIENT_SECRET };
+  return env.LINKEDIN_CLIENT_ID && env.LINKEDIN_CLIENT_SECRET ? { id: env.LINKEDIN_CLIENT_ID, secret: env.LINKEDIN_CLIENT_SECRET } : null;
+}
 
 // ---------- The networks' endpoints ----------
 
@@ -144,6 +187,9 @@ export const LINKEDIN = {
   revoke: "https://www.linkedin.com/oauth/v2/revoke",
   userinfo: "https://api.linkedin.com/v2/userinfo",
   posts: "https://api.linkedin.com/rest/posts",
+  /** Community Management API: the member's roles in organizations, and their names */
+  acls: "https://api.linkedin.com/rest/organizationAcls",
+  organizations: "https://api.linkedin.com/rest/organizations",
   /** The Posts API's version (YYYYMM; LinkedIn keeps each about a year):
    *  LINKEDIN_API_VERSION overrides it without a deploy */
   version: "202606"
@@ -227,6 +273,9 @@ export interface Tokens {
   scopes?: string;
   /** TikTok: the account the tokens are for (its token answer says) */
   openId?: string;
+  /** Mastodon: our app's client id on the account's server (the one the
+   *  token was given to: it revokes it) */
+  clientId?: string;
 }
 
 function tokensOf(json: any): Tokens | null {
@@ -246,11 +295,12 @@ function tokensOf(json: any): Tokens | null {
 
 /** The authorization code for tokens (the exact redirect URI of the sign-in). */
 export async function exchangeCode(env: Env, network: OAuthNetwork, code: string, redirectUri: string, verifier: string | null): Promise<Tokens | { error: string }> {
+  const li = isLinkedIn(network) ? linkedInKeys(env, network) : null;
   const r =
-    network === "linkedin"
+    isLinkedIn(network)
       ? await call(LINKEDIN.token, {
           method: "POST",
-          ...form({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: env.LINKEDIN_CLIENT_ID || "", client_secret: env.LINKEDIN_CLIENT_SECRET || "" })
+          ...form({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: li?.id || "", client_secret: li?.secret || "" })
         })
       : network === "tiktok"
         ? await call(TIKTOK.token, {
@@ -281,10 +331,11 @@ async function refreshTokens(env: Env, network: SocialNetwork, refresh: string):
       method: "POST",
       ...form({ grant_type: "refresh_token", refresh_token: refresh, client_id: env.X_CLIENT_ID || "" }, { Authorization: basic(env.X_CLIENT_ID || "", env.X_CLIENT_SECRET || "") })
     });
-  } else if (network === "linkedin") {
+  } else if (isLinkedIn(network)) {
+    const li = linkedInKeys(env, network);
     r = await call(LINKEDIN.token, {
       method: "POST",
-      ...form({ grant_type: "refresh_token", refresh_token: refresh, client_id: env.LINKEDIN_CLIENT_ID || "", client_secret: env.LINKEDIN_CLIENT_SECRET || "" })
+      ...form({ grant_type: "refresh_token", refresh_token: refresh, client_id: li?.id || "", client_secret: li?.secret || "" })
     });
   } else if (network === "tiktok") {
     // TikTok may hand back a new refresh token: the new one is kept
@@ -299,12 +350,19 @@ async function refreshTokens(env: Env, network: SocialNetwork, refresh: string):
   return { error: `${NETWORK_LABEL[network]} didn't renew the connection (${r.status || "no answer"}).`, reconnect: r.status === 400 || r.status === 401 || r.json?.error === "invalid_grant" };
 }
 
-/** Revoke a token at the network (best effort: the row is gone already). */
-async function revokeAt(env: Env, network: SocialNetwork, token: string): Promise<void> {
+/** Where a Mastodon token lives: its server and the app it was given to */
+type MastodonPlace = { pds?: string | null; clientId?: string | null };
+
+/** Revoke a token at the network (best effort: the row is gone already).
+ *  at: a Mastodon account's server and app. */
+async function revokeAt(env: Env, network: SocialNetwork, token: string, at: MastodonPlace = {}): Promise<void> {
   if (network === "x") {
     await call(X_API.revoke, { method: "POST", ...form({ token, client_id: env.X_CLIENT_ID || "" }, { Authorization: basic(env.X_CLIENT_ID || "", env.X_CLIENT_SECRET || "") }) });
-  } else if (network === "linkedin") {
-    await call(LINKEDIN.revoke, { method: "POST", ...form({ client_id: env.LINKEDIN_CLIENT_ID || "", client_secret: env.LINKEDIN_CLIENT_SECRET || "", token }) });
+  } else if (isLinkedIn(network)) {
+    const li = linkedInKeys(env, network);
+    if (li) await call(LINKEDIN.revoke, { method: "POST", ...form({ client_id: li.id, client_secret: li.secret, token }) });
+  } else if (network === "mastodon") {
+    await revokeMastodon(env, at.pds, at.clientId, token);
   } else if (network === "tiktok") {
     // TikTok revokes the access token (and with it the authorization)
     await call(TIKTOK.revoke, { method: "POST", ...form({ client_key: env.TIKTOK_CLIENT_KEY || "", client_secret: env.TIKTOK_CLIENT_SECRET || "", token }) });
@@ -330,8 +388,8 @@ const TIKTOK_OPEN_ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const BSKY_HANDLE = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
 
-/** Who the token is, at the network. */
-export async function fetchProfile(network: OAuthNetwork, access: string): Promise<Profile | { error: string }> {
+/** Who the token is, at the network (a LinkedIn company page: linkedInPages). */
+export async function fetchProfile(network: Exclude<OAuthNetwork, "linkedin_page">, access: string): Promise<Profile | { error: string }> {
   const headers = { Authorization: `Bearer ${access}`, Accept: "application/json" };
   if (network === "linkedin") {
     const r = await call(LINKEDIN.userinfo, { headers });
@@ -353,6 +411,62 @@ export async function fetchProfile(network: OAuthNetwork, access: string): Promi
   return { id: d.id, handle: typeof d.username === "string" && X_HANDLE.test(d.username) ? d.username : undefined, name: cleanName(d.name) };
 }
 
+// ---------- LinkedIn company pages ----------
+
+export interface LinkedInPage {
+  /** The organization's id (urn:li:organization:<id>) */
+  id: string;
+  /** Its name on LinkedIn (outside text) */
+  name: string;
+}
+const liHeaders = (env: Partial<Env>, token: string) => ({
+  Authorization: `Bearer ${token}`,
+  Accept: "application/json",
+  "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version,
+  "X-Restli-Protocol-Version": "2.0.0"
+});
+/** The most Pages listed (5 pages of LinkedIn's results) */
+export const LINKEDIN_PAGES_MAX = 50;
+
+/** The organizations the token's member administers (organizationAcls,
+ *  role ADMINISTRATOR, state APPROVED) with their names (best effort: an
+ *  organization LinkedIn doesn't name is "LinkedIn Page <id>"), and the
+ *  member's id (the roles' roleAssignee). */
+export async function linkedInPages(env: Partial<Env>, access: string): Promise<{ pages: LinkedInPage[]; ownerId: string } | { error: string }> {
+  const headers = liHeaders(env, access);
+  const ids: string[] = [];
+  let ownerId = "";
+  const count = 10;
+  for (let start = 0; start < LINKEDIN_PAGES_MAX; start += count) {
+    const r = await call(`${LINKEDIN.acls}?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&start=${start}&count=${count}`, { headers });
+    const elements = r.status === 200 && Array.isArray(r.json?.elements) ? (r.json.elements as any[]) : null;
+    if (!elements) {
+      if (start === 0) return { error: `LinkedIn didn't list the Pages you administer (${r.status || "no answer"}).` };
+      break;
+    }
+    for (const e of elements) {
+      if (e?.role !== "ADMINISTRATOR" || e?.state !== "APPROVED") continue;
+      // "organization" in the docs' first sample, "organizationTarget" in the others
+      const id = String(e.organization || e.organizationTarget || "").match(/^urn:li:organization:(\d{1,30})$/)?.[1];
+      if (id && !ids.includes(id)) ids.push(id);
+      const person = String(e.roleAssignee || "").match(/^urn:li:person:([A-Za-z0-9_-]{1,100})$/)?.[1];
+      if (person && !ownerId) ownerId = person;
+    }
+    if (elements.length < count) break;
+  }
+  const names: Record<string, string | undefined> = {};
+  if (ids.length) {
+    const r = await call(`${LINKEDIN.organizations}?ids=List(${ids.join(",")})`, { headers });
+    const results = r.status === 200 && r.json?.results && typeof r.json.results === "object" ? r.json.results : {};
+    for (const id of ids) names[id] = cleanName(results[id]?.localizedName);
+  }
+  return { pages: ids.slice(0, LINKEDIN_PAGES_MAX).map((id) => ({ id, name: names[id] || `LinkedIn Page ${id}` })), ownerId };
+}
+
+/** Whether LinkedIn's token answer allowed posting as an organization
+ *  (LinkedIn separates the scopes with commas; no scope said: allowed) */
+export const linkedInPagePosting = (t: Tokens) => !t.scopes || t.scopes.split(/[\s,]+/).includes("w_organization_social");
+
 const tokenName = (network: SocialNetwork, which: "token" | "refresh") => `social:${network}:${which}`;
 
 /** Store (or replace) the company's account on a network, tokens sealed. */
@@ -366,10 +480,9 @@ export async function saveAccount(
   const now = new Date().toISOString();
   const tokenEnc = await seal(secret, companyId, tokenName(network, "token"), a.tokens.access);
   const refreshEnc = a.tokens.refresh ? await seal(secret, companyId, tokenName(network, "refresh"), a.tokens.refresh) : null;
-  // A replaced account's token is revoked (the founder connected another)
-  const old = await env.DB.prepare(`SELECT account_id, token_enc, refresh_enc, owner_id FROM social_account WHERE company_id = ? AND network = ?`)
-    .bind(companyId, network)
-    .first<{ account_id: string; token_enc: string; refresh_enc: string | null; owner_id: string | null }>();
+  // A replaced account's token is revoked (the founder connected another).
+  // SELECT *: client_id (Mastodon's, migration 0058) is read where it exists
+  const old = await env.DB.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<SealedRow & { account_id: string }>();
   await env.DB.prepare(
     `INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error, owner_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
@@ -395,6 +508,10 @@ export async function saveAccount(
       a.profile.ownerId ?? null
     )
     .run();
+  // Mastodon: the app the token was given to (only this network writes the column)
+  if (network === "mastodon") {
+    await env.DB.prepare(`UPDATE social_account SET client_id = ? WHERE company_id = ? AND network = 'mastodon'`).bind(a.tokens.clientId ?? null, companyId).run();
+  }
   // TikTok's revoke ends the whole authorization of our app by that
   // account, the tokens just stored too: the same account connected again
   // keeps it (its old token simply runs out)
@@ -403,13 +520,14 @@ export async function saveAccount(
 }
 
 /** Tokens just given that won't be stored (the link was taken by another
- *  sign-in a moment ago, or the founder lost the company): revoked, best
- *  effort. Not TikTok's: its revoke would end the authorization of the
- *  account that sign-in stored, when it is the same account. */
-export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: Tokens): Promise<void> {
+ *  sign-in a moment ago, or the founder lost the company; a LinkedIn
+ *  sign-in with no Page to post on): revoked, best effort. Not TikTok's: its
+ *  revoke would end the authorization of the account that sign-in stored,
+ *  when it is the same account. pds: a Mastodon account's server. */
+export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: Tokens, pds?: string | null): Promise<void> {
   if (isMoreNetwork(network)) return revokeMoreUnstored(env, network, tokens);
-  if (network !== "x" && network !== "linkedin") return;
-  for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t).catch(() => {});
+  if (network !== "x" && !isLinkedIn(network) && network !== "mastodon") return;
+  for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t, { pds, clientId: tokens.clientId }).catch(() => {});
 }
 
 /** TikTok's screen lets the founder untick posting: such tokens are no use
@@ -423,23 +541,26 @@ export async function tiktokWithoutPosting(env: Env, companyId: string, t: Token
   return "TikTok's permission to post videos was turned off on its screen: leave it on.";
 }
 
+/** What revoking a stored account needs of its row */
+type SealedRow = { token_enc: string; refresh_enc: string | null; owner_id?: string | null; pds?: string | null; client_id?: string | null };
+
 /** Revoke a stored account's access and refresh tokens at the network
  *  (best effort; not the ones just stored). */
 async function revokeSealed(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  sealed: { token_enc: string; refresh_enc: string | null; owner_id?: string | null },
+  sealed: SealedRow,
   keep?: Tokens
 ): Promise<void> {
   if (network === "bluesky" || !socialAvailable(env, network)) return;
   if (isMetaNetwork(network)) return revokeMeta(env, network, sealed.owner_id);
   if (isMoreNetwork(network)) return revokeMore(env, companyId, network, sealed, keep);
-  // TikTok revokes by its access token only
-  const tokens = network === "tiktok" ? ([["token", sealed.token_enc]] as const) : ([["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const);
+  // TikTok revokes by its access token only; Mastodon has no refresh token
+  const tokens = network === "tiktok" || network === "mastodon" ? ([["token", sealed.token_enc]] as const) : ([["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const);
   for (const [which, value] of tokens) {
     const t = value ? await open(env.BETTER_AUTH_SECRET, companyId, tokenName(network, which), value) : null;
-    if (t && t !== keep?.access && t !== keep?.refresh) await revokeAt(env, network, t).catch(() => {});
+    if (t && t !== keep?.access && t !== keep?.refresh) await revokeAt(env, network, t, { pds: sealed.pds, clientId: sealed.client_id }).catch(() => {});
   }
 }
 
@@ -479,19 +600,46 @@ export async function connectedNetworks(env: Partial<Env> | undefined, companyId
   }
 }
 
-/** A company deleted: its accounts go (tokens revoked, best effort), and its links. */
+/** A company deleted: its accounts go (tokens revoked, best effort), its
+ *  links, and a LinkedIn Page choice in progress (its token revoked). */
 export async function forgetSocialAccounts(env: Env, companyId: string): Promise<void> {
-  const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING network, token_enc, refresh_enc, owner_id`)
+  const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING *`)
     .bind(companyId)
-    .all<{ network: SocialNetwork; token_enc: string; refresh_enc: string | null; owner_id: string | null }>();
+    .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
+  await pruneLinkedInPageChoices(env, companyId).catch(() => {});
 }
 
 /** The daily cron: links a day after they expired, and sign-ins that expired. */
 export async function pruneSocialLinks(db: D1Database): Promise<void> {
   await db.prepare(`DELETE FROM social_connect_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
   await db.prepare(`DELETE FROM social_oauth_state WHERE expires_at < ?`).bind(Date.now()).run();
+}
+
+/** The sealed name of a LinkedIn sign-in waiting for the founder's Page */
+export const LINKEDIN_CHOICE_NAME = "social:linkedin_page:choice";
+export interface LinkedInChoice {
+  pages: LinkedInPage[];
+  tokens: Tokens;
+}
+
+/** LinkedIn Page choices nobody made (expired; with companyId: all of that
+ *  company's): gone, their token revoked (it was never stored). The daily
+ *  cron, and a company's deletion. */
+export async function pruneLinkedInPageChoices(env: Env, companyId?: string): Promise<void> {
+  const { results } = await (companyId
+    ? env.DB.prepare(`DELETE FROM social_page_choice WHERE network = 'linkedin_page' AND company_id = ? RETURNING company_id, pages_enc`).bind(companyId)
+    : env.DB.prepare(`DELETE FROM social_page_choice WHERE network = 'linkedin_page' AND expires_at < ? RETURNING company_id, pages_enc`).bind(Date.now())
+  ).all<{ company_id: string; pages_enc: string }>();
+  if (!env.BETTER_AUTH_SECRET) return;
+  for (const r of results || []) {
+    let c: LinkedInChoice | null = null;
+    try {
+      c = JSON.parse((await open(env.BETTER_AUTH_SECRET, r.company_id, LINKEDIN_CHOICE_NAME, r.pages_enc)) || "null");
+    } catch {}
+    if (c?.tokens?.access) await revokeUnstored(env, "linkedin_page", c.tokens);
+  }
 }
 
 // ---------- Bluesky ----------
@@ -596,13 +744,15 @@ function graphemes(text: string): number {
 /** Why a text can't be posted on a network as it is, or null. */
 export function postTooLong(network: SocialNetwork, text: string): string | null {
   if (isMetaNetwork(network)) return metaTooLong(network, text);
+  // Mastodon's default (500); the server's own limit: mastodonPostProblem
+  if (network === "mastodon") return mastodonTooLong(text);
   const [n, max, unit] =
     network === "x"
       ? [xLength(text), 280, "characters (a link counts 23)"]
       : network === "bluesky"
         ? [graphemes(text), 300, "characters"]
         : // TikTok's caption: 2,200 UTF-16 units
-          [text.length, network === "tiktok" ? 2200 : 3000, "characters"];
+          [text.length, network === "tiktok" ? 2200 : 3000, "characters"]; // LinkedIn (profile and page): 3,000
   return n > max ? `Too long for ${NETWORK_LABEL[network]}: ${n} of ${max} ${unit}. Shorten the text (decideCard text) and approve again.` : null;
 }
 
@@ -651,7 +801,7 @@ async function accessToken(env: Env, row: AccountRow, force = false): Promise<st
   const refresh = row.refresh_enc ? await open(secret, row.company_id, tokenName(row.network, "refresh"), row.refresh_enc) : null;
   if (!refresh || (row.refresh_expires_at && Number(row.refresh_expires_at) <= Date.now())) {
     await markReconnect(env.DB, row);
-    if (!force && row.network === "linkedin") return { error: "The LinkedIn connection ran out (LinkedIn's last 60 days): the founder connects it again (connectSocial), then approves again." };
+    if (!force && isLinkedIn(row.network)) return { error: `The ${NETWORK_LABEL[row.network]} connection ran out (LinkedIn's last 60 days): the founder connects it again (connectSocial), then approves again.` };
     return { error: reconnectLine(row.network) };
   }
   const t = await refreshTokens(env, row.network, refresh);
@@ -684,19 +834,18 @@ async function accessToken(env: Env, row: AccountRow, force = false): Promise<st
   return t.access;
 }
 
+/** A post on the member's profile (linkedin) or as the organization (linkedin_page). */
 async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = false): Promise<Posted> {
+  const network = row.network as LinkedInNetwork;
+  const author = network === "linkedin_page" ? (/^\d{1,30}$/.test(row.account_id) ? `urn:li:organization:${row.account_id}` : "") : `urn:li:person:${row.account_id}`;
+  if (!author) return { error: reconnectLine(network) };
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") return token;
   const r = await call(LINKEDIN.posts, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version,
-      "X-Restli-Protocol-Version": "2.0.0"
-    },
+    headers: { ...liHeaders(env, token), "Content-Type": "application/json" },
     body: JSON.stringify({
-      author: `urn:li:person:${row.account_id}`,
+      author,
       commentary: linkedInText(text),
       visibility: "PUBLIC",
       distribution: { feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: [] },
@@ -707,12 +856,12 @@ async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = f
   if (r.status === 401 && !retried && row.refresh_enc) return postLinkedIn(env, row, text, true);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
-    return { error: reconnectLine("linkedin") };
+    return { error: reconnectLine(network) };
   }
   const urn = r.headers?.get("x-restli-id") || "";
   if (r.status !== 201 || !/^urn:li:(share|ugcPost):\d{1,30}$/.test(urn)) {
-    console.log("linkedin post failed", r.status);
-    return { error: refused("linkedin", r.status === 201 ? 0 : r.status) };
+    console.log("linkedin post failed", network, r.status);
+    return { error: refused(network, r.status === 201 ? 0 : r.status) };
   }
   return { url: `https://www.linkedin.com/feed/update/${urn}/` };
 }
@@ -1079,7 +1228,8 @@ export async function publishPost(env: Env, companyId: string, network: SocialNe
   if (network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
   if (isMetaNetwork(network)) return publishMeta(env, row, text, mediaOf(payload), docs);
   if (isMoreNetwork(network)) return publishMore(env, row, text, payload, (force) => accessToken(env, row, force), docs);
-  if (network === "linkedin") return postLinkedIn(env, row, text);
+  if (network === "mastodon") return publishMastodon(env, row, text, mediaOf(payload), docs);
+  if (isLinkedIn(network)) return postLinkedIn(env, row, text);
   if (network === "x") return postX(env, row, text);
   if (network === "tiktok") return postTikTok(env, row, text, payload);
   return postBluesky(env, row, text);
@@ -1104,10 +1254,12 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         const id = await companyId();
         return id ? morePostProblem(env, id, network, text, payload, docs) : null;
       }
-      if (!isMetaNetwork(network)) return postTooLong(network, text) || (network === "tiktok" ? tiktokMissing(payload) : null);
-      // Meta: also the card's media (count, type, size), checked before anything posts
+      if (!isMetaNetwork(network) && network !== "mastodon") return postTooLong(network, text) || (network === "tiktok" ? tiktokMissing(payload) : null);
+      // Meta and Mastodon: also the card's media (count, type, size; Mastodon:
+      // the server's own limits), checked before anything posts
       const id = await companyId();
-      return id ? metaPostProblem(env, id, network, text, mediaOf(payload), docs) : null;
+      if (!id) return null;
+      return network === "mastodon" ? mastodonPostProblem(env, id, text, mediaOf(payload), docs) : metaPostProblem(env, id, network, text, mediaOf(payload), docs);
     },
     publish: async (network, text, payload) => {
       const id = await companyId();
@@ -1134,9 +1286,15 @@ export async function createConnectLink(db: D1Database, origin: string, l: { gra
 const networkSchema = z
   .enum(SOCIAL_NETWORKS)
   .describe(
-    "linkedin (the founder's own profile), x, bluesky, tiktok, threads, instagram (a professional account; its posts need an image or video), facebook (a Page the founder manages), youtube (the founder's channel: videos), reddit (the founder's account: posts in a subreddit they name), pinterest (a board: Pins with an image), telegram (a channel, through the founder's bot) or discord (a channel's webhook)"
+    "linkedin (the founder's own profile), linkedin_page (a LinkedIn company page the founder administers), x, bluesky, mastodon (any server), tiktok, threads, instagram (a professional account; its posts need an image or video), facebook (a Page the founder manages), youtube (the founder's channel: videos), reddit (the founder's account: posts in a subreddit they name), pinterest (a board: Pins with an image), telegram (a channel, through the founder's bot) or discord (a channel's webhook)"
   );
 const MINUTES = CONNECT_LINK_TTL_MS / 60_000;
+/** What the founder does on a connect link, where it isn't "sign in and allow posting" */
+const CONNECT_HOW: Partial<Record<SocialNetwork, string>> = {
+  bluesky: "enter their Bluesky handle and an app password (Bluesky: Settings → Privacy and security → App passwords)",
+  mastodon: "type their Mastodon server (e.g. mastodon.social), sign in there and allow posting",
+  linkedin_page: "sign in at LinkedIn as an administrator of the company's page, allow posting and pick the page"
+};
 
 /** What listSocialAccounts shows of a TikTok account: TikTok's options for
  *  the founder to choose from (creator info, asked now), or why it can't
@@ -1163,9 +1321,9 @@ export function socialTools(ctx: ToolContext) {
   return {
     connectSocial: tool({
       description:
-        `Get a one-time link that connects the founder's own LinkedIn profile, X, Bluesky, TikTok or Threads account, the company's professional Instagram account or its Facebook Page to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password; Facebook: then picks the Page). Works once, for ${MINUTES} minutes; connecting again replaces the account. ` +
+        `Get a one-time link that connects the founder's own LinkedIn profile, the company's LinkedIn page, X, Bluesky, Mastodon, TikTok or Threads account, the company's professional Instagram account or its Facebook Page to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password; Mastodon: their server, then its sign-in; Facebook and a LinkedIn page: then picks the Page). Works once, for ${MINUTES} minutes; connecting again replaces the account. ` +
         "Then a post card (proposeCard kind post, channels) is posted from that account when the founder approves it, never before; tokens are never shown, also not to you. " +
-        "Threads: up to 500 characters, images or videos optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo. " +
+        "Threads: up to 500 characters, images or videos optional. Mastodon: the server's limit (usually 500 characters), up to 4 images or one video optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo. " +
         "Also youtube (the company's channel: payload.video uploaded, the founder chooses who can see it), reddit (the founder's account, in the subreddit they name and whose rules they follow), pinterest (picks a board; Pins with one image and the link), telegram (a channel, through a bot the founder makes with @BotFather: they paste its token and the channel) and discord (they paste a channel's webhook URL).",
       inputSchema: z.object({ network: networkSchema }),
       execute: async ({ network }) => {
@@ -1189,7 +1347,7 @@ export function socialTools(ctx: ToolContext) {
           expiresAt: link.expiresAt,
           replaces: !!existing,
           note:
-            `Give the founder this link: they open it in a browser, signed in to OpenPolsia as the company's owner, and ${network === "bluesky" ? "enter their Bluesky handle and an app password (Bluesky: Settings → Privacy and security → App passwords)" : isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`}. ` +
+            `Give the founder this link: they open it in a browser, signed in to OpenPolsia as the company's owner, and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
             `One use, within ${MINUTES} minutes. listSocialAccounts shows the account once it is connected.${elsewhere}`
         };
       }
@@ -1197,7 +1355,7 @@ export function socialTools(ctx: ToolContext) {
 
     listSocialAccounts: tool({
       description:
-        "The company's social accounts: per network (linkedin, x, bluesky, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram, discord) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts. A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card; YouTube, Reddit, Pinterest, Telegram and Discord say what a post card there needs (ask).",
+        "The company's social accounts: per network (linkedin, x, bluesky, tiktok, threads, instagram, facebook, linkedin_page, mastodon, youtube, reddit, pinterest, telegram, discord) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts. A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card; YouTube, Reddit, Pinterest, Telegram and Discord say what a post card there needs (ask).",
       inputSchema: z.object({}),
       execute: async () => {
         const day = new Date().toISOString().slice(0, 10);
@@ -1216,13 +1374,15 @@ export function socialTools(ctx: ToolContext) {
             .catch(() => null);
           const expired = !!row && !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
           const status = !available ? notAvailable(network) : !row ? "not connected" : row.last_error === "reconnect" || expired ? "connect again (connectSocial)" : "connected";
-          const meta = row && isMetaNetwork(network) ? metaProfileOf(network, row) : row && isMoreNetwork(network) ? moreProfileOf(network, row) : null;
+          const meta =
+            row && isMetaNetwork(network) ? metaProfileOf(network, row) : row && network === "mastodon" ? mastodonProfileOf(row) : row && isMoreNetwork(network) ? moreProfileOf(network, row) : null;
           const handle = meta
             ? meta.handle
             : row?.handle && (network === "x" ? X_HANDLE.test(row.handle) : network === "tiktok" ? TIKTOK_HANDLE.test(row.handle) : !!blueskyHandle(row.handle))
               ? row.handle
               : null;
           const profiles: Partial<Record<SocialNetwork, string>> = { x: `https://x.com/${handle}`, bluesky: `https://bsky.app/profile/${handle}`, tiktok: `https://www.tiktok.com/@${handle}` };
+          const page = row && network === "linkedin_page" && /^\d{1,30}$/.test(row.account_id) ? `https://www.linkedin.com/company/${row.account_id}/` : null;
           accounts.push({
             network,
             status,
@@ -1230,9 +1390,9 @@ export function socialTools(ctx: ToolContext) {
               ? {
                   handle,
                   name: row.name ? wrapUntrusted(`the account's name on ${label}`, row.name) : null,
-                  profileUrl: meta ? meta.profileUrl : handle ? profiles[network] || null : null,
+                  profileUrl: meta ? meta.profileUrl : page || (handle ? profiles[network] || null : null),
                   connectedAt: row.connected_at,
-                  ...(row.expires_at && network !== "bluesky"
+                  ...(row.expires_at && network !== "bluesky" && network !== "mastodon"
                     ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" || network === "instagram" }
                     : {}),
                   ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
@@ -1252,15 +1412,15 @@ export function socialTools(ctx: ToolContext) {
 
     disconnectSocial: tool({
       description:
-        "Disconnect the company's account on a network (linkedin, x, bluesky, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord): its tokens are deleted, and revoked at the network where it allows that. Post cards then give the founder links again.",
+        "Disconnect the company's account on a network (linkedin, linkedin_page, x, bluesky, mastodon, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord): its tokens are deleted, and revoked at the network where it allows that. Post cards then give the founder links again.",
       inputSchema: z.object({ network: networkSchema }),
       execute: async ({ network }) => {
         const label = NETWORK_LABEL[network];
         const env = ctx.env;
         const gone = await ctx.db
-          .prepare(`DELETE FROM social_account WHERE company_id = ? AND network = ? RETURNING token_enc, refresh_enc, owner_id`)
+          .prepare(`DELETE FROM social_account WHERE company_id = ? AND network = ? RETURNING *`)
           .bind(ctx.companyId, network)
-          .first<{ token_enc: string; refresh_enc: string | null; owner_id: string | null }>()
+          .first<SealedRow>()
           .catch(() => null);
         if (!gone) return { error: socialAvailable(env, network) ? `No ${label} account is connected.` : notAvailable(network) };
         if (env) await revokeSealed(env, ctx.companyId, network, gone);

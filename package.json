@@ -23,6 +23,7 @@
     "check:usage": "node scripts/check.mjs usage",
     "check:wallet": "node scripts/check.mjs wallet",
     "check:reconcile": "node scripts/check.mjs reconcile",
+    "check:seo": "node scripts/check.mjs seo",
     "check:trash": "node scripts/check.mjs trash",
     "check:sites": "node scripts/check.mjs sites",
     "check:mcp": "node scripts/check.mjs mcp",
