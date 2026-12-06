@@ -3,7 +3,10 @@
 // markers (cards.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, verifiedMailDomains } from "../../capabilities/email/mail";
+import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
+
+/** sendMail: the same email to the same address this soon is a retry */
+const DUPLICATE_MS = 10 * 60_000;
 import { blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
@@ -29,8 +32,28 @@ export function mailTools(ctx: ToolContext) {
         outreach: z.boolean().optional().describe("true for cold outreach (a first email to a prospect). OpenPolsia also detects it by itself")
       }),
       execute: async ({ to, subject, body, from, outreach }) => {
-        // The same email again within a day (a retry after a timeout) is sent once by Resend
-        const idempotencyKey = `mail-${ctx.companyId}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
+        // The same email again within 10 minutes: said so, not sent again
+        // (a retry after a timeout); one Resend may have sent without us
+        // seeing the answer goes once too (the idempotency key, same window)
+        const recipient = singleAddress(to);
+        const bucket = Math.floor(Date.now() / DUPLICATE_MS);
+        // (From the same address: the one it would go out from)
+        const fromAsked = resolveFrom(ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), from);
+        const fromAddr = "address" in fromAsked ? fromAsked.address : "";
+        const dup = recipient && fromAddr
+          ? ([...sql.exec(
+              "SELECT id, created_at FROM email WHERE origin = 'sent' AND to_addr = ? AND from_addr = ? AND subject = ? AND (body = ? OR substr(body, 1, ?) = ?) AND created_at > ? ORDER BY created_at DESC LIMIT 1",
+              recipient,
+              fromAddr,
+              subject,
+              body,
+              body.length,
+              body,
+              new Date(Date.now() - DUPLICATE_MS).toISOString()
+            )][0] as { id: string; created_at: string } | undefined)
+          : undefined;
+        if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
+        const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
         const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}) }, { idempotencyKey });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder

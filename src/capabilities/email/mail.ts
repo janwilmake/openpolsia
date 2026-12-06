@@ -30,7 +30,7 @@
 // opt-out line, List-Unsubscribe and the outreach tags, and is remembered.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
-import { COMPANY_MAIL_KIND, outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
+import { COMPANY_MAIL_KIND, countCompanyMailSent, outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
 
 import { companyAddress, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
@@ -411,6 +411,7 @@ export async function sendCompanyEmail(
       new Date().toISOString()
     );
     if (gate.firstContact) await recordOutreach(sql, from.mailDryRun ? undefined : from.db, gate, emailId, resendId);
+    else if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db);
   };
 
   if (from.mailDryRun) {

@@ -58,7 +58,7 @@ import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
-import { blockForFounder, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml } from "./types";
 
@@ -428,7 +428,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Someone the company knows now: an authenticated forwarded mail, a live
-   *  Stripe customer (inbound-mail.ts, stripe-connect.ts). */
+   *  Stripe buyer who paid (inbound-mail.ts, stripe-connect.ts). */
   async outreachContact(address: string, source: "forward" | "stripe"): Promise<{ ok: true }> {
     await this.ensureInit();
     recordContact(this.ctx.storage.sql, String(address), source === "stripe" ? "stripe" : "forward");
@@ -849,6 +849,12 @@ export class CompanyDO extends DurableObject<Env> {
     // document_rev triggers; listTasks still reads the founder's tasks.)
     // A task that ran when the company AI stopped: back to todo
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
+    // Once: people who wrote before outreach existed count as known (outreach.ts)
+    try {
+      backfillLegacyContacts(sql);
+    } catch (e) {
+      console.error("legacy contacts not backfilled", String(e).slice(0, 200));
+    }
 
     // Founder-only cards (payload._action: app restore points, clone links,
     // live payments) interrupted by the restart can be approved again

@@ -299,8 +299,7 @@ function alignedPass(value: string | null | undefined, fromDomain: string, arc =
 /** The From address when the receiving server authenticated it, else "":
  *  exactly one plain From header; Resend: its top-level from the same, DMARC
  *  not failed, and DMARC or DKIM passed (Resend's DKIM pass is for the From
- *  domain) or SPF passed for an envelope sender aligned with the From
- *  domain; Cloudflare: its topmost Authentication-Results and
+ *  domain; SPF alone never counts here); Cloudflare: its topmost Authentication-Results and
  *  ARC-Authentication-Results both pass for the From domain (alignedPass).
  *  Used to tell who really wrote to a company (outreach.ts: known). */
 export function fromAuthenticated(mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "cloudflareAuth" | "authentication" | "resendFrom">): string {
@@ -311,9 +310,8 @@ export function fromAuthenticated(mail: Pick<InboundMail, "fromHeaders" | "envel
   if (mail.authentication !== undefined) {
     const a = mail.authentication || {};
     if (strictFromAddress(mail.resendFrom) !== from || a.dmarc === "fail") return "";
-    const env = mail.envelopeFrom || "";
-    const spfAligned = a.spf === "pass" && !!env && aligned(env.slice(env.lastIndexOf("@") + 1), domain);
-    return a.dmarc === "pass" || a.dkim === "pass" || spfAligned ? from : "";
+    // No SPF: on this path the envelope (Return-Path) can't be trusted
+    return a.dmarc === "pass" || a.dkim === "pass" ? from : "";
   }
   const auth = mail.cloudflareAuth;
   return auth && alignedPass(auth.ar, domain) && alignedPass(auth.arc, domain, true) ? from : "";

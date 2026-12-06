@@ -24,8 +24,8 @@
 // - The circuit breaker (D1 app_mail_breaker, APP_MAIL_BREAKER): trips by
 //   itself when live app email's bounce or complaint rate (all companies;
 //   the Resend webhook's events) nears Resend's limits, and stops all app
-//   email until the owner resets it (admin API). Cold outreach (outreach.ts)
-//   counts here and stops for it too; platform mail and replies keep going.
+//   email until the owner resets it (admin API). Company email (sendMail,
+//   replies) counts here too; first contacts stop for it, replies keep going.
 // - The company's pause (APP_MAIL_PAUSE): its own bounces and complaints,
 //   from the webhook (tags op_company, op_app, op_env), pause its live app
 //   email; the founder gets a card and an email, the owner an alert. Only
@@ -783,10 +783,10 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     if (type === "email.sent") await countMailStat(env.DB, "account", "sent");
     if (countedBounce) await countMailStat(env.DB, "account", "bounced");
     if (complaint) await countMailStat(env.DB, "account", "complained");
-    // Live app email and cold outreach (outreach.ts counts its sends as
-    // "apps") are the risky mail the breaker watches; preview copies,
-    // platform mail and the company's replies are not
-    const risky = tags?.env === "production" || outreachTag(d.tags)?.kind === "outreach";
+    // Live app email and every company email (outreach.ts and mail.ts count
+    // their sends as "apps") are what the breaker watches; preview copies
+    // and platform mail are not
+    const risky = tags?.env === "production" || !!outreachTag(d.tags);
     if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced");
     if (risky && complaint) await countMailStat(env.DB, "apps", "complained");
     if (risky && (countedBounce || complaint)) await checkBreaker(env);

@@ -23,6 +23,7 @@ import { MAIL_QUOTA_TABLE_SQL, sendCompanyEmail, type MailSender } from "../src/
 import {
   OUTREACH_LIMITS,
   addressHash,
+  backfillLegacyContacts,
   blockForFounder,
   handleOutreachOptOut,
   markSaidNo,
@@ -210,8 +211,10 @@ await test("B1/B2: only an authenticated person who wrote is known; Reply-To, an
   assert.equal((await store(mail({ h: { "reply-to": "victim@prospect.example" } }))).contact, "jane@shop.example");
   // Forged From (no DKIM, DMARC none, SPF for another domain): nobody
   assert.equal((await store(mail({ envelopeFrom: "x@attacker.example", authentication: { spf: "pass", dkim: "fail", dmarc: "none" } }))).contact, undefined);
-  // SPF for an envelope aligned with the From domain: yes; DMARC fail: never
-  assert.equal((await store(mail({ envelopeFrom: "jane@mail.shop.example", authentication: { spf: "pass", dkim: "none", dmarc: "none" } }))).contact, "jane@shop.example");
+  // Through Resend SPF never counts (the Return-Path can be the sender's own
+  // choice), even at the From domain; DKIM or DMARC pass does; DMARC fail: never
+  assert.equal((await store(mail({ envelopeFrom: "bounce@shop.example", authentication: { spf: "pass", dkim: "none", dmarc: "none" } }))).contact, undefined);
+  assert.equal((await store(mail({ envelopeFrom: "x@attacker.example", authentication: { spf: "pass", dkim: "pass", dmarc: "none" } }))).contact, "jane@shop.example");
   assert.equal((await store(mail({ authentication: { spf: "pass", dkim: "pass", dmarc: "fail" } }))).contact, undefined);
   // Two From headers, or Resend's own from another address: nobody
   assert.equal((await store(mail({ fromHeaders: ["jane@shop.example", "x@y.example"] }))).contact, undefined);
@@ -230,12 +233,23 @@ await test("B1/B2: only an authenticated person who wrote is known; Reply-To, an
   assert.equal(fromAuthenticated(cf(fake, `i=1; ${fake}`)), "", "not Cloudflare's results");
 });
 
-await test("known: a live Stripe customer, a confirmed subscriber; not app email, a pending sign-up or anything the agent writes", async () => {
+await test("B3 known: only a live buyer who paid (not a Customer, a setup checkout, an unpaid invoice), a confirmed subscriber; not app email, a pending sign-up or anything the agent writes", async () => {
   const t = setup();
-  assert.equal(stripeCustomerEmail({ type: "checkout.session.completed", data: { object: { customer_details: { email: "Buyer@Shop.example" } } } }), "buyer@shop.example");
-  assert.equal(stripeCustomerEmail({ type: "invoice.finalized", data: { object: { customer_email: "new@client.example" } } }), "new@client.example");
-  assert.equal(stripeCustomerEmail({ type: "charge.succeeded", data: { object: { billing_details: { email: null }, receipt_email: "r@x.example" } } }), "r@x.example");
-  assert.equal(stripeCustomerEmail({ type: "product.created", data: { object: { email: "x@y.example" } } }), "");
+  const e = (type: string, object: Record<string, unknown>) => stripeCustomerEmail({ type, data: { object } });
+  assert.equal(e("checkout.session.completed", { payment_status: "paid", amount_total: 1500, customer_details: { email: "Buyer@Shop.example" } }), "buyer@shop.example");
+  assert.equal(e("checkout.session.completed", { mode: "setup", payment_status: "no_payment_required", amount_total: 0, customer_details: { email: "v3@prospect.example" } }), "");
+  assert.equal(e("checkout.session.completed", { payment_status: "unpaid", amount_total: 1500, customer_details: { email: "v@prospect.example" } }), "");
+  assert.equal(e("charge.succeeded", { paid: true, status: "succeeded", amount: 500, billing_details: { email: null }, receipt_email: "r@x.example" }), "r@x.example");
+  assert.equal(e("charge.succeeded", { paid: true, status: "succeeded", amount: 0, receipt_email: "zero@x.example" }), "");
+  assert.equal(e("payment_intent.succeeded", { amount_received: 900, receipt_email: "pi@x.example" }), "pi@x.example");
+  assert.equal(e("payment_intent.succeeded", { amount_received: 0, receipt_email: "pi0@x.example" }), "");
+  assert.equal(e("invoice.paid", { amount_paid: 2500, customer_email: "paid@client.example" }), "paid@client.example");
+  assert.equal(e("invoice.paid", { amount_paid: 0, customer_email: "free@client.example" }), "");
+  // Anything an agent's or app's API call makes, no money moving: nobody
+  assert.equal(e("customer.created", { email: "victim@prospect.example" }), "");
+  assert.equal(e("customer.updated", { email: "victim@prospect.example" }), "");
+  assert.equal(e("invoice.finalized", { amount_paid: 0, customer_email: "v4@prospect.example" }), "");
+  assert.equal(e("product.created", { email: "x@y.example" }), "");
   recordContact(t.c.sql, "new@client.example", "stripe");
   assert.equal(r(await t.send("new@client.example")).outreach, undefined, "an invoice to a new customer: no footer");
   t.c.co.exec(`CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT)`);
@@ -299,15 +313,25 @@ await test("a first contact: the opt-out line, List-Unsubscribe one-click, the o
     { name: "op_kind", value: "mail" }
   ]);
   assert.match(String(r(await t.send("a@x.example, b@x.example")).error), /exactly one/);
-  // The breaker's numbers count outreach as risky mail
-  assert.equal((t.main.prepare(`SELECT sent FROM app_mail_stat WHERE scope = 'apps'`).get() as any).sent, 1);
-  // sendMail passes an idempotency key: the same email again (a retry) is the same key
+  // The breaker's numbers count every company email (the first contact and the reply)
+  assert.equal((t.main.prepare(`SELECT sent FROM app_mail_stat WHERE scope = 'apps'`).get() as any).sent, 2);
+  // sendMail: the same email again within 10 minutes is said to be a
+  // duplicate, not merged silently; a changed text goes; each send has a key
+  // with its time window
   const { mailTools } = await import("../src/mcp/tools/mail");
   const tools = mailTools({ ...t.c.sender, companyId: "c1", sql: t.c.sql } as any) as any;
-  await tools.sendMail.execute({ to: "customer@shop.example", subject: "Re", body: "Same" }, {} as any);
-  await tools.sendMail.execute({ to: "customer@shop.example", subject: "Re", body: "Same" }, {} as any);
-  assert.ok(resend.idem.at(-1));
-  assert.equal(resend.idem.at(-1), resend.idem.at(-2));
+  const n = resend.calls.length;
+  const one = await tools.sendMail.execute({ to: "customer@shop.example", subject: "Re", body: "Same" }, {} as any);
+  assert.equal(one.sent, true);
+  const two = await tools.sendMail.execute({ to: "Customer@Shop.example", subject: "Re", body: "Same" }, {} as any);
+  assert.equal(two.duplicate, true);
+  assert.match(two.note, /not sent again/);
+  assert.equal(resend.calls.length, n + 1);
+  assert.match(String(resend.idem.at(-1)), /^mail-c1-\d+-[0-9a-f]{24}$/);
+  assert.equal((await tools.sendMail.execute({ to: "customer@shop.example", subject: "Re", body: "Same, and one more thing" }, {} as any)).sent, true);
+  // A complaint or bounce about mail to a known contact counts for the breaker too
+  await handleOutboundEvent(t.workerEnv, { type: "email.bounced", data: { email_id: one.resend_id, to: ["customer@shop.example"], tags: { op_company: "c1", op_kind: "mail" }, bounce: { type: "Permanent", subType: "General" } } }, "evt_known_bounce");
+  assert.equal((t.main.prepare(`SELECT bounced FROM app_mail_stat WHERE scope = 'apps'`).get() as any).bounced, 1);
 });
 
 await test("caps: per company (the var; 0 off), per founder across companies, the platform, the breaker; one per address per 30 days for all of a founder's companies", async () => {
@@ -523,6 +547,57 @@ await test("webhook: the platform list (hashed; bounces expire, complaints stay;
   assert.match(String(r(await c.send("angry@business.example", {}, c.companies.c3)).error), /marked an earlier email as spam/);
   await handleOutboundEvent(c.workerEnv, { type: "email.complained", data: { email_id: "re_q", to: ["z@x.example"], tags: { op_company: "c1;drop", op_kind: "outreach" } } }, "evt_c2");
   assert.equal(c.events.length, 1, "a malformed company tag is ignored");
+});
+
+await test("re-review: an answer (even unauthenticated) ends the 30-day wait (footer and caps stay); people who wrote before the deploy are known once backfilled; D1 down for the founder's block: refused; the first reply found by key", async () => {
+  const t = setup();
+  const inbound = (id: string, from: string, at: string, needs = 1) =>
+    t.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Re: Hello', 'Thanks, and the invoice?', ?, 'acme@openpolsia.app', 'external', ?, ?)`).run(id, from, needs, at);
+  // A customer whose mail never authenticates: the company may answer each of their mails
+  assert.equal(r(await t.send("customer@shop.example")).outreach?.firstContact, true);
+  assert.match(String(r(await t.send("customer@shop.example")).error), /hasn't answered/);
+  await new Promise((res) => setTimeout(res, 5));
+  inbound("u1", "Customer+orders@Shop.example", new Date().toISOString());
+  await new Promise((res) => setTimeout(res, 5));
+  const again = r(await t.send("customer@shop.example"));
+  assert.equal(again.sent, true);
+  assert.equal(again.outreach?.firstContact, true, "still the footer and the caps");
+  await new Promise((res) => setTimeout(res, 5));
+  const fourth = r(await t.send("customer@shop.example"));
+  assert.match(String(fourth.error), /hasn't answered/, "one answer per mail of theirs");
+
+  // Before the deploy: a person's mail waiting for a reply makes its sender known, once
+  const b = setup();
+  const ins = (id: string, from: string, needs: number) =>
+    b.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 'Order', 'Where is my order?', ?, 'acme@openpolsia.app', 'external', ?, '2026-12-01T10:00:00Z')`).run(id, from, needs);
+  ins("o1", "old.customer@gmail.com", 1);
+  ins("o2", "newsletter@list.example", 0);
+  assert.equal(backfillLegacyContacts(b.c.sql), 1);
+  assert.equal(backfillLegacyContacts(b.c.sql), 0, "once");
+  ins("o3", "later@x.example", 1);
+  assert.equal(backfillLegacyContacts(b.c.sql), 0, "rows after the backfill aren't taken (they went through the proof)");
+  assert.equal(r(await b.send("oldcustomer@gmail.com")).outreach, undefined, "known, by key");
+  assert.equal(r(await b.send("newsletter@list.example")).outreach?.firstContact, true);
+  assert.equal(r(await b.send("later@x.example")).outreach?.firstContact, true);
+  // A legacy contact who says no stays blocked: legacy never lifts a block
+  outreachSuppress(b.c.sql, "oldcustomer@gmail.com", "no");
+  assert.match(String(r(await b.send("oldcustomer@gmail.com")).error), /asked not to/);
+
+  // D1 can't be read for the founder's block: nothing goes, also to known people
+  const d = setup();
+  d.wrote("known@x.example");
+  d.main.exec(`ALTER TABLE outreach_block RENAME TO ob_off`);
+  assert.match(String(r(await d.send("known@x.example")).error), /couldn't check this address/);
+  d.main.exec(`ALTER TABLE ob_off RENAME TO outreach_block`);
+  assert.equal(r(await d.send("known@x.example")).sent, true);
+
+  // The first reply is found by address key: a +tag variant's later "No" is not their first reply
+  const k = setup();
+  await k.send("lee@gmail.com");
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  k.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('f1', 'Re', 'Tell me more', 'l.ee+x@googlemail.com', 'acme@openpolsia.app', 'external', 1, ?)`).run(at(1000));
+  k.c.co.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('f2', 'Re', 'No', 'lee@gmail.com', 'acme@openpolsia.app', 'external', 1, ?)`).run(at(2000));
+  assert.equal(outreachInbound(k.c.sql, { id: "f2", from_addr: "lee@gmail.com", subject: "Re", body: "No", needs_reply: true }).tag, "reply");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

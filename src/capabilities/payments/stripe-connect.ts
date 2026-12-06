@@ -954,7 +954,7 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     }
     // A live buyer or customer: someone the company knows, so its email to
     // them (a receipt, an invoice link) isn't cold outreach (outreach.ts).
-    // Live only: a live customer is a real payment or a founder-approved write
+    // Live only, and only money really paid (stripeCustomerEmail)
     const customer = mode === "live" ? stripeCustomerEmail(event) : "";
     if (customer) waitUntil(Promise.resolve().then(() => outreachDoor(env, acct.company_id).outreachContact(customer, "stripe")).catch((e) => console.log("stripe contact not recorded", String(e).slice(0, 120))));
     // ... and the founder's Claude routine for it, when one is set
