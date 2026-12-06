@@ -4,7 +4,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
-- [ ] **AI, screenshots and PDFs in apps** (PR "AI and Browser Rendering for apps"): review and merge; before deploy, `wrangler secret put CF_BROWSER_TOKEN --env prod` (an API token with "Browser Rendering: Edit" on the account; CF_ACCOUNT_ID is already set). Workers AI needs nothing new. Without the token, env.BROWSER and `screenshotPage` answer "not available right now".
+- [ ] **AI, screenshots and PDFs in apps** ([#173](https://github.com/janwilmake/openpolsia/pull/173)): review and merge; before deploy, `wrangler secret put CF_BROWSER_TOKEN --env prod` (an API token with "Browser Rendering: Edit" on the account; CF_ACCOUNT_ID is already set). Workers AI needs nothing new. Without the token, env.BROWSER and `screenshotPage` answer "not available right now".
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting approvals** (take weeks, in your name): X developer app, LinkedIn Community Management API, Meta business verification + app review (Threads, Instagram), TikTok audit.
