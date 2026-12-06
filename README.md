@@ -26,4 +26,6 @@ What we build next, and why: [ROADMAP.md](ROADMAP.md). Who it's for and how we t
 - Checks: `npx tsc --noEmit -p .`, `node scripts/check.mjs <suite>`, `node scripts/check-dashboard.mjs`.
 - Deploy: apply each new migration by hand (`npx wrangler d1 execute openpolsia-db --remote --file=migrations/<new>.sql`), then `npm run deploy` (`wrangler deploy --env prod`).
 
+Listed on [Glama](https://glama.ai/mcp/connectors/cc.firmkit/firmkit) and the [official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=cc.firmkit/firmkit) (`cc.firmkit/firmkit`).
+
 AGPL-3.0-only, see [LICENSE](LICENSE). Companies own what they make on it.
