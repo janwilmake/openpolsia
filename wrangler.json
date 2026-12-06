@@ -58,7 +58,7 @@
         "CF_OAUTH_CLIENT_ID": "0d2e4c001f426931331326c40de5ee5c",
         "FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
-        "RECONCILE_OK": "false",
+        "RECONCILE_OK": "true",
         "RECONCILE_ENFORCE": "false"
       },
       "triggers": {
