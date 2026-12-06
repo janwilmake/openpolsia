@@ -24,6 +24,7 @@ import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
 import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
+import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
@@ -86,6 +87,8 @@ export class CompanyDO extends DurableObject<Env> {
       onAppError: (app, env) => {
         if (env === "production") this.routineEvent("app_error", { line: `the app ${oneLine(app, 40)} failed (production)`, ids: { app } });
       },
+      // A promote's changed pages to IndexNow (app-seo.ts)
+      indexNow: (s) => submitIndexNow(s),
       // Live crons changed: the alarm may have to come earlier (app-crons.ts)
       onCronsChanged: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));

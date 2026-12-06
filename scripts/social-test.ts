@@ -46,6 +46,12 @@
 //   whole authorization. A sign-in that loses the race for a link revokes
 //   its fresh X tokens. Signed out, only a browser opening the page starts
 //   a sign-in (a scanner gets the page).
+// - The TikTok post card in the approvals view: the video by a signed link
+//   (scoped to the company, 15 minutes, on the connection's origin; byte
+//   ranges answered), loaded under the CSP the resource declares (headless
+//   Chrome); one short settings line and TikTok's consent line; one Post
+//   click calls decideCard once, shows "Posting to TikTok…" with the
+//   buttons disabled, then Posted with a link, or the error and Retry.
 // - disconnectSocial revokes at the network; a deleted company's accounts
 //   go; the cron prunes old links and states; the helpers (X's length,
 //   LinkedIn's escaping, Bluesky's byte offsets, TikTok's chunks, an MP4's
@@ -59,7 +65,7 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
+import { appDataInDo, readAppResource, runAppTool, APPROVALS_URI } from "../src/mcp/mcp-apps";
 import { decideCard } from "../src/platform/cards";
 import {
   blueskyFacets,
@@ -67,6 +73,7 @@ import {
   linkedInText,
   mp4Seconds,
   postTooLong,
+  pruneLinkedInPageChoices,
   pruneSocialLinks,
   saveAccount,
   socialPublisher,
@@ -118,7 +125,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -163,12 +170,13 @@ const FILES = {
     const o = r2Objects.get(key);
     return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } } : null;
   },
-  get: async (key: string, opts?: { range?: { offset?: number; length?: number } }) => {
+  get: async (key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) => {
     const o = r2Objects.get(key);
     if (!o) return null;
     const r = opts?.range;
     if (r) r2Ranges.push(r);
-    const bytes = r ? o.bytes.slice(r.offset || 0, r.length !== undefined ? (r.offset || 0) + r.length : undefined) : o.bytes;
+    const from = r?.suffix !== undefined ? o.bytes.byteLength - r.suffix : r?.offset || 0;
+    const bytes = r ? o.bytes.slice(from, r.length !== undefined ? from + r.length : undefined) : o.bytes;
     return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
   }
 };
@@ -551,19 +559,26 @@ await test("proposeCard posts nothing and can't fake what was posted; the approv
   assert.equal(v.approve.label, "Post");
   assert.match(v.approve.does, /^Posts it now on X, LinkedIn and Bluesky, from the accounts connected with connectSocial/);
   assert.match(v.approve.does, /Reddit: by the links\.$/);
-  assert.equal(v.confirm, true, "asked once more: it can't be undone");
+  assert.equal(v.confirm, false, "one click: the card shows what goes where, the button says it while it runs");
   assert.deepEqual(v.postsTo, ["x", "linkedin", "bluesky"]);
   assert.deepEqual(v.links.map((l: any) => l.label), ["Reddit"]);
+  assert.deepEqual(
+    v.post.networks.map((n: any) => [n.id, n.label, n.state]),
+    [["x", "X", "posts"], ["linkedin", "LinkedIn", "posts"], ["bluesky", "Bluesky", "posts"], ["reddit", "Reddit", "link"]]
+  );
+  assert.match(v.post.networks[3].url, /^https:\/\/www\.reddit\.com\//, "Reddit: the link that fills it in");
+  assert.deepEqual([v.post.media, v.post.settings, v.post.consent, v.post.hold], [[], null, null, null]);
 });
 
-await test("the approvals view (approvals.html) shows the post card from pendingApprovals' own result: its title, text and Post button, and tells the host its full height", async () => {
+await test("the approvals view (approvals.html) shows the post card from pendingApprovals' own result: its networks, text and Post button (no field table, no explanation), and tells the host its full height", async () => {
   const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
   await Promise.all(pending.splice(0));
   assert.equal(result.structuredContent.cards[0].id, launchId, "the launch post is the card shown");
   const n = await viewInNode(approvalsHTML, result);
   assert.deepEqual(n.errors, [], "no error while rendering");
-  assert.match(n.text, /Launch post/);
+  assert.match(n.text, /X[\s\S]*LinkedIn[\s\S]*Bluesky[\s\S]*Reddit[\s\S]*We launched/, "the networks first");
   assert.match(n.text, /We launched \(beta\)! acme\.openpolsia\.app/);
+  assert.doesNotMatch(n.text, /Launch post|For the launch|Posts it now|connectSocial|channels/, "the post as it will look: no title, note, explanation or fields");
   assert.deepEqual(n.buttons, ["Reddit", "Reject", "Edit", "Post"], "the link for Reddit, then the card's buttons");
   assert.ok(n.sizes.length > 0, "a size-changed after the render");
   assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the last size sent is the size of what is shown");
@@ -571,10 +586,9 @@ await test("the approvals view (approvals.html) shows the post card from pending
   const c = await viewInChrome(approvalsHTML, result);
   if (!c) return console.log("     (no Chrome here: the view's real height is not checked)");
   assert.deepEqual(c.errors, [], "no error in Chrome");
-  assert.match(c.text, /Launch post/);
   assert.match(c.text, /We launched \(beta\)! acme\.openpolsia\.app/);
   assert.deepEqual(c.buttons, ["Reddit", "Reject", "Edit", "Post"]);
-  assert.ok(c.sizes.length && c.sizes.at(-1)!.height > 300, `the host is told the card's height: ${JSON.stringify(c.sizes)}`);
+  assert.ok(c.sizes.length && c.sizes.at(-1)!.height > 150, `the host is told the card's height: ${JSON.stringify(c.sizes)}`);
 });
 
 await test("the founder approves: posted on each connected network with ?ref=<network>; LinkedIn escaped with its version; Bluesky's link facet; the URLs on the card", async () => {
@@ -706,6 +720,198 @@ await test("never posted without the founder's path: decideCard without a publis
   assert.equal((await app("decideCard", { id, decision: "edit", text: "Sixth!" })).isError, false);
   assert.equal((await app("decideCard", { id, decision: "reject" })).isError, false);
   assert.equal(seen.length, before, "no request to any network");
+});
+
+// ---------- LinkedIn company pages (linkedin_page) ----------
+
+const LI_ACLS = "https://api.linkedin.com/rest/organizationAcls";
+const LI_ORGS = "https://api.linkedin.com/rest/organizations";
+const acl = (org: string, role = "ADMINISTRATOR", key = "organizationTarget") => ({ role, state: "APPROVED", roleAssignee: "urn:li:person:Mem-1", [key]: `urn:li:organization:${org}` });
+let liPageToken = 0;
+const liPageSignIn = (scope = "w_organization_social,r_organization_admin") => {
+  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: `lip-access-${++liPageToken}`, expires_in: 5184000, scope });
+};
+/** Open a linkedin_page link: straight to LinkedIn; the state */
+async function liPageGo(): Promise<{ link: string; to: URL }> {
+  const link = (await tool("connectSocial", { network: "linkedin_page" })).json.url as string;
+  const r = await call(link, { headers: { cookie: founder } });
+  assert.equal(r.status, 302);
+  return { link, to: new URL(r.headers.get("location")!) };
+}
+const liRevoked = () => sent("https://www.linkedin.com/oauth/v2/revoke").map((s) => form(s));
+
+await test("LinkedIn Page: off until LINKEDIN_PAGES is 1 (the Community Management API approved), even with LinkedIn's keys set", async () => {
+  assert.equal(env.LINKEDIN_PAGES, undefined);
+  const r = await tool("connectSocial", { network: "linkedin_page" });
+  assert.equal(r.isError, true);
+  assert.match(r.json.error, /^Not available yet: LinkedIn Page app pending approval\./);
+  assert.equal((await tool("disconnectSocial", { network: "linkedin_page" })).json.error, "Not available yet: LinkedIn Page app pending approval.");
+  const list = (await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "linkedin_page");
+  assert.equal(list.status, "Not available yet: LinkedIn Page app pending approval.");
+  // A link made while it was on stops working when the flag goes
+  env.LINKEDIN_PAGES = "1";
+  const link = (await tool("connectSocial", { network: "linkedin_page" })).json.url;
+  env.LINKEDIN_PAGES = "0";
+  const page = await call(link, { headers: { cookie: founder } });
+  assert.equal(page.status, 503);
+  assert.match(await page.text(), /Not available yet: LinkedIn Page app pending approval\./);
+  env.LINKEDIN_PAGES = "1";
+});
+
+await test("LinkedIn Page: straight to LinkedIn with the page app's own client id, its scopes and its redirect URI (no page between)", async () => {
+  env.LINKEDIN_PAGES_CLIENT_ID = "lip-client";
+  env.LINKEDIN_PAGES_CLIENT_SECRET = "lip-secret";
+  const { link, to } = await liPageGo();
+  assert.match(link, /^https:\/\/openpolsia\.com\/connect\/linkedin_page\/opsc_[A-Za-z0-9_-]{43}$/);
+  assert.equal(to.origin + to.pathname, "https://www.linkedin.com/oauth/v2/authorization");
+  assert.equal(to.searchParams.get("client_id"), "lip-client");
+  assert.equal(to.searchParams.get("scope"), "w_organization_social r_organization_admin");
+  assert.equal(to.searchParams.get("redirect_uri"), "https://openpolsia.com/connect/linkedin_page/callback");
+  assert.match(to.searchParams.get("state")!, /^[A-Za-z0-9_-]{43}$/);
+  // The member's profile state doesn't work for a page, nor the other way round
+  const li = new URL((await call((await tool("connectSocial", { network: "linkedin" })).json.url, { headers: { cookie: founder } })).headers.get("location")!).searchParams.get("state");
+  assert.equal((await call(`${ORIGIN}/connect/linkedin_page/callback?state=${li}&code=c`, { headers: { cookie: founder } })).status, 400);
+  assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } })).status, 400);
+});
+
+let pickChoice = "";
+let pickLink = "";
+await test("LinkedIn Page: the Pages the member administers (organizationAcls, ADMINISTRATOR, APPROVED) with their names; several: our picker, with no token in it", async () => {
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [acl("1111", "ADMINISTRATOR", "organization"), acl("2222"), acl("3333", "ANALYST")], paging: { start: 0, count: 10 } });
+  routes[LI_ORGS] = () => Response.json({ results: { "1111": { id: 1111, localizedName: "Acme Inc" }, "2222": { id: 2222, localizedName: "Acme <b>Labs</b>" } }, statuses: {}, errors: {} });
+  const { link, to } = await liPageGo();
+  pickLink = link;
+  const r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${to.searchParams.get("state")}&code=lip-code`, { headers: { cookie: founder } });
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.deepEqual(form(sent("https://www.linkedin.com/oauth/v2/accessToken").at(-1)!), {
+    grant_type: "authorization_code",
+    code: "lip-code",
+    redirect_uri: "https://openpolsia.com/connect/linkedin_page/callback",
+    client_id: "lip-client",
+    client_secret: "lip-secret"
+  });
+  const a = sent(LI_ACLS).at(-1)!;
+  const u = new URL(a.url);
+  assert.equal(u.searchParams.get("q"), "roleAssignee");
+  assert.equal(u.searchParams.get("role"), "ADMINISTRATOR");
+  assert.equal(u.searchParams.get("state"), "APPROVED");
+  assert.equal(a.headers.authorization, `Bearer lip-access-${liPageToken}`);
+  assert.equal(a.headers["x-restli-protocol-version"], "2.0.0");
+  assert.match(a.headers["linkedin-version"], /^\d{6}$/);
+  assert.equal(new URL(sent(LI_ORGS).at(-1)!.url).searchParams.get("ids"), "List(1111,2222)", "an ANALYST's organization isn't listed");
+  assert.match(html, /Pick the Page/);
+  assert.match(html, /action="\/connect\/linkedin_page\/pick"/);
+  assert.match(html, /value="1111"[^>]*> Acme Inc/);
+  assert.match(html, /Acme &lt;b&gt;Labs&lt;\/b&gt;/, "LinkedIn's names escaped");
+  assert.ok(!html.includes("lip-access"), "no token in the page");
+  assert.ok(!/<script/i.test(html));
+  pickChoice = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
+  const row = q("SELECT * FROM social_page_choice WHERE network = 'linkedin_page'")[0];
+  assert.notEqual(row.id, pickChoice, "only the choice's hash is stored");
+  assert.equal(row.owner_id, "Mem-1");
+  assert.ok(row.pages_enc.startsWith("v1.") && !row.pages_enc.includes("lip-access"), "sealed");
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'linkedin_page'")[0].n, 0, "nothing stored yet");
+  assert.equal(q("SELECT used_at FROM social_connect_link WHERE network = 'linkedin_page' ORDER BY created_at DESC LIMIT 1")[0].used_at, null, "the link isn't spent yet");
+});
+
+await test("LinkedIn Page pick: another account, a cross-site post and a Page not listed are refused; the pick stores the organization with the sign-in's token sealed, once", async () => {
+  const pick = (body: string, cookie = founder, site = "same-origin") =>
+    call(`${ORIGIN}/connect/linkedin_page/pick`, { method: "POST", headers: { cookie, "sec-fetch-site": site, "content-type": "application/x-www-form-urlencoded" }, body });
+  assert.equal((await pick(`choice=${pickChoice}&page=1111`, other)).status, 400, "another founder's session");
+  assert.equal((await pick(`choice=${pickChoice}&page=1111`, founder, "cross-site")).status, 403);
+  assert.equal((await pick(`choice=${pickChoice}&page=3333`)).status, 400, "not one of the Pages listed");
+  // A Facebook pick can't take a LinkedIn choice
+  assert.equal((await call(`${ORIGIN}/connect/facebook/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: `choice=${pickChoice}&page=2222` })).status, 400);
+  const ok = await pick(`choice=${pickChoice}&page=2222`);
+  assert.equal(ok.status, 200);
+  assert.match(await ok.text(), /LinkedIn Page is connected as Acme &lt;b&gt;Labs&lt;\/b&gt;\./);
+  const a = q("SELECT * FROM social_account WHERE network = 'linkedin_page'")[0];
+  assert.equal(a.account_id, "2222");
+  assert.equal(a.name, "Acme <b>Labs</b>");
+  assert.equal(a.owner_id, "Mem-1");
+  assert.ok(a.token_enc.startsWith("v1.") && !a.token_enc.includes("lip-access"));
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice WHERE network = 'linkedin_page'")[0].n, 0, "the choice is gone");
+  assert.equal((await pick(`choice=${pickChoice}&page=2222`)).status, 400, "single use");
+  assert.equal((await call(pickLink, { headers: { cookie: founder } })).status, 410, "the link is spent");
+  assert.match(notes.at(-1)!, /^connected the company's LinkedIn Page account `Acme <b>Labs<\/b>` through a one-time link$/);
+  const listed = (await tool("listSocialAccounts")).json.accounts.find((x: any) => x.network === "linkedin_page");
+  assert.equal(listed.status, "connected");
+  assert.equal(listed.profileUrl, "https://www.linkedin.com/company/2222/");
+  assert.match(listed.name, /^<<<UNTRUSTED INPUT id=[0-9a-f]+: the account's name on LinkedIn Page/);
+});
+
+await test("LinkedIn Page: one administered Page is stored at once; none, or posting as a Page not allowed: nothing stored, the token revoked", async () => {
+  routes["https://www.linkedin.com/oauth/v2/revoke"] = () => new Response(null, { status: 200 });
+  // None
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [], paging: { start: 0, count: 10 } });
+  let g = await liPageGo();
+  let r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /You don(&#39;|')t administer a LinkedIn Page/);
+  assert.deepEqual(liRevoked().at(-1), { client_id: "lip-client", client_secret: "lip-secret", token: `lip-access-${liPageToken}` });
+  // Posting unticked: the scope LinkedIn gave lacks w_organization_social
+  liPageSignIn("r_organization_admin");
+  const acls = sent(LI_ACLS).length;
+  g = await liPageGo();
+  r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
+  assert.equal(r.status, 502);
+  assert.match(await r.text(), /didn(&#39;|')t allow posting as a Page/);
+  assert.equal(sent(LI_ACLS).length, acls, "the Pages aren't even asked for");
+  assert.equal(liRevoked().at(-1)!.token, `lip-access-${liPageToken}`);
+  assert.equal(q("SELECT account_id FROM social_account WHERE network = 'linkedin_page'")[0].account_id, "2222", "the connected Page stays");
+  // One: stored at once (no picker), replacing the Page connected before (its token revoked)
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [acl("4444")], paging: { start: 0, count: 10 } });
+  routes[LI_ORGS] = () => Response.json({ results: {}, statuses: { "4444": 403 }, errors: {} });
+  g = await liPageGo();
+  r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
+  assert.equal(r.status, 200);
+  assert.match(await r.text(), /LinkedIn Page is connected as LinkedIn Page 4444\./, "a Page LinkedIn doesn't name");
+  assert.equal(q("SELECT account_id FROM social_account WHERE network = 'linkedin_page'")[0].account_id, "4444");
+  assert.equal(liRevoked().at(-1)!.token, "lip-access-1", "the replaced Page's token");
+});
+
+await test("LinkedIn Page: approving posts as the organization (author urn:li:organization:<id>), apart from the founder's own profile", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Page post", payload: { text: "News from Acme (the company)", channels: ["linkedin", "linkedin_page"] } })).json.card.id;
+  const v = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
+  assert.deepEqual(v.postsTo, ["linkedin", "linkedin_page"]);
+  assert.match(v.approve.does, /^Posts it now on LinkedIn and LinkedIn Page,/);
+  const before = liBodies.length;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, false, r.text);
+  const [mine, page] = liBodies.slice(before);
+  assert.equal(mine.body.author, "urn:li:person:AbC-123_x");
+  assert.equal(page.body.author, "urn:li:organization:4444");
+  assert.equal(page.headers.authorization, `Bearer lip-access-${liPageToken}`);
+  assert.equal(page.body.commentary, "News from Acme \\(the company\\)");
+  assert.equal(page.headers["x-restli-protocol-version"], "2.0.0");
+  assert.match(card(id).result, /Posted on LinkedIn Page: https:\/\/www\.linkedin\.com\/feed\/update\/urn:li:share:7000\d+\//);
+});
+
+await test("LinkedIn Page: a choice nobody made goes with the daily prune, its token revoked; disconnect revokes with the page app's keys", async () => {
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [acl("1111"), acl("2222")], paging: { start: 0, count: 10 } });
+  const g = await liPageGo();
+  assert.equal((await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } })).status, 200);
+  const waiting = `lip-access-${liPageToken}`;
+  await pruneLinkedInPageChoices(env);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice WHERE network = 'linkedin_page'")[0].n, 1, "a choice still open stays");
+  main.prepare("UPDATE social_page_choice SET expires_at = ? WHERE network = 'linkedin_page'").run(Date.now() - 1);
+  await pruneLinkedInPageChoices(env);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice WHERE network = 'linkedin_page'")[0].n, 0);
+  assert.equal(liRevoked().at(-1)!.token, waiting, "the waiting sign-in's token revoked");
+  const d = await tool("disconnectSocial", { network: "linkedin_page" });
+  assert.equal(d.isError, false, d.text);
+  assert.deepEqual(liRevoked().at(-1), { client_id: "lip-client", client_secret: "lip-secret", token: "lip-access-4" });
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'linkedin_page'")[0].n, 0);
+  // Back to the profile's sign-in for the tests after these
+  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: "li-access-1", expires_in: 5184000, scope: "openid,profile,w_member_social" });
+  env.LINKEDIN_PAGES = undefined;
+  // These tests made many connect links: today's count starts again for the ones after
+  main.prepare("DELETE FROM daily_cap WHERE kind = 'social_connect_links:g1'").run();
 });
 
 // ---------- TikTok ----------
@@ -1044,24 +1250,131 @@ await test("the approvals view shows TikTok's settings and its consent line (Bra
   assert.match(v.approve.does, /By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\. It may take a few minutes to show on the profile\.$/);
   const plain = (await app("pendingApprovals")).text;
   assert.match(plain, /video: videos\/small\.mov/);
+  // The view's short form: one settings line, the consent line, the video by a signed link
+  assert.equal(v.post.settings, "Friends · comments off · duets off · stitches on · paid partnership");
+  assert.equal(v.post.consent, "By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation.");
+  assert.equal(v.post.hold, null);
+  assert.equal(v.post.media.length, 1);
+  const media = v.post.media[0];
+  assert.equal(media.type, "video");
+  assert.equal(media.name, "small.mov");
+  assert.match(media.url, /^https:\/\/openpolsia\.com\/connect\/meta\/media\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/, "on the connection's own origin, signed");
+  const payload = JSON.parse(Buffer.from(media.url.split("/").pop()!.split(".")[0], "base64url").toString());
+  assert.equal(payload.c, "c1", "this company's file");
+  assert.equal(payload.p, "videos/small.mov");
+  assert.ok(payload.e > Date.now() + 14 * 60_000 && payload.e <= Date.now() + 15 * 60_000, "valid 15 minutes");
+  // The link gives the video, in parts for a player (Safari asks for ranges), to any origin's <video>
+  const size = r2Objects.get("c1/files/videos/small.mov")!.bytes.byteLength;
+  const whole = await call(media.url);
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get("content-type"), "video/quicktime");
+  assert.equal(whole.headers.get("cross-origin-resource-policy"), "cross-origin");
+  assert.equal(whole.headers.get("accept-ranges"), "bytes");
+  assert.equal((await whole.arrayBuffer()).byteLength, size);
+  const part = await call(media.url, { headers: { range: "bytes=0-99" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-range"), `bytes 0-99/${size}`);
+  assert.equal((await part.arrayBuffer()).byteLength, 100);
+  const tail = await call(media.url, { headers: { range: "bytes=-10" } });
+  assert.equal(tail.headers.get("content-range"), `bytes ${size - 10}-${size - 1}/${size}`);
+  assert.equal((await tail.arrayBuffer()).byteLength, 10);
+  const sig = media.url.slice(-43);
+  assert.equal((await call(media.url.slice(0, -43) + (sig[0] === "A" ? "B" : "A") + sig.slice(1))).status, 404, "a changed link is nothing");
   // The view itself (approvals.html), given this card as pendingApprovals' result
   const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
   await Promise.all(pending.splice(0));
   const only = { ...result, structuredContent: { ...result.structuredContent, cards: result.structuredContent.cards.filter((c: any) => c.id === id) } };
+  const shown = only.structuredContent.cards[0].post.media[0].url;
   const n = await viewInNode(approvalsHTML, only);
   assert.deepEqual(n.errors, [], "no error while rendering");
-  assert.match(n.text, /Partner video/);
+  assert.match(n.text, /TikTok/);
   assert.match(n.text, /With our partner/);
-  assert.match(n.text, /who can see it: friends \(mutual followers\); comments off, duets off, stitches on; paid partnership/, "the TikTok settings line");
-  assert.match(n.text, /By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\./, "the consent line, before the Post button");
-  assert.ok(n.buttons.includes("Post"), JSON.stringify(n.buttons));
+  assert.match(n.text, /Friends · comments off · duets off · stitches on · paid partnership/, "the TikTok settings line");
+  assert.match(n.text, /PostBy posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\./, "the consent line, right after the Post button");
+  assert.doesNotMatch(n.text, /Partner video|who can see it|Posts it now|video: /, "no title, explanation or field table");
+  assert.deepEqual(n.buttons, ["Reject", "Edit", "Post"]);
+  assert.deepEqual(n.media, [{ tag: "video", src: shown + "#t=0.1" }], "the video, its first frame shown");
   assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the host is told its full height");
-  const c = await viewInChrome(approvalsHTML, only);
+  // In Chrome under the CSP the resource declares (as a host makes it): the
+  // video loads from the connection's origin; without the origin declared it is blocked
+  const meta = readAppResource(APPROVALS_URI, ORIGIN)!.contents[0]._meta as any;
+  assert.deepEqual(meta.ui.csp, { connectDomains: [], resourceDomains: [ORIGIN] });
+  assert.deepEqual(meta["openai/widgetCSP"], { connect_domains: [], resource_domains: [ORIGIN] });
+  const video = (url: string) => (url.startsWith(ORIGIN + "/connect/meta/media/") ? { body: r2Objects.get("c1/files/videos/small.mov")!.bytes, contentType: "video/quicktime" } : null);
+  const c = await viewInChrome(approvalsHTML, only, { csp: meta.ui.csp, media: video });
   if (c) {
     assert.deepEqual(c.errors, [], "no error in Chrome");
     assert.match(c.text, /By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\./);
+    assert.equal(c.media.length, 1);
+    assert.equal(c.media[0].tag, "video");
+    assert.equal(c.media[0].src, shown + "#t=0.1");
+    assert.deepEqual(c.blocked, [], "the CSP lets it through");
+    assert.ok(c.fetched!.includes(shown), `the video was requested: ${JSON.stringify(c.fetched)}`);
+    const shut = await viewInChrome(approvalsHTML, only, { csp: { connectDomains: [], resourceDomains: [] }, media: video });
+    assert.ok(shut!.blocked!.some((b) => b.startsWith("media-src " + ORIGIN + "/connect/meta/media/")), `without the origin declared: blocked (${JSON.stringify(shut!.blocked)})`);
+    assert.ok(!shut!.fetched!.includes(shown));
   }
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+});
+
+await test("the approvals view: one Post click posts a TikTok card once (Posting to TikTok…, every button disabled), then Posted with a link to it; a failure shows why and Retry", async () => {
+  ttCount();
+  routes[`${TT}/post/publish/creator_info/query/`] = () => ttOk(creator);
+  routes[`${TT}/post/publish/video/init/`] = () => ttOk({ publish_id: "v_pub_file~view", upload_url: UPLOAD });
+  routes[UPLOAD.split("?")[0]] = () => new Response(null, { status: 201 });
+  routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "FAILED", fail_reason: "frame_rate_check_failed" });
+  const id = (await tool("proposeCard", { kind: "post", title: "Launch video", payload: { text: "Our launch", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
+  const x = { env, waitUntil: (p: Promise<unknown>) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub };
+  const result: any = await runAppTool(x, "pendingApprovals", {});
+  const only = { ...result, structuredContent: { ...result.structuredContent, cards: result.structuredContent.cards.filter((c: any) => c.id === id) } };
+  assert.equal(only.structuredContent.cards[0].post.settings, "Only me · comments off · duets off · stitches off");
+  // decideCard as the view calls it, held until released (the loading state)
+  const calls: any[] = [];
+  let release = () => {};
+  const decideCardTool = async (args: any) => {
+    calls.push(JSON.parse(JSON.stringify(args)));
+    await new Promise<void>((r) => (release = r));
+    const r = await runAppTool(x, "decideCard", args);
+    await Promise.all(pending.splice(0));
+    return r;
+  };
+  const until = async (what: string, ok: () => boolean) => {
+    for (let t = 0; t < 200 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok(), what);
+  };
+  const run = await viewInNode(approvalsHTML, only, {
+    tools: { decideCard: decideCardTool, pendingApprovals: () => only },
+    act: async (page) => {
+      assert.ok(page.click("Post"), JSON.stringify(page.buttons()));
+      assert.equal(page.click("Post"), false, "no second Post while it runs");
+      assert.equal(page.click("Reject"), false);
+      await until("decideCard called", () => calls.length === 1);
+      assert.deepEqual(calls, [{ id, decision: "approve" }], "approve, once, at the first click");
+      assert.match(page.text(), /Posting to TikTok…/, "the loading state at once");
+      assert.ok(page.buttons().every((b) => b.disabled), JSON.stringify(page.buttons()));
+      release();
+      await until("the failure shown", () => /Retry/.test(JSON.stringify(page.buttons())));
+      assert.match(page.text(), /TikTok didn't publish the video: TikTok takes 23 to 60 frames a second\./);
+      assert.doesNotMatch(page.text(), /Posting to TikTok…/);
+      assert.ok(page.buttons().some((b) => b.label === "Retry" && !b.disabled));
+      // Retry: posted this time
+      routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
+      assert.ok(page.click("Retry"));
+      await until("decideCard called again", () => calls.length === 2);
+      assert.match(page.text(), /Posting to TikTok…/);
+      release();
+      await until("posted", () => /✓ Posted/.test(page.text()));
+      assert.doesNotMatch(page.text(), /didn't publish/);
+      assert.ok(page.click("View on TikTok"));
+    }
+  });
+  assert.deepEqual(run.errors, [], "no error in the view");
+  assert.equal(calls.length, 2, "one decideCard per click");
+  assert.equal(card(id).status, "done");
+  const opened = run.sent.filter((m) => m.method === "ui/open-link").map((m) => m.params.url);
+  assert.deepEqual(opened, ["https://www.tiktok.com/@acme.co"], "the post's link (a private post: the profile)");
+  const told = run.sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
+  assert.deepEqual(told, [`In the approvals app the founder decided: card ${id} (post) posted.`]);
 });
 
 await test("TikTok's processing: FAILED says why in our words (the card waits); still processing after the polls is posted with the publish id and a note; a private post links the profile", async () => {

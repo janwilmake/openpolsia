@@ -460,7 +460,17 @@ export async function deleteForGood(c: { sql: any; apps: CompanyApps }, name: st
 /** A company with apps: its DO storage, documents, a paid plan, the fake
  *  loader and facets. `onHits`: what the edge reports for analytics. */
 export function fakeCompany(
-  opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string; onAppError?: (app: string, env: string) => void; brand?: string | null } = {}
+  opts: {
+    paid?: boolean;
+    onHits?: (hits: unknown[]) => void;
+    companyId?: string;
+    onAppError?: (app: string, env: string) => void;
+    brand?: string | null;
+    /** A subscriber's company the plan doesn't cover (plan.ts; app-seo.ts reads it) */
+    inactive?: boolean;
+    /** What promote sends to IndexNow (app-seo.ts); without it nothing is sent */
+    indexNow?: (s: { origin: string; key: string; urls: string[] }) => Promise<unknown>;
+  } = {}
 ) {
   const db = new DatabaseSync(":memory:");
   const sql = sqlShim(db);
@@ -483,7 +493,8 @@ export function fakeCompany(
       prepare: (q: string) => ({
         bind: () => ({
           run: async () => ({}),
-          first: async () => (/SELECT brand FROM "company"/.test(q) && opts.brand ? { brand: opts.brand } : null),
+          first: async () =>
+            /SELECT brand FROM "company"/.test(q) && opts.brand ? { brand: opts.brand } : /AS inactive FROM "company"/.test(q) ? { brand: opts.brand ?? null, inactive: opts.inactive ? 1 : 0 } : null,
           all: async () => ({ results: /custom_domain/.test(q) ? ownDomainRows.slice() : [] })
         })
       })
@@ -504,7 +515,8 @@ export function fakeCompany(
     companyId: async () => opts.companyId || "c1",
     isPaid: async () => opts.paid !== false,
     onHits: opts.onHits,
-    onAppError: opts.onAppError
+    onAppError: opts.onAppError,
+    indexNow: opts.indexNow
   });
   let n = 0;
   const write = (title: string, content: string) => {

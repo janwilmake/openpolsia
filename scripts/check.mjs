@@ -15,7 +15,7 @@ const TESTS = {
   admin: ["admin-test"],
   analytics: ["analytics-test"],
   "app-crons": ["app-crons-test"],
-  "app-edge": ["app-edge-test"],
+  "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test"],
@@ -25,14 +25,15 @@ const TESTS = {
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],
   "mail-domain": ["mail-domain-test"],
-  mcp: ["mcp-test", "social-test", "social-meta-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
-  move: ["move-test"],
-  newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, batches, caps, breaker // the move to Claude: the real worker and CompanyDO, D1 on SQLite
+  mcp: ["mcp-test", "social-test", "social-meta-test", "social-mastodon-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
+  move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
+  newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, the first slice, batches, caps, breaker
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
+  seo: ["app-seo-test"], // also in app-edge
   repos: ["repos-host-test"],
   sites: ["sites-domain-test"], // the real worker with a fake D1
-  social: ["social-test", "social-meta-test"], // LinkedIn, X, Bluesky, TikTok, Threads, Instagram and Facebook mocked (also in mcp)
+  social: ["social-test", "social-meta-test", "social-mastodon-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook and Mastodon mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"],

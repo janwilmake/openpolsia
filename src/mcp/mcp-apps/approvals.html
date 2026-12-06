@@ -56,12 +56,37 @@
   .empty .big { font: 400 22px var(--serif); }
   .empty .small { color: var(--muted); font-size: 13px; margin-top: 4px; }
   .working { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  button:focus-visible, .chip:focus-visible, video:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* A post card: as the post will look */
+  .nets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font: 500 12.5px var(--sans); color: var(--ink); background: var(--leaf); border: 1px solid transparent; border-radius: 999px; padding: 2px 9px 2px 2px; min-height: 0; }
+  button.chip { border: 1px dashed var(--line); background: transparent; padding: 2px 9px 2px 2px; min-height: 26px; }
+  button.chip::after { content: "\2197"; color: var(--muted); }
+  .chip.done::after { content: "\2713"; color: var(--forest); font-weight: 700; }
+  .ico { width: 20px; height: 20px; flex: none; border-radius: 50%; color: #fff; font: 700 11px/20px var(--sans); text-align: center; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15); }
+  .ico::before { content: attr(data-g); }
+  .caption { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.45; margin: 0 0 10px; max-height: 240px; overflow-y: auto; user-select: text; }
+  .media { margin: 0 0 8px; }
+  .media video, .media > img { display: block; max-width: 100%; max-height: 360px; border-radius: 10px; background: #000; }
+  .media video + * { margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; }
+  .grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--leaf); }
+  .meta { color: var(--muted); font-size: 12.5px; }
+  .fine { color: var(--muted); font-size: 11.5px; margin-top: 8px; }
+  .fine.hold { color: var(--rust); font-size: 12.5px; }
+  .post .err { margin: 8px 0 0; }
+  .ok { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; color: var(--forest); font-weight: 600; }
   .preview { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin: 8px 0; max-height: 120px; overflow: hidden; user-select: text; }
 </style>
 </head>
 <body>
 <div class="top"><h1>Needs you</h1><span class="count" id="count"></span></div>
 <div id="main"><div class="empty"><div class="small">Loading…</div></div></div>
+<div class="sr" id="live" aria-live="polite"></div>
 <script>
 (function () {
   "use strict";
@@ -125,7 +150,10 @@
   function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
 
   // ---------- State ----------
-  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = false, note = null, error = null, answers = {}, texts = {}, stored = {};
+  // busy: null, or the call running ({ what: "go" | "reject" | "save" | "key", label });
+  // posted: a post just posted, shown with its links until Next
+  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = null, note = null, error = null, answers = {}, texts = {}, stored = {};
+  var posted = null, mediaCache = {}, refreshed = {};
   // Text drafted from a customer email arrives between untrusted markers
   // (for the model): shown without them. The edit box gets the stored text
   // (the result's _meta), never this cleaned form.
@@ -142,7 +170,7 @@
   function gotResult(r) {
     var s = r && r.structuredContent;
     keepStored(r);
-    if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; render(); }
+    if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; posted = null; render(); }
     else load();
   }
   function load() {
@@ -173,9 +201,97 @@
   function button(label, cls, fn) {
     var b = el("button", cls, label);
     b.type = "button";
-    b.disabled = busy;
+    b.disabled = !!busy;
     b.addEventListener("click", fn);
     return b;
+  }
+  // The button of the call running: a spinner and what it does
+  function busyButton(what, label, cls, fn) {
+    if (!busy || busy.what !== what) return button(label, cls, fn);
+    var b = button("", cls, fn);
+    b.setAttribute("aria-busy", "true");
+    b.appendChild(el("span", "spin"));
+    b.appendChild(document.createTextNode(busy.label || label));
+    return b;
+  }
+  function say(text) { var l = document.getElementById("live"); if (l) l.textContent = text || ""; }
+  var NETS = { tiktok: ["♪", "#000"], x: ["X", "#000"], linkedin: ["in", "#0a66c2"], bluesky: ["b", "#1185fe"], threads: ["@", "#000"], instagram: ["IG", "#d62976"], facebook: ["f", "#1877f2"], reddit: ["r", "#ff4500"] };
+  function names(list) { return list.join(", ").replace(/, ([^,]*)$/, " and $1"); }
+  function labelOf(c, id) { var n = (c.post.networks || []).filter(function (x) { return x.id === id; })[0]; return n ? n.label : id; }
+  // A network: posts (approving posts it there), link (the founder posts it: opens the link), posted
+  function chip(n) {
+    var g = NETS[n.id] || [String(n.label || "?").charAt(0), "#6b6a62"];
+    var link = n.state === "link" && n.url;
+    var x = link ? button("", "chip", function () { openLink(n.url); }) : el("span", "chip" + (n.state === "posted" ? " done" : ""));
+    // The glyph by CSS (attr): not part of the chip's name
+    var i = el("span", "ico");
+    i.setAttribute("data-g", g[0]);
+    i.style.background = g[1];
+    i.setAttribute("aria-hidden", "true");
+    x.appendChild(i);
+    x.appendChild(document.createTextNode(n.label));
+    if (link) { x.setAttribute("aria-label", n.label + ": post it yourself (opens " + n.label + ")"); x.setAttribute("title", "Post it yourself"); }
+    else if (n.state === "link") x.setAttribute("title", "Post it yourself");
+    if (n.state === "posted") x.setAttribute("aria-label", n.label + ": posted");
+    return x;
+  }
+  // The video and images, made once per card (a render doesn't restart the video)
+  function mediaNode(c) {
+    var list = (c.post && c.post.media) || [];
+    if (!list.length) return null;
+    var key = list.map(function (m) { return m.url; }).join(" ");
+    var hit = mediaCache[c.id];
+    if (hit && hit.key === key) return hit.node;
+    var box = el("div", "media");
+    function hook(n, ok) {
+      n.addEventListener(ok, sendSize);
+      // An old result's links expire (15 minutes): new ones once, else hidden
+      n.addEventListener("error", function () {
+        if (!refreshed[c.id]) { refreshed[c.id] = true; load(); return; }
+        n.style.display = "none"; sendSize();
+      });
+    }
+    list.filter(function (m) { return m.type === "video"; }).forEach(function (m) {
+      var v = el("video");
+      v.controls = true; v.muted = true; v.playsInline = true; v.preload = "metadata";
+      v.setAttribute("muted", ""); v.setAttribute("playsinline", ""); v.setAttribute("aria-label", "Video: " + m.name);
+      hook(v, "loadedmetadata");
+      // #t: the frame shown before it plays
+      v.src = m.url + "#t=0.1";
+      box.appendChild(v);
+    });
+    var imgs = list.filter(function (m) { return m.type === "image"; });
+    var grid = imgs.length > 1 ? box.appendChild(el("div", "grid")) : box;
+    imgs.forEach(function (m) {
+      var i = el("img");
+      i.alt = m.name;
+      hook(i, "load");
+      i.src = m.url;
+      grid.appendChild(i);
+    });
+    mediaCache[c.id] = { key: key, node: box };
+    return box;
+  }
+  // The post as it will look: networks, text, media, TikTok's settings
+  function postBody(card, c, networks) {
+    var head = el("div", "nets");
+    (networks || c.post.networks || []).forEach(function (n) { head.appendChild(chip(n)); });
+    if (c.from === "customer email" || c.from === "connected agent") head.appendChild(el("span", "from", "from " + c.from));
+    card.appendChild(head);
+    if (editing && !networks) textBox(card, c);
+    else card.appendChild(el("div", "caption", texts[c.id] != null ? texts[c.id] : editable(c)));
+    var m = mediaNode(c);
+    if (m) card.appendChild(m);
+    if (c.post.settings) card.appendChild(el("div", "meta", c.post.settings));
+  }
+  function textBox(card, c) {
+    var ta = el("textarea");
+    ta.rows = 8;
+    ta.value = texts[c.id] != null ? texts[c.id] : editable(c);
+    ta.setAttribute("aria-label", "Text");
+    ta.addEventListener("input", function () { texts[c.id] = ta.value; sendSize(); });
+    card.appendChild(ta);
+    setTimeout(function () { ta.focus(); }, 0);
   }
   // A card that can't be drawn says so (never an empty view); the size
   // goes to the host after every render
@@ -190,7 +306,8 @@
   function draw(main) {
     main.textContent = "";
     var c = current();
-    document.getElementById("count").textContent = cards && cards.length ? (at % cards.length + 1) + " of " + cards.length : "";
+    document.getElementById("count").textContent = cards && cards.length && !posted ? (at % cards.length + 1) + " of " + cards.length : "";
+    if (posted) return drawPosted(main);
     if (!c) {
       var empty = el("div", "empty");
       empty.appendChild(el("div", "big", cards ? "Nothing waits for you." : "Loading…"));
@@ -200,79 +317,108 @@
       main.appendChild(empty);
       return;
     }
-    var card = el("div", "card" + (c.money ? " money" : ""));
-    card.appendChild(el("span", "hint yes", c.approve.label));
-    card.appendChild(el("span", "hint no", c.reject.label));
-    var head = el("div");
-    head.appendChild(el("span", "tag", c.tag));
-    if (c.from === "customer email" || c.from === "connected agent") head.appendChild(el("span", "from", "from " + c.from));
-    card.appendChild(head);
-    card.appendChild(el("h2", null, plain(c.title)));
-    if (c.body) card.appendChild(el("p", "body", plain(c.body)));
-    if (c.details && c.details.length) {
-      var rows = el("div", "rows");
-      c.details.forEach(function (d) {
-        var r = el("div", "row");
-        r.appendChild(el("span", "k", d[0]));
-        r.appendChild(el("span", "v", plain(d[1])));
-        rows.appendChild(r);
-      });
-      card.appendChild(rows);
-    }
-    // A newsletter: its start, as sent (not editable)
-    if (c.preview) card.appendChild(el("div", "preview", c.preview));
+    var card = el("div", "card" + (c.money ? " money" : "") + (c.post ? " post" : ""));
+    // The swipe's hints (a post goes out only by its button: no right hint)
+    var yes = card.appendChild(el("span", "hint yes", c.post ? "" : c.approve.label));
+    var no = card.appendChild(el("span", "hint no", c.reject.label));
+    yes.setAttribute("aria-hidden", "true");
+    no.setAttribute("aria-hidden", "true");
     var canEdit = c.text && !c.answer;
-    if (canEdit) {
-      if (editing) {
-        var ta = el("textarea");
-        ta.rows = 8;
-        ta.value = texts[c.id] != null ? texts[c.id] : editable(c);
-        ta.addEventListener("input", function () { texts[c.id] = ta.value; sendSize(); });
-        card.appendChild(ta);
-        setTimeout(function () { ta.focus(); }, 0);
-      } else {
-        card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : editable(c)));
+    if (c.post) postBody(card, c);
+    else {
+      var head = el("div");
+      head.appendChild(el("span", "tag", c.tag));
+      if (c.from === "customer email" || c.from === "connected agent") head.appendChild(el("span", "from", "from " + c.from));
+      card.appendChild(head);
+      card.appendChild(el("h2", null, plain(c.title)));
+      if (c.body) card.appendChild(el("p", "body", plain(c.body)));
+      if (c.details && c.details.length) {
+        var rows = el("div", "rows");
+        c.details.forEach(function (d) {
+          var r = el("div", "row");
+          r.appendChild(el("span", "k", d[0]));
+          r.appendChild(el("span", "v", plain(d[1])));
+          rows.appendChild(r);
+        });
+        card.appendChild(rows);
       }
+      // A newsletter: its start, as sent (not editable)
+      if (c.preview) card.appendChild(el("div", "preview", c.preview));
+      if (canEdit) {
+        if (editing) textBox(card, c);
+        else card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : editable(c)));
+      }
+      if (c.answer) {
+        var input = el("textarea");
+        input.rows = 2;
+        input.placeholder = "Your answer (optional)";
+        input.setAttribute("aria-label", "Your answer (optional)");
+        input.value = answers[c.id] || "";
+        input.addEventListener("input", function () { answers[c.id] = input.value; });
+        card.appendChild(input);
+      }
+      if (c.links && c.links.length) {
+        var links = el("div", "links");
+        c.links.forEach(function (l) { links.appendChild(button(l.label, "small", function () { openLink(l.url); })); });
+        card.appendChild(links);
+      }
+      var does = el("div", "does");
+      var b1 = el("b", null, c.approve.label + ": "); does.appendChild(b1); does.appendChild(document.createTextNode(c.approve.does + " "));
+      var b2 = el("b", null, c.reject.label + ": "); does.appendChild(b2); does.appendChild(document.createTextNode(c.reject.does));
+      card.appendChild(does);
+      if (c.error) card.appendChild(el("div", "err", "Last try failed: " + c.error));
     }
-    if (c.answer) {
-      var input = el("textarea");
-      input.rows = 2;
-      input.placeholder = "Your answer (optional)";
-      input.value = answers[c.id] || "";
-      input.addEventListener("input", function () { answers[c.id] = input.value; });
-      card.appendChild(input);
-    }
-    if (c.links && c.links.length) {
-      var links = el("div", "links");
-      c.links.forEach(function (l) { links.appendChild(button(l.label, "small", function () { openLink(l.url); })); });
-      card.appendChild(links);
-    }
-    var does = el("div", "does");
-    var b1 = el("b", null, c.approve.label + ": "); does.appendChild(b1); does.appendChild(document.createTextNode(c.approve.does + " "));
-    var b2 = el("b", null, c.reject.label + ": "); does.appendChild(b2); does.appendChild(document.createTextNode(c.reject.does));
-    card.appendChild(does);
-    if (c.error) card.appendChild(el("div", "err", "Last try failed: " + c.error));
+    // A post's failure: said once, above the buttons (Post becomes Retry)
+    var failed = c.post ? error || c.error : null;
+    if (failed) card.appendChild(el("div", "err", failed));
     if (c.status === "sending") {
-      card.appendChild(el("div", "working", "Being sent or run now…"));
+      var w = el("div", "working");
+      w.appendChild(el("span", "spin"));
+      w.appendChild(document.createTextNode(c.post ? "Posting…" : "Being sent or run now…"));
+      card.appendChild(w);
     } else {
       var btns = el("div", "btns");
       var confirming = confirmUntil > Date.now();
       var rejecting = rejectUntil > Date.now();
-      btns.appendChild(button(rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
+      btns.appendChild(busyButton("reject", rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
       if (canEdit && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
       if (editing) {
         btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
-        btns.appendChild(button("Save", "", function () { decide("edit"); }));
+        btns.appendChild(busyButton("save", "Save", "", function () { decide("edit"); }));
       }
-      var go = button(busy && c.preview != null ? "Sending…" : confirming ? "Tap again: " + c.approve.label : c.approve.label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
+      var label = failed ? "Retry" : confirming ? "Tap again: " + c.approve.label : c.approve.label;
+      var go = busyButton("go", label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
+      if (c.post && c.post.hold) go.disabled = true;
       btns.appendChild(go);
       card.appendChild(btns);
+      // One short line by the Post button: why it waits, or TikTok's consent line
+      if (c.post) {
+        var fine = c.post.hold || c.post.consent || (c.postsTo && c.postsTo.length ? "" : "Post it with the links, then mark it as posted.");
+        if (fine) card.appendChild(el("div", "fine" + (c.post.hold ? " hold" : ""), fine));
+      }
     }
-    if (error) card.appendChild(el("div", "err", error));
+    if (!c.post && error) card.appendChild(el("div", "err", error));
     if (note) card.appendChild(noteNode());
-    if (cards.length > 1 && c.status !== "sending") card.appendChild(button("Later", "skip", function () { at++; reset(); render(); }));
+    if (cards.length > 1 && c.status !== "sending" && !busy) card.appendChild(button("Later", "skip", function () { at++; reset(); render(); }));
     main.appendChild(card);
     swipe(card, c);
+  }
+  // A post just posted: where, a link to each, then the next card
+  function drawPosted(main) {
+    var c = posted.card, v = posted.view;
+    var card = el("div", "card post");
+    postBody(card, c, v && v.post ? v.post.networks : null);
+    var ok = el("div", "ok");
+    ok.setAttribute("role", "status");
+    ok.appendChild(document.createTextNode(posted.marked ? "✓ Marked as posted" : "✓ Posted"));
+    posted.links.forEach(function (n) { ok.appendChild(button("View on " + n.label, "small", function () { openLink(n.url); })); });
+    card.appendChild(ok);
+    if (cards && cards.length) {
+      var btns = el("div", "btns");
+      btns.appendChild(button("Next", "go", function () { posted = null; render(); }));
+      card.appendChild(btns);
+    }
+    main.appendChild(card);
   }
   function noteNode() {
     var n = el("div", "note");
@@ -283,10 +429,12 @@
   function reset() { editing = false; confirmUntil = 0; rejectUntil = 0; error = null; }
 
   // ---------- Deciding ----------
+  // One call at a time (busy): a second click, tap or swipe does nothing
   function approve() {
     var c = current();
     if (!c || busy) return;
     if (c.secretName) return addKey(c);
+    if (c.post && c.post.hold) return;
     if (c.confirm && confirmUntil < Date.now()) { confirmUntil = Date.now() + 5000; render(); setTimeout(render, 5100); return; }
     decide("approve");
   }
@@ -299,15 +447,21 @@
     return true;
   }
   function addKey(c) {
-    busy = true; error = null; render();
+    busy = { what: "go", label: null }; error = null; render();
     callTool("uploadSecretLink", { name: c.secretName }).then(function (r) {
       var url = "";
       try { url = JSON.parse(r.content[0].text).url || ""; } catch (e) {}
-      busy = false;
+      busy = null;
       note = { text: "A one-time link to paste " + c.secretName + " (15 minutes). The card closes once the key is saved.", url: url };
       if (url) openLink(url);
       render();
-    }).catch(function (e) { busy = false; error = e && e.message || "That didn't work."; render(); });
+    }).catch(function (e) { busy = null; error = e && e.message || "That didn't work."; render(); });
+  }
+  // What the busy button says (null: its own label)
+  function busyLabel(c, decision) {
+    if (decision !== "approve") return null;
+    if (c.post) return c.postsTo && c.postsTo.length ? "Posting to " + names(c.postsTo.map(function (id) { return labelOf(c, id); })) + "…" : "Saving…";
+    return c.kind === "email_reply" || c.kind === "newsletter" ? "Sending…" : null;
   }
   function decide(decision) {
     var c = current();
@@ -315,9 +469,11 @@
     var args = { id: c.id, decision: decision };
     if (decision !== "reject" && texts[c.id] != null && c.text && !c.answer) args.text = texts[c.id];
     if (c.answer && answers[c.id] && answers[c.id].trim()) args.answer = answers[c.id].trim();
-    busy = true; error = null; note = null; render();
+    busy = { what: decision === "approve" ? "go" : decision === "edit" ? "save" : "reject", label: busyLabel(c, decision) };
+    error = null; note = null; render();
+    say(busy.label || "");
     callTool("decideCard", args).then(function (r) {
-      busy = false;
+      busy = null;
       var s = r.structuredContent || {};
       var reply = s.reply || {};
       keepStored(r);
@@ -336,19 +492,26 @@
         render();
         return;
       }
-      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? (c.postsTo && c.postsTo.length ? "posted" : "marked as posted") : "approved", followUp: s.followUp || null });
+      var marked = !(c.postsTo && c.postsTo.length);
+      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? (marked ? "marked as posted" : "posted") : "approved", followUp: s.followUp || null });
       tellModel();
       if (reply.url) note = { text: "Open Stripe's verification:", url: reply.url };
       else if (reply.link && reply.link.url) note = { text: "Clone link for " + (reply.link.customer || "the customer") + " (shown once): " + reply.link.url };
-      else if (c.postsTo && c.postsTo.length && s.card) {
-        var posted = (s.card.details || []).filter(function (d) { return d[0] === "Posted"; })[0];
-        if (posted) note = { text: "Posted: " + posted[1] };
-      }
       cards.splice(at % cards.length, 1);
       if (cards.length) at = at % cards.length;
       reset();
+      if (c.post && decision === "approve") {
+        var v = s.card && s.card.post ? s.card : null;
+        posted = { card: c, view: v, marked: marked, links: v ? v.post.networks.filter(function (n) { return n.state === "posted" && n.url; }) : [] };
+        say(marked ? "Marked as posted" : "Posted");
+        return render();
+      }
+      say("");
       if (!cards.length) load(); else render();
-    }).catch(function (e) { busy = false; confirmUntil = 0; error = e && e.message || "That didn't work."; render(); });
+    }).catch(function (e) {
+      busy = null; confirmUntil = 0; error = e && e.message || "That didn't work."; render();
+      say(error);
+    });
   }
 
   // ---------- Swipe: right approves, left rejects ----------
@@ -357,7 +520,7 @@
     var x0 = null, y0 = 0, dx = 0, id = null;
     var yes = card.querySelector(".hint.yes"), no = card.querySelector(".hint.no");
     card.addEventListener("pointerdown", function (e) {
-      if (busy || editing || e.button > 0 || /^(BUTTON|TEXTAREA|INPUT|A)$/.test(e.target.tagName)) return;
+      if (busy || editing || e.button > 0 || /^(BUTTON|TEXTAREA|INPUT|A|VIDEO)$/.test(e.target.tagName)) return;
       x0 = e.clientX; y0 = e.clientY; dx = 0; id = e.pointerId;
     });
     card.addEventListener("pointermove", function (e) {
@@ -366,7 +529,7 @@
       if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - y0)) return;
       if (!card.classList.contains("dragging")) { card.classList.add("dragging"); try { card.setPointerCapture(id); } catch (err) {} }
       card.style.transform = "translateX(" + dx + "px) rotate(" + dx / 30 + "deg)";
-      yes.style.opacity = Math.max(0, Math.min(1, dx / 100));
+      yes.style.opacity = c.post ? 0 : Math.max(0, Math.min(1, dx / 100));
       no.style.opacity = Math.max(0, Math.min(1, -dx / 100));
     });
     function end() {
@@ -378,8 +541,9 @@
       card.style.transform = ""; yes.style.opacity = 0; no.style.opacity = 0;
       // A refusal that holds for 7 days asks once more: the button does
       if (far && dx < 0) reject();
-      // A card that can't be undone asks once more: the button does
-      if (far && dx > 0) approve();
+      // A card that can't be undone asks once more: the button does. A post
+      // goes out only by its Post button, never by a swipe
+      if (far && dx > 0 && !c.post) approve();
     }
     card.addEventListener("pointerup", end);
     card.addEventListener("pointercancel", end);

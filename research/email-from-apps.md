@@ -113,7 +113,7 @@ Also from the security review: display names lose full-width and compatibility f
 
 ## Built (phase 3, wave 7: newsletter)
 
-src/capabilities/email/newsletter.ts (and newsletter-tools.ts), migration 0059 (company.postal_address; 0058 is #186's), tests in scripts/newsletter-test.ts (`node scripts/check.mjs newsletter`). Differs from the plan below where the wave's brief decided:
+src/capabilities/email/newsletter.ts (and newsletter-tools.ts), migration 0059 (company.postal_address), tests in scripts/newsletter-test.ts (`node scripts/check.mjs newsletter`). Differs from the plan below where the wave's brief decided:
 
 - Sign-ups: a form's `newsletter` box (handleSignup) asks; OpenPolsia sends the confirmation through app email (its limits, suppression, pause; preview: to the founder) and keeps only confirmed subscribers. Proof without IP: asked and confirmed times, the form (its `form` field or page) and ?ref. The confirm page has a button (link scanners don't confirm). No import.
 - Turnstile: `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` (a brand's own: `_FIRMKIT`), off when unset. On an apps domain a newsletter sign-up needs a good token; own domains aren't in the widget and rely on the limits; a wrong token refuses any form.

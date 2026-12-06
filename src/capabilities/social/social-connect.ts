@@ -14,10 +14,18 @@
 //                                     taken only at the callback, so a
 //                                     scanner that opens it leaves no more
 //                                     than a state that expires. Bluesky:
-//                                     the form
+//                                     the form. Mastodon: the form for the
+//                                     founder's server
 //   POST /connect/bluesky/<token>     the handle and app password, checked
 //                                     with Bluesky first (a typo doesn't
 //                                     spend the link)
+//   POST /connect/mastodon/<token>    the server (a public host name only:
+//                                     social-mastodon.ts), our app there
+//                                     (registered once per server), then
+//                                     straight to its sign-in (303) with a
+//                                     state as above (PKCE S256 when the
+//                                     server takes it) and the server kept
+//                                     with it
 //   GET  /connect/<network>/callback  the network sends the founder back:
 //                                     the state taken (only by the founder
 //                                     it was made for), the code exchanged
@@ -42,11 +50,13 @@
 // call log gets one line per account connected (the network, never a
 // token); the company chat one note.
 //
-// Meta (social-meta.ts) adds, at the end of this file:
-//   POST /connect/facebook/pick       a Facebook sign-in with several Pages:
-//                                     the founder picks one (a single-use
-//                                     choice bound to them and the link,
-//                                     the Pages' tokens sealed meanwhile)
+// Meta (social-meta.ts) and LinkedIn company pages add, at the end of
+// this file:
+//   POST /connect/facebook/pick       a Facebook or LinkedIn sign-in with
+//   POST /connect/linkedin_page/pick  several Pages: the founder picks one
+//                                     (a single-use choice bound to them
+//                                     and the link, the tokens sealed
+//                                     meanwhile)
 //   POST /connect/meta/deauthorize    Meta's callbacks (signed_request,
 //   POST /connect/meta/data-deletion  checked with each app's secret): the
 //   GET  /connect/meta/deletion/<c>   user's accounts deleted; the status
@@ -61,8 +71,10 @@ import { noteValue } from "../../mcp/mcp-tools";
 import { siteBrandOf } from "../../platform/brand";
 import { b64url, sha256 } from "../../platform/encode";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
-import { connectFormHTML, connectSignInHTML, pagePickerHTML } from "./pages/social-connect";
+import { connectFormHTML, connectSignInHTML, mastodonFormHTML, pagePickerHTML } from "./pages/social-connect";
 import { open, seal } from "../../platform/secrets";
+import { reserveDailyLimit } from "../../platform/caps";
+import { SIGNINS_PER_DAY, mastodonAuthorizeUrl, mastodonHost, mastodonPrepare, mastodonSignIn } from "./social-mastodon";
 import {
   META_DELETION_PATH,
   META_LABEL,
@@ -81,6 +93,7 @@ import {
 import {
   BLUESKY_APP_PASSWORD,
   LINKEDIN,
+  LINKEDIN_CHOICE_NAME,
   NETWORK_LABEL,
   OAUTH_STATE_TTL_MS,
   SOCIAL_CONNECT_PATH,
@@ -94,12 +107,17 @@ import {
   fetchProfile,
   isConnectToken,
   isSocialNetwork,
+  linkedInKeys,
+  linkedInPagePosting,
+  linkedInPages,
   notAvailable,
   revokeUnstored,
   saveAccount,
   socialAvailable,
   tiktokLinkOrigin,
   tiktokWithoutPosting,
+  type LinkedInChoice,
+  type LinkedInPage,
   type OAuthNetwork,
   type Profile,
   type SocialNetwork,
@@ -110,11 +128,21 @@ import type { Env } from "../../platform/types";
 export { SOCIAL_CONNECT_PATH };
 
 /** Each network's sign-in (the link goes straight there) */
-const AUTHORIZE_URL: Record<OAuthNetwork, string> = { linkedin: LINKEDIN.authorize, x: X_API.authorize, tiktok: TIKTOK.authorize };
+const AUTHORIZE_URL: Record<OAuthNetwork, string> = { linkedin: LINKEDIN.authorize, linkedin_page: LINKEDIN.authorize, x: X_API.authorize, tiktok: TIKTOK.authorize };
+/** The networks whose link page is a form of ours (posted back to it) */
+const FORM_NETWORKS: SocialNetwork[] = ["bluesky", "mastodon"];
+/** The networks whose sign-in may end in a Page choice */
+const PICK_NETWORKS: SocialNetwork[] = ["facebook", "linkedin_page"];
 
-/** A page of ours (Bluesky's form, Facebook's Page picker, a sign-in, one
- *  line of state): no form goes elsewhere */
-const html = (body: string, status = 200) => new Response(body, { status, headers: SECRET_PAGE_HEADERS });
+/** A page of ours (Bluesky's form, a Page picker, a sign-in, one line of
+ *  state): no form goes elsewhere */
+const html = (body: string, status = 200, headers: Record<string, string> = SECRET_PAGE_HEADERS) => new Response(body, { status, headers });
+/** Mastodon's form: it posts to us, and our answer sends the browser on to
+ *  the founder's server, which CSP's form-action checks too */
+const MASTODON_FORM_HEADERS = {
+  ...SECRET_PAGE_HEADERS,
+  "Content-Security-Policy": SECRET_PAGE_HEADERS["Content-Security-Policy"].replace("form-action 'self'", "form-action 'self' https:")
+};
 
 interface LinkRow {
   token_hash: string;
@@ -160,11 +188,11 @@ export const callbackUri = (origin: string, network: SocialNetwork) => `${origin
 /** /connect/... on a brand's site; null: not one of ours. */
 export async function handleSocialConnect(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   if (url.pathname.startsWith(META_PATH)) return metaRoute(request, env, ctx, url);
-  const m = url.pathname.match(/^\/connect\/([a-z]+)\/([A-Za-z0-9_-]{1,80})$/);
+  const m = url.pathname.match(/^\/connect\/([a-z_]+)\/([A-Za-z0-9_-]{1,80})$/);
   if (!m || !isSocialNetwork(m[1])) return null;
   const network = m[1];
   const drop = () => request.body?.cancel().catch(() => {});
-  if (network === "facebook" && m[2] === "pick") return pickPage(request, env, ctx, auth);
+  if (PICK_NETWORKS.includes(network) && m[2] === "pick") return pickPage(request, env, ctx, auth, network);
   if (m[2] === "callback") {
     drop();
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
@@ -182,10 +210,11 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     drop();
     return html(secretStateHTML(title, line), status);
   };
-  // OAuth networks: GET only (straight to the network); Bluesky's form posts back
-  if (!read && (method !== "POST" || network !== "bluesky")) {
+  // OAuth networks: GET only (straight to the network); Bluesky's and Mastodon's forms post back
+  const formPage = FORM_NETWORKS.includes(network);
+  if (!read && (method !== "POST" || !formPage)) {
     drop();
-    return new Response("Method not allowed", { status: 405, headers: { Allow: network === "bluesky" ? "GET, POST" : "GET" } });
+    return new Response("Method not allowed", { status: 405, headers: { Allow: formPage ? "GET, POST" : "GET" } });
   }
   // A page on another site never posts here
   const site = request.headers.get("sec-fetch-site");
@@ -250,6 +279,35 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     return store(env, ctx, link, owner, network, v.profile, { access: password }, v.pds, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
   }
 
+  // Mastodon: the founder's server first (our form), then straight to its
+  // sign-in, with a state as below that also keeps the server
+  if (network === "mastodon") {
+    const minutesLeft = Math.ceil((Number(link.expires_at) - Date.now()) / 60_000);
+    const form = (status: number, error?: string, instance?: string) =>
+      html(mastodonFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft, error, instance }), status, MASTODON_FORM_HEADERS);
+    if (read) return form(200);
+    const body = await readCapped(request, 2048, 30_000);
+    if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
+    const typed = String(new URLSearchParams(body.text).get("instance") || "").trim();
+    const host = mastodonHost(typed);
+    if (!host) return form(400, "Type your Mastodon server's address, e.g. mastodon.social (a public address; no IP address or port).", typed.slice(0, 100));
+    if (!(await reserveDailyLimit(env.DB, `mastodon_signins:${link.company_id}`, SIGNINS_PER_DAY))) {
+      return form(429, `${SIGNINS_PER_DAY} Mastodon sign-ins today for this company, the most a day (UTC). Try again tomorrow.`, host);
+    }
+    const redirectUri = callbackUri(origin, network);
+    const prep = await mastodonPrepare(env, link.company_id, host, redirectUri);
+    if ("error" in prep) return form(400, prep.error, host);
+    const st = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const verifier = prep.pkce ? b64url(crypto.getRandomValues(new Uint8Array(48))) : null;
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at, instance, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(await stateId(st), session.user.id, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS, host, prep.clientId)
+      .run();
+    return redirect(mastodonAuthorizeUrl(host, prep.clientId, redirectUri, st, verifier ? b64url(await sha256(verifier)) : null), 303);
+  }
+
   // LinkedIn, X, TikTok: straight to the network, with a sign-in state for
   // this founder, link and network (10 minutes, single use). The link is
   // taken only at the callback: a scanner that opens it makes no more than
@@ -266,8 +324,8 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   // Threads, Instagram, Facebook: their own sign-in (social-meta.ts; no PKCE: Meta documents none for web apps)
   if (isMetaNetwork(network)) return redirect(metaAuthorizeUrl(env, network, redirectUri, st));
   const q =
-    network === "linkedin"
-      ? new URLSearchParams({ response_type: "code", client_id: env.LINKEDIN_CLIENT_ID!, redirect_uri: redirectUri, state: st, scope: SOCIAL_SCOPES.linkedin })
+    network === "linkedin" || network === "linkedin_page"
+      ? new URLSearchParams({ response_type: "code", client_id: linkedInKeys(env, network)!.id, redirect_uri: redirectUri, state: st, scope: SOCIAL_SCOPES[network] })
       : network === "tiktok"
         ? // Login Kit for Web: a confidential web app (the secret at the token
           // exchange; TikTok's PKCE is for desktop and mobile apps)
@@ -285,7 +343,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
 }
 
 /** A redirect that is never cached and sends no referrer (the link's token is in the path). */
-const redirect = (location: string) => new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+const redirect = (location: string, status = 302) => new Response(null, { status, headers: { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 
 const stateId = async (state: string) => b64url(await sha256("social-oauth-state:" + state));
 
@@ -295,6 +353,9 @@ interface StateRow {
   network: SocialNetwork;
   verifier: string | null;
   redirect_uri: string;
+  /** Mastodon (migration 0058; absent before it): the server, and our app there the sign-in started with */
+  instance?: string | null;
+  client_id?: string | null;
 }
 
 async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, network: SocialNetwork): Promise<Response> {
@@ -308,7 +369,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   // Single use, and only by the founder who started it (another account's
   // state, or one sent to this founder by someone else, never matches)
   const row = /^[A-Za-z0-9_-]{43}$/.test(st)
-    ? await env.DB.prepare(`DELETE FROM social_oauth_state WHERE id = ? AND network = ? AND user_id = ? AND expires_at > ? RETURNING user_id, link_hash, network, verifier, redirect_uri`)
+    ? await env.DB.prepare(`DELETE FROM social_oauth_state WHERE id = ? AND network = ? AND user_id = ? AND expires_at > ? RETURNING *`)
         .bind(await stateId(st), network, session.user.id, Date.now())
         .first<StateRow>()
     : null;
@@ -325,8 +386,8 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
   if (isMetaNetwork(network)) {
-    const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
     const r = await metaSignIn(env, network, code, row.redirect_uri);
     if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
     if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens, undefined, done);
@@ -335,18 +396,39 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
       const p = r.pages[0];
       return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token }, undefined, done);
     }
-    return pagePicker(env, network, link, owner, session.user.id, r.pages, r.ownerId);
+    return pagePicker(env, network, link, owner, session.user.id, r.pages, JSON.stringify(r.pages), r.ownerId);
+  }
+  if (network === "mastodon") {
+    const host = mastodonHost(row.instance);
+    if (!host || !row.client_id) return state("Not connected", `This Mastodon sign-in lost its server. ${again}`, 400);
+    const r = await mastodonSignIn(env, host, row.client_id, code, row.redirect_uri, row.verifier);
+    if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
+    return store(env, ctx, link, owner, network, r.profile, r.tokens, `https://${host}`, done);
   }
   const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
   if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
   const noPosting = network === "tiktok" ? await tiktokWithoutPosting(env, link.company_id, tokens) : null;
   if (noPosting) return state("Not connected", `${noPosting} ${again}`, 502);
+  if (network === "linkedin_page") {
+    // The Pages the member administers: one is the one; several: the founder picks
+    const fail = async (line: string, status: number) => {
+      await revokeUnstored(env, network, tokens);
+      return state("Not connected", `${line} ${again}`, status);
+    };
+    if (!linkedInPagePosting(tokens)) return fail("LinkedIn didn't allow posting as a Page: connect again and allow it.", 502);
+    const r = await linkedInPages(env, tokens.access);
+    if ("error" in r) return fail(r.error, 502);
+    if (!r.pages.length) return fail("You don't administer a LinkedIn Page: a Page's admin connects it (LinkedIn: the Page → Admin tools → Manage admins).", 400);
+    if (r.pages.length === 1) return store(env, ctx, link, owner, network, { ...r.pages[0], ownerId: r.ownerId || undefined }, tokens, undefined, done);
+    const choice: LinkedInChoice = { pages: r.pages, tokens };
+    return pagePicker(env, network, link, owner, session.user.id, r.pages, JSON.stringify(choice), r.ownerId);
+  }
   const profile = await fetchProfile(network, tokens.access);
   if ("error" in profile) {
     await revokeUnstored(env, network, tokens);
     return state("Not connected", `${profile.error} ${again}`, 502);
   }
-  return store(env, ctx, link, owner, network, profile, tokens, undefined, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
+  return store(env, ctx, link, owner, network, profile, tokens, undefined, done);
 }
 
 /** The link taken (once), the account stored, a note and a log line. */
@@ -367,13 +449,13 @@ async function store(
   // Another sign-in took the link a moment ago, or the founder lost the
   // company: these tokens are never stored (revoked: social.ts revokeUnstored)
   if (!taken) {
-    await revokeUnstored(env, network, tokens);
+    await revokeUnstored(env, network, tokens, pds);
     return page(410, "This link was used already: each works once. Ask your agent for a new one (connectSocial).");
   }
   // The grant and the owner again, as they are now
   const still = await linkOwner(env.DB, link);
   if (!still || still.ownerId !== owner.ownerId) {
-    await revokeUnstored(env, network, tokens);
+    await revokeUnstored(env, network, tokens, pds);
     return page(403, "The connection that made this link was revoked, or it lost access to the company.");
   }
   try {
@@ -397,9 +479,11 @@ async function store(
   return page(200, `${label} is connected${who ? ` as ${who}` : ""}. Posts you approve go out from this account. You can close this tab.`);
 }
 
-// ---------- Meta: the Facebook Page choice, Meta's callbacks, media ----------
+// ---------- A Page choice (Facebook, LinkedIn); Meta's callbacks, media ----------
 
-const PAGES_NAME = "social:facebook:pages";
+/** What a choice keeps, sealed: Facebook's Pages with their tokens; a
+ *  LinkedIn sign-in's Pages and its tokens (social.ts LinkedInChoice) */
+const PAGES_NAME = (network: SocialNetwork) => (network === "linkedin_page" ? LINKEDIN_CHOICE_NAME : "social:facebook:pages");
 const choiceId = async (choice: string) => b64url(await sha256("social-page-choice:" + choice));
 
 interface ChoiceRow {
@@ -410,22 +494,31 @@ interface ChoiceRow {
   pages_enc: string;
 }
 
-/** Several Pages: a single-use choice for this founder and link (the Pages
- *  and their tokens sealed), and the page that asks which one. */
-async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner: Owner, userId: string, pages: MetaPage[], ownerId: string): Promise<Response> {
+/** Several Pages: a single-use choice for this founder and link (secret:
+ *  the Pages and their tokens, sealed), and the page that asks which one. */
+async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner: Owner, userId: string, pages: { id: string; name: string }[], secret: string, ownerId: string): Promise<Response> {
   const choice = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
-  const sealed = await seal(env.BETTER_AUTH_SECRET, link.company_id, PAGES_NAME, JSON.stringify(pages));
+  const sealed = await seal(env.BETTER_AUTH_SECRET, link.company_id, PAGES_NAME(network), secret);
   await env.DB.prepare(
     `INSERT INTO social_page_choice (id, user_id, link_hash, company_id, network, owner_id, pages_enc, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(await choiceId(choice), userId, link.token_hash, link.company_id, network, ownerId, sealed, new Date(now).toISOString(), now + PAGE_CHOICE_TTL_MS)
     .run();
-  return html(pagePickerHTML({ companyName: owner.companyName, pages: pages.map((p) => ({ id: p.id, name: p.name })), choice, minutes: PAGE_CHOICE_TTL_MS / 60_000 }));
+  return html(
+    pagePickerHTML({
+      label: network === "linkedin_page" ? "LinkedIn" : NETWORK_LABEL[network],
+      action: `${SOCIAL_CONNECT_PATH}${network}/pick`,
+      companyName: owner.companyName,
+      pages: pages.map((p) => ({ id: p.id, name: p.name })),
+      choice,
+      minutes: PAGE_CHOICE_TTL_MS / 60_000
+    })
+  );
 }
 
-/** POST /connect/facebook/pick: the founder's Page, stored as the account. */
-async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth): Promise<Response> {
+/** POST /connect/<facebook|linkedin_page>/pick: the founder's Page, stored as the account. */
+async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, network: SocialNetwork): Promise<Response> {
   const drop = () => request.body?.cancel().catch(() => {});
   const state = (title: string, line: string, status: number) => {
     drop();
@@ -439,7 +532,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin") return state("Not allowed", "This page only takes its own form.", 403);
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session) return state("Sign in", `Sign in to connect Facebook. ${again}`, 401);
+  if (!session) return state("Sign in", `Sign in to connect ${NETWORK_LABEL[network]}. ${again}`, 401);
   const body = await readCapped(request, 2048, 30_000);
   if ("error" in body) return state("Not connected", "That took too long, or was too much. Try again.", 400);
   const f = new URLSearchParams(body.text);
@@ -448,28 +541,37 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", "Pick a Page.", 400);
   const id = await choiceId(choice);
   const row = await env.DB.prepare(
-    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id = ? AND network = 'facebook' AND expires_at > ?`
+    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id = ? AND network = ? AND expires_at > ?`
   )
-    .bind(id, session.user.id, Date.now())
+    .bind(id, session.user.id, network, Date.now())
     .first<ChoiceRow>();
   if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
-  let pages: MetaPage[] = [];
+  let kept: unknown = null;
   try {
-    pages = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME, row.pages_enc)) || "[]");
+    kept = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME(network), row.pages_enc)) || "null");
   } catch {}
-  const chosen = Array.isArray(pages) ? pages.find((p) => p?.id === pageId) : undefined;
-  if (!chosen) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
+  // Facebook: its Pages, each with its own token; LinkedIn: the Pages and the sign-in's tokens
+  const li = network === "linkedin_page" ? (kept as LinkedInChoice | null) : null;
+  const pages: (MetaPage | LinkedInPage)[] = li ? (Array.isArray(li.pages) ? li.pages : []) : Array.isArray(kept) ? (kept as MetaPage[]) : [];
+  const chosen = pages.find((p) => p?.id === pageId);
+  const tokens: Tokens | null = li ? (li.tokens?.access ? li.tokens : null) : chosen && "token" in chosen ? { access: chosen.token } : null;
+  if (!chosen || !tokens) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
   // Single use: the choice goes, with its sealed tokens
   const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, session.user.id).first();
   if (!taken) return state("Not connected", `This choice was used already. ${again}`, 410);
-  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = 'facebook'`)
-    .bind(row.link_hash)
+  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = ?`)
+    .bind(row.link_hash, network)
     .first<LinkRow>();
-  if (!link || link.used_at || link.company_id !== row.company_id) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
-  if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
+  // The choice is gone: a LinkedIn sign-in's token, stored nowhere now, is revoked
+  const lost = async (title: string, line: string, status: number) => {
+    if (li) await revokeUnstored(env, network, tokens);
+    return state(title, line, status);
+  };
+  if (!link || link.used_at || link.company_id !== row.company_id) return lost("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
+  if (Number(link.expires_at) <= Date.now()) return lost("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
-  if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
-  return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: chosen.token }, undefined, (status, line) =>
+  if (!owner || owner.ownerId !== session.user.id) return lost("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  return store(env, ctx, link, owner, network, { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined }, tokens, undefined, (status, line) =>
     html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status)
   );
 }

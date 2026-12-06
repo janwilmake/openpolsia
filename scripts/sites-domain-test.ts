@@ -56,7 +56,7 @@ interface Query {
   sql: string;
   args: unknown[];
 }
-function fakeDb(companies: { id: string; slug: string }[], domains: Record<string, unknown>[] = []) {
+function fakeDb(companies: { id: string; slug: string; brand?: string | null; inactive?: number }[], domains: Record<string, unknown>[] = []) {
   const queries: Query[] = [];
   const stmt = (sql: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(sql, a),
@@ -565,6 +565,60 @@ await test("the migration's reserved slugs are RESERVED_SLUGS, and every new slu
   assert.equal(MAX_SLUG_LENGTH, 19);
   assert.equal(previewLabelLength("x".repeat(MAX_NEW_APP_NAME_LENGTH), "y".repeat(MAX_SLUG_LENGTH)), HOST_LABEL_MAX);
   assert.ok(!isValidSlug("y".repeat(MAX_SLUG_LENGTH + 1)));
+});
+
+// ---------- Search engines (app-seo.ts), through the worker ----------
+
+await test("search engines: the host's company says the canonical address (its brand's apps domain) and an inactive company stays findable, read with the company lookup", async () => {
+  const d = fakeDb([
+    { id: "s1", slug: "seo-op", brand: null, inactive: 0 },
+    { id: "s2", slug: "seo-fk", brand: "firmkit", inactive: 0 },
+    { id: "s3", slug: "seo-off", brand: null, inactive: 1 }
+  ]);
+  const env = envWith(d);
+  // The company DO as the edge uses it (app-edge.ts EdgeControl): a live
+  // static website with two pages
+  const rec = (id: string, app: string) => ({
+    app,
+    env: "production",
+    found: true,
+    main: app === "site",
+    disabled: false,
+    previewToken: null,
+    tier: "free",
+    overLimit: false,
+    version: { id: "v1", filesId: "v1", hash: "h", kind: "static", database: false, files: ["index.html", "about.html"], serverModules: [], loaderId: null },
+    stamp: "seo-" + id + app
+  });
+  env.COMPANY_DO = {
+    idFromName: (n: string) => n,
+    get: (id: string) => ({
+      appEdgeRecord: async (app: string) => rec(id, app),
+      appEdgeFile: async (_: string, path: string) => `<h1>${path}</h1>`,
+      appEdgeReport: async () => ({ overLimit: false })
+    })
+  };
+  // An OpenPolsia company on firmkit.cloud: served, and says where it is canonical
+  let r = await get(env, "https://seo-op.firmkit.cloud/about?x=1");
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "<h1>about.html</h1>");
+  assert.equal(r.headers.get("link"), '<https://seo-op.openpolsia.app/about?x=1>; rel="canonical"');
+  assert.ok(companyLookups(d.queries).some((q) => /AS inactive/.test(q.sql)), "brand and inactive come with the company lookup");
+  r = await get(env, "https://seo-op.openpolsia.app/robots.txt");
+  assert.equal(await r.text(), "User-agent: *\nAllow: /\n\nSitemap: https://seo-op.openpolsia.app/sitemap.xml\n");
+  r = await get(env, "https://seo-op.openpolsia.app/");
+  assert.equal(r.headers.get("link"), null);
+  // A Firmkit company: firmkit.cloud is its address
+  r = await get(env, "https://seo-fk.openpolsia.app/");
+  assert.equal(r.headers.get("link"), '<https://seo-fk.firmkit.cloud/>; rel="canonical"');
+  r = await get(env, "https://shop--seo-fk.openpolsia.app/");
+  assert.equal(r.headers.get("link"), '<https://shop--seo-fk.firmkit.cloud/>; rel="canonical"', "app hosts too (resolveAppHost)");
+  // An inactive company: online and findable like any other
+  r = await get(env, "https://seo-off.openpolsia.app/");
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("x-robots-tag"), null);
+  r = await get(env, "https://seo-off.openpolsia.app/robots.txt");
+  assert.equal(await r.text(), "User-agent: *\nAllow: /\n\nSitemap: https://seo-off.openpolsia.app/sitemap.xml\n");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
