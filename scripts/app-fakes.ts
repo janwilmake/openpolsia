@@ -463,6 +463,8 @@ export async function deleteForGood(c: { sql: any; apps: CompanyApps }, name: st
 export function fakeCompany(
   opts: {
     paid?: boolean;
+    /** The included usage by the plan's price (usage.ts includedForPrice); default: the current plan's */
+    planIncluded?: number;
     onHits?: (hits: unknown[]) => void;
     companyId?: string;
     onAppError?: (app: string, env: string) => void;
@@ -517,6 +519,7 @@ export function fakeCompany(
     env: workerEnv,
     companyId: async () => opts.companyId || "c1",
     isPaid: async () => opts.paid !== false,
+    ...(opts.planIncluded !== undefined ? { planIncluded: async () => opts.planIncluded! } : {}),
     onHits: opts.onHits,
     onAppError: opts.onAppError,
     indexNow: opts.indexNow,

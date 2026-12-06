@@ -23,6 +23,21 @@ async function setTrialEnd(env: Env, where: { userId: string } | { subscriptionI
   }
 }
 
+/** The plan's price per company (user_billing.plan_unit_cents, migration
+ *  0069): it sets the apps' included usage (usage.ts includedForPrice).
+ *  Never fails the webhook (a deploy before the migration only keeps the
+ *  old included amount). */
+export async function setPlanPrice(env: Env, where: { userId: string } | { subscriptionId: string }, sub: { items?: { data?: { price?: { unit_amount?: number | null } }[] } }): Promise<void> {
+  const unit = sub.items?.data?.[0]?.price?.unit_amount;
+  if (!Number.isInteger(unit)) return;
+  try {
+    if ("userId" in where) await env.DB.prepare(`UPDATE user_billing SET plan_unit_cents = ? WHERE user_id = ?`).bind(unit, where.userId).run();
+    else await env.DB.prepare(`UPDATE user_billing SET plan_unit_cents = ? WHERE stripe_subscription_id = ?`).bind(unit, where.subscriptionId).run();
+  } catch (e) {
+    console.error("plan price not stored", String(e).slice(0, 160));
+  }
+}
+
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
 }
@@ -295,6 +310,7 @@ export async function handleWebhook(
               .run();
             // The plan's companies become active (oldest first), and every
             // active company hears that the plan is on (paused app crons)
+            await setPlanPrice(env, { userId: billing.user_id }, subscription);
             await planActive(env, billing.user_id, quantity);
             // The funnel (paywall.ts): a trial started (or, without a
             // trial, a subscription that pays from the start)
@@ -362,6 +378,7 @@ export async function handleWebhook(
         .bind(status, quantity, sub.id)
         .run();
       await setTrialEnd(env, { subscriptionId: sub.id }, sub as any);
+      await setPlanPrice(env, { subscriptionId: sub.id }, sub);
       // Fewer companies on the plan: the newest active ones become inactive.
       // More: inactive ones fill the new slots (oldest first). Every active
       // company is woken (e.g. back from past_due: paused app crons resume)

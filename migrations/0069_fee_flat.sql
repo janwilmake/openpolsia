@@ -18,3 +18,9 @@ INSERT INTO stripe_fee_flat_start (id, at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%
 -- its Platform pricing rule, so a deal is also set there, per account;
 -- /admin/metrics lists payments where Stripe took more than the rate.
 ALTER TABLE "company" ADD COLUMN fee_bps INTEGER;
+-- The Company plan's price per company the founder's subscription is on
+-- (cents a month, from Stripe's subscription events and the plan move,
+-- src/capabilities/payments/plan-move.ts). It sets the apps' included
+-- usage: $10 on the $20 price, $50 while still on the old $50 price.
+-- NULL: not known yet (every subscription before this was $50).
+ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER;

@@ -111,6 +111,19 @@ await test("webhook: a subscription back to active (from past_due) wakes the act
   assert.ok(!woken.includes("other"), "another user's company");
 });
 
+await test("webhook: the plan's price per company is kept (it sets the included usage: usage.ts includedForPrice); without migration 0069 nothing fails", async () => {
+  const { db, env } = setup();
+  const priced = (unit: number) => ({ ...sub("active", 2), items: { data: [{ quantity: 2, price: { unit_amount: unit } }] } });
+  assert.equal((await webhook(env, "customer.subscription.updated", priced(5000))).status, 200, "no column yet: still 200");
+  db.exec("ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER");
+  await webhook(env, "customer.subscription.updated", priced(5000));
+  assert.equal((db.prepare("SELECT plan_unit_cents AS u FROM user_billing WHERE user_id = 'u1'").get() as any).u, 5000);
+  await webhook(env, "customer.subscription.updated", priced(2000));
+  assert.equal((db.prepare("SELECT plan_unit_cents AS u FROM user_billing WHERE user_id = 'u1'").get() as any).u, 2000);
+  await webhook(env, "customer.subscription.updated", sub("active", 2));
+  assert.equal((db.prepare("SELECT plan_unit_cents AS u FROM user_billing WHERE user_id = 'u1'").get() as any).u, 2000, "an event without the price changes nothing");
+});
+
 await test("webhook: trialing counts as active", async () => {
   const { env, woken } = setup();
   await webhook(env, "customer.subscription.updated", sub("trialing", 3));

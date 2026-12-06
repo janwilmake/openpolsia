@@ -14,7 +14,9 @@
 // records follow at once (user_billing.subscribed_company_count, and the
 // companies that fit the new slots become active: plan.ts planActive), so
 // activateCompany allows the second company without waiting for Stripe's
-// customer.subscription.updated event (which sets the same).
+// customer.subscription.updated event (which sets the same), and the
+// price per company (plan_unit_cents): the apps' included usage becomes
+// $10 a company from then on (usage.ts includedForPrice; $50 before).
 //
 // What is moved is read from Stripe every time: a subscription already on
 // the new price with enough companies is "nothing to do", so running it
@@ -156,8 +158,8 @@ export async function planMove(
     }
     // Our records at once: the slots, and the companies that fit them
     try {
-      await env.DB.prepare(`UPDATE user_billing SET subscribed_company_count = MAX(COALESCE(subscribed_company_count, 0), ?) WHERE stripe_subscription_id = ?`)
-        .bind(m.to.quantity, m.subscription)
+      await env.DB.prepare(`UPDATE user_billing SET subscribed_company_count = MAX(COALESCE(subscribed_company_count, 0), ?), plan_unit_cents = ? WHERE stripe_subscription_id = ?`)
+        .bind(m.to.quantity, m.to.unitAmount, m.subscription)
         .run();
       const owner = await env.DB.prepare(`SELECT user_id, subscription_status FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(m.subscription)

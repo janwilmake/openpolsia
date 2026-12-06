@@ -19,7 +19,7 @@ import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, 
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { usd, type CloudAnswer, type UsageStatus } from "./usage";
+import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -77,6 +77,7 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
+      planIncluded: () => this.planIncluded(),
       agentTrial: () => this.isUnclaimedAgentTrial(),
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
@@ -1416,6 +1417,23 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The owner has an active trial or paid subscription. */
+  /** The apps' included usage (USD) by the owner's plan price (usage.ts
+   *  includedForPrice): $50 while the subscription is on the old price or
+   *  the price isn't known, $10 on the $20 price. Never throws. */
+  private async planIncluded(): Promise<number> {
+    try {
+      const companyId = (await this.ctx.storage.get("companyId")) as string;
+      if (!companyId) return includedForPrice(null);
+      const row = await this.env.DB.prepare(`SELECT b.plan_unit_cents FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
+        .bind(companyId)
+        .first<{ plan_unit_cents: number | null }>();
+      return includedForPrice(row?.plan_unit_cents ?? null);
+    } catch {
+      // Before migration 0069: every subscription is on the old price
+      return includedForPrice(null);
+    }
+  }
+
   private async isTrialOrPaid(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;

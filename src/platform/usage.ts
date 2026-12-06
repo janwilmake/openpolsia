@@ -139,8 +139,21 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
  *  don't set the included amount (no field, no tool); the admin API can
  *  lower it (to `min`) and, for a paid company, raise it above the default
  *  (up to `raised`, a gift) only once reconciliation with Cloudflare's
- *  numbers runs (RECONCILE_OK, see raiseAllowed). */
-export const USAGE_CAPS = { free: 1, paid: 10, min: 1, raised: 500, warnAt: 0.8 } as const;
+ *  numbers runs (RECONCILE_OK, see raiseAllowed). A subscription still on
+ *  the old $50 price keeps `legacyPaid` ($50) until it moves to the $20
+ *  price (plan-move.ts): no included usage is cut without notice
+ *  (includedForPrice). */
+export const USAGE_CAPS = { free: 1, paid: 10, legacyPaid: 50, min: 1, raised: 500, warnAt: 0.8 } as const;
+/** The plan's price per company (cents a month) at and above which the
+ *  old included amount stays */
+export const LEGACY_PLAN_CENTS = 5000;
+
+/** A paid company's included amount (USD) by its subscription's price per
+ *  company (user_billing.plan_unit_cents): $10 on the $20 price (or a lower
+ *  one), $50 on the old $50 price, and while it isn't known (every
+ *  subscription before the change was $50). */
+export const includedForPrice = (unitCents: number | null | undefined): number =>
+  typeof unitCents === "number" && Number.isFinite(unitCents) && unitCents < LEGACY_PLAN_CENTS ? USAGE_CAPS.paid : USAGE_CAPS.legacyPaid;
 
 /** The wallet's part of a company's month, as the company DO last saw it
  *  (wallet.ts CompanyWallet): what the budget may add above the included
@@ -327,7 +340,13 @@ export interface CloudAnswer {
 export class CompanyUsage {
   private ready = false;
   private daySince = "";
+  /** A paid company's included amount (USD): by its plan's price (includedForPrice), set by CompanyApps */
+  paidIncluded: number = USAGE_CAPS.paid;
   constructor(private sql: any) {}
+  /** The plan's included amount for this company (USD) */
+  defaultOf(tier: Tier): number {
+    return tier === "paid" ? this.paidIncluded : USAGE_CAPS.free;
+  }
 
   ensure() {
     if (this.ready) return;
@@ -627,16 +646,16 @@ export class CompanyUsage {
   /** The most the budget may be set to: the plan's default, or USAGE_CAPS.raised
    *  for a paid company once raising is allowed (reconciliation runs and
    *  RECONCILE_OK: CompanyApps.raiseAllowed). */
-  static capMax(tier: Tier, raise = false): number {
-    return raise && tier === "paid" ? USAGE_CAPS.raised : USAGE_CAPS[tier];
+  static capMax(tier: Tier, raise = false, paidIncluded: number = USAGE_CAPS.paid): number {
+    return raise && tier === "paid" ? Math.max(USAGE_CAPS.raised, paidIncluded) : tier === "paid" ? paidIncluded : USAGE_CAPS.free;
   }
 
   /** The budget: the one set (admin API), else the plan's, never above
    *  capMax (a raised budget falls back to the default while raising isn't
    *  allowed), unless the admin forced it. */
   capOf(tier: Tier, raise = false): number {
-    const max = this.capForced() ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise);
-    return Math.min(this.capSetting() ?? USAGE_CAPS[tier], max);
+    const max = this.capForced() ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise, this.paidIncluded);
+    return Math.min(this.capSetting() ?? this.defaultOf(tier), max);
   }
 
   /** The admin set the budget regardless of the gate (force). */
@@ -649,10 +668,10 @@ export class CompanyUsage {
    *  whatever the gate says (an override, e.g. after a wrong stop). */
   setCap(value: unknown, tier: Tier = "paid", raise = false, force = false): { cap: number } | { error: string } {
     const v = Math.round(Number(value) * 100) / 100;
-    const max = force ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise);
+    const max = force ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise, this.paidIncluded);
     if (!Number.isFinite(v) || v < USAGE_CAPS.min || v > max) {
       return {
-        error: max > USAGE_CAPS[tier]
+        error: max > this.defaultOf(tier)
           ? `The budget can be between $${USAGE_CAPS.min} and $${max} a month.`
           : `Until raising is allowed (RECONCILE_OK and a recent reconciliation) the budget can only be lowered: between $${USAGE_CAPS.min} and $${max} a month.`
       };
@@ -739,7 +758,7 @@ export class CompanyUsage {
       cap,
       included,
       capSet: this.capSetting() !== null,
-      capMax: CompanyUsage.capMax(tier, raise),
+      capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
       ratio,
       warn: cost.total >= USAGE_CAPS.warnAt * included,
       reached,

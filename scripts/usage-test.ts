@@ -13,6 +13,8 @@ import {
   CompanyUsage,
   UsageBuffer,
   USAGE_CAPS,
+  includedForPrice,
+  LEGACY_PLAN_CENTS,
   USAGE_PRICES,
   MONTH_MS,
   budgetReachedPage,
@@ -299,6 +301,40 @@ await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), th
     assert.ok(!Object.keys(tools).some((k) => /budget|cap/i.test(k)), "no tool sets the budget (owner only, on the dashboard)");
   } finally {
     c.cleanup();
+  }
+});
+
+await test("the included amount follows the plan's price: $50 while the subscription is on the old $50 price (or it isn't known), $10 once it moved to the $20 price; nobody's cut at deploy", async () => {
+  assert.equal(LEGACY_PLAN_CENTS, 5000);
+  assert.equal(includedForPrice(null), 50, "not known yet: every subscription before the change was $50");
+  assert.equal(includedForPrice(undefined), 50);
+  assert.equal(includedForPrice(5000), 50);
+  assert.equal(includedForPrice(2000), 10);
+  assert.equal(includedForPrice(1500), 10, "a lower price by agreement: the new plan's");
+  // The budget's arithmetic with the old plan's amount
+  const u = usage();
+  const now = at("2026-12-10T10:00:00Z");
+  u.paidIncluded = 50;
+  u.add("shop", { rows_written: 30e6 }, now); // $30: fine on the old plan, over $10
+  let s = u.status("paid", now);
+  assert.deepEqual([s.included, s.cap, s.reached, s.capMax], [50, 50, false, 50]);
+  assert.match(String((u.setCap(60) as any).error), /only be lowered: between \$1 and \$50/);
+  assert.equal(u.status("free", now).cap, 1, "the free plan stays at $1");
+  u.paidIncluded = 10;
+  s = u.status("paid", now);
+  assert.deepEqual([s.included, s.reached], [10, true], "moved to $20: $10 from then on");
+  // Through CompanyApps: the company DO's planIncluded (by user_billing.plan_unit_cents)
+  for (const [included, cap] of [[50, 50], [10, 10]]) {
+    const c = fakeCompany({ planIncluded: included });
+    try {
+      c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+      assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+      c.apps.usage.add("shop", { rows_written: 12e6 }); // $12
+      const st = await c.apps.usageStatus(true);
+      assert.deepEqual([st.included, st.cap, st.reached], [cap, cap, cap === 10], `planIncluded ${included}`);
+    } finally {
+      c.cleanup();
+    }
   }
 });
 

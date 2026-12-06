@@ -195,7 +195,7 @@ async function main() {
 
   // Existing subscribers onto the $20 price with at least 2 companies (plan-move.ts), Stripe mocked
   {
-    main.exec(`ALTER TABLE user_billing ADD COLUMN preferred_activate_id TEXT; ALTER TABLE user_billing ADD COLUMN last_company_switch_at TEXT;`);
+    main.exec(`ALTER TABLE user_billing ADD COLUMN preferred_activate_id TEXT; ALTER TABLE user_billing ADD COLUMN last_company_switch_at TEXT;`); // (plan_unit_cents: migration 0069, applied above)
     main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES ('u9', 'Mover', 'mover@example.com', '2026-11-01', '2026-11-01')`).run();
     main.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at, active) VALUES ('pm1', 'u9', 'One', 'pm-one', '2026-11-01', 1), ('pm2', 'u9', 'Two', 'pm-two', '2026-11-02', 0)`).run();
     main.prepare(`INSERT INTO user_billing (user_id, subscription_status, stripe_subscription_id, subscribed_company_count) VALUES ('u9', 'active', 'sub_1', 1)`).run();
@@ -232,7 +232,8 @@ async function main() {
     // Apply: active and trialing; our slots follow, so the second company is active at once
     const applied = await call("POST", "/admin/api/billing/plan-move", { body: { apply: true } });
     ok(applied.status === 200 && JSON.stringify(updates) === JSON.stringify([{ subscription: "sub_1", item: "si_sub_1", price: "price_20", quantity: 2 }, { subscription: "sub_2", item: "si_sub_2", price: "price_20", quantity: 3 }]), "plan move: the item's price and quantity at Stripe", updates);
-    ok((main.prepare(`SELECT subscribed_company_count AS n FROM user_billing WHERE user_id = 'u9'`).get() as any).n === 2, "plan move: our record has 2 slots");
+    const moved = main.prepare(`SELECT subscribed_company_count AS n, plan_unit_cents AS unit FROM user_billing WHERE user_id = 'u9'`).get() as any;
+    ok(moved.n === 2 && moved.unit === 2000, "plan move: our record has 2 slots and the $20 price (its included usage: $10)", moved);
     ok((main.prepare(`SELECT active FROM "company" WHERE id = 'pm2'`).get() as any).active === 1, "plan move: the second company is active");
     ok(applied.data.moves.filter((m: any) => m.done).length === 2 && !applied.data.moves.some((m: any) => m.error), "plan move: done, no errors", applied.data.moves);
     updates.length = 0;
