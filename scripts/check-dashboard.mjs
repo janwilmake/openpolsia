@@ -198,5 +198,14 @@ check(
 );
 check("domain page without a preview: no preview section", !m.domainPageHTML({ company: { id: "c1", name: "A" }, app: "site", eligible: true, inactive: false, cloudflare: false, production: null, preview: null, showPreview: false }).includes('data-env="preview"'));
 
+// ---------- The privacy page: where sign-ups come from (signup-source.ts) ----------
+{
+  const privacy = readFileSync(join(root, "public/privacy.html"), "utf8");
+  check(
+    "privacy page: says we store the referring site and landing page at sign-up, and the cookie that holds them",
+    privacy.includes("When you sign up, we store the referring site and landing page of your first visit") && privacy.includes("one first-party cookie (30 days)")
+  );
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { D1Dialect } from "kysely-d1";
 import type { Env } from "./types";
+import { recordSignupSource } from "./signup-source";
 
 export function createAuth(env: Env) {
   return betterAuth({
@@ -29,6 +30,16 @@ export function createAuth(env: Env) {
       updateAccountOnSignIn: false
     },
     databaseHooks: {
+      // A new user: where they came from (the first-visit cookie on the
+      // sign-in callback, signup-source.ts). Never fails the sign-up.
+      user: {
+        create: {
+          after: async (user, ctx) => {
+            const cookie = ctx?.request?.headers.get("cookie") ?? ctx?.headers?.get("cookie") ?? null;
+            await recordSignupSource(env.DB, user.id, cookie);
+          }
+        }
+      },
       account: {
         create: {
           before: async (account) => ({

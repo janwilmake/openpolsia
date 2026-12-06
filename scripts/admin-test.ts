@@ -4,6 +4,8 @@
 // - app logs through the admin API
 // - eval companies: made for the eval users, deletable only when they are
 //   eval companies, and left out of the customers' metrics and daily report
+// - sign-ups by source (signup-source.ts): the groups (polsia-related, MCP
+//   client, referrer host, direct, unknown), per day, the admin endpoint
 // - the eval scenario format of the skill evals: every scenario in
 //   scripts/evals parses, bad ones are refused with reasons, the checks,
 //   and the .xlsx fixture
@@ -16,6 +18,8 @@ import { handleAdmin } from "../src/admin";
 import { adminWriteRefusal } from "../src/admin-guard";
 import { windowStats } from "../src/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/evals";
+import { signupSources, sourceGroup } from "../src/signup-source";
+import { signupSourcesSection } from "../src/pages/admin-metrics";
 // @ts-ignore plain JS module
 import { parseScenario, evaluateChecks, combineRuns, buildXlsx, skillPreface } from "./evals/scenario.mjs";
 
@@ -80,6 +84,7 @@ function mainDb() {
     CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
   return db;
 }
 
@@ -205,6 +210,65 @@ async function main() {
   ok(w.signups === 2, "daily report: sign-ups leave out the eval users", w);
   ok(!(main.prepare(`SELECT id FROM usage_event WHERE ${notEvalCompany("company_id")}`).all() as any[]).some((r) => r.id === "x4"), "notEvalCompany: a deleted eval company stays left out");
   ok((main.prepare(`SELECT COUNT(*) AS n FROM usage_event WHERE ${notEvalCompany("company_id")}`).get() as any).n === 4, "notEvalCompany: only the customer's rows", main.prepare("SELECT id FROM usage_event").all());
+
+  // ---------- Sign-ups by source (signup-source.ts) ----------
+  console.log("sign-ups by source");
+  {
+    const day = (ago: number) => new Date(Date.now() - ago * 86400_000).toISOString();
+    const user = main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)`);
+    const src = main.prepare(
+      `INSERT INTO signup_source (user_id, created_at, referrer_host, search_term, landing_path, utm_source, utm_medium, utm_campaign, mcp_client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const rows: [string, number, (string | null)[]][] = [
+      // id, days ago, [referrer, search, path, utm_source, utm_medium, utm_campaign, client]
+      ["s1", 0, ["polsia.com", null, "/", null, null, null, null]],
+      ["s2", 0, ["google.com", "Polsia alternative", "/", null, null, null, null]],
+      ["s3", 1, [null, null, "/pricing", "x", "cpc", "polsia-ads", null]],
+      ["s4", 1, [null, null, "/oauth/authorize", null, null, null, "Claude"]],
+      ["s5", 1, ["claude.ai", null, "/oauth/authorize", null, null, null, "Claude"]],
+      ["s6", 2, ["chatgpt.com", null, "/", null, null, null, null]],
+      ["s7", 2, ["chatgpt.com", null, "/", null, null, null, "Cursor"]],
+      ["s8", 2, [null, null, "/", null, null, null, null]],
+      ["s9", 2, [null, null, "/", null, null, null, "Cursor"]],
+      ["s10", 3, ["acme.openpolsia.app", null, "/", null, null, null, null]],
+      ["s11", 40, ["polsia.com", null, "/", null, null, null, null]]
+    ];
+    for (const [id, ago, v] of rows) {
+      user.run(id, id, `${id}@example.com`, day(ago), day(ago));
+      src.run(id, day(ago), ...v);
+    }
+    user.run("s12", "s12", "s12@example.com", day(0), day(0)); // no row: from before tracking
+    const res = await call("GET", "/admin/api/signup-sources");
+    const r = res.data;
+    const by = Object.fromEntries((r?.bySource ?? []).map((x: any) => [x.source, x.signups]));
+    ok(res.status === 200 && r.days === 30, "GET /admin/api/signup-sources: the last 30 days", r);
+    ok(by["polsia-related"] === 3 && r.polsiaRelated === 3, "polsia-related: the referrer host, the search term or a utm value has polsia (older than 30 days left out)", by);
+    ok(by["MCP client: Claude"] === 2, "OAuth as the first visit: the MCP client (also with the client's site as referrer)", by);
+    ok(by["chatgpt.com"] === 2, "a referrer host comes before a client added later", by);
+    ok(by["MCP client: Cursor"] === 1 && by["direct"] === 1, "no referrer: the client added later, else direct", by);
+    ok(by["acme.openpolsia.app"] === 1, "our own openpolsia.app hosts aren't polsia-related", by);
+    ok(by["unknown"] >= 1 && r.unknown === by["unknown"], "users without a row: unknown", by);
+    const evalIds = Object.values(EVAL_USER_IDS) as string[];
+    const evalInWindow = (main.prepare(`SELECT COUNT(*) n FROM "user" WHERE createdAt >= ? AND id IN (${evalIds.map(() => "?").join(",")})`).get(r.since, ...evalIds) as any).n;
+    const allInWindow = (main.prepare(`SELECT COUNT(*) n FROM "user" WHERE createdAt >= ?`).get(r.since) as any).n;
+    ok(evalInWindow > 0 && r.total === allInWindow - evalInWindow, "eval users left out", { evalInWindow, allInWindow, total: r.total });
+    ok(r.total === (r.bySource as any[]).reduce((a: number, x: any) => a + x.signups, 0), "the totals add up", r);
+    const today = day(0).slice(0, 10);
+    ok(
+      (r.perDay as any[]).find((x) => x.day === today && x.source === "polsia-related")?.signups === 2 && r.perDay[0].day >= r.perDay[r.perDay.length - 1].day,
+      "per day and source, newest first",
+      r.perDay
+    );
+    ok((await signupSources(DB, 60)).polsiaRelated === 4, "a longer window has the older one");
+    ok((await call("GET", "/admin/api/signup-sources", { token: null })).status === 401, "the endpoint needs the admin");
+    ok(
+      sourceGroup({ tracked: true, referrer_host: null, search_term: null, landing_path: "/", utm_source: "newsletter", utm_medium: null, utm_campaign: null, mcp_client: null }) === "utm: newsletter",
+      "no referrer, a utm_source: that"
+    );
+    const html = signupSourcesSection({ ...r, bySource: [{ source: "<b>x</b>", signups: 1 }] });
+    ok(html.includes("Sign-ups by source") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: escaped");
+    ok(signupSourcesSection(null).includes("migration 0046"), "the metrics section without the table says so");
+  }
 
   // ---------- Eval scenarios ----------
   console.log("eval scenarios");
