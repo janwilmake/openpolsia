@@ -38,7 +38,7 @@ import { SECRET_TABLE_SQL } from "../src/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { ensureAnalytics } from "../src/analytics";
 // @ts-ignore plain JS module
-import { parseScenario, evaluateChecks, combineRuns, buildXlsx } from "./evals/scenario.mjs";
+import { parseScenario, evaluateChecks, combineRuns, buildXlsx, skillPreface } from "./evals/scenario.mjs";
 
 /** The repo (the check script sets it: this file runs bundled elsewhere) */
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -521,6 +521,21 @@ async function main() {
       ok(false, `${f} parses`, String((e as Error).message));
     }
   }
+  // Skill evals: the skill's files as documents, each chat message asks to follow it
+  for (const f of files.filter((f) => f.startsWith("skill-"))) {
+    const s = parseScenario(JSON.parse(readFileSync(join(dir, f), "utf8")), f);
+    const titles = s.company.documents.map((d: { title: string }) => d.title);
+    ok(!!s.skill && titles.includes(`skills/${s.skill}/SKILL.md`) && titles.length <= 20, `${f}: the skill's files are documents (at most 20, the admin API's limit)`, titles);
+    ok(s.steps.every((st: any) => st.kind !== "chat" || st.message.startsWith(skillPreface(s.skill))), `${f}: chat messages start with the skill line`);
+    ok(s.steps.every((st: any) => st.kind !== "chat" || st.message.length <= 8000), `${f}: messages fit the admin API`);
+  }
+  let skillErr = "";
+  try {
+    parseScenario({ name: "x", skill: "no-such-skill", company: { name: "X", tier: "free" }, steps: [{ chat: "hi" }] }, "skill.json");
+  } catch (e) {
+    skillErr = String((e as Error).message);
+  }
+  ok(skillErr.includes("skill must name a folder"), "a scenario naming an unknown skill is refused", skillErr);
   let err = "";
   try {
     parseScenario({ name: "Bad Name", company: { tier: "gold" }, steps: [{ chat: "" }, { task: {} }], checks: [{ textMatches: "(" }, { nope: 1 }] }, "bad.json");

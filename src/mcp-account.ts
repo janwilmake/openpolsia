@@ -34,6 +34,7 @@ import { deleteCompanyEverything, createCompanyRecord } from "./companies";
 import { b64url, sha256Hex } from "./encode";
 import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
+import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "./plan";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
@@ -258,12 +259,13 @@ async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallA
     company: null,
     founder: { email: user?.email ?? null },
     connection: { client: state.grant.client_name, access: "full" },
-    workingOn: "No company yet. createCompany makes one (ask the founder for the idea first); listCompanies shows companies made elsewhere."
+    workingOn: "No company yet. createCompany makes one (ask the founder for the idea first); listCompanies shows companies made elsewhere.",
+    nextSkill: nextSkill(null)
   });
 }
 
-/** The user's company named by slug or id, or null. */
-async function findCompany(db: D1Database, userId: string, ref: unknown): Promise<McpCompany | null> {
+/** The user's company named by slug or id, or null (owner checked now). */
+export async function findCompany(db: D1Database, userId: string, ref: unknown): Promise<McpCompany | null> {
   const s = typeof ref === "string" ? ref.trim() : "";
   if (!s || s.length > 200) return null;
   return db
@@ -271,7 +273,7 @@ async function findCompany(db: D1Database, userId: string, ref: unknown): Promis
     .bind(userId, s)
     .first<McpCompany>();
 }
-const notFound = (ref: unknown) => fail(`No company of the founder's is ${noteValue(ref, 80)}. listCompanies shows their slugs.`);
+export const notFound = (ref: unknown) => fail(`No company of the founder's is ${noteValue(ref, 80)}. listCompanies shows their slugs.`);
 
 /** A note in a company's chat about what the agent did to it. */
 async function note(env: Env, companyId: string, what: string): Promise<void> {
@@ -325,6 +327,9 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return answer({
         company: companyView(c),
         workingOn: `From now on this ${state.sessionHash ? "session" : "connection"} works on "${c.name}".`,
+        companyArgument: state.sessionHash
+          ? "A company tool's company argument (slug or id) still picks another company for that call only."
+          : `Other chats and scheduled tasks on this connection without a session follow this switch too. To be sure, pass company "${c.slug}" to each company tool.`,
         ...(isInactive(plan, c) ? { inactive: "Not covered by the founder's plan right now: activateCompany, or billing companies." } : {})
       });
     }

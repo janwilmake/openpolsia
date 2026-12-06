@@ -29,6 +29,8 @@ export interface McpCaller {
   origin?: string;
   /** In an MCP session (Mcp-Session-Id), or a request without one */
   inSession?: boolean;
+  /** The call named its company (the company argument, mcp.ts) */
+  companyArg?: boolean;
 }
 
 export interface McpToolDef {
@@ -103,7 +105,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
     toolScope: "mcp",
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession },
+    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg },
     onDataChange: d.onDataChange,
     onMetadataUpdate: d.onMetadataUpdate
   };

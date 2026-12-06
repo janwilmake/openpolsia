@@ -58,8 +58,9 @@ try {
       outfile: out,
       logLevel: "error",
       external: ["just-bash", "stripe"],
-      // The worker imports the public pages as text (src/html.d.ts)
-      loader: { ".html": "text" },
+      // The worker imports the public pages and the skills as text
+      // (src/html.d.ts, src/md.d.ts)
+      loader: { ".html": "text", ".md": "text" },
       // Some bundled CommonJS packages (the AI SDK's) require Node built-ins
       banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
       // The Workers runtime is needed only for its classes: a stub is enough here

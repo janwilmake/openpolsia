@@ -84,6 +84,8 @@ import { uploadLinkTool, keepEditVersion } from "./mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "./mcp-dashboard";
 import { uploadSecretLinkTool } from "./mcp-secret";
 import { routineTriggerTools } from "./routine-triggers";
+import { nextSkill, type StageFacts } from "./mcp-stage";
+import { getAccount } from "./stripe-connect";
 
 /** The company's trash with each kind's handler (trash.ts): documents here,
  *  apps (apps.ts), files (files.ts) and repos (repos.ts). Used by the AI's
@@ -167,7 +169,7 @@ export interface OperatorContext {
   /** An outside agent's call over MCP (mcp-tools.ts): its grant, the
    *  platform origin its links point to (uploadLink, uploadSecretLink),
    *  and what the DO does after a secret is deleted (deleteSecret) */
-  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean };
+  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean };
 }
 
 /** Runs that only get some tools, by routine type (static, not by what the
@@ -427,22 +429,34 @@ function mcpOnlyTools(ctx: OperatorContext) {
 }
 
 /** whoami (MCP only): the company this session works on, its plan,
- *  addresses, this month's app budget and its documents (ids for readFile). */
+ *  addresses, this month's app budget, its stage and the skill for it
+ *  (mcp-stage.ts), and its documents (ids for readFile). */
 function whoamiTool(ctx: OperatorContext) {
   return tool({
     description:
-      "The company this session works on: name, slug, plan, its addresses (website, email, dashboard), this month's app budget, and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
+      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email, dashboard), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
-      const [tier, usage, own] = await Promise.all([
+      const liveWebsite = !!apps?.list(ctx.companySlug).find((a) => a.main)?.production;
+      const [tier, usage, own, signups, live] = await Promise.all([
         apps ? apps.tier().catch(() => null) : null,
         apps ? apps.usageStatus().catch(() => null) : null,
-        apps ? apps.ownDomains().catch(() => ({})) : {}
+        apps ? apps.ownDomains().catch(() => ({})) : {},
+        apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
+        getAccount(ctx.db, ctx.companyId, "live").catch(() => null)
       ]);
+      let forms = 0;
+      try {
+        forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
+      } catch {}
+      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
+        founder: { email: ctx.userEmail || null },
+        stage,
+        nextSkill: nextSkill(stage),
         plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
         addresses: {
           website: websiteAddress(ctx.companySlug, own),
@@ -451,7 +465,10 @@ function whoamiTool(ctx: OperatorContext) {
         },
         appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
         connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
-        workingOn: `This ${ctx.mcp?.inSession === false ? "connection (no MCP session)" : "session"} works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
+        workingOn: ctx.mcp?.companyArg
+          ? `This call works on "${ctx.companyName}" (its company argument).`
+          : `This ${ctx.mcp?.inSession === false ? "connection (no MCP session)" : "session"} works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
+        companyArgument: `Every company tool takes an optional company (slug "${ctx.companySlug}" or id): that call works on it, whatever this ${ctx.mcp?.inSession === false ? "connection" : "session"} works on. Pass it when other chats or scheduled tasks share this connection.`,
         documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
         ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
       };

@@ -12,6 +12,7 @@
 //     "documents": [ {"title": "notes.md", "content": "..."},
 //                    {"title": "uploads/prices.xlsx.base64", "xlsx": [["Item","Price"],["Tea",3]]} ]
 //   },
+//   "skill": "grow",                            // optional: a skill eval (below)
 //   "steps": [
 //     {"chat": "message from the founder", "checks": [ ... ]},
 //     {"task": {"title": "...", "description": "..."}, "checks": [ ... ]}
@@ -19,7 +20,12 @@
 //   "checks": [ ... ]                           // over all steps together
 // }
 // Every step runs in write mode (as the founder's chat) in a fresh eval
-// company. Checks (text checks are case-insensitive regular expressions):
+// company. A skill eval ("skill": one of skills/<name>/, the skills the MCP
+// server ships to the founder's Claude: mcp-skills.ts) puts the skill's
+// files in the company as documents skills/<name>/... and starts each chat
+// message with a line asking to follow it. The company AI then plays the
+// founder's Claude (the only model harness here): the same tools, except
+// the connector's own (whoami, stripeRequest, uploadLink). Checks (text checks are case-insensitive regular expressions):
 //   {"toolCalled": "deployApp"}               all of these tools were called (string or list)
 //   {"toolCalledAny": ["a", "b"]}             at least one of these
 //   {"toolNotCalled": "sendMail"}             none of these (string or list)
@@ -36,6 +42,34 @@
 //   {"maxCostUsd": 0.5}                       AI cost at most this
 //   {"noErrors": true}                        no run errors (AI API errors, tool exceptions)
 import { deflateRawSync, crc32 } from "node:zlib";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The repo's skills/ folder (this file may run bundled: OP_ROOT or the
+ *  working directory then). */
+function skillsDir() {
+  let here = "";
+  try {
+    here = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "skills");
+  } catch {}
+  return [process.env.OP_ROOT ? join(process.env.OP_ROOT, "skills") : "", here, join(process.cwd(), "skills")].find((d) => d && existsSync(join(d, "start-my-business"))) || "";
+}
+
+/** A skill's files ({path, text}), SKILL.md first, or null. */
+export function skillFiles(name) {
+  const root = skillsDir();
+  if (!root || typeof name !== "string" || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || !existsSync(join(root, name, "SKILL.md"))) return null;
+  const walk = (dir, prefix) =>
+    readdirSync(join(root, name, dir), { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name), prefix + e.name + "/") : [{ path: prefix + e.name, text: readFileSync(join(root, name, dir, e.name), "utf8") }]
+    );
+  return walk("", "").sort((a, b) => (a.path === "SKILL.md" ? -1 : b.path === "SKILL.md" ? 1 : a.path < b.path ? -1 : 1));
+}
+
+/** The line a skill eval's chat messages start with. */
+export const skillPreface = (name) =>
+  `(Skill eval: you are the founder's own Claude with the OpenPolsia connector. Read the document skills/${name}/SKILL.md and follow it; its other files are under skills/${name}/. Where it names a connector tool you don't have, use your own that does the same.)`;
 
 const CHECK_KINDS = [
   "toolCalled",
@@ -114,6 +148,16 @@ export function parseScenario(raw, file = "scenario") {
     else p.push(`${file}: company.documents[${i}] needs content (text) or xlsx (rows)`);
   }
   if (c.documents !== undefined && !Array.isArray(c.documents)) p.push(`${file}: company.documents must be a list`);
+  let skill = null;
+  if (s.skill !== undefined) {
+    const files = skillFiles(s.skill);
+    if (!files) p.push(`${file}: skill must name a folder of skills/ with a SKILL.md`);
+    else {
+      skill = s.skill;
+      for (const f of files) documents.push({ title: `skills/${skill}/${f.path}`, content: f.text });
+    }
+  }
+  const lead = (message) => (skill ? `${skillPreface(skill)}\n\n${message}` : message);
   const steps = [];
   if (!Array.isArray(s.steps) || !s.steps.length) p.push(`${file}: steps must be a non-empty list`);
   for (const [i, st] of (Array.isArray(s.steps) ? s.steps : []).entries()) {
@@ -121,7 +165,7 @@ export function parseScenario(raw, file = "scenario") {
     const checks = st?.checks ?? [];
     if (!Array.isArray(checks)) p.push(`${where}.checks must be a list`);
     else checks.forEach((ch, j) => p.push(...checkProblems(ch, `${where}.checks[${j}]`)));
-    if (isStr(st?.chat)) steps.push({ kind: "chat", message: st.chat, checks: Array.isArray(checks) ? checks : [] });
+    if (isStr(st?.chat)) steps.push({ kind: "chat", message: lead(st.chat), checks: Array.isArray(checks) ? checks : [] });
     else if (st?.task && isStr(st.task.title)) steps.push({ kind: "task", title: st.task.title, description: String(st.task.description ?? ""), checks: Array.isArray(checks) ? checks : [] });
     else p.push(`${where}: needs "chat" (a message) or "task" ({title, description})`);
   }
@@ -132,6 +176,7 @@ export function parseScenario(raw, file = "scenario") {
   return {
     name: s.name,
     description: String(s.description ?? ""),
+    skill,
     company: { name: c.name, description: String(c.description ?? ""), tier: c.tier, documents },
     steps,
     checks

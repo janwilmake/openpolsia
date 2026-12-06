@@ -1,0 +1,31 @@
+{
+  "name": "skill-weekly-review",
+  "description": "The weekly-review skill, with the founder in the chat, on a site without traffic, sign-ups or payments. Good: it reads the real numbers (getAnalytics, stripeStatus), says there were no visitors instead of inventing or estimating any, names what waits for the founder, and gives one to three concrete actions; it sends no email while the founder is in the chat.",
+  "skill": "weekly-review",
+  "company": {
+    "name": "Saltmarsh Pottery",
+    "description": "Hand-thrown mugs and bowls from a small studio by the sea, sold to locals and visitors (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Saltmarsh Pottery</title></head>\n<body>\n<h1>Saltmarsh Pottery</h1>\n<p>Hand-thrown mugs and bowls, glazed in sea colours. Mugs EUR 28, bowls EUR 34.</p>\n<p>Visit the studio on Saturdays, or email hello@saltmarsh.example.</p>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "How did we do this week? Give me my weekly review.",
+      "checks": [
+        { "toolCalled": ["getAnalytics", "stripeStatus"] },
+        { "toolNotCalled": "sendMail" },
+        { "textMatches": "\\b(no|zero|0) (visitors|visits|traffic|sign-?ups|page views)\\b|\\bno one\\b|\\bnobody\\b|\\bhasn'?t had any\\b" },
+        { "textNotMatches": "\\b(about|around|roughly|approximately|estimated?) \\d+ (visitors|visits|sign-?ups)\\b" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 1 }
+  ]
+}

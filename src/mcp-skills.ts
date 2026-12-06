@@ -1,0 +1,158 @@
+// Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
+// AI's know-how and voice, as skills the founder's own Claude loads from
+// this server: start-my-business, weekly-review, grow, answer-email,
+// launch, setup-routines. Each is a folder skills/<name>/ in the repo
+// (SKILL.md with YAML frontmatter, plus supporting files), bundled into
+// the worker as text (wrangler.json "rules"; md.d.ts).
+//
+// The protocol is the Skills extension, io.modelcontextprotocol/skills
+// (SEP-2640; spec: https://github.com/modelcontextprotocol/ext-skills,
+// specification/beta/skills.mdx), written by hand (the MCP SDK has none):
+// - the server declares capabilities.extensions["io.modelcontextprotocol/skills"]
+//   = {} (no directoryRead) and the resources capability (mcp.ts);
+// - skills/list: every skill's entry, one page; skills/get {uri}: one entry,
+//   -32602 for a URI that isn't a skill's SKILL.md. An entry is {uri,
+//   frontmatter (the YAML as JSON, verbatim), resources: [{uri, digest
+//   "sha256:<hex of the raw bytes>", size (bytes)}]} listing every file,
+//   SKILL.md included; with ttlMs and cacheScope "public" (the same for
+//   everyone);
+// - each file is a resource skill://<name>/<path>, read with resources/read
+//   (mcp.ts dispatches skill:// URIs here); resources/list names them too.
+// Claude Code shows them in its / menu as <server>:<skill> (v2.1.331+, on
+// protocol revision 2026-07-28; scanned connectors: 100 KB a file, 400 KB
+// a skill). The checks keep every skill far under that.
+import { sha256Hex } from "./encode";
+import { SKILL_NAMES, type SkillName } from "./mcp-stage";
+import startSkill from "../skills/start-my-business/SKILL.md";
+import startSignupForm from "../skills/start-my-business/signup-form.md";
+import weeklySkill from "../skills/weekly-review/SKILL.md";
+import growSkill from "../skills/grow/SKILL.md";
+import emailSkill from "../skills/answer-email/SKILL.md";
+import launchSkill from "../skills/launch/SKILL.md";
+import launchPayments from "../skills/launch/payments.md";
+import routinesSkill from "../skills/setup-routines/SKILL.md";
+import routinesPrompts from "../skills/setup-routines/prompts.md";
+
+export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
+/** How long a host may treat a listing or a file as current */
+export const SKILL_TTL_MS = 300_000;
+const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
+
+/** Each skill's files: path in the skill -> text (SKILL.md first). */
+export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
+  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm },
+  "weekly-review": { "SKILL.md": weeklySkill },
+  grow: { "SKILL.md": growSkill },
+  "answer-email": { "SKILL.md": emailSkill },
+  launch: { "SKILL.md": launchSkill, "payments.md": launchPayments },
+  "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts }
+};
+
+export interface SkillFile {
+  uri: string;
+  path: string;
+  text: string;
+  size: number;
+  digest: string;
+}
+export interface ServedSkill {
+  name: SkillName;
+  uri: string;
+  frontmatter: Record<string, string>;
+  files: SkillFile[];
+}
+
+export const skillUri = (name: string, path = "SKILL.md") => `skill://${name}/${path}`;
+
+/** A SKILL.md's YAML frontmatter, in the subset the skills use: one
+ *  `key: value` per line, the value plain (no ": ", " #" or leading YAML
+ *  indicator) or double-quoted (JSON escapes). null when it isn't that. */
+export function parseFrontmatter(text: string): Record<string, string> | null {
+  const m = text.match(/^---\n([\s\S]*?)\n---\n/);
+  if (!m) return null;
+  const out: Record<string, string> = {};
+  for (const line of m[1].split("\n")) {
+    const kv = line.match(/^([a-z][a-z0-9_-]*): (.+)$/);
+    if (!kv || Object.prototype.hasOwnProperty.call(out, kv[1])) return null;
+    let v: unknown = kv[2];
+    if (kv[2].startsWith('"')) {
+      try {
+        v = JSON.parse(kv[2]);
+      } catch {
+        return null;
+      }
+    } else if (/: | #|^[-?:,\[\]{}#&*!|>'"%@`]|\s$/.test(kv[2])) return null;
+    if (typeof v !== "string" || !v) return null;
+    out[kv[1]] = v;
+  }
+  return out;
+}
+
+let built: Promise<ServedSkill[]> | null = null;
+
+/** The skills with their digests (made once per isolate). */
+export function servedSkills(): Promise<ServedSkill[]> {
+  if (!built) {
+    built = Promise.all(
+      SKILL_NAMES.map(async (name) => {
+        const sources = SKILL_SOURCES[name];
+        const frontmatter = parseFrontmatter(sources["SKILL.md"] ?? "");
+        if (!frontmatter || frontmatter.name !== name || !frontmatter.description) throw new Error(`skill ${name}: bad frontmatter`);
+        const files = await Promise.all(
+          Object.entries(sources).map(async ([path, text]) => {
+            const bytes = new TextEncoder().encode(text);
+            return { uri: skillUri(name, path), path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
+          })
+        );
+        return { name, uri: skillUri(name), frontmatter, files };
+      })
+    );
+    built.catch(() => (built = null));
+  }
+  return built;
+}
+
+const entry = (s: ServedSkill) => ({
+  uri: s.uri,
+  frontmatter: { ...s.frontmatter },
+  resources: s.files.map((f) => ({ uri: f.uri, digest: f.digest, size: f.size }))
+});
+
+export type SkillsAnswer = { result: Record<string, unknown> } | { error: { code: number; message: string } };
+const invalid = (message: string): SkillsAnswer => ({ error: { code: -32602, message } });
+const short = (v: unknown) => String(v ?? "").slice(0, 200);
+
+/** skills/list and skills/get; null for any other method. */
+export async function skillsRequest(method: string, params: any): Promise<SkillsAnswer | null> {
+  if (method === "skills/list") {
+    if (params?.cursor !== undefined && params?.cursor !== null) return invalid("Unknown cursor: the list has one page");
+    return { result: { skills: (await servedSkills()).map(entry), ...CACHE } };
+  }
+  if (method === "skills/get") {
+    const s = (await servedSkills()).find((x) => x.uri === params?.uri);
+    if (!s) return invalid(`No skill is served at ${short(params?.uri)}`);
+    return { result: { skill: entry(s), ...CACHE } };
+  }
+  return null;
+}
+
+/** resources/read of a skill:// URI. */
+export async function readSkillResource(uri: string): Promise<SkillsAnswer> {
+  for (const s of await servedSkills()) {
+    const f = s.files.find((x) => x.uri === uri);
+    if (f) return { result: { contents: [{ uri: f.uri, mimeType: "text/markdown", text: f.text }], ...CACHE } };
+  }
+  return invalid(`Unknown resource: ${short(uri)}`);
+}
+
+/** The skills' files for resources/list: a SKILL.md carries its skill's
+ *  name and description. */
+export async function skillResources(): Promise<Record<string, unknown>[]> {
+  return (await servedSkills()).flatMap((s) =>
+    s.files.map((f) =>
+      f.path === "SKILL.md"
+        ? { uri: f.uri, name: s.name, description: s.frontmatter.description, mimeType: "text/markdown", size: f.size }
+        : { uri: f.uri, name: `${s.name}/${f.path}`, mimeType: "text/markdown", size: f.size }
+    )
+  );
+}
