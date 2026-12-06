@@ -41,7 +41,8 @@ writeFileSync(
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
     `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/moved.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
-    `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`
+    `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
+    `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -70,7 +71,7 @@ const check = (name, ok, detail) => {
     "moved screen: Add to Claude uses the landing page's own link (new tab), with the Code tab hint",
     landing.includes(m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")) &&
       html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
-      html.includes("Then open the Code tab in the Claude app.")
+      html.includes("Then ask Claude in a chat or in the Code tab.")
   );
   check(
     "moved screen: one compact row per agent, escaped, with Revoke",
@@ -296,7 +297,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/vs/polsia", "/vs/diy"
+      "/agents", "/features", "/vs/polsia", "/vs/diy"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -343,7 +344,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     } catch {}
     const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
     check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
-    if (!path.startsWith("/vs/")) {
+    if (!path.startsWith("/vs/") && path !== "/features") {
       const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
       const shown = (html.match(/<details/g) || []).length;
       check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
@@ -414,6 +415,29 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: links every client page, /agents and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check("landing page footer: /agents, /vs/polsia, /vs/diy", ['<a href="/agents">', '<a href="/vs/polsia">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
+  // The landing page with its shared parts (pages/landing.ts)
+  const lp = m.landingHTML(landing);
+  check("landing page: every part has its marker, none is left", ["head", "cta2", "also"].every((k) => landing.includes(`<!--lp:${k}-->`)) && !lp.includes("<!--lp:"));
+  check("landing page: the headline and the forest stay", lp.includes("<h1>Every business starts lost in a <em>forest of tools.</em></h1>") && lp.includes('id="stage"'));
+  check(
+    "landing page: Add to Claude first, then a smaller Other AI clients to /agents; the hint says chat or Code tab, with a small More info link to /features",
+    lp.indexOf('class="cta"') < lp.indexOf('class="cta2" href="/agents"') && lp.includes('Then ask Claude in a chat or in the Code tab. <a href="/features">More info</a></span>') && m.GUIDE_PAGES["/features"] && m.CAPABILITIES.every((k) => m.GUIDE_PAGES["/features"].includes(`href="${k.path}"`))
+  );
+  check("landing page: only the button and the logo row were added (no capability grid or step cards)", !lp.includes('class="caps"') && !lp.includes('class="card step"') && !lp.includes('class="sec"'));
+  const also = lp.slice(lp.indexOf('<div class="also">'), lp.indexOf("</div>", lp.indexOf('<div class="also">')));
+  const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
+  const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);
+  check("landing page: Also works in, client pages and +N to /agents", alsoLinks.length >= 6 && alsoLinks.slice(0, -1).every((h) => m.CLIENT_GUIDES.some((g) => g.path === h)) && alsoLinks.at(-1) === "/agents" && plus === m.CLIENT_GUIDES.length - alsoLinks.length, alsoLinks.join(", ") + " +" + plus);
+  const lpScripts = [...lp.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+  let lpParses = lpScripts.length >= 2;
+  for (const js of lpScripts) {
+    try {
+      new Function(js);
+    } catch {
+      lpParses = false;
+    }
+  }
+  check("landing page: inline scripts parse", lpParses);
 
   // The sitemap and robots.txt of the brand sites
   const all = ["/", "/pricing", "/docs", "/terms", "/privacy", ...paths];

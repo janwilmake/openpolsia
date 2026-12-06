@@ -60,11 +60,14 @@ const addCta = (c: ClientGuide, cls = "btn btn-w") =>
 
 /** What the company gets: the capability pages, files and analytics, and
  *  the networks posts go to */
+/** The capability pages as a grid of links, and one more tile */
+export function capGrid(more = `<a class="cap" href="/docs"><span class="cap-ic">${icon("chart")}</span><span><b>Analytics</b><small>Cookie-free, per channel</small></span></a>`): string {
+  return `<div class="caps">${CAPABILITIES.map((c) => `<a class="cap" href="${c.path}"><span class="cap-ic">${icon(c.ic)}</span><span><b>${c.name}</b><small>${c.short}</small></span></a>`).join("")}${more}</div>`;
+}
+
 function capStrip(): string {
-  const caps = CAPABILITIES.map((c) => `<a class="cap" href="${c.path}"><span class="cap-ic">${icon(c.ic)}</span><span><b>${c.name}</b><small>${c.short}</small></span></a>`).join("");
-  const more = `<a class="cap" href="/docs"><span class="cap-ic">${icon("chart")}</span><span><b>Analytics</b><small>Cookie-free, per channel</small></span></a>`;
   const nets = NETWORK_STATUS.map((n) => `<span class="tile${n.status === "live" ? "" : " soon"}" title="${NETWORK_LOGOS[n.id].name}">${logo(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}</span>`).join("");
-  return `<div class="caps">${caps}${more}</div>
+  return `${capGrid()}
     <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord today. <a href="/social">All networks</a></small></div>`;
 }
 
@@ -99,6 +102,20 @@ const SHARED_FAQ: [string, string][] = [["Is OpenPolsia open source?", 'Yes: AGP
 const trademark = (name: string, maker: string) =>
   `${name} is a product of ${maker}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker}.`;
 
+/** Connect / Approve / Ask for a client; `box` replaces step 1's copy box
+ *  (the landing page shows the plain URL its own button adds) */
+export function stepCards(c: ClientGuide, box: { label: string; text: string } = { label: c.connect.label, text: c.connect.box }): string {
+  return `<div class="steps">
+      <div class="card step"><div class="step-h"><span class="num">1</span>Connect<span class="badge">${icon("clock")}about a minute</span></div>
+        <h3>${c.add ? c.add.label : "Add the connector"}</h3><p>${c.connect.text}</p>${copyBox(box.label, box.text)}</div>
+      <div class="card step"><div class="step-h"><span class="num">2</span>Approve<span class="badge">${icon("clock")}30 seconds</span></div>
+        <h3>Sign in and allow</h3><p>Sign in with Google and allow ${c.name}. One connection reaches all your companies.</p>
+        <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}Live payments and posts still wait for you</div><span class="allow">Allow</span></div></div>
+      <div class="card step"><div class="step-h"><span class="num">3</span>Ask<span class="badge live">live in ${c.name}</span></div>
+        <h3>Ask for what you need</h3>${exchange({ ask: c.ask.prompt, reply: c.ask.reply, tools: c.ask.tools })}</div>
+    </div>`;
+}
+
 function clientPage(c: ClientGuide): string {
   const chip = `${tile(c.logo, c.name)}<span>${c.name}</span><span class="plus">+</span><span class="us">${MARK}OpenPolsia</span>`;
   const faq = [...c.faq, ...SHARED_FAQ];
@@ -117,15 +134,7 @@ ${section({
   id: "setup",
   h2: `Set up ${c.name} in 3 steps`,
   sub: "Connect, approve, ask. No API keys.",
-  body: `<div class="steps">
-      <div class="card step"><div class="step-h"><span class="num">1</span>Connect<span class="badge">${icon("clock")}about a minute</span></div>
-        <h3>${c.add ? c.add.label : "Add the connector"}</h3><p>${c.connect.text}</p>${copyBox(c.connect.label, c.connect.box)}</div>
-      <div class="card step"><div class="step-h"><span class="num">2</span>Approve<span class="badge">${icon("clock")}30 seconds</span></div>
-        <h3>Sign in and allow</h3><p>Sign in with Google and allow ${c.name}. One connection reaches all your companies.</p>
-        <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}Live payments and posts still wait for you</div><span class="allow">Allow</span></div></div>
-      <div class="card step"><div class="step-h"><span class="num">3</span>Ask<span class="badge live">live in ${c.name}</span></div>
-        <h3>Ask for what you need</h3>${exchange({ ask: c.ask.prompt, reply: c.ask.reply, tools: c.ask.tools })}</div>
-    </div>
+  body: `${stepCards(c)}
     <div class="howto">
       <div class="card"><h3>Step by step</h3>${c.steps}</div>
       <div class="card"><h3>Good to know</h3>${c.more}</div>
@@ -274,6 +283,20 @@ ${section({
   });
 }
 
+/** /features: every capability page on one small page (the landing
+ *  page's "More info") */
+function featuresPage(): string {
+  const body = `
+  <section class="sec"><div class="wrap">
+    <h1>What your AI gets</h1>
+    <p class="sec-sub">One connector: everything a small company runs on.</p>
+    ${capStrip()}
+    <p class="note">In Claude, ChatGPT, Cursor and more: <a href="/agents">all AI clients</a>. Every tool: <a href="/docs">docs</a>.</p>
+  </div></section>`;
+  const description = "What OpenPolsia gives your AI: website and apps, email, a newsletter, your own domain, Stripe payments, social posts and booking.";
+  return page({ path: "/features", title: "What OpenPolsia gives your AI: website, email, domain, Stripe, social", description, body, footer: FOOTER, ld: [appLd("/features", description)] });
+}
+
 /** A comparison page: a small hero and the text */
 function comparePage(o: { path: string; title: string; description: string; h1: string; bullets: [string, string, string]; body: string }): string {
   const body = `
@@ -353,6 +376,7 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/agents": agentsPage(),
   ...Object.fromEntries(CLIENTS.map((c) => [c.path, clientPage(c)])),
   ...Object.fromEntries(CAPABILITIES.map((k) => [k.path, capabilityPage(k)])),
+  "/features": featuresPage(),
   "/vs/polsia": vsPolsia,
   "/vs/diy": vsDiy
 };

@@ -70,6 +70,9 @@ import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { GUIDE_PAGES, robotsTxt, sitemapXml } from "./platform/pages/guides";
+import { landingHTML } from "./platform/pages/landing";
+/** The landing page with its shared parts (pages/landing.ts), once */
+const LANDING_HTML = landingHTML(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
@@ -541,7 +544,7 @@ export default {
     // --- Static pages ("/" is the page that says how to add OpenPolsia to
     // Claude, also at /mcp for browsers: mcp.ts) ---
     const staticPages: Record<string, string> = {
-      "/": mcpPageHTML,
+      "/": LANDING_HTML,
       "/terms": termsPageHTML,
       "/privacy": privacyPageHTML,
       "/pricing": pricingPageHTML,
