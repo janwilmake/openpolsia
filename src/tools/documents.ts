@@ -8,7 +8,7 @@ import { wrapUntrusted } from "../cards";
 import { generateImage, imageSummary, isImageTitle, MONTHLY_IMAGE_LIMIT } from "../images";
 import { keepEditVersion } from "../mcp-upload";
 import type { Trashed } from "../trash";
-import { oneLine, ownDomainsOf, type ToolContext } from "./context";
+import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
 export function documentTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -23,7 +23,7 @@ export function documentTools(ctx: ToolContext) {
         const doc = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
         if (!doc) return { error: "Document not found" };
         // Images: only where to find them, not the base64 content
-        if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug, own());
+        if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
         // Saved by the company AI's bash from a download, or written by an
         // outside agent (MCP): its text is from outside
         const from = documentSource(sql, doc.id);
@@ -134,7 +134,7 @@ export function documentTools(ctx: ToolContext) {
       execute: async ({ prompt, name }) => {
         const mcp = ctx.mcp;
         const result = await generateImage(
-          { ...ctx, ownDomains: own(), keepVersion: mcp ? (existing) => keepEditVersion(sql, ctx.db, mcp.grantId, existing) : undefined },
+          { ...ctx, ownDomains: own(), sitesDomain: sitesDomainOf(ctx), keepVersion: mcp ? (existing) => keepEditVersion(sql, ctx.db, mcp.grantId, existing) : undefined },
           { prompt, name }
         );
         if (!result.error) ctx.onDataChange?.("document");

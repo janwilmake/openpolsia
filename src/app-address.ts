@@ -127,25 +127,26 @@ export async function ownZones(db: D1Database | undefined, companyId: string): P
   }
 }
 
-/** The OpenPolsia address of an app environment, on openpolsia.app: the
- *  website's live version is the company subdomain itself; a preview has
- *  its secret token in the host. (openpolsia.com serves no company content:
- *  see hosts.ts.) */
-export function platformAppUrl(name: string, slug: string, env: AddressEnv, token?: string | null): string {
-  if (name === WEBSITE && env === "production") return `https://${slug}.${SITES_DOMAIN}`;
-  return `https://${name}${env === "preview" ? `--preview-${token || "<token>"}` : ""}--${slug}.${SITES_DOMAIN}`;
+/** The OpenPolsia address of an app environment, on openpolsia.app (or the
+ *  apps domain of the company's brand, firmkit.cloud: brand.ts; every app
+ *  answers on both): the website's live version is the company subdomain
+ *  itself; a preview has its secret token in the host. (openpolsia.com
+ *  serves no company content: see hosts.ts.) */
+export function platformAppUrl(name: string, slug: string, env: AddressEnv, token?: string | null, sitesDomain: string = SITES_DOMAIN): string {
+  if (name === WEBSITE && env === "production") return `https://${slug}.${sitesDomain}`;
+  return `https://${name}${env === "preview" ? `--preview-${token || "<token>"}` : ""}--${slug}.${sitesDomain}`;
 }
 
 /** Where people find this app environment: its own domain when active,
- *  else its openpolsia.app address. */
-export function appAddress(name: string, slug: string, env: AddressEnv, token?: string | null, own?: OwnDomains | null): string {
+ *  else its address on the company's apps domain. */
+export function appAddress(name: string, slug: string, env: AddressEnv, token?: string | null, own?: OwnDomains | null, sitesDomain?: string): string {
   const host = own?.[name]?.[env];
-  return host ? `https://${host}` : platformAppUrl(name, slug, env, token);
+  return host ? `https://${host}` : platformAppUrl(name, slug, env, token, sitesDomain);
 }
 
 /** The website's live address (the company's own domain when active). */
-export function websiteAddress(slug: string, own?: OwnDomains | null): string {
-  return appAddress(WEBSITE, slug, "production", null, own);
+export function websiteAddress(slug: string, own?: OwnDomains | null, sitesDomain?: string): string {
+  return appAddress(WEBSITE, slug, "production", null, own, sitesDomain);
 }
 
 /** Which requests to an openpolsia.app address are sent to the own domain:

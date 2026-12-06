@@ -40,16 +40,16 @@ const SITE_FOLDER = "apps/site/";
 /** Public URL of a document of an app folder once that app is deployed
  *  (apps/site/x on the website, apps/<app>/x on the app's address; the
  *  app's own domain when it is active), or null. */
-export function publicUrl(slug: string, title: string, own?: OwnDomains | null): string | null {
-  if (title.startsWith(SITE_FOLDER)) return `${appAddress("site", slug, "production", null, own)}/${title.slice(SITE_FOLDER.length)}`;
+export function publicUrl(slug: string, title: string, own?: OwnDomains | null, sitesDomain?: string): string | null {
+  if (title.startsWith(SITE_FOLDER)) return `${appAddress("site", slug, "production", null, own, sitesDomain)}/${title.slice(SITE_FOLDER.length)}`;
   const m = title.match(/^apps\/([a-z0-9-]{2,30})\/(.+)$/);
-  if (m && !m[1].includes("--")) return `${appAddress(m[1], slug, "production", null, own)}/${m[2]}`;
+  if (m && !m[1].includes("--")) return `${appAddress(m[1], slug, "production", null, own, sitesDomain)}/${m[2]}`;
   return null;
 }
 
 /** What the AI sees of an image document instead of its base64 content. */
-export function imageSummary(doc: { id: string; title: string; content: string }, slug: string, own?: OwnDomains | null) {
-  return { id: doc.id, title: doc.title, url: publicUrl(slug, doc.title, own), bytes: base64Bytes(doc.content) };
+export function imageSummary(doc: { id: string; title: string; content: string }, slug: string, own?: OwnDomains | null, sitesDomain?: string) {
+  return { id: doc.id, title: doc.title, url: publicUrl(slug, doc.title, own, sitesDomain), bytes: base64Bytes(doc.content) };
 }
 
 /** The bytes of an image document (its base64 content), or null when it
@@ -110,6 +110,8 @@ export async function generateImage(
     companyId: string;
     companySlug: string;
     ownDomains?: OwnDomains;
+    /** The apps domain of the company's brand (brand.ts) */
+    sitesDomain?: string;
     /** Keep the image it replaces (MCP: keepEditVersion); an error stops the replace */
     keepVersion?: (existing: { id: string; title: string; content: string; created_at: string }) => Promise<{ error: string } | { trashId: string }>;
   },
@@ -190,7 +192,7 @@ export async function generateImage(
   return {
     id,
     title,
-    url: publicUrl(ctx.companySlug, title, ctx.ownDomains),
+    url: publicUrl(ctx.companySlug, title, ctx.ownDomains, ctx.sitesDomain),
     path: `/images/${name}.jpg`,
     note: "Use it on the website as <img src=\"/images/" + name + ".jpg\">; it is online after the next deployApp of \"site\".",
     bytes: base64Bytes(image),

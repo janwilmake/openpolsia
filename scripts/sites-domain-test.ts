@@ -5,15 +5,20 @@
 // serves companies and its bare name goes to openpolsia.com; company email
 // on openpolsia.app only; slugs as host name labels (slugs.ts) and
 // migration 0037 that rewrites the old ones, run on Node's SQLite.
+// Firmkit (brand.ts): firmkit.cc a platform domain and firmkit.cloud an
+// apps domain like openpolsia.app; brandText's rewrite and what it leaves.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import {
   PLATFORM_DOMAIN,
+  PLATFORM_DOMAINS,
   SITES_DOMAIN,
+  SITES_DOMAINS,
   companyAddress,
   isOpenPolsiaHost,
+  isPlatformApex,
   isSitesApex,
   onPlatformDomain,
   onSitesDomain,
@@ -22,6 +27,7 @@ import {
   slugOfCompanyAddress
 } from "../src/hosts";
 import { platformAppUrl, websiteAddress } from "../src/app-address";
+import { BRANDS, DEFAULT_BRAND, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, siteBrandOf } from "../src/brand";
 import { parseAppHost, outboundBlockReason } from "../src/apps";
 import { connectDomain, isPlatformHost, normalizeHostname } from "../src/domains";
 import { assignSubdomain, zoneOf } from "../src/domain-wildcard";
@@ -299,6 +305,124 @@ await test("company email: <slug>@openpolsia.app only; openpolsia.com company ad
   await worker.email(unknown as any, env);
   assert.equal(unknown.rejected, "Unknown recipient");
   assert.deepEqual(companyLookups(d.queries).at(-1)!.args, ["nobody"], "an openpolsia.app address is");
+});
+
+// ---------- Firmkit: the second brand (brand.ts) ----------
+
+await test("Firmkit's domains: firmkit.cc a platform domain, firmkit.cloud an apps domain; addresses on the company's apps domain", () => {
+  assert.deepEqual(PLATFORM_DOMAINS, ["openpolsia.com", "firmkit.cc"]);
+  assert.deepEqual(SITES_DOMAINS, ["openpolsia.app", "firmkit.cloud"]);
+  assert.ok(onPlatformDomain("firmkit.cc") && onPlatformDomain("www.firmkit.cc") && !onPlatformDomain("firmkit.cloud") && !onPlatformDomain("xfirmkit.cc"));
+  assert.ok(isPlatformApex("firmkit.cc") && isPlatformApex("openpolsia.com") && !isPlatformApex("www.firmkit.cc") && !isPlatformApex("acme.firmkit.cc"));
+  assert.ok(onSitesDomain("acme.firmkit.cloud") && onSitesDomain("firmkit.cloud") && !onSitesDomain("firmkit.cloudy.com"));
+  assert.ok(isSitesApex("firmkit.cloud") && isSitesApex("www.firmkit.cloud") && !isSitesApex("acme.firmkit.cloud"));
+  assert.equal(siteLabel("acme.firmkit.cloud"), "acme");
+  assert.equal(siteLabel("shop--acme.firmkit.cloud"), "shop--acme");
+  for (const h of ["acme.firmkit.cc", "a.b.firmkit.cloud", "firmkit.cloud", "acme.firmkit.cloud.evil.com"]) assert.equal(siteLabel(h), null, h);
+  assert.deepEqual(parseAppHost("shop--preview-abcdefgh12--my-shop.firmkit.cloud"), { app: "shop", slug: "my-shop", env: "preview", token: "abcdefgh12" });
+  assert.equal(parseAppHost("shop--acme.firmkit.cc"), null);
+  assert.equal(siteHostOf("acme", "firmkit.cloud"), "acme.firmkit.cloud");
+  assert.equal(platformAppUrl("shop", "acme", "preview", "tok12345", "firmkit.cloud"), "https://shop--preview-tok12345--acme.firmkit.cloud");
+  assert.equal(websiteAddress("acme", {}, "firmkit.cloud"), "https://acme.firmkit.cloud");
+  assert.equal(websiteAddress("acme", { site: { production: "acme.example" } } as any, "firmkit.cloud"), "https://acme.example", "an active own domain first");
+  // Email stays on openpolsia.app for every brand (no firmkit.cloud sending domain yet)
+  assert.equal(slugOfCompanyAddress("acme@firmkit.cloud"), null);
+  // Brands by host; stored brands
+  assert.equal(siteBrandOf("firmkit.cc")?.id, "firmkit");
+  assert.equal(siteBrandOf("FIRMKIT.CC."), BRANDS.firmkit);
+  assert.equal(siteBrandOf("www.firmkit.cc"), null);
+  assert.equal(siteBrandOf("openpolsia.com")?.id, "openpolsia");
+  assert.equal(brandOfHost("localhost"), DEFAULT_BRAND);
+  assert.equal(appsBrandOf("shop--acme.firmkit.cloud")?.id, "firmkit");
+  assert.equal(brandOf(null), DEFAULT_BRAND);
+  assert.equal(brandOf("firmkit"), BRANDS.firmkit);
+  assert.equal(brandOf("toString"), DEFAULT_BRAND);
+});
+
+await test("brandText: OpenPolsia's texts unchanged; in Firmkit the name, site and apps domain, never email, fallback., repos, stripe. or internal names", () => {
+  const text =
+    "Open Polsia and OpenPolsia's site https://openpolsia.com/dashboard, (openpolsia.com). Add: connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp. " +
+    "Apps: acme.openpolsia.app, <em>name</em>.openpolsia.app, shop--acme.openpolsia.app, the openpolsia.app address. " +
+    "Kept: acme@openpolsia.app, noreply@openpolsia.com, fallback.openpolsia.com, acme-repos.openpolsia.com, stripe.openpolsia.com, openpolsia.json, x-openpolsia-busy, ui://openpolsia/overview.html, __openpolsia.js, _openpolsia_backups, github.com/janwilmake/openpolsia, openpolsia.company.";
+  assert.equal(brandText(text, BRANDS.openpolsia), text);
+  assert.equal(
+    brandText(text, BRANDS.firmkit),
+    "Firmkit and Firmkit's site https://firmkit.cc/dashboard, (firmkit.cc). Add: connectorName=Firmkit&connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp. " +
+      "Apps: acme.firmkit.cloud, <em>name</em>.firmkit.cloud, shop--acme.firmkit.cloud, the firmkit.cloud address. " +
+      "Kept: acme@openpolsia.app, noreply@openpolsia.com, fallback.openpolsia.com, acme-repos.openpolsia.com, stripe.openpolsia.com, openpolsia.json, x-openpolsia-busy, ui://openpolsia/overview.html, __openpolsia.js, _openpolsia_backups, github.com/janwilmake/openpolsia, openpolsia.company."
+  );
+  // Safe inside JSON
+  const v = { a: 'say "OpenPolsia"', b: ["https://openpolsia.com/mcp"], n: 1 };
+  assert.deepEqual(brandJson(v, BRANDS.firmkit), { a: 'say "Firmkit"', b: ["https://firmkit.cc/mcp"], n: 1 });
+  assert.equal(brandJson(v, BRANDS.openpolsia), v);
+});
+
+await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies like openpolsia.app; its bare name and www.firmkit.cc go to firmkit.cc; other firmkit.cc names are nothing", async () => {
+  const fresh = new Date().toISOString();
+  const d = fakeDb(
+    [{ id: "c1", slug: "acme" }, { id: "c2", slug: "my-shop" }],
+    [{ company_id: "c2", hostname: "www.myshop.example", app_name: "site", env: "production", verified_at: fresh, cf_id: "cf", status: "active", ssl_status: "active", updated_at: fresh }]
+  );
+  const env = envWith(d);
+  let r = await get(env, "https://nobody.firmkit.cloud/");
+  assert.equal(r.status, 404);
+  assert.equal(await r.text(), "Company not found");
+  assert.deepEqual(companyLookups(d.queries).at(-1)!.args, ["nobody"]);
+  r = await get(env, "https://my-shop.firmkit.cloud/menu?x=1");
+  assert.equal(r.status, 301, "an active own domain: sent there from either apps domain");
+  assert.equal(r.headers.get("location"), "https://www.myshop.example/menu?x=1");
+  // site--<slug>: to the subdomain on the apps domain it was asked on
+  r = await get(env, "https://site--acme.firmkit.cloud/about?y=2");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://acme.firmkit.cloud/about?y=2");
+  r = await get(env, "https://site--acme.openpolsia.app/about?y=2");
+  assert.equal(r.headers.get("location"), "https://acme.openpolsia.app/about?y=2", "openpolsia.app as before");
+  for (const [url, to] of [
+    ["https://firmkit.cloud/", "https://firmkit.cc/"],
+    ["https://www.firmkit.cloud/pricing?x=1", "https://firmkit.cc/pricing?x=1"],
+    ["https://www.firmkit.cc/dashboard?x=1", "https://firmkit.cc/dashboard?x=1"],
+    ["https://openpolsia.app/", "https://openpolsia.com/"]
+  ]) {
+    r = await get(env, url);
+    assert.equal(r.status, 301, url);
+    assert.equal(r.headers.get("location"), to, url);
+  }
+  const before = companyLookups(d.queries).length;
+  for (const url of ["https://acme.firmkit.cc/", "https://shop--acme.firmkit.cc/", "https://a.b.firmkit.cloud/"]) {
+    r = await get(env, url);
+    assert.equal(r.status, 404, url);
+  }
+  assert.equal(companyLookups(d.queries).length, before, "no company host on firmkit.cc");
+  // firmkit.cc is a site of its own: its pages, in Firmkit
+  r = await get(env, "https://firmkit.cc/pricing");
+  assert.equal(r.status, 200);
+  const pricing = await r.text();
+  assert.match(pricing, /<title>Pricing — Firmkit<\/title>/);
+  assert.match(pricing, /<em>name<\/em>\.firmkit\.cloud/);
+  assert.match(pricing, /<em>name<\/em>@openpolsia\.app/, "email stays on openpolsia.app");
+  assert.doesNotMatch(pricing, /Open ?Polsia/);
+  assert.equal((await get(env, "https://firmkit.cc/favicon.svg")).status, 200);
+});
+
+await test("Firmkit's domains are the platform's: never a founder's own domain, \"*\" zone, assigned subdomain, outbound fetch or bash target", async () => {
+  const env = { DB: fakeDb([]).db, BETTER_AUTH_URL: "https://openpolsia.com" } as any;
+  for (const h of ["firmkit.cc", "www.firmkit.cc", "firmkit.cloud", "acme.firmkit.cloud", "shop--acme.firmkit.cloud"]) {
+    assert.equal(isOpenPolsiaHost(h), true, h);
+    assert.equal(isPlatformHost(h, env), true, h);
+    assert.ok(hostBlockReason(h), h);
+    assert.ok(outboundBlockReason(`https://${h}/`), h);
+    assert.ok("error" in normalizeHostname(h), `own domain: ${h}`);
+    assert.ok("error" in (await zoneOf(h)), `"*" zone: ${h}`);
+    assert.equal((await assignSubdomain(env, "c1", "shop", "production", h)).ok, false, `assignDomain: ${h}`);
+  }
+});
+
+await test("the dashboard API on firmkit.cc refuses writes started on a company site (firmkit.cloud is another site)", async () => {
+  const env = envWith(fakeDb([]));
+  for (const headers of [{ "sec-fetch-site": "cross-site", origin: "https://acme.firmkit.cloud" }, { origin: "https://acme.firmkit.cloud" }, { origin: "https://openpolsia.com" }]) {
+    const r = await get(env, "https://firmkit.cc/api/company/c1/stripe/onboard", { method: "POST", headers, body: "{}" });
+    assert.equal(r.status, 403, JSON.stringify(headers));
+  }
 });
 
 // ---------- Slugs ----------

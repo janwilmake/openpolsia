@@ -1,5 +1,13 @@
-// The two domains of OpenPolsia, and nothing else (no imports: the pages,
-// app-address.ts and the tests use it as it is).
+// The domains of OpenPolsia, and nothing else (only brand.ts is imported,
+// which imports nothing: the pages, app-address.ts and the tests use it as
+// it is).
+//
+// Two brands, one product (brand.ts): Firmkit's firmkit.cc is a second
+// PLATFORM_DOMAIN (its site, /mcp and OAuth; the dashboard sign-in on its
+// own host) and firmkit.cloud a second SITES_DOMAIN (every company's apps
+// answer on both: <slug>.openpolsia.app and <slug>.firmkit.cloud are the
+// same app, no redirect). The checks below take every brand's domains; the
+// constants PLATFORM_DOMAIN and SITES_DOMAIN stay OpenPolsia's.
 //
 // - PLATFORM_DOMAIN, openpolsia.com: OpenPolsia itself. The home page, the
 //   dashboard and its sign-in (the Better Auth session cookie, host-only on
@@ -28,8 +36,14 @@
 // pages, prompts and pure helpers that build addresses have no env.
 // wrangler dev serves sites on *.localhost.localhost (LOCAL_SITES_DOMAIN).
 
-export const PLATFORM_DOMAIN = "openpolsia.com";
-export const SITES_DOMAIN = "openpolsia.app";
+import { ALL_BRANDS, DEFAULT_BRAND } from "./brand";
+
+export const PLATFORM_DOMAIN = DEFAULT_BRAND.siteDomain;
+export const SITES_DOMAIN = DEFAULT_BRAND.appsDomain;
+/** Every brand's site domain (openpolsia.com, firmkit.cc) */
+export const PLATFORM_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => b.siteDomain);
+/** Every brand's apps domain (openpolsia.app, firmkit.cloud) */
+export const SITES_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => b.appsDomain);
 /** wrangler dev: <slug>.localhost.localhost:8787 and so on */
 export const LOCAL_SITES_DOMAIN = "localhost.localhost";
 
@@ -39,16 +53,23 @@ export const LOCAL_SITES_DOMAIN = "localhost.localhost";
  *  harmless line too many. */
 export const SITES_MOVED_AT = "2026-12-02T12:00:00Z";
 
-/** openpolsia.com or a host under it. */
+const clean = (hostname: string) => String(hostname || "").toLowerCase().replace(/\.$/, "");
+const onAny = (h: string, domains: readonly string[]) => domains.some((d) => h === d || h.endsWith("." + d));
+
+/** openpolsia.com, firmkit.cc or a host under either. */
 export function onPlatformDomain(hostname: string): boolean {
-  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
-  return h === PLATFORM_DOMAIN || h.endsWith("." + PLATFORM_DOMAIN);
+  return onAny(clean(hostname), PLATFORM_DOMAINS);
 }
 
-/** openpolsia.app or a host under it. */
+/** A brand's site itself (openpolsia.com, firmkit.cc): where its pages,
+ *  /mcp and OAuth are. Not www (worker.ts sends www on) or a subdomain. */
+export function isPlatformApex(hostname: string): boolean {
+  return PLATFORM_DOMAINS.includes(clean(hostname));
+}
+
+/** openpolsia.app, firmkit.cloud or a host under either. */
 export function onSitesDomain(hostname: string): boolean {
-  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
-  return h === SITES_DOMAIN || h.endsWith("." + SITES_DOMAIN);
+  return onAny(clean(hostname), SITES_DOMAINS);
 }
 
 /** OpenPolsia's own: openpolsia.com, openpolsia.app or a host under
@@ -58,19 +79,19 @@ export function isOpenPolsiaHost(hostname: string): boolean {
   return onPlatformDomain(hostname) || onSitesDomain(hostname);
 }
 
-/** openpolsia.app itself or www.openpolsia.app: no company's, sent on to
- *  openpolsia.com (worker.ts). */
+/** openpolsia.app or firmkit.cloud itself, or its www: no company's, sent
+ *  on to the brand's site (worker.ts). */
 export function isSitesApex(hostname: string): boolean {
-  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
-  return h === SITES_DOMAIN || h === "www." + SITES_DOMAIN;
+  const h = clean(hostname);
+  return SITES_DOMAINS.some((d) => h === d || h === "www." + d);
 }
 
-/** The one label of a company host, <label>.openpolsia.app (or
- *  <label>.localhost.localhost in wrangler dev), else null. Deeper names
- *  (a.b.openpolsia.app) are no company host. */
+/** The one label of a company host, <label>.openpolsia.app or
+ *  <label>.firmkit.cloud (or <label>.localhost.localhost in wrangler dev),
+ *  else null. Deeper names (a.b.openpolsia.app) are no company host. */
 export function siteLabel(hostname: string): string | null {
-  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
-  for (const d of [SITES_DOMAIN, LOCAL_SITES_DOMAIN]) {
+  const h = clean(hostname);
+  for (const d of [...SITES_DOMAINS, LOCAL_SITES_DOMAIN]) {
     if (!h.endsWith("." + d)) continue;
     const label = h.slice(0, -d.length - 1);
     return /^[a-z0-9_-]+$/.test(label) ? label : null;
@@ -78,9 +99,10 @@ export function siteLabel(hostname: string): string | null {
   return null;
 }
 
-/** The website's host on the sites domain. */
-export function siteHostOf(slug: string): string {
-  return `${slug}.${SITES_DOMAIN}`;
+/** The website's host on an apps domain (the company's brand's: see
+ *  brand.ts; OpenPolsia's when not given). */
+export function siteHostOf(slug: string, sitesDomain: string = SITES_DOMAIN): string {
+  return `${slug}.${sitesDomain}`;
 }
 
 /** A company's email address, <slug>@openpolsia.app: the AI sends from it

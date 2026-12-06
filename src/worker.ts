@@ -2,7 +2,7 @@ import { createAuth, googleSignInRedirect } from "./auth";
 import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
-import { faviconResponse } from "./brand";
+import { appsBrandOf, brandText, faviconResponse, siteBrandOf, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
@@ -19,7 +19,7 @@ import {
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
 import { appEdge } from "./app-edge";
 import { activeOwnDomains } from "./app-address";
-import { PLATFORM_DOMAIN, companyAddress, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
 import { checkPendingDomains, aliasRedirect } from "./domain-setup";
 import { cleanupOAuthStates } from "./domain-cloudflare";
@@ -170,7 +170,28 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   }
 }
 
-export default {
+/** A page of a brand's site in that brand (brand.ts): HTML only, never on
+ *  openpolsia.com (unchanged there) or on company hosts (their content is
+ *  the company's). The pages are written for OpenPolsia: the landing page,
+ *  pricing, terms, the consent page, sign-in screens, the moved screen,
+ *  confirm links and the domain page all come through here. */
+async function inBrand(hostname: string, res: Response): Promise<Response> {
+  const brand = siteBrandOf(hostname);
+  if (!brand || brand.id === DEFAULT_BRAND.id) return res;
+  if (!/^text\/html\b/i.test(res.headers.get("content-type") || "") || !res.body || res.status === 101) return res;
+  // A download is the founder's own file (fileLink), as stored
+  if (res.headers.has("content-disposition")) return res;
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  return new Response(brandText(await res.text(), brand), { status: res.status, statusText: res.statusText, headers });
+}
+
+/** www of a brand's site: the brand whose site it is under, else null. */
+function wwwBrandOf(hostname: string): Brand | null {
+  return ALL_BRANDS.find((b) => hostname === "www." + b.siteDomain) || null;
+}
+
+const handlers = {
   // Monitoring: daily report at 07:00 UTC; custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
@@ -235,13 +256,16 @@ export default {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
-    // --- www.openpolsia.com: on to openpolsia.com (path and query kept), so
-    // sign-in cookies are set on the host Google sends people back to ---
-    if (hostname === "www." + PLATFORM_DOMAIN) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
+    // --- www.openpolsia.com and www.firmkit.cc: on to the brand's site (path
+    // and query kept), so sign-in cookies are set on the host Google sends
+    // people back to ---
+    const www = wwwBrandOf(hostname);
+    if (www) return Response.redirect(`https://${www.siteDomain}${url.pathname}${url.search}`, 301);
 
-    // --- openpolsia.app itself (and www): nothing of a company's, so on to
-    // OpenPolsia (path and query kept; a fixed host, no open redirect) ---
-    if (isSitesApex(hostname)) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
+    // --- openpolsia.app and firmkit.cloud themselves (and www): nothing of a
+    // company's, so on to the brand's site (path and query kept; a fixed
+    // host, no open redirect) ---
+    if (isSitesApex(hostname)) return Response.redirect(`https://${(appsBrandOf(hostname) || DEFAULT_BRAND).siteDomain}${url.pathname}${url.search}`, 301);
 
     // --- Company hosts on openpolsia.com (<slug>.openpolsia.com,
     // <app>--<slug>...): moved to openpolsia.app without a redirect or a
@@ -249,7 +273,7 @@ export default {
     // pages; stripe. and the repos hosts were answered above, and
     // fallback.openpolsia.com only carries founders' own domains (their
     // hostnames arrive, not this one) ---
-    if (onPlatformDomain(hostname) && hostname !== PLATFORM_DOMAIN) {
+    if (onPlatformDomain(hostname) && !isPlatformApex(hostname)) {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
     }
 
@@ -287,7 +311,9 @@ export default {
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
 
-    const auth = createAuth(env);
+    // Sign-in on the brand's own host: firmkit.cc's session cookie is
+    // firmkit.cc's (auth.ts)
+    const auth = createAuth(env, url);
 
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
@@ -472,4 +498,15 @@ export default {
       console.log(`inbound auth shape [${mail.authShape}] founder=${founder} used=ar+arc`);
     }
   }
+};
+
+export default {
+  scheduled: handlers.scheduled,
+  // Every answer of a brand's site in that brand (inBrand: Firmkit's pages
+  // on firmkit.cc; openpolsia.com and company hosts as they are)
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const res = await handlers.fetch(request, env, ctx);
+    return inBrand(new URL(request.url).hostname.toLowerCase().replace(/\.$/, ""), res);
+  },
+  email: handlers.email
 };

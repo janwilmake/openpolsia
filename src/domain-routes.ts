@@ -67,6 +67,7 @@ import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "./mail-domain";
 import { mailPanelHTML } from "./pages/mail-panel";
+import { DEFAULT_BRAND, siteBrandOf } from "./brand";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -143,7 +144,9 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   }
   if (action === "share" && request.method === "POST") {
     const token = await shareToken(env.DB, row);
-    const base = (env.BETTER_AUTH_URL || url.origin).replace(/\/$/, "");
+    // On Firmkit's site, its own (the page is in the brand of its host)
+    const firmkit = siteBrandOf(url.hostname);
+    const base = (firmkit && firmkit.id !== DEFAULT_BRAND.id ? url.origin : env.BETTER_AUTH_URL || url.origin).replace(/\/$/, "");
     const alias = await getAlias(env.DB, row.hostname);
     return json({ url: `${base}/domain-steps/${token}`, text: guideText(guideFor(row, alias)) });
   }

@@ -31,6 +31,9 @@
 //   never the full referrer URL), later views don't change it; an MCP
 //   client's OAuth start records the client; Google sign-in (Google's side
 //   faked) stores it on the new user.
+// - Firmkit (brand.ts): firmkit.cc serves the same pages in Firmkit (the
+//   landing page, pricing, the moved screen; the same logo), sign-in there
+//   comes back there, and a founder who signs up there is a Firmkit user.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,6 +44,7 @@ import { ADD_TO_CLAUDE_URL, movedNotice, movedPageHTML } from "../src/pages/move
 import { handleInboundMail, type InboundMail } from "../src/inbound-mail";
 import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/signup-source";
 import { createCard } from "../src/cards";
+import { BRANDS, brandText } from "../src/brand";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -91,7 +95,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0044_routine_triggers", "0046_signup_source"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0044_routine_triggers", "0046_signup_source", "0047_brand"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -702,7 +706,7 @@ const b64u = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url"
 /** Google's side of a sign-in, faked: from the redirect to Google, the
  *  callback with a code; Google's token endpoint answers an id token. The
  *  new user's id. */
-async function googleSignUp(toGoogle: Response, cookie: string, email: string): Promise<string> {
+async function googleSignUp(toGoogle: Response, cookie: string, email: string, site = ""): Promise<string> {
   const loc = new URL(toGoogle.headers.get("location") || "");
   assert.equal(loc.hostname, "accounts.google.com", "on to Google");
   const realFetch = globalThis.fetch;
@@ -716,7 +720,7 @@ async function googleSignUp(toGoogle: Response, cookie: string, email: string): 
     return realFetch(input, init);
   }) as typeof fetch;
   try {
-    const cb = await call(`/api/auth/callback/google?code=good&state=${encodeURIComponent(loc.searchParams.get("state") || "")}`, { headers: { cookie: jar(cookie, toGoogle) } });
+    const cb = await call(`${site}/api/auth/callback/google?code=good&state=${encodeURIComponent(loc.searchParams.get("state") || "")}`, { headers: { cookie: jar(cookie, toGoogle) } });
     assert.equal(cb.status, 302, "the callback signs in");
     assert.ok(!(cb.headers.get("location") || "").includes("error"), "no error: " + cb.headers.get("location"));
   } finally {
@@ -810,6 +814,61 @@ await test("OAuth-only sign-up (an MCP client, no landing page): the client is t
   const id2 = await googleSignUp(again, cookie, "oauth2@example.com");
   assert.deepEqual([sourceOf(id2).referrer_host, sourceOf(id2).mcp_client], ["bing.com", "Claude"]);
   assert.equal(sourceGroup({ ...sourceOf(id2), tracked: true }), "bing.com");
+});
+
+// ---------- Firmkit: the second brand on firmkit.cc (brand.ts) ----------
+
+const FK = "https://firmkit.cc";
+
+await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to Claude link to firmkit.cc/mcp, the same logo and GitHub pill); openpolsia.com's byte for byte as before", async () => {
+  for (const path of ["/", "/mcp"]) {
+    const res = await call(FK + path, { headers: { accept: "text/html" } });
+    assert.equal(res.status, 200, path);
+    const html = await res.text();
+    assert.equal(html, brandText(mcpHtml, BRANDS.firmkit), path);
+    assert.doesNotMatch(html, /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
+    assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
+    assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "Add to Claude: firmkit.cc");
+    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "the GitHub pill: the same repo");
+  }
+  assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
+  // The same logo on both
+  for (const p of ["/favicon.svg", "/favicon.ico"]) {
+    const a = await call(p);
+    const b = await call(FK + p);
+    assert.equal(b.status, a.status, p);
+    assert.equal(await b.text(), await a.text(), p);
+  }
+  // Pricing per host
+  const pricing = await (await call(FK + "/pricing")).text();
+  assert.match(pricing, /Firmkit/);
+  assert.doesNotMatch(pricing, /Open ?Polsia/);
+  assert.match(await (await call("/pricing")).text(), /<title>Pricing — Open Polsia<\/title>/);
+});
+
+await test("Firmkit: the moved screen on firmkit.cc says Firmkit, Add to Claude with firmkit.cc; sign-in there comes back there", async () => {
+  const { status, html } = await page(FK + "/dashboard");
+  assert.equal(status, 200);
+  assert.match(html, /<h1>Firmkit moved to <em>Claude<\/em><\/h1>/);
+  assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"));
+  assert.doesNotMatch(html, /Open ?Polsia|openpolsia\.com/);
+  const out = await call(FK + "/dashboard?x=1");
+  assert.equal(out.status, 302);
+  const google = new URL(out.headers.get("location")!);
+  assert.equal(google.searchParams.get("redirect_uri"), FK + "/api/auth/callback/google");
+});
+
+await test("Firmkit: a founder who signs up on firmkit.cc (Google sign-in there, back there) is a Firmkit user (user.brand) with the sign-up source; on openpolsia.com an OpenPolsia one", async () => {
+  for (const [site, email, brand] of [[FK, "kit@example.com", "firmkit"], [ORIGIN, "op@example.com", "openpolsia"]]) {
+    const cookie = jar("", await call(site + "/"));
+    const toGoogle = await call(site + "/dashboard", { headers: { cookie } });
+    assert.equal(new URL(toGoogle.headers.get("location")!).searchParams.get("redirect_uri"), site + "/api/auth/callback/google");
+    const id = await googleSignUp(toGoogle, cookie, email, site);
+    assert.equal(q(`SELECT brand FROM "user" WHERE id = ?`, id)[0].brand, brand, site);
+    assert.equal(sourceOf(id)?.landing_host, new URL(site).hostname, "the sign-up source too");
+  }
+  // Existing users (from before migration 0047): NULL, OpenPolsia
+  assert.equal(q(`SELECT brand FROM "user" WHERE id = 'u1'`)[0].brand, null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

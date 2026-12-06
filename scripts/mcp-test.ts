@@ -99,6 +99,11 @@
 // DO's tool list equals the worker's fixed list; the stage kept a minute
 // per company (whoami refreshes it); initialize and server/discover limited
 // per minute.
+// Firmkit (brand.ts): OAuth on firmkit.cc (metadata, issuer, sign-in back
+// there, tokens, codes and refresh tokens bound to their host's /mcp); MCP
+// there in Firmkit (serverInfo, instructions, tools, skills with digests of
+// the served bytes); a company's addresses on its own brand's apps domain;
+// a Firmkit user's new company is a Firmkit company.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -215,6 +220,8 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
     stripe_customer_id TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT);
 `);
+// The brand of users and companies (Firmkit next to OpenPolsia)
+main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
@@ -293,8 +300,8 @@ const aiRuns: { model: string; input: any }[] = [];
 const fakeAI = { run: async (model: string, input: any) => (aiRuns.push({ model, input }), { image: btoa("jpeg:" + String(input?.prompt).slice(0, 20)) }) };
 
 const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
-function fakeDO(id: string, slug: string, name: string) {
-  const co = fakeCompany({ companyId: id });
+function fakeDO(id: string, slug: string, name: string, brand?: string | null) {
+  const co = fakeCompany({ companyId: id, brand });
   co.sql.exec(DOC_REV_SQL);
   co.write("Business Profile", `${name} sells things.`);
   // The DO's chat and tasks (company-do.ts makes them in ensureInit)
@@ -316,8 +323,8 @@ const accountNotes: { company: string; what: string }[] = [];
 const secretHooks: [string, string, boolean][] = [];
 function depsOf(id: string) {
   // A company made in the checks (createCompany) gets its fake DO here
-  const row = companies[id] ? null : (q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as any);
-  const co = companies[id] || fakeDO(id, row?.slug || "x", row?.name || "X");
+  const row = companies[id] ? null : (q(`SELECT slug, name, brand FROM "company" WHERE id = ?`, id)[0] as any);
+  const co = companies[id] || fakeDO(id, row?.slug || "x", row?.name || "X", row?.brand);
   return {
     sql: co.sql,
     db: DB,
@@ -346,13 +353,18 @@ function founderDeps(id: string, company: { id: string; slug: string; name: stri
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    // As company-do.ts mcpDeps: the own domains and the brand loaded first
     mcpTools: async (caller: McpCaller) => {
       doCalls.push({ company: id, caller });
-      return mcpToolList(mcpContext(depsOf(id), caller));
+      const deps = depsOf(id);
+      await deps.apps.ownDomains().catch(() => ({}));
+      return mcpToolList(mcpContext(deps, caller));
     },
     mcpCall: async (caller: McpCaller, name: string, args: unknown) => {
       doCalls.push({ company: id, caller, name });
-      return mcpRunTool(mcpContext(depsOf(id), caller), name, args);
+      const deps = depsOf(id);
+      await deps.apps.ownDomains().catch(() => ({}));
+      return mcpRunTool(mcpContext(deps, caller), name, args);
     },
     mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => {
       doCalls.push({ company: id, caller, name: "(upload)" });
@@ -4931,6 +4943,184 @@ await test(`initialize and server/discover: at most ${MCP_STARTS_PER_MINUTE} a m
   assert.equal((await modern(g.access_token, 4, "tools/call", { name: "whoami", arguments: {} })).body.result.isError, false);
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE ?`).run(`mcp_start:${g.grant}:%`);
   assert.equal((await modern(g.access_token, 5, "server/discover")).status, 200);
+});
+
+// ---------- Firmkit: the second brand on firmkit.cc (brand.ts) ----------
+
+const FK = "https://firmkit.cc";
+const FK_MCP = FK + "/mcp";
+for (const [id, email, brand] of [["fku1", "kit.nine@example.com", "firmkit"], ["fku2", "kit.ten@example.com", null]] as const) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, brand) VALUES (?, ?, ?, 1, ?, ?, ?)`).run(id, id, email, now, now, brand);
+}
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active, brand) VALUES ('f1', 'fku1', 'Kit Co', 'kitco', 'describe', ?, 1, 'firmkit')`).run(now);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('f2', 'fku2', 'Old Co', 'oldco', 'describe', ?, 1)`).run(now);
+const nine = await sessionCookie("fku1");
+const ten = await sessionCookie("fku2");
+/** rawConnect on a host: register, consent and the code there */
+async function connectOn(site: string, cookie: string) {
+  const reg = await call(site + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Firmkit check", redirect_uris: [REDIRECT] }) });
+  assert.equal(reg.status, 201);
+  const id = ((await reg.json()) as any).client_id as string;
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(site + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: site + "/mcp" })) u.searchParams.set(k, v);
+  const page = await call(String(u), { headers: { cookie } });
+  assert.equal(page.status, 200, "consent page");
+  const html = await page.text();
+  const res = await call(site + "/oauth/consent", { method: "POST", headers: { ...sameSite(cookie), ...FORM }, body: form({ ...hiddenFields(html), decision: "allow" }) });
+  assert.equal(res.status, 302);
+  const code = codeOf(res);
+  const exchange = (at: string) =>
+    call(at + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource: site + "/mcp" }) });
+  return { clientId: id, html, exchange, authUrl: u };
+}
+const tokenOn = async (site: string, cookie: string) => ((await (await (await connectOn(site, cookie)).exchange(site)).json()) as any).access_token as string;
+const rpcOn = (site: string, token: string, body: unknown) =>
+  call(site + "/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) });
+const toolOn = async (site: string, token: string, name: string, args: Record<string, unknown> = {}) => {
+  const body = (await (await rpcOn(site, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).json()) as any;
+  const text = body.result?.content?.[0]?.text ?? JSON.stringify(body);
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { isError: body.result?.isError, text, json };
+};
+
+await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (firmkit.cc); openpolsia.com's unchanged", async () => {
+  for (const [site, name] of [[FK, "Firmkit"], [ORIGIN, "OpenPolsia"]]) {
+    for (const p of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+      const prm = (await (await call(site + p)).json()) as any;
+      assert.equal(prm.resource, site + "/mcp", site + p);
+      assert.deepEqual(prm.authorization_servers, [site]);
+      assert.equal(prm.resource_name, name);
+    }
+    const as = (await (await call(site + "/.well-known/oauth-authorization-server")).json()) as any;
+    assert.equal(as.issuer, site);
+    for (const k of ["authorization_endpoint", "token_endpoint", "registration_endpoint"]) assert.ok(String(as[k]).startsWith(site + "/oauth/"), `${site} ${k}`);
+    const res = await call(site + "/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ping) });
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource"`);
+  }
+  // The MCP page for browsers on firmkit.cc: Add to Claude with firmkit.cc
+  const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
+  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "the Add to Claude link");
+  assert.doesNotMatch(page, /Open ?Polsia/);
+});
+
+await test("Firmkit: sign-in on firmkit.cc comes back to firmkit.cc (Google redirect_uri, a host-only state cookie)", async () => {
+  const id = ((await (await call(FK + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "x", redirect_uris: [REDIRECT] }) })).json()) as any).client_id;
+  for (const site of [FK, ORIGIN]) {
+    const u = new URL(site + "/oauth/authorize");
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256("c".repeat(50)), code_challenge_method: "S256", resource: site + "/mcp" })) u.searchParams.set(k, v);
+    const signIn = await call(String(u));
+    assert.equal(signIn.status, 302, site);
+    const google = new URL(signIn.headers.get("location")!);
+    assert.equal(google.host, "accounts.google.com");
+    assert.equal(google.searchParams.get("redirect_uri"), site + "/api/auth/callback/google");
+    const cookies = signIn.headers.getSetCookie();
+    assert.ok(cookies.length > 0);
+    for (const c of cookies) assert.doesNotMatch(c, /;\s*domain=/i, c);
+  }
+});
+
+await test("Firmkit: a connection made on firmkit.cc (consent in Firmkit) works there only; codes, refresh tokens and resources don't cross hosts", async () => {
+  const fk = await connectOn(FK, nine);
+  assert.match(fk.html, /Firmkit/);
+  assert.doesNotMatch(fk.html, /Open ?Polsia/);
+  // The code is for firmkit.cc/mcp: not at openpolsia.com's token endpoint
+  const wrongHost = await fk.exchange(ORIGIN);
+  assert.equal(wrongHost.status, 400);
+  assert.equal(((await wrongHost.json()) as any).error, "invalid_target");
+  const tok = await fk.exchange(FK);
+  assert.equal(tok.status, 200, "the same code on its own host (not used up by the refusal)");
+  const t = (await tok.json()) as any;
+  assert.equal((await rpcOn(FK, t.access_token, ping)).status, 200);
+  assert.equal((await rpcOn(ORIGIN, t.access_token, ping)).status, 401, "a firmkit.cc token at openpolsia.com/mcp");
+  const refresh = (at: string) => call(at + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: fk.clientId }) });
+  const other = await refresh(ORIGIN);
+  assert.equal(other.status, 400);
+  assert.equal(((await other.json()) as any).error, "invalid_target");
+  assert.equal((await refresh(FK)).status, 200, "the refresh token on its own host");
+  // An openpolsia.com token at firmkit.cc/mcp
+  const op = await rawConnect(ten);
+  assert.equal((await rpcOn(FK, op.access_token, ping)).status, 401);
+  // Asking firmkit.cc for openpolsia.com's resource: refused at authorize
+  const u = new URL(fk.authUrl);
+  u.searchParams.set("resource", MCP_URL);
+  const bad = await call(String(u), { headers: { cookie: nine } });
+  assert.notEqual(bad.status, 200);
+  assert.doesNotMatch(await bad.text(), /<form/);
+});
+
+await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills with their digests); a Firmkit company's addresses on firmkit.cloud", async () => {
+  const token = await tokenOn(FK, nine);
+  const init = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;
+  assert.deepEqual({ name: init.result.serverInfo.name, title: init.result.serverInfo.title }, { name: "firmkit", title: "Firmkit" });
+  assert.match(init.result.instructions, /^Firmkit/);
+  assert.doesNotMatch(init.result.instructions, /Open ?Polsia|openpolsia\.com/);
+  const tools = JSON.stringify((await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })).json()) as any);
+  assert.doesNotMatch(tools, /Open ?Polsia/, "the tools in Firmkit");
+  assert.match(tools, /firmkit\.cloud/);
+  assert.match(tools, /openpolsia\.json/, "internal names stay");
+  const skills = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 3, method: "skills/list", params: {} })).json()) as any;
+  assert.ok(skills.result.skills.length > 0);
+  for (const entry of skills.result.skills) {
+    assert.doesNotMatch(JSON.stringify(entry.frontmatter), /Open ?Polsia/);
+    for (const r of entry.resources) {
+      const read = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: r.uri } })).json()) as any;
+      const text = read.result.contents[0].text;
+      assert.doesNotMatch(text, /Open ?Polsia/, r.uri);
+      assert.equal(sha256(text), r.digest, `${r.uri}: the digest of what firmkit.cc serves`);
+      assert.equal(Buffer.byteLength(text, "utf8"), r.size);
+    }
+  }
+  const who = (await toolOn(FK, token, "whoami")).json;
+  assert.equal(who.company.id, "f1");
+  assert.equal(who.addresses.website, "https://kitco.firmkit.cloud");
+  assert.equal(who.addresses.dashboard, FK + "/dashboard/f1");
+  companies.f1.write("apps/site/index.html", "<h1>Kit</h1>");
+  const dep = await toolOn(FK, token, "deployApp", { name: "site" });
+  assert.equal(dep.isError, false, dep.text);
+  assert.match(dep.text, /--kitco\.firmkit\.cloud/);
+  const up = await toolOn(FK, token, "uploadLink", { folder: "apps/site" });
+  assert.ok(String(up.json?.url).startsWith(FK + "/"), up.text);
+  // OpenPolsia over openpolsia.com: unchanged
+  const op = await rawConnect(ten);
+  const opInit = (await initSession(op.access_token)).body;
+  assert.deepEqual({ name: opInit.result.serverInfo.name, title: opInit.result.serverInfo.title }, { name: "openpolsia", title: "OpenPolsia" });
+  assert.match(opInit.result.instructions, /^OpenPolsia/);
+  assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
+});
+
+await test("Firmkit: an OpenPolsia company over firmkit.cc keeps its openpolsia.app addresses (the words follow the host, the addresses the company)", async () => {
+  const who = (await toolOn(FK, await tokenOn(FK, ten), "whoami")).json;
+  assert.equal(who.company.id, "f2");
+  assert.equal(who.addresses.website, "https://oldco.openpolsia.app");
+  assert.equal(who.addresses.dashboard, FK + "/dashboard/f2");
+});
+
+await test("Firmkit: a Firmkit user's new company is a Firmkit company (company.brand), its apps on firmkit.cloud; an OpenPolsia user's stays NULL", async () => {
+  const token = await tokenOn(FK, nine);
+  const r = await toolOn(FK, token, "createCompany", { method: "idea", text: "Bike repair in Delft" });
+  assert.equal(r.isError, false, r.text);
+  const made = r.json.company;
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, made.id)[0].brand, "firmkit");
+  const who = (await toolOn(FK, token, "whoami")).json;
+  assert.equal(who.company.id, made.id);
+  assert.equal(who.addresses.website, `https://${made.slug}.firmkit.cloud`);
+  companies[made.id].write("apps/shop/index.html", "<h1>Shop</h1>");
+  const dep = await toolOn(FK, token, "deployApp", { name: "shop" });
+  assert.match(dep.text, new RegExp(`shop--preview-[a-z0-9]+--${made.slug}\\.firmkit\\.cloud`));
+  const prom = await toolOn(FK, token, "promoteApp", { name: "shop" });
+  assert.match(prom.text, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
+  const list = (await toolOn(FK, token, "listApps")).text;
+  assert.match(list, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
+  assert.doesNotMatch(list, /openpolsia\.app/);
+  // An OpenPolsia user's new company, even made over firmkit.cc: NULL (OpenPolsia)
+  const r2 = await toolOn(FK, await tokenOn(FK, ten), "createCompany", { method: "idea", text: "Canal tours" });
+  assert.equal(r2.isError, false, r2.text);
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, r2.json.company.id)[0].brand, null);
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

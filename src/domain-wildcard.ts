@@ -61,6 +61,7 @@ import { cnamesToUs, findZone, hasTxt } from "./domain-dns";
 import { detectProvider, nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { sendPlatformEmail } from "./mail";
+import { companyBrand } from "./brand";
 import { ASSIGN_DAILY_LIMIT } from "./app-address";
 
 const DAY = 86_400_000;
@@ -287,6 +288,7 @@ async function emailReleased(env: Env, companyId: string, zone: string, hostname
   await sendPlatformEmail(
     env.RESEND_API_KEY,
     {
+      brand: await companyBrand(env.DB, companyId),
       to: f.email,
       subject: `We removed ${hostnames.length === 1 ? hostnames[0] : `${hostnames.length} addresses on ${zone}`}`,
       text: [

@@ -287,7 +287,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Email on the company's own domain (Company plan, active company), as the domain page does: the company sends from and receives at <localPart>@<domain> instead of its openpolsia.app address once the records are in. Answers with the records the founder adds at the provider (mailDomainStatus checks them). For the domain already set up, a new localPart only changes the address.",
+        "Email on the company's own domain (Company plan, active company), as the domain page does: the company sends from and receives at <localPart>@<domain> instead of <slug>@openpolsia.app once the records are in. Answers with the records the founder adds at the provider (mailDomainStatus checks them). For the domain already set up, a new localPart only changes the address.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
         localPart: z.string().optional().describe('The part before the @ (default "hello")')
@@ -339,7 +339,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
     }),
 
     removeMailDomain: tool({
-      description: "Stop email on the company's own domain: the company sends from and receives at its openpolsia.app address again. Right away; setupMailDomain sets it up again (the records are checked again).",
+      description: "Stop email on the company's own domain: the company sends from and receives at <slug>@openpolsia.app again. Right away; setupMailDomain sets it up again (the records are checked again).",
       inputSchema: z.object({}),
       execute: async () => {
         if (!ctx.env) return noEnv;
