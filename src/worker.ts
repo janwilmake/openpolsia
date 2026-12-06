@@ -65,6 +65,8 @@ import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { GUIDE_PAGES } from "./pages/guides";
 
+import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./app-mail";
+
 export { CompanyDO } from "./company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
 export { AppGateway } from "./apps";
@@ -362,6 +364,12 @@ export default {
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
     if (mailRes) return mailRes;
+
+    // --- Unsubscribe from a company's app email: the List-Unsubscribe link
+    // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
+    if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
+      return handleUnsubscribe(request, env);
+    }
 
     // --- Resend inbound webhook: email to companies' own domains (no auth,
     // signature verified; see inbound-mail.ts) ---

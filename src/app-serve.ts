@@ -102,7 +102,7 @@ export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule"
 /** ctx.exports of the worker or the company DO (enable_ctx_exports): the
  *  entrypoints a sandbox gets as bindings. */
 export interface SandboxExports {
-  AppGateway?: (opts: { props: { companyId: string; app: string; tier: Tier } }) => Fetcher;
+  AppGateway?: (opts: { props: { companyId: string; app: string; tier: Tier; env: AppEnv } }) => Fetcher;
   AppFiles?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   AppObjects?: (opts: { props: ObjectsProps }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
@@ -198,7 +198,7 @@ export function sandboxBindings(
   opts: { tail?: boolean } = {}
 ): { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null; tails?: Fetcher[] } {
   if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
-  const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier } }) : null;
+  const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier, env: p.env } }) : null;
   const files: { FILES?: Fetcher; __OBJECTS?: Fetcher } = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
   // The app's Durable Objects: the wrapper turns this into env.OBJECTS
   if (objects && objects.classes.length && exports?.AppObjects) files.__OBJECTS = exports.AppObjects({ props: objects });

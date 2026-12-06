@@ -586,7 +586,7 @@ await test("the company tools are exactly the one access level: the old Build to
   assert.deepEqual(
     MCP_TOOLS,
     [
-      "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
+      "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
       "testAppWrite", "shareLinks",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",

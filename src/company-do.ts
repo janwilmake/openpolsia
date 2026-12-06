@@ -49,6 +49,9 @@ import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
 import { appDataInDo, companyRequest, type McpAppCompany } from "./mcp-apps";
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
+import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "./app-mail";
+import { alertOwner } from "./owner-alert";
+import { escapeHtml } from "./types";
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
@@ -87,6 +90,12 @@ export class CompanyDO extends DurableObject<Env> {
       // The monthly budget: 80% used or reached, once a month each
       onBudget: (kind, status) => {
         this.ctx.waitUntil(this.budgetAlert(kind, status).catch((e) => console.error("budget alert failed", String(e).slice(0, 200))));
+      },
+      // Eval companies send no app email (dry run)
+      evalCompany: () => this.isEvalCompany(),
+      // Live app email paused for its bounces or complaints (app-mail.ts)
+      onAppMailPaused: (reason) => {
+        this.ctx.waitUntil(this.appMailPausedAlert(reason).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
       },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
@@ -254,6 +263,68 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     const usage = await this.apps.ignoreCloud(String(month), ignore !== false);
     return { usage };
+  }
+
+  // --- Email from the apps (app-mail.ts): AppGateway, the Resend webhook,
+  // the unsubscribe page and the admin API call these ---
+
+  async appMailSend(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string): Promise<AppMailAnswer> {
+    if (!this.hasApps()) return { status: 403, body: { statusCode: 403, name: "restricted_api_key", message: "This company has no apps." } };
+    await this.ensureInit();
+    return this.apps.appMailSend(String(app), this.envOf(env), email, typeof idempotencyKey === "string" ? idempotencyKey : undefined);
+  }
+
+  async appMailEvent(ev: AppMailEvent): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    return this.apps.appMailEvent({ ...ev, env: this.envOf(ev?.env) });
+  }
+
+  async appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    const r: SuppressReason[] = ["bounced", "complained", "suppressed", "unsubscribed"];
+    return this.apps.appMailSuppress(String(address), r.includes(reason) ? reason : "unsubscribed");
+  }
+
+  /** Admin: the company's app email (paused, today's numbers). */
+  async appMailStatus(): Promise<Record<string, unknown>> {
+    if (!this.hasApps()) return { apps: false };
+    await this.ensureInit();
+    return this.apps.mail.status();
+  }
+
+  /** Admin: pause (with a reason) or turn back on the company's live app email. */
+  async appMailSetPaused(paused: boolean, reason?: string): Promise<Record<string, unknown>> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    await this.ensureInit();
+    if (!paused) return this.apps.mail.unpause();
+    return { ok: true, paused: this.apps.mail.pause(String(reason || "paused by OpenPolsia.").slice(0, 300)) };
+  }
+
+  /** Live app email was paused: a card and an email for the founder, an
+   *  alert for the owner. */
+  private async appMailPausedAlert(reason: string) {
+    const sql = this.ctx.storage.sql;
+    const slug = await this.storedSlug();
+    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+    const title = "Your apps' email is paused";
+    const line = `Your apps stopped sending email: ${reason} This protects the delivery of your email and everyone's on OpenPolsia.`;
+    const next =
+      "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appEmailLog). Once it is fixed, write to OpenPolsia and we turn it back on.";
+    try {
+      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
+    } catch (e) {
+      console.error("app mail card failed", String(e).slice(0, 200));
+    }
+    await alertOwner(this.env, `app_mail_paused:${companyId}`, `App email paused: ${slug}`, `<p>Live app email of ${escapeHtml(slug)} (${escapeHtml(companyId)}) is paused: ${escapeHtml(reason)}</p><p>Unpause: POST /admin/api/company/${escapeHtml(companyId)}/app-mail {"paused": false}</p>`).catch(() => false);
+    const to = (await this.ctx.storage.get("userEmail")) as string;
+    if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "app_mail_email"))) return;
+    await sendPlatformEmail(
+      this.env.RESEND_API_KEY,
+      { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
+      `app-mail-paused-${companyId}-${new Date().toISOString().slice(0, 13)}`
+    );
   }
 
   /** An object's database size. */

@@ -18,6 +18,7 @@ const TESTS = {
   "app-edge": ["app-edge-test"],
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
+  "app-mail": ["app-mail-test"],
   "app-scripts": ["app-scripts-test"],
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   domains: ["domain-flow-test"], // real DNS, so it needs internet

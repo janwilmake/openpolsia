@@ -75,6 +75,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   deleteApp: destructive("Delete App", true, true),
   setAppEnabled: destructive("Turn App On or Off", true, true),
   appLogs: read("Read App Logs"),
+  appEmailLog: read("App Email Log"),
   appUsage: read("App Usage and Costs"),
   queryAppDb: read("Query App Database"),
   runAppScript: destructive("Run App Script", false),

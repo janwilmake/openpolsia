@@ -4,6 +4,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Email from apps, phase 1** (PR "Email from apps"): review and merge; apply migration 0053_app_mail to the remote D1; in the Resend dashboard add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret). Thresholds: `research/email-from-apps.md` ("Built").
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Wave 1** ([#168](https://github.com/janwilmake/openpolsia/pull/168)): review and merge `shareLinks` and the launch, legal-page and invoice recipes; have someone read the legal templates (`skills/launch/legal.md`) before it is announced.
 - [ ] **Booking** ([#171](https://github.com/janwilmake/openpolsia/pull/171)): review and merge the add-booking skill (a tested booking app template: slots, iCal busy times, invites, paid bookings via Checkout); its emails switch on once email from apps ships.
