@@ -1,6 +1,6 @@
 # Roadmap
 
-Open Polsia is an MCP server. The founder's own agent (Claude, ChatGPT, Cursor…) connects to it and starts and runs a company with them; there is no dashboard and no company AI of our own ([research/mcp-only.md](research/mcp-only.md)). One worker, two brands: Open Polsia (openpolsia.com, openpolsia.app) and Firmkit (firmkit.cc, firmkit.cloud), the name in the stores ([research/rename-firmkit.md](research/rename-firmkit.md)).
+OpenPolsia / Firmkit is an MCP server. The founder's own agent (Claude, ChatGPT, Cursor…) connects to it and starts and runs a company with them; there is no dashboard and no company AI of our own ([research/mcp-only.md](research/mcp-only.md)). One worker, two brands: OpenPolsia / Firmkit (openpolsia.com, openpolsia.app) and Firmkit (firmkit.cc, firmkit.cloud), the name in the stores ([research/rename-firmkit.md](research/rename-firmkit.md)).
 
 Founders get stuck at three walls: **getting traffic, getting paid, and delivering something.** Everything below gets them past those walls with about 15 minutes of their own time a day, checked against the [guiding principles](README.md#guiding-principles). Strategy: [research/company-mcp-strategy.md](research/company-mcp-strategy.md). What waits on whom: [TODO.md](TODO.md).
 
@@ -106,7 +106,7 @@ Apps have: code at the edge, Durable Objects with SQLite, R2 storage (`env.FILES
 
 ## Developer workflow
 
-The loop Open Polsia itself is built with (a PR, an independent review, fixes, merge, deploy, test scenarios), for every company, for the founder's agent and human engineers alike. Today: preview and live per app, preview-first data scripts with undo points, and a Git repo per company that mirrors the documents (commits through the MCP, read-only clone links).
+The loop OpenPolsia / Firmkit itself is built with (a PR, an independent review, fixes, merge, deploy, test scenarios), for every company, for the founder's agent and human engineers alike. Today: preview and live per app, preview-first data scripts with undo points, and a Git repo per company that mirrors the documents (commits through the MCP, read-only clone links).
 
 1. **Git as the source of truth**, for apps that want it: a push to a branch updates the documents.
 2. **A preview per branch**, with its own Durable Objects, from seed data or scrubbed live data.
