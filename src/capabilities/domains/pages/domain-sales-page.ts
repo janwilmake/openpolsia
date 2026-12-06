@@ -35,6 +35,8 @@ export interface BuyView {
   edit?: boolean;
   /** A card saved before ("Visa •••• 4242"): one-click payment */
   card?: string | null;
+  /** The purchase id of this form (a repeated submit is the same purchase) */
+  purchaseId?: string;
 }
 
 export interface RegItem {
@@ -96,7 +98,7 @@ function buySection(companyId: string, b: BuyView): string {
   const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
 <p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
-<input type="hidden" name="domain" value="${e(q.domain)}">`;
+<input type="hidden" name="domain" value="${e(q.domain)}"><input type="hidden" name="purchase" value="${e(b.purchaseId || "")}">`;
   // The company's details are saved: a short summary and one button
   if (b.saved && !b.edit) {
     const s = b.saved;
@@ -107,7 +109,7 @@ function buySection(companyId: string, b: BuyView): string {
       : b.card
         ? `<button type="submit" name="pay" value="saved">Buy for ${price}${vat} with ${e(b.card)}</button> <button type="submit" class="small">Pay another way</button>`
         : `<button type="submit">Buy for ${price}${vat}</button>`;
-    return `${head}<input type="hidden" name="years" value="${b.years}"><input type="hidden" name="use_saved" value="1">
+    return `${head}<input type="hidden" name="years" value="${b.years}"><input type="hidden" name="use_saved" value="1"><input type="hidden" name="price" value="${priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents}">
 <dl style="margin-top:8px"><dt>Term</dt><dd>${b.years} year${b.years > 1 ? "s" : ""}, ${price}${vat}</dd><dt>Registrant</dt><dd>${e(who)}</dd><dt>Contact</dt><dd>${e(s.email)} · ${e(s.phone)}</dd><dt>Address</dt><dd>${e(where)}</dd></dl>
 <p class="muted"><a href="${pageUrl}&amp;edit=1">Change details or term</a></p>
 ${terms}
@@ -145,7 +147,7 @@ function identitySection(companyId: string, i: SalesPageInput["identity"]): stri
 <div class="row"><label>City<input name="city" required maxlength="100" value="${v("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" value="${v("postalCode")}"></label></div>
 <div class="row"><label>State or province<input name="state" required minlength="2" maxlength="100" placeholder="e.g. Noord-Holland" value="${v("state")}"></label><label>Country code<input name="country" required maxlength="2" placeholder="NL" value="${v("country")}"></label></div>
 <button type="submit" class="small" style="margin-top:8px">Save</button></form>
-${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><button type="submit" class="small" style="margin-top:6px">Delete saved details</button></form>` : ""}
+${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><label style="margin-top:6px"><input type="checkbox" name="confirm" value="1" required>Yes, delete the saved details</label><button type="submit" class="small">Delete saved details</button></form>` : ""}
 <p class="muted" style="margin-top:6px">Domains already registered keep their registrant; this is for new purchases.</p></details>`;
 }
 

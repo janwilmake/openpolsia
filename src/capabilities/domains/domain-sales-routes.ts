@@ -31,6 +31,8 @@ import {
   startPurchase,
   startRenewal,
   savedCard,
+  getReg,
+  newPurchaseId,
   taxOn,
   type Quote,
   type RegRow
@@ -79,8 +81,10 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
     const done = url.searchParams.get("done") || "";
     // Back from a purchase (Stripe's page, or the sandbox's button): the banner says what really happened
-    const bought = (done === "paid" || done === "bought") && /^[a-z0-9.-]{3,253}$/.test(url.searchParams.get("domain") || "") ? url.searchParams.get("domain")! : null;
-    return render(env, url, company, user, { notice: !bought && DONE[done] ? { ok: true, text: DONE[done] } : null, purchaseOf: bought });
+    // (the purchase's own id in the address: only a purchase of this company is shown)
+    const pid = url.searchParams.get("purchase") || "";
+    const bought = (done === "paid" || done === "bought" || done === "pending") && /^dr_[0-9a-f-]{36}$/.test(pid) ? pid : null;
+    return render(env, url, company, user, { notice: !bought && DONE[done] ? { ok: true, text: DONE[done] } : null, purchaseOf: bought, pending: done === "pending" });
   }
 
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -94,11 +98,13 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     const r = await startPurchase(env, { userId: user.id, userEmail: user.email, companyId: company.id, form, origin: url.origin, brand, ip: request.headers.get("cf-connecting-ip") });
     if (r.ok) return Response.redirect(r.url, 303);
     const years = Number(form.years) || 1;
-    return render(env, url, company, user, { notice: { ok: false, text: r.error }, buyName: form.domain, years, form }, 400);
+    // The one-button form (saved details): shown again as it was, with the new price; the full form: as typed
+    return render(env, url, company, user, { notice: { ok: false, text: r.error }, buyName: form.domain, years, ...(form.use_saved === "1" ? {} : { form }) }, 400);
   }
   // The company's details (its identity: the registrant of new domains): save, or delete
   if (api![5] === "identity") {
     if (form.op === "delete") {
+      if (form.confirm !== "1") return render(env, url, company, user, { notice: { ok: false, text: "Tick the box to delete the saved details." } }, 400);
       await clearIdentity(env.DB, company.id);
       return back("identity_deleted");
     }
@@ -135,9 +141,16 @@ function safeJson(raw: string): Record<string, string> {
 /** The banner after a purchase, from the purchase's state now (the newest
  *  row of that name): being registered, registered, or not (with why, and
  *  the refund for a real one). */
-export function purchaseNotice(domain: string, row: RegRow | null): { ok: boolean; text: string } {
-  const box = row?.sandbox ? " (sandbox)" : "";
-  if (!row || row.state === "paid" || row.state === "registering") return { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
+export function purchaseNotice(row: RegRow, pending = false): { ok: boolean; text: string } {
+  const domain = row.domain;
+  const box = row.sandbox ? " (sandbox)" : "";
+  // Not settled yet: Stripe's page came back before its webhook, or a one-click payment Stripe didn't answer clearly
+  if (row.state === "checkout" || row.state === "expired") {
+    return pending
+      ? { ok: true, text: `The payment for ${domain} is being confirmed: this page updates in a minute. Don't pay again.` }
+      : { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
+  }
+  if (row.state === "paid" || row.state === "registering") return { ok: true, text: `Paid. ${domain} is being registered${box}: this page shows it in a minute.` };
   if (row.state === "registered") return { ok: true, text: `${domain} is registered${box}.` };
   const money = row.sandbox ? "" : row.refunded_at ? " Your payment is refunded." : " Your payment will be refunded.";
   return { ok: false, text: `${domain} couldn't be registered${box}: ${row.error || "the registrar refused it"}.${money} Fix it below and try again.` };
@@ -164,7 +177,7 @@ async function render(
   url: URL,
   company: Company,
   user: { id: string; email: string },
-  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string>; purchaseOf?: string | null; identityForm?: Record<string, string> },
+  o: { notice?: SalesPageInput["notice"]; buyName?: string; years?: number; form?: Record<string, string>; purchaseOf?: string | null; pending?: boolean; identityForm?: Record<string, string> },
   status = 200
 ): Promise<Response> {
   // Registrations still running: finished here only when Cloudflare says it
@@ -175,7 +188,10 @@ async function render(
     for (const r of regs) if (r.state === "registering") await peekRegistration(env, r).catch((e) => console.log("domain peek failed", String(e).slice(0, 120)));
     regs = await companyRegs(env.DB, company.id);
   }
-  if (o.purchaseOf) o = { ...o, notice: purchaseNotice(o.purchaseOf, regs.find((r) => r.domain === o.purchaseOf) || null) };
+  if (o.purchaseOf) {
+    const row = await getReg(env.DB, o.purchaseOf);
+    if (row && row.company_id === company.id) o = { ...o, notice: purchaseNotice(row, !!o.pending) };
+  }
   const buyName = o.buyName ?? url.searchParams.get("buy");
   // The company's saved details: the summary (one button) when complete, else the form prefilled
   const savedRaw = await getIdentity(env.DB, company.id);
@@ -185,8 +201,11 @@ async function render(
     const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years ?? url.searchParams.get("years")) || 1)));
     const c = cleanBuyName(buyName);
     let q: Quote;
+    let live: RegRow | null = null;
     if ("error" in c) q = { ok: false, error: c.error };
-    else if (await liveReg(env.DB, c.domain)) q = { ok: true, available: false, domain: c.domain, reason: "taken" };
+    else if ((live = await liveReg(env.DB, c.domain)) && !(live.state === "checkout" && live.company_id === company.id && !live.oneclick_at))
+      // Taken, or this company's one-click payment for it under way (an open Checkout of its own may be replaced)
+      q = { ok: true, available: false, domain: c.domain, reason: live.company_id === company.id && live.state === "checkout" ? "a payment for it is under way: this page shows it in a minute" : "taken" };
     else if (!(await reserveDailyLimit(env.DB, `domain_check:${company.id}`, DOMAIN_SALES.checksPerCompany))) q = { ok: false, error: "Limit: name checks for today are used up." };
     else q = await quote(env, c.domain, years, sandboxOn(env));
     const el = await eligibility(env, company.id);
@@ -201,7 +220,9 @@ async function render(
       saved,
       // A failed submit, or the founder's "change": the full form
       edit: !!o.form || url.searchParams.get("edit") === "1",
-      card: saved && !sandboxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
+      purchaseId: newPurchaseId(),
+      // One click: not in the sandbox, and not while Stripe Tax is on (the total would differ from the button)
+      card: saved && !sandboxOn(env) && !taxOn(env) && q.ok && q.available ? ((await savedCard(env, user.id).catch(() => null))?.label ?? null) : null
     };
   }
   const renewName = url.searchParams.get("renew");

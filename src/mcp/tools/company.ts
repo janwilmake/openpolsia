@@ -21,7 +21,7 @@ import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
-import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, missingFields, updateIdentity } from "../../platform/company-identity";
+import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
@@ -243,16 +243,25 @@ export function companyInfoTools(ctx: ToolContext) {
           return { error: "At least one of name, slug, description, postalAddress, identity or clearIdentity is required" };
         }
         // The company identity (company-identity.ts): the founder's session only (this tool), never an app
-        let identityOut: Record<string, unknown> = {};
-        if (clear) {
-          await clearCompanyIdentity(ctx.db, ctx.companyId);
-          identityOut = { identity: null, identityCleared: true };
-        } else if (identity) {
-          const r = await updateIdentity(ctx.db, ctx.companyId, identity, "agent");
+        // Checked now, saved only once the other changes went through (a taken slug saves nothing)
+        let nextIdentity: CompanyIdentity | null = null;
+        if (identity && !clear) {
+          const r = await mergedIdentity(ctx.db, ctx.companyId, identity);
           if ("error" in r) return { error: `identity: ${r.error}`, ...(r.error.includes("state or province") ? { hint: STATE_HINT } : {}) };
-          identityOut = { identity: r.identity };
+          nextIdentity = r.identity;
         }
-        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...identityOut };
+        const applyIdentity = async (): Promise<Record<string, unknown>> => {
+          if (clear) {
+            await clearCompanyIdentity(ctx.db, ctx.companyId);
+            return { identity: null, identityCleared: true };
+          }
+          if (nextIdentity) {
+            await saveIdentity(ctx.db, ctx.companyId, nextIdentity, "agent");
+            return { identity: nextIdentity };
+          }
+          return {};
+        };
+        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()) };
         let postal: string | undefined;
         if (postalAddress) {
           const p = postalAddressOf(postalAddress);
@@ -331,6 +340,7 @@ export function companyInfoTools(ctx: ToolContext) {
         if (slug) ctx.companySlug = slug;
         if (name) ctx.companyName = name;
         ctx.onDataChange?.("company");
+        const identityOut = await applyIdentity();
 
         return {
           updated: true,

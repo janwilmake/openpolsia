@@ -20,3 +20,10 @@ CREATE TABLE IF NOT EXISTS company_identity (
   updated_by TEXT,           -- page | agent | purchase
   updated_at TEXT NOT NULL
 );
+
+-- One-click purchases (domain-sales.ts): when a saved-card payment of a
+-- purchase was started (a second purchase of the name is refused meanwhile),
+-- and the label of the card a purchase was paid with ("Visa •••• 4242",
+-- read once, shown on the next purchase without asking Stripe again)
+ALTER TABLE domain_registration ADD COLUMN oneclick_at TEXT;
+ALTER TABLE domain_registration ADD COLUMN card_label TEXT;

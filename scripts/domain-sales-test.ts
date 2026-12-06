@@ -49,6 +49,8 @@ import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sale
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
+import { trialArgsProblem } from "../src/mcp/trial-rules";
+import { argsSummary } from "../src/mcp/mcp";
 
 let passed = 0;
 let failed = 0;
@@ -256,7 +258,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
 // Stripe for domains: recorded, never the network
 const stripeCalls: { op: string; args: any }[] = [];
 const payments = new Map<string, StripePayment>();
-let chargeMode: "succeeded" | "declined" | "network" = "succeeded";
+let chargeMode: "succeeded" | "declined" | "network" | "requires_action" = "succeeded";
+/** Stripe's idempotency: the same key, the same PaymentIntent */
+const chargedByKey = new Map<string, StripePayment>();
 let refundFails = false;
 let refundAlready = false;
 let refundAmount: number | null = null;
@@ -276,10 +280,15 @@ domainStripe.charge = async (_env, o) => {
   stripeCalls.push({ op: "charge", args: o });
   if (chargeMode === "declined") throw Object.assign(new Error("Your card was declined."), { type: "StripeCardError", code: "card_declined" });
   if (chargeMode === "network") throw Object.assign(new Error("connection"), { type: "StripeConnectionError" });
-  const pi: StripePayment = { id: `pi_renew_${stripeCalls.length}`, status: "succeeded", amount_received: o.cents, currency: "usd", metadata: o.metadata, customer: o.customer, payment_method: o.paymentMethod };
+  const before = chargedByKey.get(o.key);
+  if (before) return before;
+  const ra = chargeMode === "requires_action";
+  const pi: StripePayment = { id: `pi_renew_${stripeCalls.length}`, status: ra ? "requires_action" : "succeeded", amount_received: ra ? 0 : o.cents, currency: "usd", metadata: o.metadata, customer: o.customer, payment_method: o.paymentMethod };
   payments.set(pi.id, pi);
+  chargedByKey.set(o.key, pi);
   return pi;
 };
+domainStripe.cancel = async (_env, id) => void stripeCalls.push({ op: "cancel", args: id });
 domainStripe.refund = async (_env, o) => {
   stripeCalls.push({ op: "refund", args: o });
   if (refundFails) throw Object.assign(new Error("Stripe is down"), { type: "StripeConnectionError" });
@@ -296,9 +305,8 @@ domainStripe.taxQuote = async (_env, o) => {
 };
 domainStripe.taxRecord = async (_env, o) => (stripeCalls.push({ op: "taxRecord", args: o }), `tax_txn_${o.paymentIntent}`);
 domainStripe.taxReverse = async (_env, o) => (stripeCalls.push({ op: "taxReverse", args: o }), `tax_rev_${o.transaction}`);
-let planCard: string | null = null;
-domainStripe.cardLabel = async () => "Visa •••• 4242";
-domainStripe.defaultCard = async () => planCard;
+let cardLabels = 0;
+domainStripe.cardLabel = async () => (cardLabels++, "Visa •••• 4242");
 
 function envOf(d1: D1Database, extra: Record<string, unknown> = {}) {
   return {
@@ -1488,7 +1496,7 @@ await test("sandbox: registrar-sandbox paths, no Stripe at all, no zone; registe
   assert.match(page, /Register \(sandbox, no charge\)/);
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", FORM);
   assert.equal(res!.status, 303);
-  assert.match(res!.headers.get("location")!, /\/dashboard\/c1\/domains\?done=bought&domain=mybakery\.com$/);
+  assert.match(res!.headers.get("location")!, /\/dashboard\/c1\/domains\?done=bought&purchase=dr_[0-9a-f-]{36}$/);
   assert.equal(stripeCalls.length, 0);
   assert.ok(cf.calls.filter((c) => c.path.startsWith("/accounts/")).every((c) => c.path.startsWith(`/accounts/${REG_ACCOUNT}/registrar-sandbox/`)));
   const row = reg(db, "mybakery.com")!;
@@ -1570,10 +1578,11 @@ await test("the banner after a purchase says what really happened: refused (sand
   const live = envOf(d1);
   cf.prices.set("later.com", { registrable: true });
   await route(live, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "later.com" });
-  assert.match(await (await route(live, "GET", "/dashboard/c1/domains?done=paid&domain=later.com"))!.text(), /Paid\. later\.com is being registered: this page shows it in a minute\./);
+  const laterId = reg(db, "later.com")!.id;
+  assert.match(await (await route(live, "GET", `/dashboard/c1/domains?done=paid&purchase=${laterId}`))!.text(), /Paid\. later\.com is being registered: this page shows it in a minute\./);
   cf.register = "400";
   await pay(live, db, "later.com");
-  assert.match(await (await route(live, "GET", "/dashboard/c1/domains?done=paid&domain=later.com"))!.text(), /Your payment is refunded\./);
+  assert.match(await (await route(live, "GET", `/dashboard/c1/domains?done=paid&purchase=${laterId}`))!.text(), /Your payment is refunded\./);
   // Something that isn't a domain in the address: the plain banner, nothing echoed
   const odd = await (await route(live, "GET", "/dashboard/c1/domains?done=paid&domain=%3Cb%3E"))!.text();
   assert.doesNotMatch(odd, /&lt;b&gt;|%3Cb%3E/);
@@ -1653,7 +1662,7 @@ await test("company identity: the domains page edits and deletes it; updateCompa
   cf.prices.set("x.com", { registrable: true });
   assert.match(((await checkNameForAi(env, { companyId: "c1", name: "x.com", origin: ORIGIN })) as any).registrant, /^saved/);
   // Delete: from the page, and through the agent
-  assert.equal((await route(env, "POST", "/api/company/c1/identity", { op: "delete" }))!.status, 303);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { op: "delete", confirm: "1" }))!.status, 303);
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity`)[0].n, 0);
   await tools.updateCompany.execute({ identity: { ...FORM, postalCode: "1011AA" } });
   assert.equal((await tools.updateCompany.execute({ clearIdentity: true })).identityCleared, true);
@@ -1662,74 +1671,182 @@ await test("company identity: the domains page edits and deletes it; updateCompa
   assert.match(src, /await clearIdentity\(env\.DB, companyId\);\s*await env\.DB\.prepare\(`DELETE FROM "company"/);
 });
 
-await test("one click with a saved card: charged off-session from our page (key per purchase), settled and registered at once; SCA or a decline goes to Stripe's Checkout instead; the plan's card counts too", async () => {
+/** A company with saved details, a first domain paid with pm_card (the saved card), and the price of `next`. */
+async function withSavedCard(next: string[], extra: Record<string, unknown> = {}) {
   resetCf();
   stripeCalls.length = 0;
   const { db, d1 } = freshDb();
-  const env = envOf(d1);
-  // The first purchase saves the card (pm_card) and the details
+  const env = envOf(d1, extra);
   cf.prices.set("one.com", { registrable: true });
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "one.com", save: "1" });
   await pay(env, db, "one.com");
-  cf.prices.set("two.com", { registrable: true });
-  const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=two.com"))!.text();
-  assert.match(page, /<button type="submit" name="pay" value="saved">Buy for \$13\.00 with Visa •••• 4242<\/button>/);
-  assert.match(page, /Pay another way/);
+  for (const n of next) cf.prices.set(n, { registrable: true });
   stripeCalls.length = 0;
-  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "two.com", years: "1", use_saved: "1", agree: "1", pay: "saved" });
+  return { db, d1, env };
+}
+/** The one-button form of the page, as the founder's browser would send it. */
+async function oneButton(env: any, domain: string) {
+  const html = await (await route(env, "GET", `/dashboard/c1/domains?buy=${domain}`))!.text();
+  const purchase = /name="purchase" value="(dr_[0-9a-f-]+)"/.exec(html)![1];
+  const price = /name="price" value="(\d+)"/.exec(html)![1];
+  return { html, form: { domain, years: "1", use_saved: "1", agree: "1", pay: "saved", purchase, price } };
+}
+
+await test("one click with a saved card: charged once with the founder on our page (no off_session; key = the form's purchase id), settled and registered; the success address names the purchase", async () => {
+  const { db, env } = await withSavedCard(["two.com"]);
+  const { html, form } = await oneButton(env, "two.com");
+  assert.match(html, /<button type="submit" name="pay" value="saved">Buy for \$13\.00 with Visa •••• 4242<\/button>/);
+  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
   assert.equal(res!.status, 303);
-  assert.match(res!.headers.get("location")!, /\/dashboard\/c1\/domains\?done=paid&domain=two\.com$/);
+  assert.equal(new URL(res!.headers.get("location")!).search, `?done=paid&purchase=${form.purchase}`);
   const charge = stripeCalls.find((c) => c.op === "charge")!.args;
   assert.equal(charge.paymentMethod, "pm_card");
   assert.equal(charge.cents, 1300);
-  assert.equal(charge.key, `domain-buy-${reg(db, "two.com")!.id}`);
-  assert.equal(charge.metadata.op_kind, "domain_purchase");
+  assert.equal(charge.onSession, true, "the founder is on the page: not off-session");
+  assert.equal(charge.key, `domain-buy-${form.purchase}`);
+  assert.equal(reg(db, "two.com")!.id, form.purchase);
   assert.ok(!stripeCalls.some((c) => c.op === "checkout"), "no Checkout page");
   assert.equal(reg(db, "two.com")!.state, "registered");
+  const banner = await (await route(env, "GET", `/dashboard/c1/domains?done=paid&purchase=${form.purchase}`))!.text();
+  assert.match(banner, /two\.com is registered\./);
+  // Another company's purchase id in the address: nothing of it shown
+  const other = await (await route(env, "GET", `/dashboard/c2/domains?done=paid&purchase=${form.purchase}`, undefined, "u2"))!;
+  assert.ok(!other || !/two\.com/.test(await other.text()));
   // The webhook of that payment later: nothing more
-  const pi = [...payments.values()].find((p) => p.metadata?.registration_id === reg(db, "two.com")!.id)!;
+  const pi = [...payments.values()].find((p) => p.metadata?.registration_id === form.purchase)!;
   await webhook(env, "payment_intent.succeeded", { id: pi.id, object: "payment_intent", metadata: pi.metadata });
   assert.equal(registerCalls().filter((c) => c.body.domain_name === "two.com").length, 1);
-  // Authentication needed (SCA): Stripe's Checkout instead
-  cf.prices.set("three.com", { registrable: true });
-  chargeMode = "declined";
-  const sca = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "three.com", years: "1", use_saved: "1", agree: "1", pay: "saved" });
-  chargeMode = "succeeded";
-  assert.match(sca!.headers.get("location")!, /checkout\.stripe\.com/);
-  assert.equal(reg(db, "three.com")!.state, "checkout");
-  // No domain card, no wallet card: the plan's default card
-  const b = freshDb();
-  b.db.prepare(`INSERT INTO company_identity (company_id, name, email, phone, street, city, postal_code, state, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'ada@acme.example', '+31612345678', 'Main St 1', 'Amsterdam', '1011AA', 'Noord-Holland', 'NL', '2026-12-07')`).run();
-  const env2 = envOf(b.d1);
-  planCard = "pm_plan";
-  try {
-    const card = await savedCard(env2, "u1");
-    assert.deepEqual(card, { customer: "cus_ada", paymentMethod: "pm_plan", label: "Visa •••• 4242" });
-  } finally {
-    planCard = null;
-  }
-  assert.equal(await savedCard(env2, "u1"), null);
 });
 
-await test("one click with Stripe Tax: the tax from the saved address, the total charged, the tax transaction recorded at settle and reversed if the registration is refunded", async () => {
+await test("B1: a double click (the same form twice, at once or after) is one purchase and one payment; another purchase of the name is refused while a one-click payment is under way", async () => {
+  const { db, env } = await withSavedCard(["dbl.com"]);
+  const { form } = await oneButton(env, "dbl.com");
+  const [a, b] = await Promise.all([route(env, "POST", "/api/company/c1/registrations/checkout", form), route(env, "POST", "/api/company/c1/registrations/checkout", form)]);
+  const again = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  for (const r of [a, b, again]) assert.match(r!.headers.get("location") || (await r!.text()), new RegExp(`purchase=${form.purchase}|started already|under way`));
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM domain_registration WHERE domain = 'dbl.com'`)[0].n, 1, "one purchase");
+  const pis = new Set(stripeCalls.filter((c) => c.op === "charge").map((c) => chargedByKey.get(c.args.key)!.id));
+  assert.equal(pis.size, 1, "one payment");
+  assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 0);
+  assert.equal(reg(db, "dbl.com")!.state, "registered");
+  // A one-click payment in flight (Stripe didn't answer): a new form for the name is refused, not expired
+  cf.prices.set("busy.com", { registrable: true });
+  const f1 = (await oneButton(env, "busy.com")).form;
+  chargeMode = "network";
+  await route(env, "POST", "/api/company/c1/registrations/checkout", f1);
+  chargeMode = "succeeded";
+  // The page says so (no form), and a form opened before (another purchase id) is refused
+  assert.match(await (await route(env, "GET", "/dashboard/c1/domains?buy=busy.com"))!.text(), /a payment for it is under way/);
+  const f2 = { ...f1, purchase: "dr_00000000-0000-4000-8000-000000000002" };
+  const refused = await route(env, "POST", "/api/company/c1/registrations/checkout", f2);
+  assert.equal(refused!.status, 400);
+  assert.match(await refused!.text(), /A payment for busy\.com is under way/);
+  assert.equal(reg(db, "busy.com")!.id, f1.purchase);
+  assert.equal(reg(db, "busy.com")!.state, "checkout", "not expired");
+});
+
+await test("B2: Stripe doesn't answer clearly: no Checkout (no second payment), the page says the payment is being confirmed; the webhook settles it; a second payment for a paid purchase is refunded (keyed) with an alert", async () => {
+  const { db, env } = await withSavedCard(["unsure.com"]);
+  emails.length = 0;
+  const { form } = await oneButton(env, "unsure.com");
+  chargeMode = "network";
+  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  chargeMode = "succeeded";
+  assert.equal(new URL(res!.headers.get("location")!).search, `?done=pending&purchase=${form.purchase}`);
+  assert.ok(!stripeCalls.some((c) => c.op === "checkout"), "no Checkout page: it could pay twice");
+  assert.match(await (await route(env, "GET", `/dashboard/c1/domains?done=pending&purchase=${form.purchase}`))!.text(), /The payment for unsure\.com is being confirmed: this page updates in a minute\. Don&#39;t pay again\.|Don't pay again\./);
+  // It did go through: the webhook settles it
+  payments.set("pi_late", { id: "pi_late", status: "succeeded", amount_received: 1300, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: form.purchase }, customer: "cus_ada", payment_method: "pm_card" });
+  await webhook(env, "payment_intent.succeeded", { id: "pi_late", object: "payment_intent", metadata: { op_kind: "domain_purchase", registration_id: form.purchase } });
+  assert.equal(reg(db, "unsure.com")!.state, "registered");
+  // And a second payment for it (say the founder also paid on a Checkout page): refunded once, the owner told
+  payments.set("pi_second", { id: "pi_second", status: "succeeded", amount_received: 1300, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: form.purchase }, customer: "cus_ada", payment_method: "pm_other" });
+  await webhook(env, "payment_intent.succeeded", { id: "pi_second", object: "payment_intent", metadata: { op_kind: "domain_purchase", registration_id: form.purchase } });
+  await webhook(env, "payment_intent.succeeded", { id: "pi_second", object: "payment_intent", metadata: { op_kind: "domain_purchase", registration_id: form.purchase } });
+  const refunds = stripeCalls.filter((c) => c.op === "refund");
+  assert.deepEqual(refunds.map((r) => r.args), [{ paymentIntent: "pi_second", key: "domain-refund-second-pi_second" }]);
+  assert.ok(emails.some((m) => m.to === "owner@op.example" && /a second payment for one purchase was refunded/.test(m.subject)));
+  assert.equal(reg(db, "unsure.com")!.state, "registered");
+});
+
+await test("a decline, or 3D Secure needed: nothing charged (the PaymentIntent cancelled), Stripe's Checkout for the same purchase with a note", async () => {
+  const { db, env } = await withSavedCard(["dec.com", "sca.com"]);
+  chargeMode = "declined";
+  const f1 = (await oneButton(env, "dec.com")).form;
+  const r1 = await route(env, "POST", "/api/company/c1/registrations/checkout", f1);
+  chargeMode = "requires_action";
+  const f2 = (await oneButton(env, "sca.com")).form;
+  const r2 = await route(env, "POST", "/api/company/c1/registrations/checkout", f2);
+  chargeMode = "succeeded";
+  for (const r of [r1, r2]) assert.match(r!.headers.get("location")!, /checkout\.stripe\.com/);
+  assert.ok(stripeCalls.some((c) => c.op === "cancel"), "the 3D Secure one is cancelled");
+  const cos = stripeCalls.filter((c) => c.op === "checkout").map((c) => c.args);
+  assert.ok(cos.every((c) => /saved card couldn't be charged/.test(c.note)));
+  assert.deepEqual(cos.map((c) => c.metadata.registration_id).sort(), [f1.purchase, f2.purchase].sort(), "the same purchases");
+  assert.equal(reg(db, "dec.com")!.oneclick_at, null);
+});
+
+await test("the price on the button must still be the price: changed since, nothing is bought and the page shows the new one", async () => {
+  const { db, env } = await withSavedCard(["dear.com"]);
+  const { form } = await oneButton(env, "dear.com");
+  cf.prices.set("dear.com", { registrable: true, reg: "11.00", ren: "11.00" });
+  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
+  assert.equal(res!.status, 400);
+  const html = await res!.text();
+  assert.match(html, /The price of dear\.com changed: now \$14\.00/);
+  assert.match(html, /Buy for \$14\.00 with Visa/);
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+  assert.equal(reg(db, "dear.com"), undefined);
+});
+
+await test("one click is off while Stripe Tax is on (the total would differ from the button): Checkout, with the tax there", async () => {
+  const { env } = await withSavedCard(["taxed.com"], { STRIPE_TAX: "1" });
+  const html = await (await route(env, "GET", "/dashboard/c1/domains?buy=taxed.com"))!.text();
+  assert.doesNotMatch(html, /name="pay" value="saved"/);
+  assert.match(html, /Buy for \$13\.00 excl\. VAT/);
+  const purchase = /name="purchase" value="(dr_[0-9a-f-]+)"/.exec(html)![1];
+  const res = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "taxed.com", years: "1", use_saved: "1", agree: "1", pay: "saved", purchase });
+  assert.match(res!.headers.get("location")!, /checkout\.stripe\.com/);
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+});
+
+await test("the saved card: the latest domain purchase's that wasn't refunded (its label read once, then kept), else the wallet's; never the plan's", async () => {
+  const { db, d1, env } = await withSavedCard([]);
+  cardLabels = 0;
+  for (let i = 0; i < 3; i++) assert.equal((await savedCard(env, "u1"))!.label, "Visa •••• 4242");
+  assert.equal(cardLabels, 1, "read from Stripe once");
+  db.prepare(`UPDATE domain_registration SET refund_id = 're_x', state = 'refunded'`).run();
+  assert.equal(await savedCard(env, "u1"), null, "a refunded purchase's card isn't offered");
+  db.prepare(`INSERT INTO wallet (user_id, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 'pm_wallet', 'Mastercard 5555', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+  assert.deepEqual(await savedCard(envOf(d1), "u1"), { customer: "cus_ada", paymentMethod: "pm_wallet", label: "Mastercard 5555" });
+});
+
+await test("company details: deleting needs the tick; the trial refusal names them; the tool-call log masks them", async () => {
   resetCf();
-  stripeCalls.length = 0;
   const { db, d1 } = freshDb();
-  const env = envOf(d1, { STRIPE_TAX: "1" });
-  cf.prices.set("one.com", { registrable: true });
-  await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "one.com", save: "1" });
-  await pay(env, db, "one.com");
-  stripeCalls.length = 0;
-  cf.prices.set("taxed.com", { registrable: true });
-  cf.register = "400";
-  await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "taxed.com", years: "1", use_saved: "1", agree: "1", pay: "saved" });
-  const row = reg(db, "taxed.com")!;
-  assert.deepEqual(stripeCalls.find((c) => c.op === "taxQuote")!.args, { customer: "cus_ada", cents: 1300, reference: `domain-purchase-${row.id}` });
-  assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 1573);
-  const recorded = stripeCalls.find((c) => c.op === "taxRecord")!.args;
-  assert.equal(recorded.calculation, `taxcalc_domain-purchase-${row.id}`);
-  assert.equal(row.state, "refunded");
-  assert.equal(stripeCalls.find((c) => c.op === "taxReverse")!.args.transaction, `tax_txn_${recorded.paymentIntent}`);
+  const env = envOf(d1);
+  await route(env, "POST", "/api/company/c1/identity", { ...FORM });
+  const page = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(page, /name="confirm" value="1" required>Yes, delete the saved details/);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { op: "delete" }))!.status, 400);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity`)[0].n, 1);
+  assert.equal((await route(env, "POST", "/api/company/c1/identity", { op: "delete", confirm: "1" }))!.status, 303);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity`)[0].n, 0);
+  assert.equal(trialArgsProblem("updateCompany", { identity: { name: "x" } }), "Saving the company's details");
+  assert.equal(trialArgsProblem("updateCompany", { slug: "x" }), "Changing the slug");
+  const logged = argsSummary({ identity: { name: "Ada Lovelace", phone: "+31612345678" }, name: "Acme" }, "updateCompany");
+  assert.doesNotMatch(logged, /Lovelace|\+316/);
+  assert.match(logged, /Acme/);
+});
+
+await test("updateCompany: a taken slug saves no company details either", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const tools = companyInfoTools({ db: d1, env, companyId: "c1", companySlug: "acme", companyName: "Acme", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any) as any;
+  const r = await tools.updateCompany.execute({ slug: "free", identity: { ...FORM, postalCode: "1011AA" } });
+  assert.match(r.error, /taken/);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity`)[0].n, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

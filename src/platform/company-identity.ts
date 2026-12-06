@@ -140,13 +140,19 @@ export async function saveIdentity(db: D1Database, companyId: string, i: Company
 /** Merge a partial update into the saved identity and save it when the
  *  result is complete and valid (updateCompany identity). */
 export async function updateIdentity(db: D1Database, companyId: string, patch: Record<string, unknown>, by: "page" | "agent"): Promise<{ identity: CompanyIdentity } | { error: string }> {
-  const now = (await getIdentity(db, companyId)) || {};
-  const merged: Record<string, unknown> = { ...now };
-  for (const k of IDENTITY_FIELDS) if (patch[k] !== undefined) merged[k] = patch[k];
-  const c = cleanIdentity(merged);
+  const c = await mergedIdentity(db, companyId, patch);
   if ("error" in c) return c;
   await saveIdentity(db, companyId, c.identity, by);
   return c;
+}
+
+/** The saved identity with a partial update merged in and checked, not
+ *  saved yet (updateCompany saves it only once its other changes went through). */
+export async function mergedIdentity(db: D1Database, companyId: string, patch: Record<string, unknown>): Promise<{ identity: CompanyIdentity } | { error: string }> {
+  const now = (await getIdentity(db, companyId)) || {};
+  const merged: Record<string, unknown> = { ...now };
+  for (const k of IDENTITY_FIELDS) if (patch[k] !== undefined) merged[k] = patch[k];
+  return cleanIdentity(merged);
 }
 
 /** Delete it (the founder's choice, or the company deleted). */
