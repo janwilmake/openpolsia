@@ -2175,7 +2175,7 @@ export class CompanyApps {
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
