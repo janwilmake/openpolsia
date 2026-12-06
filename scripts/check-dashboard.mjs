@@ -203,8 +203,30 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const privacy = readFileSync(join(root, "public/privacy.html"), "utf8");
   check(
     "privacy page: says we store the referring site and landing page at sign-up, and the cookie that holds them",
-    privacy.includes("When you sign up, we store the referring site and landing page of your first visit") && privacy.includes("one first-party cookie (30 days)")
+    privacy.includes("one first-party cookie (op_src, 30 days) remembers the referring site") && privacy.includes("the landing page") && privacy.includes("When you sign up we store it with your account")
   );
+}
+
+// ---------- Terms and privacy: who runs it, for the MCP-only product ----------
+{
+  const text = (f) => readFileSync(join(root, "public", f), "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  for (const [path, file] of [["/terms", "terms.html"], ["/privacy", "privacy.html"]]) {
+    const t = text(file);
+    check(`${path}: run by W, KvK 64843769, both brands`, t.includes("made and run by W, a sole proprietorship in Groningen") && t.includes("KvK 64843769") && t.includes("OpenPolsia and Firmkit"));
+    check(`${path}: no company AI, dashboard, credits or human advisors`, !/company AI|dashboard|credits|advisor/i.test(t), t.match(/.{0,60}(company AI|dashboard|credits|advisor).{0,60}/i)?.[0]);
+    check(`${path}: last updated 6 December 2026`, t.includes("Last updated: 6 December 2026"));
+  }
+  const terms = text("terms.html");
+  check(
+    "terms: the fee brackets, fee back on refunds, live Stripe writes confirmed, liability capped at 12 months, Dutch law",
+    terms.includes("20% of the first €100, 10% of the part up to €1,000, 7.5% of the part up to €10,000 and 5%") &&
+      terms.includes("our fee on the refunded part goes back") &&
+      terms.includes("every live Stripe request that writes") &&
+      terms.includes("in the 12 months before the claim") &&
+      terms.includes("Dutch law applies")
+  );
+  const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
+  check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.cc/g) || []).length === 1);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
