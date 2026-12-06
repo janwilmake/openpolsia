@@ -21,10 +21,14 @@
 // metered for the company's monthly budget (usage.ts ai_neurons). A model's
 // neurons per million input and output tokens are Cloudflare's published
 // numbers (AI_MODELS). Tokens are the model's own count (usage) when it
-// gives one, else estimated at 4 characters a token. Before each call the
-// most it can cost (its input, plus max_tokens of output) is taken from the
-// company's daily AI allowance (AI_DAILY_NEURONS, D1 daily_cap), and what
-// it didn't use is given back after.
+// gives one, else estimated at one token per 3 bytes of UTF-8 (English
+// runs about 4 characters a token; Chinese, Japanese or emoji take 3 or 4
+// bytes a character, so counting bytes never estimates them 4 times too
+// low). Before each call the most it can cost (its input, plus max_tokens
+// of output) is taken from the company's daily AI allowance
+// (AI_DAILY_NEURONS, D1 daily_cap); after it, what it didn't use is given
+// back, or what it used beyond that is added (with no limit: the next call
+// sees it).
 //
 // Vectorize (an index per app for "chat with your documents") isn't here
 // yet: an app keeps its embeddings in its own SQLite database (class App)
@@ -34,7 +38,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "./types";
 import type { AppEnv, Tier } from "./app-serve";
-import { reserveDailyAmount, releaseDailyAmount } from "./caps";
+import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "./caps";
 import { usageBuffer, companySink } from "./usage";
 
 /** USD per neuron (Workers AI: $0.011 per 1,000 neurons). */
@@ -78,8 +82,14 @@ export const AI_MAX_TOKENS = 4096;
 /** The input of one call (its JSON), and texts per embeddings call. */
 export const AI_MAX_INPUT_CHARS = 100_000;
 export const AI_MAX_TEXTS = 100;
-/** Characters per token, where the model gives no count. */
-export const CHARS_PER_TOKEN = 4;
+/** UTF-8 bytes per token, where the model gives no count (on the high side
+ *  for English, about right for other scripts). */
+export const BYTES_PER_TOKEN = 3;
+
+/** Estimated tokens of a text: its UTF-8 bytes / BYTES_PER_TOKEN. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(new TextEncoder().encode(text).length / BYTES_PER_TOKEN);
+}
 
 const TEXT_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p", "top_k", "seed", "repetition_penalty", "frequency_penalty", "presence_penalty", "response_format", "tools"]);
 const EMBEDDING_KEYS = new Set(["text", "pooling"]);
@@ -113,8 +123,7 @@ export function checkAiInputs(model: string, inputs: unknown): { inputs: Record<
     if (!Array.isArray(texts) || !texts.length || texts.some((t) => typeof t !== "string")) return { error: "text must be a string or a list of strings." };
     if (texts.length > AI_MAX_TEXTS) return { error: `At most ${AI_MAX_TEXTS} texts per call; send them in batches.` };
     if (raw.pooling !== undefined && raw.pooling !== "mean" && raw.pooling !== "cls") return { error: 'pooling must be "mean" or "cls".' };
-    const chars = (texts as string[]).reduce((n, t) => n + t.length, 0);
-    return { inputs: { ...raw, text: texts }, inTokens: Math.ceil(chars / CHARS_PER_TOKEN), maxOut: 0 };
+    return { inputs: { ...raw, text: texts }, inTokens: (texts as string[]).reduce((n, t) => n + estimateTokens(t), 0), maxOut: 0 };
   }
   const extra = Object.keys(raw).filter((k) => !TEXT_KEYS.has(k));
   if (extra.length) return { error: `Not available: ${extra.slice(0, 3).join(", ")}. A text model takes messages (or prompt), max_tokens, temperature, top_p, top_k, seed, the penalties, response_format and tools.` };
@@ -135,7 +144,7 @@ export function checkAiInputs(model: string, inputs: unknown): { inputs: Record<
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > AI_MAX_TOKENS) return { error: `max_tokens must be a whole number from 1 to ${AI_MAX_TOKENS}.` };
     maxOut = n;
   }
-  return { inputs: { ...raw, max_tokens: maxOut }, inTokens: Math.ceil(size / CHARS_PER_TOKEN), maxOut };
+  return { inputs: { ...raw, max_tokens: maxOut }, inTokens: estimateTokens(JSON.stringify(raw)), maxOut };
 }
 
 /** Neurons of a call: per million tokens in and out. */
@@ -156,7 +165,7 @@ export function usedTokens(model: string, inTokens: number, out: unknown): { inT
   if (Number.isNaN(outTokens)) {
     const o = (out || {}) as { response?: unknown; tool_calls?: unknown };
     const text = (typeof o.response === "string" ? o.response : JSON.stringify(o.response ?? "")) + (o.tool_calls ? JSON.stringify(o.tool_calls) : "");
-    outTokens = Math.ceil(text.length / CHARS_PER_TOKEN);
+    outTokens = estimateTokens(text);
   }
   return { inTokens: Number.isFinite(pin) && pin > 0 ? pin : inTokens, outTokens };
 }
@@ -179,6 +188,8 @@ export interface AiDeps {
   db: D1Database;
   /** Neurons used, for the monthly budget */
   meter(neurons: number): void;
+  /** The clock (tests) */
+  now?: () => number;
 }
 
 /** One env.AI.run of an app: checked, within the company's daily neurons,
@@ -189,25 +200,30 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   if ("error" in checked) throw new AiError(checked.error);
   const limit = AI_DAILY_NEURONS[caller.tier === "paid" ? "paid" : "free"];
   const key = `app_ai:${caller.companyId}`;
+  // The day of the reservation: a call across midnight settles on it
+  const day = capDay(deps.now?.());
   const reserved = Math.ceil(neuronsFor(model, checked.inTokens, checked.maxOut));
   if (reserved > limit) throw new AiError(`This call could use ${reserved.toLocaleString("en-US")} neurons, more than the daily ${limit.toLocaleString("en-US")}: send less text or a lower max_tokens.`);
-  if (!(await reserveDailyAmount(deps.db, key, reserved, limit))) {
+  if (!(await reserveDailyAmount(deps.db, key, reserved, limit, day))) {
     throw new AiError(`The company's daily AI limit (${limit.toLocaleString("en-US")} neurons, about $${(limit * NEURON_USD).toFixed(2)}) is reached. It resets at 00:00 UTC.`);
   }
   let out: unknown;
   try {
     out = await deps.ai.run(model, checked.inputs);
   } catch (e) {
-    await releaseDailyAmount(deps.db, key, reserved);
+    await releaseDailyAmount(deps.db, key, reserved, day);
     const msg = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 300);
     console.error(JSON.stringify({ app_ai_failed: msg.slice(0, 200), model }));
     throw new AiError(`AI: ${msg}`);
   }
   const used = usedTokens(model, checked.inTokens, out);
   const neurons = neuronsFor(model, used.inTokens, used.outTokens);
-  // The model's own count can be a little over the estimate: what the
-  // reservation didn't hold is metered all the same
-  await releaseDailyAmount(deps.db, key, reserved - Math.ceil(neurons));
+  // Settle the day's count on what was used: the rest back, or (the
+  // model's own count over the estimate) the difference added, past the
+  // limit if need be, so the day's count never runs behind what was used
+  const diff = Math.ceil(neurons) - reserved;
+  if (diff < 0) await releaseDailyAmount(deps.db, key, -diff, day);
+  else if (diff > 0) await addDailyAmount(deps.db, key, diff, day);
   deps.meter(neurons);
   return out;
 }

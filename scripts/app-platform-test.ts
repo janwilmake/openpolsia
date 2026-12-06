@@ -20,7 +20,8 @@ import {
   checkAiInputs,
   neuronsFor,
   runAppAi,
-  usedTokens
+  usedTokens,
+  estimateTokens
 } from "../src/app-ai";
 import {
   AppBrowser,
@@ -68,7 +69,8 @@ function fakeD1() {
       })
     })
   } as unknown as D1Database;
-  const count = (key: string) => Number((db.prepare("SELECT n FROM daily_cap WHERE kind = ?").get(key) as any)?.n ?? 0);
+  const count = (key: string, day?: string) =>
+    Number(((day ? db.prepare("SELECT n FROM daily_cap WHERE kind = ? AND day = ?").get(key, day) : db.prepare("SELECT SUM(n) AS n FROM daily_cap WHERE kind = ?").get(key)) as any)?.n ?? 0);
   return { d1, count };
 }
 
@@ -117,7 +119,9 @@ await test("AI: neurons by Cloudflare's numbers per million tokens; the model's 
   near(neuronsFor(TEXT, 0, 1e6), 26128, "output");
   near(neuronsFor(EMBED, 1e6, 1e6), 6058, "embeddings have no output");
   assert.deepEqual(usedTokens(TEXT, 99, { response: "x", usage: { prompt_tokens: 10, completion_tokens: 20 } }), { inTokens: 10, outTokens: 20 });
-  assert.deepEqual(usedTokens(TEXT, 99, { response: "12345678" }), { inTokens: 99, outTokens: 2 }, "4 characters a token");
+  assert.deepEqual(usedTokens(TEXT, 99, { response: "123456789" }), { inTokens: 99, outTokens: 3 }, "3 bytes a token");
+  assert.equal(estimateTokens("日本語"), 3, "a CJK character is 3 bytes: one token, not a quarter");
+  assert.equal(estimateTokens("🙂"), 2, "an emoji is 4 bytes");
   assert.deepEqual(usedTokens(EMBED, 7, { shape: [1, 768], data: [[0]] }), { inTokens: 7, outTokens: 0 });
   near(USAGE_PRICES.ai_neurons * 1000, 0.011, "$0.011 per 1,000 neurons");
   near(usageCost({ ai_neurons: 1000 }).total, 0.011, "in the budget");
@@ -155,7 +159,7 @@ await test("AI: the daily cap per company refuses a call before it runs; a faile
   const ai = {
     run: async () => {
       runs++;
-      return { response: "x".repeat(16_000) };
+      return { response: "x".repeat(12_000) };
     }
   };
   const free = { companyId: "c2", tier: "free" as const };
@@ -191,6 +195,40 @@ await test("AI: the daily cap per company refuses a call before it runs; a faile
   const most = neuronsFor("@cf/meta/llama-3.3-70b-instruct-fp8-fast", 100_000 / 4, 4096);
   assert.ok(most < AI_DAILY_NEURONS.free / 5, `${most}`);
   await assert.rejects(runAppAi({ ai: undefined, db: d1, meter: () => {} }, caller, TEXT, { prompt: "x" }), /isn't available right now/);
+});
+
+await test("AI: when the model's own count is over the reservation, the day's count gets the difference (past the limit); a call settles on the day it reserved", async () => {
+  const { d1, count } = fakeD1();
+  // 99,000 CJK characters: 297,000 bytes, so about 99,000 tokens estimated
+  // (characters / 4 would have said 24,750); the model says 150,000
+  const text = "漢".repeat(99_000);
+  const real = 150_000;
+  const checked = checkAiInputs(TEXT, { prompt: text, max_tokens: 1 });
+  assert.ok(!("error" in checked));
+  if (!("error" in checked)) assert.ok(checked.inTokens >= 99_000, `${checked.inTokens} tokens estimated`);
+  const ai = { run: async () => ({ response: "好", usage: { prompt_tokens: real, completion_tokens: 1 } }) };
+  const metered: number[] = [];
+  const free = { companyId: "o1", tier: "free" as const };
+  await runAppAi({ ai, db: d1, meter: (n) => metered.push(n) }, free, TEXT, { prompt: text, max_tokens: 1 });
+  const used = neuronsFor(TEXT, real, 1);
+  near(metered[0], used, "metered by the model's count");
+  assert.equal(count("app_ai:o1"), Math.ceil(used), "the day's count holds all of it, not the estimate");
+  // Past the limit too: a free day (10,000) after a few of these
+  for (let i = 0; i < 20; i++) {
+    try {
+      await runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, { prompt: text, max_tokens: 1 });
+    } catch {
+      break;
+    }
+  }
+  assert.ok(count("app_ai:o1") > AI_DAILY_NEURONS.free - Math.ceil(used), `${count("app_ai:o1")}`);
+  await assert.rejects(runAppAi({ ai, db: d1, meter: () => {} }, free, TEXT, { prompt: "x" }), /daily AI limit/);
+  // Reserved at 23:59:59 UTC: settled on that day, not the next
+  const late = Date.parse("2026-01-01T23:59:59Z");
+  const small = { run: async () => ({ response: "ok", usage: { prompt_tokens: 10, completion_tokens: 10 } }) };
+  await runAppAi({ ai: small, db: d1, meter: () => {}, now: () => late }, { companyId: "o2", tier: "paid" }, TEXT, { prompt: "hi" });
+  assert.equal(count("app_ai:o2", "2026-01-01"), Math.ceil(neuronsFor(TEXT, 10, 10)));
+  assert.equal(count("app_ai:o2"), Math.ceil(neuronsFor(TEXT, 10, 10)), "no other day touched");
 });
 
 await test("AppAI (env.AI): props fix company and app; errors reach the app as our words; usage goes to the company's budget", async () => {
@@ -285,6 +323,28 @@ await test("Browser: options become Browser Rendering's body with our limits; un
   }
 });
 
+await test("Browser: the page's own requests to files, localhost and private ranges (100.64/10 too) are blocked however Cloudflare reads the patterns; nothing public is", () => {
+  // Three readings: "/re/" as a regex literal, the string as plain regex
+  // source, and the first and last character cut off
+  const literal = (p: string) => (p.startsWith("/") && p.endsWith("/") ? [new RegExp(p.slice(1, -1))] : [new RegExp(p)]);
+  const plain = (p: string) => [new RegExp(p)];
+  const cut = (p: string) => [new RegExp(p.slice(1, -1))];
+  const blocked = ["file:///etc/passwd", "http://localhost:3000/x", "http://127.0.0.1/", "https://10.1.2.3/a.png", "http://0.0.0.0/", "http://169.254.169.254/latest", "http://192.168.1.1/", "http://172.16.0.1/", "http://172.31.255.255/", "http://100.64.0.1/", "http://100.127.255.254/", "http://[::1]/", "http://[fd00::1]/"];
+  const allowed = ["https://example.com/", "https://cdn.example.com/10.0.0.1.png", "http://100.63.255.255/", "http://100.128.0.1/", "http://172.32.0.1/", "https://site--acme.openpolsia.app/", "data:image/png;base64,AAAA", "https://example.com/?u=http://10.0.0.1/"];
+  for (const [name, read] of [["regex literal", literal], ["plain source", plain], ["cut", cut]] as const) {
+    const res = REJECT_REQUESTS.flatMap((p) => read(p));
+    for (const u of blocked) assert.ok(res.some((r) => r.test(u)), `${name}: blocks ${u}`);
+    for (const u of allowed) assert.ok(!res.some((r) => r.test(u)), `${name}: lets ${u} through`);
+  }
+});
+
+await test("Browser: the address sent is the one checked, parsed (u.href), never the raw text", () => {
+  const b = renderBody("screenshot", { url: "HTTPS://Example.COM/a b?x=1#top" });
+  assert.ok(!("error" in b));
+  if (!("error" in b)) assert.equal(b.body.url, "https://example.com/a%20b?x=1#top");
+  assert.ok("error" in renderBody("pdf", { url: "not a url" }));
+});
+
 // ---------- env.BROWSER: rendering, the daily cap, metering ----------
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -375,6 +435,8 @@ await test("AppBrowser (env.BROWSER): pdf and screenshot answer bytes; errors as
 // ---------- screenshotPage (MCP) ----------
 
 await test("screenshotPage: an app's preview or live address, or any public page; the image as MCP image content, metered for the company", async () => {
+  const desc = String((screenshotPageTool({} as any, null) as any).description);
+  assert.match(desc, /10 on the free plan, 200 on a paid plan, shared with the company's apps/);
   assert.deepEqual(TOOL_META.screenshotPage.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   const { d1 } = fakeD1();
   const added: any[] = [];

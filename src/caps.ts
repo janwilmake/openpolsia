@@ -84,11 +84,15 @@ export async function reserveDailyLimit(db: D1Database, key: string, limit: numb
   }
 }
 
-/** Add `amount` to today's total for `key` when it stays within `limit`
- *  (UTC day). False when it wouldn't, or D1 fails. */
-export async function reserveDailyAmount(db: D1Database, key: string, amount: number, limit: number): Promise<boolean> {
+/** Today's UTC day, the day key of daily_cap ("2026-12-06"). */
+export function capDay(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/** Add `amount` to the day's total for `key` (default today, UTC) when it
+ *  stays within `limit`. False when it wouldn't, or D1 fails. */
+export async function reserveDailyAmount(db: D1Database, key: string, amount: number, limit: number, day: string = capDay()): Promise<boolean> {
   if (!(amount >= 0) || amount > limit) return false;
-  const day = new Date().toISOString().slice(0, 10);
   try {
     return !!(await db
       .prepare(
@@ -104,16 +108,31 @@ export async function reserveDailyAmount(db: D1Database, key: string, amount: nu
   }
 }
 
-/** Give back part of an amount reserved today with reserveDailyAmount (the
- *  reservation was an upper bound: app-ai.ts reserves the most a call can
- *  cost, then returns what it didn't use). Never below 0; errors logged. */
-export async function releaseDailyAmount(db: D1Database, key: string, amount: number): Promise<void> {
+/** Give back part of an amount reserved with reserveDailyAmount, on the
+ *  day it was reserved (the reservation was an upper bound: app-ai.ts
+ *  reserves the most a call can cost, then returns what it didn't use).
+ *  Never below 0; errors logged. */
+export async function releaseDailyAmount(db: D1Database, key: string, amount: number, day: string): Promise<void> {
   if (!(amount > 0)) return;
-  const day = new Date().toISOString().slice(0, 10);
   try {
     await db.prepare(`UPDATE daily_cap SET n = MAX(0, n - ?1) WHERE day = ?2 AND kind = ?3`).bind(amount, day, key).run();
   } catch (e) {
     console.error("releaseDailyAmount failed", String(e).slice(0, 200));
+  }
+}
+
+/** Add `amount` to the day's total for `key` with no limit: what was used
+ *  beyond a reservation (app-ai.ts: a model's own token count over the
+ *  estimate) still counts, so the next reservation sees it. Errors logged. */
+export async function addDailyAmount(db: D1Database, key: string, amount: number, day: string): Promise<void> {
+  if (!(amount > 0)) return;
+  try {
+    await db
+      .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?1, ?2, ?3) ON CONFLICT(day, kind) DO UPDATE SET n = n + ?3`)
+      .bind(day, key, amount)
+      .run();
+  } catch (e) {
+    console.error("addDailyAmount failed", String(e).slice(0, 200));
   }
 }
 
