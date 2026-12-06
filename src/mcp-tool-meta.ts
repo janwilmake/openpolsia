@@ -53,6 +53,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // set all four hints there too
   pendingApprovals: read("Pending Approvals"),
   overview: read("Company Overview"),
+  viewTest: read("View Test"),
 
   // The company (src/tools/)
   whoami: read("Current Company"),
