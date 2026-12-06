@@ -270,9 +270,16 @@ await test("Connect with Cloudflare: an expired or unknown state comes back to /
   assert.equal(res.headers.get("location"), ORIGIN + "/dashboard?domain_cf=expired");
   assert.match((await page("/dashboard?domain_cf=expired")).html, /<p class="notice">That Cloudflare link expired\. Ask Claude for a new one\.<\/p>/);
   assert.match((await page("/dashboard?domain_cf=failed")).html, /<p class="notice">Connect with Cloudflare didn't finish\. Ask Claude for a new link\.<\/p>/);
-  // Signed out at Cloudflare's return: sign in first, at the dashboard
+  // Signed out on Connect with Cloudflare's start: sign in, then back to the same start (its query kept)
+  const before = q(`SELECT value FROM verification`).length;
   const out = await call("/api/domains/cloudflare/start?company=c1&app=site&env=production");
-  assert.equal(out.headers.get("location"), ORIGIN + "/dashboard");
+  assert.match(String(out.headers.get("location")), /^https:\/\/accounts\.google\.com\//);
+  const rows = q(`SELECT value FROM verification`);
+  assert.equal(rows.length, before + 1);
+  assert.ok(String(rows.at(-1).value).includes("/api/domains/cloudflare/start?company=c1&app=site&env=production"), "the state keeps the start's address");
+  // ... and signed out at Cloudflare's callback: to the dashboard (sign-in there)
+  const cb = await call("/api/domains/cloudflare/callback?state=x&code=y");
+  assert.equal(cb.headers.get("location"), ORIGIN + "/dashboard");
 });
 
 await test("notices come from a fixed list: nothing from the URL is shown", async () => {
@@ -422,7 +429,7 @@ function doStorage() {
   };
 }
 /** The real CompanyDO on this storage; its apps a stub that counts crons */
-function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null) {
+function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null, withApps = false) {
   const d: any = new (class extends (CompanyDO as any) {
     constructor() {
       super();
@@ -444,6 +451,7 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     mirrorUsageNow: async () => {},
     stopObjects: async () => {},
     resumeCrons: () => {},
+    hasApps: () => withApps,
     // (deciding a card)
     cardActions: () => ({}),
     ownDomains: async () => ({}),
@@ -563,6 +571,47 @@ await test("a card the founder decides on an open dashboard (founderCard): no fo
   assert.equal(out.followUp?.answer, "$20", "the follow-up is in the answer");
 });
 
+await test("upkeep: a company with apps but no crons or trash still gets its alarm within a day (usage to D1, retired databases); one without apps none", async () => {
+  const DAY = 24 * 3600_000;
+  // A restart (ensureInit) of a company with an app
+  const st = doStorage();
+  const t0 = Date.now();
+  await doReq(makeDO(st, null, true).d, "/stats", "GET");
+  const at = await st.getAlarm();
+  assert.ok(at !== null && at >= t0 + DAY - 5000 && at <= Date.now() + DAY, "about a day away: " + at);
+  // The alarm: upkeep runs (logs, retired databases, usage), and it comes back in a day
+  const { d, runs, waits } = makeDO(st, null, true);
+  let swept = 0;
+  let mirrored = 0;
+  d._apps.sweepRetiredFacets = () => void swept++;
+  d._apps.mirrorUsageNow = async () => void mirrored++;
+  st.clearAlarm();
+  await d.alarm();
+  await Promise.all(waits);
+  assert.equal(swept, 1);
+  assert.equal(mirrored, 1);
+  assert.equal(runs.tasks, 0);
+  const next = await st.getAlarm();
+  assert.ok(next !== null && next > Date.now() + DAY - 5000 && next <= Date.now() + DAY, "again in a day: " + next);
+  // A cron sooner than that: the cron's time (upkeep never moves an earlier alarm)
+  const soon = Date.now() + 60_000;
+  st.clearAlarm();
+  await makeDO(st, soon, true).d.alarm();
+  assert.equal(await st.getAlarm(), soon);
+  // ensureAlarm (a task or the trash changed) keeps it at most a day away too
+  st.clearAlarm();
+  const e = makeDO(st, null, true).d;
+  await doReq(e, "/stats", "GET");
+  st.clearAlarm();
+  await e.ensureAlarm();
+  const ea = await st.getAlarm();
+  assert.ok(ea !== null && ea <= Date.now() + DAY);
+  // No apps: no alarm
+  const none = doStorage();
+  await doReq(makeDO(none, null, false).d, "/stats", "GET");
+  assert.equal(await none.getAlarm(), null);
+});
+
 await test("ensureInit after the move: no default routines added, the queued founder email dropped (it is in the inbox)", async () => {
   const st = await oldCompany();
   const { d, runs } = makeDO(st);
@@ -626,6 +675,14 @@ await test("a founder's email: stored in the inbox, no chat turn (no /inbound/fo
     setCompanyAiForTests(null);
   }
   // (The founder_email routine still fires with the AI off: mail-domain-test.ts)
+});
+
+await test("the MCP instructions and sendMessage don't point the founder at the company chat (it answers 410)", () => {
+  const mcpSrc = readFileSync(join(ROOT, "src/mcp.ts"), "utf8");
+  assert.ok(!/shows as a line in the company|company chat, so the founder/.test(mcpSrc));
+  assert.match(mcpSrc, /recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed/);
+  const op = readFileSync(join(ROOT, "src/llm-operator.ts"), "utf8");
+  assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
 });
 
 await test("the owner's AI health alert is off (no query, no email); the daily report has no AI warning", async () => {

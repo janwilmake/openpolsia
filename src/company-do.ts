@@ -46,6 +46,9 @@ import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
+
+/** The alarm runs its upkeep at least this often while a company has apps. */
+const UPKEEP_MS = 24 * 3600_000;
 import { removeAppDomain } from "./domains";
 import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
 import { SUPPORT_SCOPE, supportPrivilege, useUpSupportPrivilege, makeNormalTask } from "./support-tasks";
@@ -719,6 +722,20 @@ export class CompanyDO extends DurableObject<Env> {
     const purge = this.nextPurgeAt();
     const purgeAlarm = purge === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(purge, Date.now() + 1000));
     if (purgeAlarm !== null) await this.ctx.storage.setAlarm(purgeAlarm);
+    // ... and at most a day away while the company has apps (upkeep)
+    const upkeep = earlierAlarm(await this.ctx.storage.getAlarm(), this.upkeepAt());
+    if (upkeep !== null) await this.ctx.storage.setAlarm(upkeep);
+  }
+
+  /** The alarm's upkeep (usage to D1, retired app databases, logs) once
+   *  a day while the company has apps: with the company AI gone no task
+   *  or routine keeps the alarm going (company-ai.ts). Null without apps. */
+  private upkeepAt(): number | null {
+    try {
+      return this.apps.hasApps() ? Date.now() + UPKEEP_MS : null;
+    } catch {
+      return null;
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1975,6 +1992,9 @@ export class CompanyDO extends DurableObject<Env> {
     // ... or the next purge of the trash
     const purgeAt = this.nextPurgeAt();
     if (purgeAt !== null && (at === null || purgeAt < at)) at = Math.max(purgeAt, Date.now() + 1000);
+    // ... at most a day away while the company has apps (upkeep)
+    const upkeepAt = this.upkeepAt();
+    if (upkeepAt !== null && (at === null || upkeepAt < at)) at = upkeepAt;
     const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
     if (want !== null) await this.ctx.storage.setAlarm(want);
   }
@@ -2053,6 +2073,9 @@ export class CompanyDO extends DurableObject<Env> {
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
+    // Upkeep again in a day at most, while the company has apps
+    const upkeep = earlierAlarm(await this.ctx.storage.getAlarm(), this.upkeepAt());
+    if (upkeep !== null) await this.ctx.storage.setAlarm(upkeep);
     // Founder emails still waiting: answered now, and their alarm comes back
     if (companyAiEnabled() && ((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
     await this.keepFounderEmailAlarm();

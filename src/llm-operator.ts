@@ -346,6 +346,8 @@ export function scopedTools(ctx: OperatorContext) {
     if (out.sendMessage) {
       out.sendMessage = {
         ...out.sendMessage,
+        // The company chat can't be opened since the move to Claude (company-ai.ts)
+        description: "Keep a note in the company's internal log (for OpenPolsia support; the founder doesn't see it). To tell the founder something, say it in your answer.",
         execute: async ({ content }: { content: string }) => {
           const id = crypto.randomUUID();
           ctx.sql.exec("INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, 'mcp', ?)", id, `An outside agent (MCP) wrote:\n\n${String(content)}`, chatAt(ctx.sql));
