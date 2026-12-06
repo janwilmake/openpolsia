@@ -1,11 +1,19 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (agent-first trial).
 
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
+- [ ] **Agent-first trial** (PR open, off until `AGENT_TRIAL` is `1`; plan: `research/agent-first-trial.md`). After the security review: apply `migrations/0061_agent_trial.sql`, deploy, then set the var. Decide:
+  - the limits (3 trials a day per IP, 30 per network, 300 in all; 7 days);
+  - worker apps (database, AI) for trials: a fourth tier, yes or no;
+  - revoke the trial token at claim (built) or keep the agent connected.
+  - Follow-ups:
+    - [ ] **Stripe Provisioning**: email provider-request@stripe.com (hosting is a priority category).
+    - [ ] **Stripe Directory**: a public Stripe profile, and the MCP listing preview (docs.stripe.com/directory).
+    - [ ] Next sign-in route: Link agent identity (beta) or AgentID.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
@@ -42,6 +50,11 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] Later: Microsoft Copilot Studio (Partner Center), awesome-copilot (needs a root plugin.json in firmkit-agent; Claude can add it)
 
 ## In progress (Claude)
+
+- [ ] **Agent-first trial** (PR open): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
+  - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
+  - an OAuth "Try without an account" button for claude.ai and ChatGPT;
+  - the trial tier for worker apps.
 
 - [ ] **/agents: logo grid** (PR open): "Pick your AI" is logo + name tiles only; the table below keeps the details. Done before it: landing page's Other AI clients, Also works in, /features (#195); client pages, capability pages, /agents, sitemap (#194).
 

@@ -630,6 +630,19 @@ async function issueTokens(db: D1Database, grant: { id: string; client_id: strin
   return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: MCP_SCOPE });
 }
 
+/** An agent trial's one access token (mcp-trial.ts): no code, no refresh
+ *  token; it ends with the trial. Stored as a hash like every token, so
+ *  grantForAccessToken checks it as any other. The prefix optr_ makes a
+ *  leaked one easy to recognize. */
+export async function issueTrialToken(db: D1Database, grantId: string, clientId: string, resource: string, expiresAt: number): Promise<string> {
+  const access = randomToken("optr_");
+  await db
+    .prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
+    .bind(await hashOf(access), grantId, clientId, resource, expiresAt, Date.now())
+    .run();
+  return access;
+}
+
 /** The resource of a token request: none (the code's or token's own), or
  *  ours (with or without ?ref=: ourResource). */
 function resourceParam(p: URLSearchParams, resource: string): { ok: true } | { error: Response } {

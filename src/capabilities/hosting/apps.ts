@@ -385,6 +385,16 @@ function newPreviewToken(): string {
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alphabet[b % alphabet.length]).join("");
 }
 
+/** The company is an agent trial nobody claimed yet (agent_trial,
+ *  migrations/0061; a D1 without the table: false). */
+async function unclaimedTrial(db: D1Database, companyId: string): Promise<boolean> {
+  try {
+    return !!(await db.prepare(`SELECT 1 AS t FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`).bind(companyId).first());
+  } catch {
+    return false;
+  }
+}
+
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
  *  app's production lives on the subdomain itself), or a 404 page. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
@@ -405,6 +415,8 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     return Response.redirect(base + u.pathname + u.search, 301);
   }
   const hostname = new URL(request.url).hostname;
+  // A preview of an unclaimed agent trial (mcp-trial.ts): its guard
+  const trial = host.env === "preview" && (await unclaimedTrial(env.DB, company.id));
   return {
     companyId: company.id,
     slug: host.slug,
@@ -413,6 +425,7 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     token: host.token,
     via: "app-host",
     ...(ownHost ? { ownHost } : {}),
+    ...(trial ? { trial: true as const } : {}),
     // Search engines: its one address, or noindex (app-seo.ts)
     ...seoTarget(company, hostname, `${host.app}--${host.slug}`, host.env, ownHost)
   };

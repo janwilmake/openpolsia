@@ -1027,6 +1027,16 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true, tasks_created: 0 });
     }
 
+    // POST /owner: an agent trial's company was claimed (mcp-trial.ts): the
+    // founder's address and name, so their email (budget, posts) reaches
+    // them. Internal: only the worker calls it, after the claim
+    if (url.pathname === "/owner" && request.method === "POST") {
+      const body = await request.json<{ userEmail?: unknown; userName?: unknown }>().catch(() => ({}) as { userEmail?: unknown; userName?: unknown });
+      await this.ctx.storage.put({ userEmail: String(body.userEmail || "").slice(0, 320), userName: String(body.userName || "").slice(0, 200) });
+      mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, "the founder kept this company: an agent started it as a trial");
+      return Response.json({ ok: true });
+    }
+
     // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
     // Internal: only the worker calls these, after it checked the owner's
     // sign-in ---

@@ -169,6 +169,28 @@ export function deleteMessagePageHTML(title: string, message: string): string {
   return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/dashboard">Dashboard</a></p>`);
 }
 
+/** The claim page of an agent trial (mcp-trial.ts): the signed-in founder
+ *  keeps the company an agent started, with one click (a POST to the same
+ *  address). */
+export function claimPageHTML(v: { companyName: string; email: string; action: string }, brand: Brand = DEFAULT_BRAND): string {
+  const name = escapeHtml(v.companyName);
+  return page(
+    `Keep ${v.companyName}`,
+    `<h1>Keep ${name}?</h1>
+<p class="muted">An AI agent started this company on a ${escapeHtml(brand.name)} trial. It moves to your account, ${escapeHtml(v.email)}, with its apps, documents and files.</p>
+<div class="box">Only keep it if you asked an agent to start it. The agent's trial key stops; you connect your agent again with sign-in.</div>
+<form method="post" action="${escapeHtml(v.action)}">
+<div class="actions"><button type="submit" class="primary">Keep ${name}</button></div>
+</form>
+<p class="can">Not yours? Close this page: unclaimed trials are deleted.</p>`
+  );
+}
+
+/** A plain message page of the claim link (kept, used, ended, ...). */
+export function claimMessagePageHTML(title: string, message: string): string {
+  return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p>`);
+}
+
 /** What a live Stripe request's confirm page shows (stripe-approval-link.ts). */
 export interface LiveApprovalView {
   companyName: string;

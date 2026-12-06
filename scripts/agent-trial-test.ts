@@ -1,0 +1,573 @@
+// Checks for the agent-first trial (src/mcp/mcp-trial.ts,
+// research/agent-first-trial.md): node scripts/check.mjs trial. The real
+// worker (src/worker.ts) with D1 on Node's SQLite and a fake company DO
+// that records calls (the tools themselves are mcp-test's). Covered: the
+// switch (off: no /trial, no hint, trial tokens refused; claim links still
+// work); POST /trial (JSON only, the limits per IP, per ASN and in all, the
+// placeholder user, company, grant and token; the ref and client); a trial
+// connection's instructions, tool list (claimLink, the trial's tools only),
+// locked tools answered with the claim link and never sent to the DO,
+// updateCompany without the slug, whoami with the trial, the daily call
+// limit; both brands; the claim link (signed out: Google; a forged token;
+// another site's post; the page; the click moves the company, tells the
+// DO, revokes the trial token and deletes the placeholder user; twice;
+// another founder); expiry (everything deleted, the row kept); no mail to
+// .invalid; the preview guard (policy and banner); the metrics.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
+import {
+  CLAIM_PATH,
+  TRIALS_PER_IP,
+  TRIALS_PER_ASN,
+  TRIAL_CALLS_PER_DAY,
+  TRIAL_TOOLS,
+  expireTrials,
+  trialIdOfClaim,
+  trialMetrics
+} from "../src/mcp/mcp-trial";
+import { DAILY_CAPS } from "../src/platform/caps";
+import { sendPlatformEmail, undeliverable } from "../src/capabilities/email/mail";
+import { TRIAL_CSP, withTrialGuard } from "../src/capabilities/hosting/app-serve";
+import { parseAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in mcp-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const meta = () => ({ changes: Number((db.prepare("SELECT changes() AS n").get() as any).n), last_row_id: 0 });
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: meta() }),
+    run: async () => {
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: /^\s*(UPDATE|INSERT|DELETE)/i.test(q) ? meta() : { changes: 0, last_row_id: 0 } })
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+const main = new DatabaseSync(":memory:");
+main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(`
+  CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
+  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
+    subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT);
+`);
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0061_agent_trial"]) {
+  main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+}
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const nowIso = new Date().toISOString();
+for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.com"]]) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, nowIso, nowIso);
+}
+
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+const FIRMKIT = "https://firmkit.cc";
+
+async function sessionCookie(userId: string): Promise<string> {
+  const token = "sess_" + userId + "_" + crypto.randomUUID().replace(/-/g, "");
+  const exp = new Date(Date.now() + 7 * 86400_000).toISOString();
+  main.prepare(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), exp, token, nowIso, nowIso, userId);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
+  return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+}
+
+// ---------- A fake company DO: records what reaches it ----------
+
+const doCalls: { company: string; name: string; args: any }[] = [];
+const doFetches: { company: string; path: string; body: any }[] = [];
+const COMPANY_DO = {
+  idFromName: (n: string) => n,
+  get: (id: string) => ({
+    mcpTools: async () => mcpToolListWithoutCompany(),
+    mcpCall: async (_caller: unknown, name: string, args: any) => {
+      // As the DO: a name that isn't a company tool is unknown
+      if (!(await mcpToolListWithoutCompany()).some((t) => t.name === name)) return { unknownTool: true };
+      doCalls.push({ company: id, name, args });
+      const c = q(`SELECT id, slug, name FROM "company" WHERE id = ?`, id)[0];
+      return { content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { company: c, nextSkill: { skill: "start-my-business", why: "No website yet." } } : { ok: true, tool: name }) }], isError: false };
+    },
+    mcpAccountNote: async () => {},
+    appWalletFinal: async () => {},
+    fetch: async (req: Request) => {
+      const text = await req.text().catch(() => "");
+      doFetches.push({ company: id, path: new URL(req.url).pathname, body: text ? JSON.parse(text) : null });
+      return Response.json({ ok: true });
+    }
+  })
+};
+
+const env: any = {
+  DB,
+  COMPANY_DO,
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: SECRET,
+  GOOGLE_CLIENT_ID: "google-client",
+  GOOGLE_CLIENT_SECRET: "google-secret",
+  AGENT_TRIAL: "1"
+};
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+let ip = "203.0.113.1";
+async function call(input: string, init: RequestInit = {}, cf?: Record<string, unknown>): Promise<Response> {
+  const req = new Request(input, { redirect: "manual", ...init });
+  if (!req.headers.has("cf-connecting-ip")) req.headers.set("cf-connecting-ip", ip);
+  if (cf) (req as any).cf = cf;
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return res;
+}
+// No network: an outside fetch is a failure (mail never goes out)
+const fetched: string[] = [];
+globalThis.fetch = (async (input: any) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  fetched.push(url);
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+const JSON_HEADERS = { "content-type": "application/json" };
+let ipN = 10;
+/** A trial from a fresh address */
+async function startTrial(body: unknown = { idea: "Dog walking in Utrecht", client: "Claude Code" }, origin = ORIGIN, path = "/trial"): Promise<any> {
+  ip = `203.0.113.${ipN++}`;
+  const res = await call(origin + path, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+  assert.equal(res.status, 201, "trial started: " + (await res.clone().text()));
+  return res.json();
+}
+let rpcId = 1;
+async function rpc(token: string, method: string, params: unknown = {}, origin = ORIGIN): Promise<{ status: number; body: any }> {
+  const res = await call(origin + "/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, ...JSON_HEADERS, accept: "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params })
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+const toolCall = async (token: string, name: string, args: Record<string, unknown> = {}, origin = ORIGIN) => {
+  const r = await rpc(token, "tools/call", { name, arguments: args }, origin);
+  return { ...r.body.result, data: JSON.parse(r.body.result.content[0].text) };
+};
+const sameSite = (cookie: string) => ({ cookie, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" });
+
+// ---------- The switch ----------
+
+await test("off: no /trial, no hint on the 401, trial tokens refused", async () => {
+  const t = await startTrial();
+  env.AGENT_TRIAL = undefined;
+  try {
+    const res = await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: "{}" });
+    assert.equal(res.status, 404);
+    const anon = await call(ORIGIN + "/mcp", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
+    assert.equal(anon.status, 401);
+    assert.equal((await anon.json()).agent_trial, undefined, "no hint while off");
+    const r = await rpc(t.token, "tools/list");
+    assert.equal(r.status, 401);
+    assert.match(r.body.error_description, /paused/);
+  } finally {
+    env.AGENT_TRIAL = "1";
+  }
+  assert.equal((await rpc(t.token, "tools/list")).status, 200, "on again: works");
+});
+
+await test("on: the 401 of /mcp tells an agent without a browser how to start a trial", async () => {
+  const anon = await call(ORIGIN + "/mcp", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
+  assert.equal(anon.status, 401);
+  assert.match(anon.headers.get("www-authenticate") || "", /resource_metadata=/, "OAuth discovery unchanged");
+  assert.match((await anon.json()).agent_trial, /POST https:\/\/openpolsia\.com\/trial/);
+  const how = await call(ORIGIN + "/trial");
+  assert.equal(how.status, 200);
+  assert.match((await how.json()).start, /application\/json/);
+});
+
+// ---------- POST /trial ----------
+
+await test("POST /trial: JSON only (a form or text/plain post from another site is no trial), a JSON object", async () => {
+  ip = "198.51.100.200";
+  for (const ct of ["text/plain", "application/x-www-form-urlencoded", ""]) {
+    const res = await call(ORIGIN + "/trial", { method: "POST", headers: ct ? { "content-type": ct } : {}, body: "{}" });
+    assert.equal(res.status, 415, ct || "(none)");
+  }
+  assert.equal((await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: "[1]" })).status, 400);
+  assert.equal((await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: '{"idea": 5}' })).status, 400);
+  assert.equal((await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: "x".repeat(5000) })).status, 413);
+  // No CORS: a browser's preflight gets no Access-Control-Allow-Origin
+  const pre = await call(ORIGIN + "/trial", { method: "OPTIONS", headers: { origin: "https://evil.example", "access-control-request-method": "POST" } });
+  assert.equal(pre.headers.get("access-control-allow-origin"), null);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM agent_trial`)[0].n, 1, "none of these started one (only the first check's)");
+});
+
+let first: any;
+await test("POST /trial: a placeholder user, its company, a grant and a token; the answer has the setup and the claim link", async () => {
+  ip = "203.0.113.250";
+  const res = await call(ORIGIN + "/trial?ref=claude-code", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ idea: "Dog walking in Utrecht", client: "Claude Code" }) });
+  assert.equal(res.status, 201);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  first = await res.json();
+  assert.match(first.token, /^optr_[A-Za-z0-9_-]{43}$/);
+  assert.equal(first.mcp.url, "https://openpolsia.com/mcp");
+  assert.equal(first.mcp.headers.Authorization, "Bearer " + first.token);
+  assert.ok(first.claimUrl.startsWith("https://openpolsia.com/claim/"));
+  assert.match(first.setup.claudeCode, /^claude mcp add --transport http openpolsia https:\/\/openpolsia\.com\/mcp --header "Authorization: Bearer optr_/);
+  assert.match(first.setup.codex, /http_headers/);
+  assert.ok(first.tellFounder.includes(first.claimUrl));
+  assert.match(first.locked, /email/);
+  const t = q(`SELECT * FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0];
+  assert.equal(t.ref, "claude-code");
+  assert.equal(t.client, "Claude Code");
+  assert.ok(Math.abs(Date.parse(t.expires_at) - Date.now() - 7 * 86400_000) < 60_000, "7 days");
+  const user = q(`SELECT * FROM "user" WHERE id = ?`, t.user_id)[0];
+  assert.equal(user.email, `trial-${t.id}@trial.invalid`);
+  const company = q(`SELECT * FROM "company" WHERE id = ?`, t.company_id)[0];
+  assert.equal(company.user_id, t.user_id);
+  assert.equal(company.name, "Dog walking in Utrecht");
+  const grant = q(`SELECT * FROM mcp_grant WHERE id = ?`, t.grant_id)[0];
+  assert.equal(grant.client_id, "agent-trial");
+  assert.equal(grant.ref, "claude-code");
+  assert.equal(grant.user_id, t.user_id);
+  const tokens = q(`SELECT kind, expires_at, resource FROM mcp_token WHERE grant_id = ?`, t.grant_id);
+  assert.deepEqual(tokens.map((x) => x.kind), ["access"], "one access token, no refresh token");
+  assert.equal(tokens[0].resource, "https://openpolsia.com/mcp");
+  assert.equal(Number(tokens[0].expires_at), Date.parse(t.expires_at), "ends with the trial");
+  // The DO knows no founder address: no email goes anywhere for it
+  const init = doFetches.find((f) => f.company === t.company_id && f.path === "/init");
+  assert.ok(init);
+  assert.equal(init!.body.userEmail, undefined);
+  // The token is stored as a hash only
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_token WHERE token_hash = ?`, first.token)[0].n, 0);
+  // Without an idea: a surprise company
+  const s = await startTrial({});
+  assert.match(s.company.name, /^Surprise Co\./);
+});
+
+await test("limits: per IP address, per network (alerts the owner), in all", async () => {
+  ip = "192.0.2.77";
+  const post = (cf?: Record<string, unknown>) => call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: "{}" }, cf);
+  for (let i = 0; i < TRIALS_PER_IP; i++) assert.equal((await post()).status, 201, `trial ${i + 1}`);
+  const over = await post();
+  assert.equal(over.status, 429);
+  assert.match((await over.json()).error, /a day from one address/);
+  // IPv6: one /64 is one address
+  ip = "2001:db8:1:2::1";
+  for (let i = 0; i < TRIALS_PER_IP; i++) assert.equal((await post()).status, 201);
+  ip = "2001:db8:1:2:ffff::9";
+  assert.equal((await post()).status, 429, "same /64");
+  // Per ASN
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(nowIso.slice(0, 10), "trial_asn:64500", TRIALS_PER_ASN);
+  ip = "192.0.2.200";
+  const asn = await post({ asn: 64500 });
+  assert.equal(asn.status, 429);
+  assert.match((await asn.json()).error, /network/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'agent_trial_asn:64500'`)[0].n, 1, "owner alerted");
+  ip = "192.0.2.201";
+  assert.equal((await post({ asn: 64501 })).status, 201, "another network");
+  // In all
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'agent_trial', ?) ON CONFLICT(day, kind) DO UPDATE SET n = excluded.n`).run(nowIso.slice(0, 10), DAILY_CAPS.agent_trial);
+  ip = "192.0.2.202";
+  assert.equal((await post()).status, 429);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'agent_trial_cap'`)[0].n, 1);
+  main.prepare(`UPDATE daily_cap SET n = 0 WHERE kind = 'agent_trial'`).run();
+});
+
+// ---------- A trial connection ----------
+
+await test("initialize: the trial's instructions with the claim link first", async () => {
+  const r = await rpc(first.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "1" } });
+  assert.equal(r.status, 200);
+  const ins: string = r.body.result.instructions;
+  assert.ok(ins.startsWith("AGENT TRIAL"), ins.slice(0, 80));
+  assert.ok(ins.includes(first.claimUrl));
+  assert.match(ins, /Locked until the founder claims/);
+  // A founder's normal instructions follow (unchanged)
+  assert.match(ins, /OpenPolsia: the founder's companies/);
+});
+
+await test("tools/list: claimLink and the trial's tools only", async () => {
+  const r = await rpc(first.token, "tools/list");
+  const names: string[] = r.body.result.tools.map((t: any) => t.name);
+  assert.equal(names[0], "claimLink");
+  for (const n of ["whoami", "uploadLink", "deployApp", "testApp", "writeFile", "readFile", "listApps", "appLogs", "overview", "listCompanies"]) assert.ok(names.includes(n), n);
+  for (const n of ["promoteApp", "rollbackApp", "sendMail", "stripeWrite", "stripeRead", "setupPayments", "createCompany", "deleteCompany", "billing", "wallet", "uploadSecretLink", "deleteSecret", "connectSocial", "sendToList", "fileLink", "copyFile", "setupDomain", "assignDomain", "decideCard", "proposeCard", "pendingApprovals", "createRepo", "repoCloneLink", "setRoutineTrigger", "sendWeeklyUpdate", "uploadFiles", "listConnections", "revokeConnection", "activateCompany"]) {
+    assert.ok(!names.includes(n), `${n} is locked`);
+  }
+  for (const n of names) assert.ok(n === "claimLink" || TRIAL_TOOLS.includes(n), `${n} is a trial tool`);
+  const claim = r.body.result.tools[0];
+  assert.equal(claim.title, "Claim Link");
+  assert.equal(claim.annotations.readOnlyHint, true);
+  // Every trial tool still exists (a renamed tool would silently vanish)
+  const all = new Set([...(await mcpToolListWithoutCompany()).map((t) => t.name), "listCompanies", "switchCompany", "overview"]);
+  for (const n of TRIAL_TOOLS) assert.ok(all.has(n), `${n} exists`);
+});
+
+await test("a locked tool: one line and the claim link, nothing reaches the company DO", async () => {
+  const before = doCalls.length;
+  for (const [name, args] of [["promoteApp", { app: "site" }], ["sendMail", { to: "a@example.com", subject: "x", body: "y" }], ["stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds" }], ["createCompany", { method: "idea", text: "x" }], ["uploadSecretLink", { name: "X" }], ["pendingApprovals", {}], ["billing", { action: "subscribe" }]] as const) {
+    const a = await toolCall(first.token, name, args as any);
+    assert.equal(a.isError, true, name);
+    assert.match(a.data.error, /locked in an agent trial/, name);
+    assert.equal(a.data.claimUrl, first.claimUrl, name);
+  }
+  assert.equal(doCalls.length, before, "the DO got none of them");
+  // An unknown tool is still unknown (not "locked"), and never reaches the
+  // DO (an allowlist: a name the DO might still take is refused here);
+  // an old name from a cached list maps to its locked tool
+  const r = await rpc(first.token, "tools/call", { name: "noSuchTool", arguments: {} });
+  assert.equal(r.body.error.code, -32602);
+  const old = await toolCall(first.token, "stripeRequest", { mode: "live", method: "GET", path: "/v1/balance" });
+  assert.match(old.data.error, /locked in an agent trial/);
+  assert.equal(doCalls.length, before, "still nothing reached the DO");
+});
+
+await test("allowed tools reach the DO; updateCompany without the slug; whoami and claimLink carry the trial", async () => {
+  const deploy = await toolCall(first.token, "deployApp", { app: "site" });
+  assert.equal(deploy.isError, false);
+  assert.equal(doCalls.at(-1)!.name, "deployApp");
+  const slug = await toolCall(first.token, "updateCompany", { slug: "paypal-login" });
+  assert.equal(slug.isError, true);
+  assert.match(slug.data.error, /slug/i);
+  assert.notEqual(doCalls.at(-1)!.name, "updateCompany");
+  const named = await toolCall(first.token, "updateCompany", { name: "Utrecht Dogs", description: "Walks" });
+  assert.equal(named.isError, false);
+  assert.equal(doCalls.at(-1)!.name, "updateCompany");
+  const who = await toolCall(first.token, "whoami");
+  assert.equal(who.data.trial.claimUrl, first.claimUrl);
+  assert.ok(who.data.company, "the DO's answer stays");
+  const claim = await toolCall(first.token, "claimLink");
+  assert.equal(claim.isError, false);
+  assert.equal(claim.data.claimUrl, first.claimUrl);
+  assert.equal(claim.data.expiresAt, first.expiresAt);
+  // Not for a founder's connection: no claimLink there (checked below too)
+});
+
+await test("the daily call limit of a trial", async () => {
+  const t = await startTrial();
+  const grant = q(`SELECT grant_id FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0].grant_id;
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(nowIso.slice(0, 10), `mcp_day:${grant}`, TRIAL_CALLS_PER_DAY);
+  const a = await rpc(t.token, "tools/call", { name: "whoami", arguments: {} });
+  assert.equal(a.body.result.isError, true);
+  assert.match(a.body.result.content[0].text, new RegExp(`${TRIAL_CALLS_PER_DAY} calls a day`));
+});
+
+await test("Firmkit: the same trial on firmkit.cc, the token only there, the same tools", async () => {
+  const f = await startTrial({ idea: "Bike repair" }, FIRMKIT);
+  assert.equal(f.mcp.url, "https://firmkit.cc/mcp");
+  assert.ok(f.claimUrl.startsWith("https://firmkit.cc/claim/"));
+  assert.match(f.setup.claudeCode, /claude mcp add --transport http firmkit https:\/\/firmkit\.cc\/mcp/);
+  const company = q(`SELECT c.brand FROM agent_trial t JOIN "company" c ON c.id = t.company_id ORDER BY t.created_at DESC LIMIT 1`)[0];
+  assert.equal(company.brand, "firmkit");
+  assert.equal((await rpc(f.token, "tools/list", {}, ORIGIN)).status, 401, "bound to firmkit.cc/mcp");
+  const fk = await rpc(f.token, "tools/list", {}, FIRMKIT);
+  const op = await rpc(first.token, "tools/list");
+  const norm = (tools: any[]) => JSON.stringify(tools.map((t) => [t.name, t.description])).replace(/Firmkit/g, "OpenPolsia").replace(/firmkit\.cc/g, "openpolsia.com").replace(/firmkit\.cloud/g, "openpolsia.app");
+  assert.equal(norm(fk.body.result.tools), norm(op.body.result.tools), "identical but for the brand");
+  const ins = (await rpc(f.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } }, FIRMKIT)).body.result.instructions;
+  assert.ok(ins.includes(f.claimUrl));
+  assert.ok(!/OpenPolsia/.test(ins), "in Firmkit");
+});
+
+// ---------- The claim ----------
+
+await test("claim link: signed out goes to Google; a forged or malformed token is unknown", async () => {
+  const path = new URL(first.claimUrl).pathname;
+  const out = await call(ORIGIN + path);
+  assert.equal(out.status, 302);
+  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  const cookie = await sessionCookie("u1");
+  const [id] = path.slice(CLAIM_PATH.length).split(".");
+  for (const bad of [`${id}.${"A".repeat(43)}`, id, "x"]) {
+    const res = await call(ORIGIN + CLAIM_PATH + bad, { headers: { cookie } });
+    assert.equal(res.status, 404, bad);
+  }
+  assert.equal(await trialIdOfClaim(env, path.slice(CLAIM_PATH.length)), id);
+});
+
+await test("claim: the page, another site's post refused, the click moves the company and stops the trial token", async () => {
+  const path = new URL(first.claimUrl).pathname;
+  const t = q(`SELECT * FROM agent_trial WHERE id = ?`, path.slice(CLAIM_PATH.length).split(".")[0])[0];
+  const cookie = await sessionCookie("u1");
+  const page = await call(ORIGIN + path, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Keep Dog walking in Utrecht\?/);
+  assert.match(html, /founder@example\.com/);
+  assert.match(html, /<form method="post"/);
+  assert.match(page.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
+  const cross = await call(ORIGIN + path, { method: "POST", headers: { cookie, "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" }, body: "" });
+  assert.equal(cross.status, 403);
+  assert.equal(q(`SELECT claimed_at FROM agent_trial WHERE id = ?`, t.id)[0].claimed_at, null);
+
+  const kept = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body: "" });
+  assert.equal(kept.status, 200);
+  assert.match(await kept.text(), /is yours/);
+  const row = q(`SELECT * FROM agent_trial WHERE id = ?`, t.id)[0];
+  assert.ok(row.claimed_at);
+  assert.equal(row.claimed_by, "u1");
+  const company = q(`SELECT user_id, last_used_at FROM "company" WHERE id = ?`, t.company_id)[0];
+  assert.equal(company.user_id, "u1");
+  assert.ok(company.last_used_at);
+  assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, t.grant_id)[0].revoked_at, "trial grant revoked");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_token WHERE grant_id = ?`, t.grant_id)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE id = ?`, t.user_id)[0].n, 0, "placeholder user gone");
+  const owner = doFetches.find((f) => f.company === t.company_id && f.path === "/owner");
+  assert.deepEqual(owner?.body, { userEmail: "founder@example.com", userName: "u1" });
+  // The trial token stops, with what to do
+  const r = await rpc(first.token, "tools/list");
+  assert.equal(r.status, 401);
+  assert.match(r.body.error_description, /claimed by its founder or has ended/);
+  // Again: it's theirs; another founder: claimed already
+  const again = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body: "" });
+  assert.equal(again.status, 200);
+  assert.match(await again.text(), /kept this company already/);
+  const other = await sessionCookie("u2");
+  const theirs = await call(ORIGIN + path, { headers: { cookie: other } });
+  assert.equal(theirs.status, 410);
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = ?`, t.company_id)[0].user_id, "u1");
+});
+
+await test("claim works while the switch is off (founders keep what was made)", async () => {
+  const t = await startTrial();
+  env.AGENT_TRIAL = "0";
+  try {
+    const cookie = await sessionCookie("u2");
+    const path = new URL(t.claimUrl).pathname;
+    const res = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body: "" });
+    assert.equal(res.status, 200);
+  } finally {
+    env.AGENT_TRIAL = "1";
+  }
+});
+
+await test("a founder's own connection has no claimLink (the trial's tool)", async () => {
+  // A founder grant with an access token, made directly
+  const grantId = crypto.randomUUID();
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, 'u1', NULL, 'full', 'c-x', 'Claude', ?)`).run(grantId, nowIso);
+  const { issueTrialToken } = await import("../src/mcp/mcp-oauth");
+  const token = await issueTrialToken(DB, grantId, "c-x", "https://openpolsia.com/mcp", Date.now() + 3600_000);
+  const r = await rpc(token, "tools/list");
+  const names: string[] = r.body.result.tools.map((t: any) => t.name);
+  assert.ok(!names.includes("claimLink"));
+  assert.ok(names.includes("promoteApp") && names.includes("sendMail"), "a founder keeps everything");
+  const c = await rpc(token, "tools/call", { name: "claimLink", arguments: {} });
+  assert.equal(c.body.error.code, -32602, "unknown for a founder");
+  const ins = (await rpc(token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } })).body.result.instructions;
+  assert.ok(!ins.includes("AGENT TRIAL"));
+});
+
+// ---------- Expiry ----------
+
+await test("expiry: an unclaimed trial past its end is deleted (company, user, grant); the row stays; its link ends", async () => {
+  const t = await startTrial();
+  const row = q(`SELECT * FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0];
+  main.prepare(`UPDATE agent_trial SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), row.id);
+  // Expired already: the token is refused before the cron runs
+  assert.equal((await rpc(t.token, "tools/list")).status, 401);
+  const waits: Promise<unknown>[] = [];
+  const n = await expireTrials(env, (p) => waits.push(p));
+  await Promise.all(waits.map((p) => Promise.resolve(p).catch(() => {})));
+  assert.ok(n >= 1);
+  const after = q(`SELECT * FROM agent_trial WHERE id = ?`, row.id)[0];
+  assert.ok(after.ended_at);
+  assert.equal(after.end_reason, "expired");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, row.company_id)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE id = ?`, row.user_id)[0].n, 0);
+  assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, row.grant_id)[0].revoked_at);
+  assert.ok(doFetches.some((f) => f.company === row.company_id && f.path === "/destroy"), "the DO's data destroyed");
+  const cookie = await sessionCookie("u1");
+  assert.equal((await call(ORIGIN + new URL(t.claimUrl).pathname, { headers: { cookie } })).status, 410);
+  // A claimed company is never expired
+  const claimed = q(`SELECT * FROM agent_trial WHERE claimed_at IS NOT NULL LIMIT 1`)[0];
+  main.prepare(`UPDATE agent_trial SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), claimed.id);
+  await expireTrials(env, () => {});
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, claimed.company_id)[0].n, 1);
+});
+
+// ---------- Mail, the preview guard, the numbers ----------
+
+await test("no email to a trial's placeholder address (.invalid)", async () => {
+  assert.equal(undeliverable("trial-x@trial.invalid"), true);
+  assert.equal(undeliverable("Name <trial-x@trial.invalid>"), true);
+  assert.equal(undeliverable("founder@example.com"), false);
+  const before = fetched.length;
+  assert.equal(await sendPlatformEmail("re_test", { to: "trial-x@trial.invalid", subject: "s", text: "t" }), false);
+  assert.equal(fetched.length, before, "nothing sent");
+});
+
+await test("an unclaimed trial's preview: the policy on every answer, the banner on HTML pages", async () => {
+  const page = new Response("<!doctype html><html><body class=x><h1>Hi</h1></body></html>", { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'self'" } });
+  const guarded = await withTrialGuard(page, "Firmkit", "GET");
+  const csp = guarded.headers.get("content-security-policy") || "";
+  assert.ok(csp.includes("default-src 'self'") && csp.includes(TRIAL_CSP), "the app's policy and ours");
+  const html = await guarded.text();
+  assert.match(html, /<body class=x><div role="alert"[^>]*>Draft made by an AI agent on a Firmkit trial/);
+  const head = await withTrialGuard(new Response(null, { headers: { "content-type": "text/html" } }), "Firmkit", "HEAD");
+  assert.ok((head.headers.get("content-security-policy") || "").includes(TRIAL_CSP));
+  const css = await withTrialGuard(new Response("a{}", { headers: { "content-type": "text/css" } }), "Firmkit", "GET");
+  assert.equal(await css.text(), "a{}");
+  assert.ok((css.headers.get("content-security-policy") || "").includes(TRIAL_CSP));
+  // The host: a trial's preview is marked, a claimed one's and a live host aren't
+  const open = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NULL AND t.ended_at IS NULL LIMIT 1`)[0];
+  const claimed = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NOT NULL LIMIT 1`)[0];
+  const target = async (host: string) => {
+    const parsed = parseAppHost(host);
+    assert.ok(parsed, host);
+    return resolveAppHost(new Request(`https://${host}/`), env, parsed!);
+  };
+  assert.equal(((await target(`shop--preview-tok12345--${open.slug}.openpolsia.app`)) as any).trial, true);
+  assert.equal(((await target(`shop--${open.slug}.openpolsia.app`)) as any).trial, undefined, "live host: no guard (nothing is live)");
+  assert.equal(((await target(`shop--preview-tok12345--${claimed.slug}.openpolsia.app`)) as any).trial, undefined, "claimed: no guard");
+});
+
+await test("metrics: started, claimed and expired; by ref and client", async () => {
+  const m = await trialMetrics(DB);
+  const today = m.days.find((d) => d.day === nowIso.slice(0, 10))!;
+  assert.ok(today.started >= 10);
+  assert.ok(today.claimed >= 2);
+  assert.ok(today.expired >= 1);
+  const cc = m.sources.find((s) => s.ref === "claude-code" && s.client === "Claude Code")!;
+  assert.equal(cc.started, 1);
+  assert.equal(cc.claimed, 1);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

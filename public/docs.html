@@ -167,6 +167,17 @@
       See <a href="/pricing">pricing</a>. Your plan, card and invoices: <a href="/billing">billing</a>.
     </p>
 
+    <h3 id="agent-trial">Agent trial: start without signing in</h3>
+    <p>
+      An agent with a shell can start a trial company itself, before anyone signs in:
+      <code>POST https://openpolsia.com/trial</code> with <code>Content-Type: application/json</code>
+      (body optional: <code>{"idea": "...", "client": "Claude Code"}</code>). The answer has a bearer token for
+      <code>https://openpolsia.com/mcp</code> (header <code>Authorization: Bearer …</code>, with ready lines for Claude Code,
+      Codex and JSON configs) and a claim link. Open the claim link and sign in with Google to keep the company;
+      unclaimed trials are deleted after 7 days. Until it is claimed, a trial builds and tests previews, documents and
+      files only: nothing goes live, no email, posts or payments. A 404 means trials are off right now.
+    </p>
+
     <h3 id="tools">What your assistant can do</h3>
     <table>
       <tr><th>Companies</th><td>Create, list and switch companies; rename; billing links; connected apps; delete a company (by your own click). <code>whoami</code> <code>listCompanies</code> <code>switchCompany</code> <code>createCompany</code> <code>activateCompany</code> <code>updateCompany</code> <code>billing</code> <code>listConnections</code> <code>revokeConnection</code> <code>deleteCompany</code></td></tr>

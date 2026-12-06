@@ -68,6 +68,22 @@ import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
+import {
+  CLAIM_TOOL,
+  TRIAL_CALLS_PER_DAY,
+  TRIAL_TOOLS,
+  TRIAL_UPDATE_COMPANY_ARGS,
+  claimLinkAnswer,
+  isTrialGrant,
+  trialHint,
+  trialInstructions,
+  trialOfGrant,
+  trialOn,
+  trialOpen,
+  trialRefusal,
+  trialView,
+  type TrialRow
+} from "./mcp-trial";
 import mcpPageHTML from "../../public/mcp.html";
 import { landingHTML } from "../platform/pages/landing";
 /** The landing page with its shared parts (pages/landing.ts) */
@@ -134,7 +150,7 @@ const CORS = {
 export function mcpInstructions(
   company: Pick<McpCompany, "id" | "name"> | null,
   next?: NextSkill | null,
-  { chatgpt = false, origin = "https://openpolsia.com", onboarding = null as Onboarding | null } = {}
+  { chatgpt = false, origin = "https://openpolsia.com", onboarding = null as Onboarding | null, trial = null as { claimUrl: string; expiresAt: string } | null } = {}
 ): string {
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
@@ -145,6 +161,8 @@ export function mcpInstructions(
       ? `The founder has no company yet. ${onboardingStep(onboarding)}`
       : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
   return [
+    // An agent trial (mcp-trial.ts): what it is and the claim link first
+    ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on this session's company.`,
     chatgpt
       ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, stripeEvents). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`
@@ -215,10 +233,12 @@ export function argsSummary(args: unknown, tool = ""): string {
 /** 401: the metadata URL carries the request's ref (/mcp?ref=mcp-so), so
  *  the metadata names that address as the resource and the client's
  *  authorization request brings the ref along (mcp-oauth.ts, cleanRef) */
-function unauthorized(issuer: string, ref: string | null, error?: string): Response {
+function unauthorized(issuer: string, ref: string | null, error?: string, hint?: string): Response {
   const params = [`resource_metadata="${resourceMetadataUrl(issuer, ref)}"`];
   if (error) params.push(`error="invalid_token"`, `error_description="${error.replace(/"/g, "'")}"`);
-  return reply({ error: error ? "invalid_token" : "unauthorized", error_description: error || "Sign in: this server uses OAuth" }, 401, {
+  // With agent trials on (mcp-trial.ts): how an agent without a browser
+  // starts one, in the body only (OAuth clients follow the header)
+  return reply({ error: error ? "invalid_token" : "unauthorized", error_description: error || "Sign in: this server uses OAuth", ...(hint ? { agent_trial: hint } : {}) }, 401, {
     "WWW-Authenticate": `Bearer ${params.join(", ")}`
   });
 }
@@ -252,10 +272,22 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   const ref = refOf(url);
   const auth = request.headers.get("authorization") || "";
   const m = auth.match(/^Bearer\s+(\S+)$/i);
-  if (!m) return unauthorized(issuer, ref);
+  const hint = trialOn(env) ? trialHint(issuer) : undefined;
+  if (!m) return unauthorized(issuer, ref, undefined, hint);
   const found = await grantForAccessToken(env.DB, m[1], resourceOf(issuer));
-  if ("error" in found) return unauthorized(issuer, ref, found.error);
+  // A trial token (optr_) that stopped: claimed, ended or expired
+  const trialGone = "This agent trial was claimed by its founder or has ended. Connect again with sign-in (OAuth), without the trial token.";
+  if ("error" in found) return unauthorized(issuer, ref, m[1].startsWith("optr_") ? trialGone : found.error, hint);
   const grant = found.grant;
+  // An agent trial (mcp-trial.ts): only while the switch is on and the
+  // trial is open; its tools, instructions and limits below
+  let trial: TrialRow | null = null;
+  if (isTrialGrant(grant)) {
+    if (!trialOn(env)) return unauthorized(issuer, ref, "Agent trials are paused. Connect with sign-in (OAuth) instead.");
+    trial = await trialOfGrant(env.DB, grant.id);
+    if (!trialOpen(trial)) return unauthorized(issuer, ref, trialGone);
+  }
+  const trialInfo = trial ? await trialView(env, issuer, trial) : null;
   // A client that left the ref out of its authorization request still
   // calls the address it was given: its grant takes that ref, once
   if (ref && !grant.ref) {
@@ -367,7 +399,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id) }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -415,7 +447,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id) }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -423,7 +455,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const tools = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const all = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
+      const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all;
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
@@ -439,8 +473,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, MCP_CALLS_PER_MINUTE))) {
         return done({ content: [{ type: "text", text: `Limit: ${MCP_CALLS_PER_MINUTE} calls a minute. Wait a minute.` }], isError: true });
       }
-      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, MCP_CALLS_PER_DAY))) {
-        return done({ content: [{ type: "text", text: `Limit: ${MCP_CALLS_PER_DAY} calls a day for this connection. Try again tomorrow (UTC).` }], isError: true });
+      const perDay = trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY;
+      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, perDay))) {
+        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).` }], isError: true });
       }
       const started = Date.now();
       let answer: McpCallAnswer;
@@ -465,6 +500,16 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           }
         }
         const target = named ?? state.company;
+        // An agent trial (mcp-trial.ts): claimLink, and only the trial's
+        // tools (an allowlist: any other name never reaches the DO); a
+        // locked one answers with the claim link. Its slug stays
+        if (trial && !refused) {
+          if (name === CLAIM_TOOL.name) refused = await claimLinkAnswer(env, issuer, trial);
+          else if (!TRIAL_TOOLS.includes(name)) refused = companyTool || ACCOUNT_TOOL_NAMES.includes(name) ? await trialRefusal(env, issuer, trial, name) : { unknownTool: true };
+          else if (name === "updateCompany" && Object.keys(callArgs).some((k) => !TRIAL_UPDATE_COMPANY_ARGS.includes(k))) {
+            refused = await trialRefusal(env, issuer, trial, "Changing the slug");
+          }
+        }
         const own = refused ?? (await runAccountTool(env, (p) => ctx.waitUntil(p), named ? { ...state, company: named } : state, name, callArgs));
         const app =
           !own && target
@@ -476,6 +521,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           answer = await stubOf(target.id).mcpCall({ ...caller(), companyArg: !!named }, name, callArgs);
           // A fresh stage for the instructions (stageOf)
           if (name === "whoami") rememberStage(target.id, nextSkillOf(answer));
+          // A trial's whoami says so, with the claim link
+          if (name === "whoami" && trialInfo) answer = withTrial(answer, trialInfo);
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
         console.error("mcp call failed", name, String((e as Error)?.message || e).slice(0, 200));
@@ -505,6 +552,19 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     }
     default:
       return reply(rpcError(id, -32601, `Method not found: ${String(msg.method).slice(0, 64)}`), modern ? 404 : 200);
+  }
+}
+
+/** whoami's answer with the agent trial in it (left as it is when it isn't
+ *  a JSON object). */
+function withTrial(answer: McpCallAnswer, trial: Record<string, unknown>): McpCallAnswer {
+  if ("unknownTool" in answer || answer.isError || answer.content[0]?.type !== "text") return answer;
+  try {
+    const v = JSON.parse(answer.content[0].text);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return answer;
+    return { ...answer, content: [{ type: "text", text: JSON.stringify({ trial, ...v }, null, 1) }, ...answer.content.slice(1)] };
+  } catch {
+    return answer;
   }
 }
 

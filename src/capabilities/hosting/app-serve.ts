@@ -74,6 +74,35 @@ export interface AppTarget {
   canonical?: string;
   /** Not to be indexed: a preview, or an inactive company's app (app-seo.ts) */
   noindex?: true;
+  /** A preview of an agent trial's company not claimed yet (mcp-trial.ts):
+   *  served with withTrialGuard */
+  trial?: true;
+}
+
+/** An unclaimed agent trial's preview: no form may post, and no script may
+ *  send what was typed, to another site. Added as a policy of its own, so
+ *  the page's own policy (header or meta) can only narrow it. */
+export const TRIAL_CSP = "form-action 'none'; connect-src 'self'";
+const TRIAL_BANNER_MAX = 4 * 1024 * 1024;
+
+/** A preview of an unclaimed agent trial (AppTarget.trial): TRIAL_CSP on
+ *  every answer, and on an HTML page a banner at the top saying it is a
+ *  draft an AI agent made, not to type passwords or payment details into.
+ *  The banner is a hint (the page's own script could hide it); the policy
+ *  is the guard. */
+export async function withTrialGuard(res: Response, brandName: string, method: string): Promise<Response> {
+  const headers = new Headers(res.headers);
+  headers.append("Content-Security-Policy", TRIAL_CSP);
+  const html = /^text\/html\b/i.test(headers.get("content-type") || "");
+  if (!html || method !== "GET" || res.status !== 200 || !res.body) return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  const text = await res.text();
+  if (text.length > TRIAL_BANNER_MAX) return new Response(text, { status: res.status, headers });
+  const banner =
+    `<div role="alert" style="position:sticky;top:0;z-index:2147483647;margin:0;padding:8px 12px;background:#fff6e0;color:#111;border-bottom:1px solid #f0c36d;font:14px/1.4 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;text-align:center">` +
+    `Draft made by an AI agent on a ${brandName.replace(/[<>&"]/g, "")} trial. Don't enter passwords or payment details here.</div>`;
+  const body = /<body\b[^>]*>/i.test(text) ? text.replace(/<body\b[^>]*>/i, (tag) => tag + banner) : banner + text;
+  headers.delete("content-length");
+  return new Response(body, { status: res.status, headers });
 }
 
 // ---------- Runtime types not yet in @cloudflare/workers-types ----------

@@ -115,6 +115,10 @@ export interface Env {
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
   OPENAI_APPS_CHALLENGE?: string;
+  /** "1": agents may start a trial company without a sign-in (POST /trial,
+   *  mcp-trial.ts). Anything else (the default) is the kill switch: no new
+   *  trials, trial tokens refused; claim links and expiry keep working */
+  AGENT_TRIAL?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;
