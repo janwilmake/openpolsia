@@ -62,7 +62,7 @@ Kind: **P** platform, with the tests it meets (1 our account, 2 shared risk, 3 m
 | **Screenshots and PDFs** | P 4 | D | `env.BROWSER`, `screenshotPage` | #173 |
 | **Funnel by source**: visitors → sign-ups → paid per `?ref=` | P 4 | T | Per store and source, on `/admin/metrics` | #161 |
 | **SEO basics**: robots, sitemap, noindex, canonical, IndexNow, page check | P 4 | T | Edge files for every app | #187, #189 |
-| **Newsletter / list**: double opt-in, Turnstile, `sendToList` | P 1, 2, 3 | T→P | Merged; migration 0059 before deploy (TODO.md) | #190 |
+| **Newsletter / list**: double opt-in, Turnstile, `sendToList` | P 1, 2, 3 | T→P | Live (migration 0059 applied) | #190 |
 | **Social posting II, partly**: Threads, TikTok (sandbox), Mastodon, Telegram, Discord live; Instagram, Facebook Pages, LinkedIn pages, YouTube, Reddit, Pinterest coded, waiting on approvals or keys | P 1, 2, 3 | T | One connect and post flow per network | #178, #181, #186, #191 |
 | **Scheduled posts**, threads, `listPosts`, `deletePost`, numbers per post | P 3, 4 | T | Scheduled cards, frozen at approval | #192 |
 
