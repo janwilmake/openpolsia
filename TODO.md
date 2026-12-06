@@ -16,7 +16,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] Telegram and Discord ([#191](https://github.com/janwilmake/openpolsia/pull/191)) need nothing: on with the deploy.
   - [ ] **Scheduling, threads, listPosts, deletePost, numbers per post** ([#192](https://github.com/janwilmake/openpolsia/pull/192)): review and merge (no migration). For numbers and deleting, request at app review: Threads `threads_manage_insights` + `threads_delete` (+ `threads_manage_replies` if replies get refused), Instagram `instagram_business_manage_insights`, Facebook `read_insights` + `pages_manage_engagement`; then add them to `META_SCOPES` / the Login configuration. LinkedIn post numbers need Member Post Analytics (partner-only); TikTok's need `video.list` (not built).
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
-- [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, LinkedIn page API).
+- [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
 - [ ] **ChatGPT reviewer login**: A (a separate Google account for reviewers) or B (a password login, about 1 day of work).
@@ -71,6 +71,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
 - 6 Dec (night): weekly review reminders live (#166, first run 07:00 UTC), SEO basics live (#187), new post card (#185), upload link fix (#184), TikTok demo video + review submitted.
 - 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
 - Live: email from apps with attachments (#170), social posting with Bluesky now and LinkedIn/X once keys are set (#172), AI + PDFs/screenshots in apps (#173), booking (#171), downloads + `copyFile` (#169), wave 1 launch kit (#168), onboarding (#165), funnel per store (#161), pages per AI client (#157).
