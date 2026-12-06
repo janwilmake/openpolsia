@@ -1,0 +1,89 @@
+# AI recommendation tracker (scripts/ai-recommend-check.ts): monthly on the
+# first Monday, or by hand (Actions > AI recommendation tracker > Run
+# workflow). Asks Claude, OpenAI and Perplexity founder questions with web
+# search, writes research/ai-recommend/<date>.md and .json, and opens a PR
+# with them. Secrets: ANTHROPIC_API_KEY, OPENAI_API_KEY, PERPLEXITY_API_KEY
+# (a provider without its secret is skipped). About $10 a run.
+name: AI recommendation tracker
+
+on:
+  schedule:
+    - cron: "0 7 * * 1" # every Monday 07:00 UTC; the first step lets only the first Monday through
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Runs per question"
+        default: "3"
+      providers:
+        description: "Providers (comma-separated; empty = all with a key)"
+        default: ""
+      max_usd:
+        description: "Cost cap in USD"
+        default: "20"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ai-recommend
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: First Monday only (cron)
+        id: when
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%d)" -gt 7 ]; then
+            echo "go=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.when.outputs.go == 'yes'
+
+      - uses: actions/setup-node@v4
+        if: steps.when.outputs.go == 'yes'
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        if: steps.when.outputs.go == 'yes'
+        run: npm ci
+
+      - name: Ask the AIs
+        if: steps.when.outputs.go == 'yes'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          RUNS: ${{ inputs.runs || '3' }}
+          PROVIDERS: ${{ inputs.providers || '' }}
+          MAX_USD: ${{ inputs.max_usd || '20' }}
+        run: |
+          args="--runs $RUNS --max-usd $MAX_USD"
+          if [ -n "$PROVIDERS" ]; then args="$args --providers $PROVIDERS"; fi
+          npm run -s ai-recommend -- $args
+
+      - name: Open a PR with the report
+        if: steps.when.outputs.go == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          date=$(date -u +%Y-%m-%d)
+          branch="ai-recommend/$date"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add research/ai-recommend
+          git commit -m "AI recommendation tracker: $date"
+          git push --force -u origin "$branch" # a second run the same day replaces the first
+          gh pr create --base main --head "$branch" \
+            --title "AI recommendation tracker: $date" \
+            --body "Monthly check whether Claude, ChatGPT and Perplexity name Firmkit: [research/ai-recommend/$date.md](${{ github.server_url }}/${{ github.repository }}/blob/$branch/research/ai-recommend/$date.md). Made by .github/workflows/ai-recommend.yml." \
+          || echo "::warning::Branch $branch is pushed, but no PR was opened (allow Actions to create PRs in Settings > Actions > General)"
