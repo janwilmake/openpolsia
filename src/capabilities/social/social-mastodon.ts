@@ -529,11 +529,11 @@ export async function mastodonPostProblem(env: Env, companyId: string, text: str
 
 // ---------- Posting ----------
 
-type Posted = { url: string } | { error: string };
+type Posted = { url: string; ref?: string } | { error: string };
 const reconnectLine = "The Mastodon connection stopped working: the founder connects it again (connectSocial), then approves again.";
 
 function refused(status: number): string {
-  if (status === 0) return "Mastodon didn't answer. Approve again to retry.";
+  if (status === 0) return "Mastodon didn't answer: it may have posted anyway. Check the account before approving again.";
   if (status === 429) return "Mastodon is limiting posts right now (429). Approve again later.";
   if (status === 403) return "Mastodon refused the post (403): the account may not post this.";
   if (status === 422 || status === 400) return `Mastodon refused the post (${status}): check the text and media, and approve again.`;
@@ -617,7 +617,71 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
     return { error: refused(r.status === 200 ? 0 : r.status) };
   }
   const url = String(r.json.url || "");
-  if (url.startsWith(`${origin(host)}/`) && url.length <= 500 && !/[\s<>"]/.test(url)) return { url };
+  if (url.startsWith(`${origin(host)}/`) && url.length <= 500 && !/[\s<>"]/.test(url)) return { url, ref: id };
   const { profileUrl } = mastodonProfileOf(row);
-  return { url: profileUrl ? `${profileUrl}/${id}` : origin(host) };
+  return { url: profileUrl ? `${profileUrl}/${id}` : origin(host), ref: id };
+}
+
+// ---------- Replies, deleting, numbers (social-posts.ts) ----------
+
+/** The server and token of the company's account, or null (connect again). */
+async function hostAndToken(env: Env, row: AccountRow): Promise<{ host: string; token: string } | null> {
+  const host = mastodonHost(row.pds);
+  const token = host ? await open(env.BETTER_AUTH_SECRET, row.company_id, "social:mastodon:token", row.token_enc) : null;
+  return host && token ? { host, token } : null;
+}
+
+/** One reply of a post card: a public status in reply to the one before
+ *  (in_reply_to_id), so the thread reads in order. */
+export async function mastodonReply(env: Env, row: AccountRow, chain: string[], text: string): Promise<{ ref: string } | { error: string }> {
+  const parent = chain[chain.length - 1] || "";
+  if (!ACCOUNT_ID.test(parent)) return { error: "Mastodon: the post to reply to isn't known." };
+  const a = await hostAndToken(env, row);
+  if (!a) return { error: reconnectLine };
+  const long = mastodonTooLong(text, (await instanceInfo(a.host)) || DEFAULT_INFO);
+  if (long) return { error: long };
+  const key = await sha256Hex(`mastodon-reply:${row.company_id}:${row.account_id}:${parent}:${text}`);
+  const r = await call(`${origin(a.host)}/api/v1/statuses`, {
+    method: "POST",
+    headers: { ...bearer(a.token), "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ status: text, visibility: "public", in_reply_to_id: parent })
+  });
+  if (r.status === 401) {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine };
+  }
+  const id = r.json?.id;
+  if (r.status !== 200 || typeof id !== "string" || !ACCOUNT_ID.test(id)) {
+    console.log("mastodon reply failed", r.status);
+    return { error: refused(r.status === 200 ? 0 : r.status) };
+  }
+  return { ref: id };
+}
+
+/** Delete a post and its replies (refs, the post's first; the replies
+ *  first): DELETE /api/v1/statuses/:id (write:statuses). Gone already counts. */
+export async function mastodonDelete(env: Env, row: AccountRow, refs: string[]): Promise<{ ok: true } | { error: string }> {
+  const a = await hostAndToken(env, row);
+  if (!a) return { error: reconnectLine };
+  for (const id of [...refs].reverse()) {
+    if (!ACCOUNT_ID.test(id)) return { error: "Mastodon: this post's id isn't known." };
+    const r = await call(`${origin(a.host)}/api/v1/statuses/${encodeURIComponent(id)}`, { method: "DELETE", headers: bearer(a.token) });
+    if (r.status === 401) {
+      await markReconnect(env.DB, row);
+      return { error: reconnectLine };
+    }
+    if (r.status !== 200 && r.status !== 404) return { error: `Mastodon didn't delete it (${r.status || "no answer"}).` };
+  }
+  return { ok: true };
+}
+
+/** A public post's counts (favourites, replies, boosts), read without a
+ *  token (our scopes don't read statuses); null when the server doesn't show it. */
+export async function mastodonStats(row: AccountRow, ref: string): Promise<{ likes: number; comments: number; shares: number } | null> {
+  const host = mastodonHost(row.pds);
+  if (!host || !ACCOUNT_ID.test(ref)) return null;
+  const r = await call(`${origin(host)}/api/v1/statuses/${encodeURIComponent(ref)}`, { headers: accept });
+  if (r.status !== 200 || !r.json) return null;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+  return { likes: n(r.json.favourites_count), comments: n(r.json.replies_count), shares: n(r.json.reblogs_count) };
 }

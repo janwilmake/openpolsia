@@ -17,6 +17,7 @@ import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { billingUrl } from "../mcp-chatgpt";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
+import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
@@ -319,11 +320,14 @@ export function whoamiTool(ctx: ToolContext) {
       try {
         forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
       } catch {}
+      const timeZone = knownTimeZone(ctx.sql);
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
+        // The founder's time zone, once they gave one (post cards: post-schedule.ts)
+        ...(timeZone ? { timeZone } : {}),
         stage,
         nextSkill: nextSkill(stage),
         ...(weekly

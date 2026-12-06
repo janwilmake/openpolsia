@@ -109,5 +109,21 @@ export async function publishDiscord(env: Env, row: AccountRow, text: string, pa
     return { error: refused(LABEL, r.status === 200 ? 0 : r.status) };
   }
   const channel = SNOWFLAKE.test(String(r.json?.channel_id || "")) ? String(r.json.channel_id) : s.channel;
-  return { url: s.guild && channel ? `https://discord.com/channels/${s.guild}/${channel}/${id}` : "https://discord.com/app", id };
+  return { url: s.guild && channel ? `https://discord.com/channels/${s.guild}/${channel}/${id}` : "https://discord.com/app", id, ref: id };
+}
+
+/** Delete the webhook's messages (refs: message ids): DELETE
+ *  /webhooks/<id>/<token>/messages/<message id>. Gone already counts. */
+export async function deleteDiscord(env: Env, row: AccountRow, refs: string[]): Promise<{ ok: true } | { error: string }> {
+  let s: Sealed | null = null;
+  try {
+    s = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, "social:discord:token", row.token_enc)) || "null");
+  } catch {}
+  if (!s || !TOKEN.test(String(s.token || "")) || !SNOWFLAKE.test(row.account_id)) return { error: reconnectLine(LABEL) };
+  for (const id of [...refs].reverse()) {
+    if (!SNOWFLAKE.test(id)) return { error: "Discord: this post's id isn't known." };
+    const r = await call(`${API}${row.account_id}/${s.token}/messages/${id}`, { method: "DELETE" });
+    if (r.status !== 204 && r.status !== 200 && r.status !== 404) return { error: `Discord didn't delete it (${r.status || "no answer"}).` };
+  }
+  return { ok: true };
 }

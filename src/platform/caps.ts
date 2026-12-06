@@ -40,6 +40,12 @@ export const DAILY_CAPS = {
   /** Posts to X from founders' accounts (social.ts; X bills each post;
    *  also POSTS_PER_DAY per company) */
   x_post: 2000,
+  /** Posts read back from X for their numbers (social-posts.ts; X bills
+   *  each read; cached an hour, also STATS_FETCHES_PER_DAY per company) */
+  x_read: 5000,
+  /** Emails to founders whose scheduled post failed (social-posts.ts,
+   *  company-do.ts; once per card and failure) */
+  social_email: 1000,
   /** Uploads to YouTube from founders' channels (social-youtube.ts): the
    *  API project's own Video Uploads quota bucket (videos.insert: 1 unit a
    *  call, 100 a day and 100 a minute per project, apart from the 10,000

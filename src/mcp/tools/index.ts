@@ -25,6 +25,7 @@ import { routineTriggerTools } from "../routine-triggers";
 import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser";
 import { socialTools } from "../../capabilities/social/social";
+import { socialPostTools } from "../../capabilities/social/social-posts";
 import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
@@ -98,6 +99,9 @@ export const MCP_TOOL_NAMES = [
   "connectSocial",
   "listSocialAccounts",
   "disconnectSocial",
+  "listPosts",
+  "deletePost",
+  "reschedulePost",
   "listSubscribers",
   "draftNewsletter",
   "sendToList"
@@ -172,6 +176,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...mcpDashboardTools(ctx),
     // The founder's social accounts: approved post cards post from them (social.ts)
     ...socialTools(ctx),
+    // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
+    ...socialPostTools(ctx),
     // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)
     ...newsletterTools(ctx)
   };

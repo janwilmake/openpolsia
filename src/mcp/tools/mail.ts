@@ -106,6 +106,19 @@ export function mailTools(ctx: ToolContext) {
               })
               .optional()
               .describe("post on reddit: where and how"),
+            scheduledAt: z
+              .string()
+              .optional()
+              .describe('post: when it goes out, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"), at most 90 days ahead: the founder\'s approval then schedules it instead of posting at once. Only a time the founder chose'),
+            timeZone: z.string().optional().describe("post: the founder's IANA time zone (e.g. Europe/Amsterdam), so its time reads in it; remembered for the company"),
+            thread: z
+              .array(z.string())
+              .optional()
+              .describe("post: the posts after the first (up to 10), as replies in order on X, Bluesky, Threads and Mastodon; elsewhere they join the post's text. Each fits the network's length"),
+            firstComment: z
+              .string()
+              .optional()
+              .describe("post: a reply posted right after it (e.g. the link), on X, Bluesky, Threads and Mastodon; a comment on LinkedIn, a LinkedIn page (and a Facebook Page that allows it); elsewhere it joins the text"),
             tiktok: z
               .object({
                 privacy_level: z.enum(TIKTOK_PRIVACY).optional().describe("Who can see it: the founder's choice from the options listSocialAccounts shows for TikTok (no default: never choose it yourself)"),

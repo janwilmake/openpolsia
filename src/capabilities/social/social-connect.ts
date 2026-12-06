@@ -422,7 +422,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     // Facebook: one Page is the one; several: the founder picks
     if (r.pages.length === 1) {
       const p = r.pages[0];
-      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token }, undefined, done);
+      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes }, undefined, done);
     }
     return pagePicker(env, network, link, owner, session.user.id, r.pages, JSON.stringify(r.pages), r.ownerId);
   }
@@ -608,7 +608,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
         ? (kept as MetaPage[])
         : [];
   const chosen = pages.find((p) => p?.id === pageId);
-  const tokens: Tokens | null = li ? (li.tokens?.access ? li.tokens : null) : pin ? (pin.tokens?.access ? pin.tokens : null) : chosen && "token" in chosen ? { access: chosen.token } : null;
+  const tokens: Tokens | null = li ? (li.tokens?.access ? li.tokens : null) : pin ? (pin.tokens?.access ? pin.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes } : null;
   if (!chosen || !tokens) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
   // Single use: the choice goes, with its sealed tokens
   const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, session.user.id).first();

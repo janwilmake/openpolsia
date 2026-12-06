@@ -66,11 +66,11 @@ export function tokensOf(json: any): Tokens | null {
 export const cleanName = (v: unknown) =>
   (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 100) : "") || undefined;
 
-export type Posted = { url: string; id?: string; note?: string } | { error: string };
+export type Posted = { url: string; id?: string; ref?: string; note?: string } | { error: string };
 
 /** Why a post failed, in our own words (never the network's text). */
 export function refused(label: string, status: number): string {
-  if (status === 0) return `${label} didn't answer. Approve again to retry.`;
+  if (status === 0) return `${label} didn't answer: it may have posted anyway. Check the account before approving again.`;
   if (status === 429) return `${label} is limiting posts right now (429). Approve again later.`;
   if (status === 403) return `${label} refused the post (403): the account may not post this here.`;
   if (status === 400 || status === 422) return `${label} refused the post (${status}): check the text and media, and approve again.`;

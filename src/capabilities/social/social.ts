@@ -38,6 +38,11 @@
 // - What comes back from a network (names, errors) is outside text: names
 //   are wrapped in untrusted markers for the agent; a failed post stores
 //   only our own words and the HTTP status, never the network's text.
+// - A post card's thread and first comment (cards.ts postParts) go out as
+//   replies where the network takes them (replyModeOf, publishReply): a
+//   chain on X, Bluesky and Threads, a comment on LinkedIn; each post's
+//   ref (an id, a urn, Bluesky's at-uri and cid) is kept on the card for
+//   the replies, deleting and the numbers (social-posts.ts).
 // - Meta's networks (Threads, Instagram, a Facebook Page) are in
 //   social-meta.ts: their sign-in, tokens, posting with media (a card's
 //   payload.media) and Meta's deauthorize and data deletion callbacks.
@@ -61,7 +66,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type TikTokPrivacy } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
 import { BRANDS, siteBrandOf } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
@@ -78,12 +83,13 @@ import {
   metaPostProblem,
   metaProfileOf,
   metaTooLong,
+  metaReply,
   publishMeta,
   revokeMeta,
   type DocLookup,
   type MetaNetwork
 } from "./social-meta";
-import { mastodonPostProblem, mastodonProfileOf, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
+import { mastodonPostProblem, mastodonProfileOf, mastodonReply, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
 import {
   MORE_ASK,
   MORE_CONNECT_HOW,
@@ -187,6 +193,8 @@ export const LINKEDIN = {
   revoke: "https://www.linkedin.com/oauth/v2/revoke",
   userinfo: "https://api.linkedin.com/v2/userinfo",
   posts: "https://api.linkedin.com/rest/posts",
+  /** + /<post urn>/comments */
+  socialActions: "https://api.linkedin.com/rest/socialActions",
   /** Community Management API: the member's roles in organizations, and their names */
   acls: "https://api.linkedin.com/rest/organizationAcls",
   organizations: "https://api.linkedin.com/rest/organizations",
@@ -204,6 +212,8 @@ export const X_API = {
 export const BLUESKY = {
   /** Handles to DIDs (any handle, any server) */
   resolveHandle: "https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle",
+  /** Posts with their counts (public, no token) */
+  getPosts: "https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts",
   plc: "https://plc.directory/"
 };
 /** TikTok's Login Kit for Web (OAuth v2) and Content Posting API (Direct Post) */
@@ -233,7 +243,7 @@ export function tiktokLinkOrigin(origin: string): string {
   }
 }
 
-interface Answer {
+export interface Answer {
   status: number;
   json: any;
   /** The body as text (TikTok's int64 ids don't survive JSON.parse) */
@@ -241,7 +251,7 @@ interface Answer {
   headers: Headers | null;
 }
 /** One request to a network: its status (0: no answer) and JSON. Never throws. */
-async function call(url: string, init: RequestInit): Promise<Answer> {
+export async function call(url: string, init: RequestInit): Promise<Answer> {
   try {
     const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
     const text = await res.text().catch(() => "");
@@ -382,7 +392,7 @@ export interface Profile {
    *  them (the Facebook user behind a Page; Instagram's app-scoped id) */
   ownerId?: string;
 }
-const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
+export const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
 const TIKTOK_HANDLE = /^[A-Za-z0-9_.]{1,24}$/;
 const TIKTOK_OPEN_ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const BSKY_HANDLE = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -467,7 +477,7 @@ export async function linkedInPages(env: Partial<Env>, access: string): Promise<
  *  (LinkedIn separates the scopes with commas; no scope said: allowed) */
 export const linkedInPagePosting = (t: Tokens) => !t.scopes || t.scopes.split(/[\s,]+/).includes("w_organization_social");
 
-const tokenName = (network: SocialNetwork, which: "token" | "refresh") => `social:${network}:${which}`;
+export const tokenName = (network: SocialNetwork, which: "token" | "refresh") => `social:${network}:${which}`;
 
 /** Store (or replace) the company's account on a network, tokens sealed. */
 export async function saveAccount(
@@ -580,9 +590,15 @@ export interface AccountRow {
   last_error: string | null;
   /** Meta's networks (migration 0057) */
   owner_id?: string | null;
+  /** What the network said was granted (space- or comma-separated), when it says */
+  scopes?: string | null;
 }
 
-async function accountRow(db: D1Database, companyId: string, network: SocialNetwork): Promise<AccountRow | null> {
+/** Whether the account's stored grant includes a permission (a network
+ *  that doesn't say: no). */
+export const hasScope = (row: Pick<AccountRow, "scopes"> | null | undefined, scope: string) => String(row?.scopes || "").split(/[\s,]+/).includes(scope);
+
+export async function accountRow(db: D1Database, companyId: string, network: SocialNetwork): Promise<AccountRow | null> {
   return db.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<AccountRow>();
 }
 
@@ -654,7 +670,7 @@ export function blueskyHandle(v: unknown): string | null {
 }
 
 /** A public https origin (no IP address, no port, no localhost): a PDS or a did:web host. */
-function publicHttpsOrigin(v: unknown): string | null {
+export function publicHttpsOrigin(v: unknown): string | null {
   try {
     const u = new URL(String(v));
     if (u.protocol !== "https:" || u.port || u.username || u.password) return null;
@@ -693,7 +709,7 @@ function jwtScope(jwt: string): string {
 }
 
 /** A session at the account's PDS with the app password. */
-async function blueskySession(pds: string, did: string, password: string): Promise<{ accessJwt: string; handle?: string } | { error: string; status: number }> {
+export async function blueskySession(pds: string, did: string, password: string): Promise<{ accessJwt: string; handle?: string } | { error: string; status: number }> {
   const r = await call(`${pds}/xrpc/com.atproto.server.createSession`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -773,26 +789,26 @@ export function blueskyFacets(text: string): unknown[] {
   return out;
 }
 
-type Posted = { url: string; id?: string; note?: string } | { error: string };
+export type Posted = { url: string; id?: string; ref?: string; note?: string } | { error: string };
 /** Why a post failed, in our own words (never the network's text). */
-function refused(network: SocialNetwork, status: number): string {
+export function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
-  if (status === 0) return `${n} didn't answer. Approve again to retry.`;
+  if (status === 0) return `${n} didn't answer: it may have posted anyway. Check the account before approving again.`;
   if (status === 429) return `${n} is limiting posts right now (429). Approve again later.`;
   if (status === 403) return `${n} refused the post (403): often a duplicate of an earlier post, or the account may not post this.`;
   if (status === 422 || status === 400) return `${n} refused the post (${status}): check the text and approve again.`;
   return `${n} refused the post (${status}). Approve again to retry.`;
 }
-const reconnectLine = (network: SocialNetwork) => `The ${NETWORK_LABEL[network]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
+export const reconnectLine = (network: SocialNetwork) => `The ${NETWORK_LABEL[network]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
 
-async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
+export async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
   await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
     .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
     .run();
 }
 
 /** A usable access token for a LinkedIn or X account: renewed when it ran out. */
-async function accessToken(env: Env, row: AccountRow, force = false): Promise<string | { error: string }> {
+export async function accessToken(env: Env, row: AccountRow, force = false): Promise<string | { error: string }> {
   const secret = env.BETTER_AUTH_SECRET;
   const token = await open(secret, row.company_id, tokenName(row.network, "token"), row.token_enc);
   if (!token) return { error: reconnectLine(row.network) };
@@ -863,14 +879,18 @@ async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = f
     console.log("linkedin post failed", network, r.status);
     return { error: refused(network, r.status === 201 ? 0 : r.status) };
   }
-  return { url: `https://www.linkedin.com/feed/update/${urn}/` };
+  return { url: `https://www.linkedin.com/feed/update/${urn}/`, ref: urn };
 }
 
-async function postX(env: Env, row: AccountRow, text: string, retried = false): Promise<Posted> {
+async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string): Promise<Posted> {
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") return token;
-  const r = await call(X_API.tweets, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-  if (r.status === 401 && !retried) return postX(env, row, text, true);
+  const r = await call(X_API.tweets, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text, ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo } } : {}) })
+  });
+  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return { error: reconnectLine("x") };
@@ -880,10 +900,17 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false): 
     console.log("x post failed", r.status);
     return { error: refused("x", r.status === 201 ? 0 : r.status) };
   }
-  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}` };
+  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id };
 }
 
-async function postBluesky(env: Env, row: AccountRow, text: string): Promise<Posted> {
+/** A Bluesky post's ref: its at-uri and cid (a reply names both, of its root and of its parent) */
+export const blueskyRef = (uri: string, cid: string) => `${uri} ${cid}`;
+export function blueskyRefOf(ref: string): { uri: string; cid: string } | null {
+  const [uri, cid] = ref.split(" ");
+  return /^at:\/\/did:[a-z0-9:._-]{1,200}\/app\.bsky\.feed\.post\/[A-Za-z0-9._~:-]{1,512}$/.test(uri || "") && /^[a-z0-9]{8,200}$/.test(cid || "") ? { uri, cid } : null;
+}
+
+async function postBluesky(env: Env, row: AccountRow, text: string, chain?: string[]): Promise<Posted> {
   const password = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName("bluesky", "token"), row.token_enc);
   const pds = publicHttpsOrigin(row.pds);
   if (!password || !pds) return { error: reconnectLine("bluesky") };
@@ -896,13 +923,18 @@ async function postBluesky(env: Env, row: AccountRow, text: string): Promise<Pos
     return { error: refused("bluesky", s.status) };
   }
   const facets = blueskyFacets(text);
+  // A reply: the thread's root and the post before it
+  const root = chain?.length ? blueskyRefOf(chain[0]) : null;
+  const parent = chain?.length ? blueskyRefOf(chain[chain.length - 1]) : null;
+  if (chain?.length && (!root || !parent)) return { error: "Bluesky: the post this replies to isn't known." };
+  const reply = root && parent ? { root, parent } : null;
   const r = await call(`${pds}/xrpc/com.atproto.repo.createRecord`, {
     method: "POST",
     headers: { Authorization: `Bearer ${s.accessJwt}`, "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
       repo: row.account_id,
       collection: "app.bsky.feed.post",
-      record: { $type: "app.bsky.feed.post", text, createdAt: new Date().toISOString(), ...(facets.length ? { facets } : {}) }
+      record: { $type: "app.bsky.feed.post", text, createdAt: new Date().toISOString(), ...(facets.length ? { facets } : {}), ...(reply ? { reply } : {}) }
     })
   });
   const uri = String(r.json?.uri || "");
@@ -912,7 +944,8 @@ async function postBluesky(env: Env, row: AccountRow, text: string): Promise<Pos
     return { error: refused("bluesky", r.status === 200 ? 0 : r.status) };
   }
   const who = s.handle || (row.handle && blueskyHandle(row.handle)) || row.account_id;
-  return { url: `https://bsky.app/profile/${who}/post/${rkey}` };
+  const cid = typeof r.json?.cid === "string" && /^[a-z0-9]{8,200}$/.test(r.json.cid) ? r.json.cid : "";
+  return { url: `https://bsky.app/profile/${who}/post/${rkey}`, ...(cid ? { ref: blueskyRef(uri, cid) } : {}) };
 }
 
 // ---------- TikTok ----------
@@ -1235,6 +1268,88 @@ export async function publishPost(env: Env, companyId: string, network: SocialNe
   return postBluesky(env, row, text);
 }
 
+// ---------- Replies: a post's thread and its first comment ----------
+
+/** How a network takes a post card's thread and first comment (cards.ts
+ *  postParts): a reply chain on X, Bluesky, Threads and Mastodon; a comment
+ *  on LinkedIn (a profile or a company page), and on a Facebook Page when the Page granted commenting
+ *  (pages_manage_engagement); elsewhere (Instagram's comments need a
+ *  permission we don't ask, TikTok has none) both join the text. */
+export async function replyModeOf(env: Env, companyId: string, network: string): Promise<ReplyMode> {
+  if (network === "x" || network === "bluesky" || network === "threads" || network === "mastodon") return "chain";
+  if (network === "linkedin" || network === "linkedin_page") return "comment";
+  if (network === "facebook") {
+    const row = await accountRow(env.DB, companyId, "facebook").catch(() => null);
+    return hasScope(row, "pages_manage_engagement") ? "comment" : null;
+  }
+  return null;
+}
+
+/** LinkedIn: a comment on the post, as the member (w_member_social) or as
+ *  the organization (a company page: w_organization_social). */
+async function commentLinkedIn(env: Env, row: AccountRow, postUrn: string, text: string, retried = false): Promise<{ ref: string } | { error: string }> {
+  if (!/^urn:li:(share|ugcPost):\d{1,30}$/.test(postUrn)) return { error: "LinkedIn: the post to comment on isn't known." };
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") return token;
+  const r = await call(`${LINKEDIN.socialActions}/${encodeURIComponent(postUrn)}/comments`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version, "X-Restli-Protocol-Version": "2.0.0" },
+    body: JSON.stringify({ actor: row.network === "linkedin_page" ? `urn:li:organization:${row.account_id}` : `urn:li:person:${row.account_id}`, object: postUrn, message: { text } })
+  });
+  if (r.status === 401 && !retried && row.refresh_enc) return commentLinkedIn(env, row, postUrn, text, true);
+  const id = String(r.json?.id || r.headers?.get("x-restli-id")?.match(/(\d{1,30})\)?$/)?.[1] || "");
+  if (r.status !== 201 || !/^\d{1,30}$/.test(id)) {
+    console.log("linkedin comment failed", row.network, r.status);
+    return { error: refused(row.network, r.status === 201 ? 0 : r.status) };
+  }
+  return { ref: `comment:${id}` };
+}
+
+/** Post one reply of a post card from the company's account: chain holds
+ *  the refs posted so far (the post's first). X bills each one (its daily
+ *  cap); they don't count as posts of the day. */
+export async function publishReply(env: Env, companyId: string, network: SocialNetwork, chain: string[], text: string): Promise<{ ref: string } | { error: string }> {
+  if (!socialAvailable(env, network)) return { error: notAvailable(network) };
+  const row = await accountRow(env.DB, companyId, network);
+  if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected (connectSocial).` };
+  if (row.last_error === "reconnect") return { error: reconnectLine(network) };
+  const back = (p: Posted) => ("error" in p ? p : p.ref ? { ref: p.ref } : { error: `${NETWORK_LABEL[network]} didn't say which post it made.` });
+  if (network === "x") {
+    if (!(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
+    return back(await postX(env, row, text, false, chain[chain.length - 1]));
+  }
+  if (network === "bluesky") return back(await postBluesky(env, row, text, chain));
+  if (isLinkedIn(network)) return commentLinkedIn(env, row, chain[0], text);
+  if (isMetaNetwork(network)) return metaReply(env, row, chain, text);
+  if (network === "mastodon") return mastodonReply(env, row, chain, text);
+  return { error: `${NETWORK_LABEL[network]} takes no replies here.` };
+}
+
+/** A LinkedIn comment's longest text */
+export const LINKEDIN_COMMENT_MAX = 1250;
+
+/** What each of a post's media files is now ({path: fingerprint}): a
+ *  company file's etag (it changes when the file is replaced), an image
+ *  document's SHA-256. A scheduled post compares them at its time. */
+export async function mediaFingerprints(env: Env, companyId: string, paths: string[], docs?: DocLookup): Promise<Record<string, string> | { error: string }> {
+  const out: Record<string, string> = {};
+  for (const raw of [...new Set(paths.map((x) => String(x).replace(/^\/+/, "")))]) {
+    const doc = docs ? docs(raw) : null;
+    if (doc) {
+      out[raw] = "doc:" + (await sha256Hex(doc.base64));
+      continue;
+    }
+    const t = parseFilesTarget("/" + raw.split("/").map(encodeURIComponent).join("/"));
+    if ("error" in t || t.folder) return { error: `${raw} isn't a file's path (listFiles).` };
+    if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+    const info = await files.head(t.path).catch((e) => (e instanceof FilesError ? null : Promise.reject(e)));
+    if (!info) return { error: `There is no file ${raw} (listFiles shows the company's files).` };
+    out[raw] = info.etag ? `etag:${info.etag}` : `file:${info.size}:${new Date(info.uploaded).getTime()}`;
+  }
+  return out;
+}
+
 /** A post card's media paths (cards.ts payload.media) */
 const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
 
@@ -1266,7 +1381,38 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       if (!id || !isSocialNetwork(network)) return { error: "No account here." };
       return publishPost(env, id, network, text, payload, docs);
     },
-    label: (network) => (isSocialNetwork(network) ? NETWORK_LABEL[network] : network)
+    label: (network) => (isSocialNetwork(network) ? NETWORK_LABEL[network] : network),
+    replyMode: async (network) => {
+      const id = await companyId();
+      return id ? replyModeOf(env, id, network) : null;
+    },
+    reply: async (network, chain, text) => {
+      const id = await companyId();
+      if (!id || !isSocialNetwork(network)) return { error: "No account here." };
+      return publishReply(env, id, network, chain, text);
+    },
+    cantReply: async (network, text) => {
+      if (!isSocialNetwork(network)) return null;
+      // A LinkedIn comment: 1,250 characters (its Comments API)
+      if (isLinkedIn(network)) return text.length > LINKEDIN_COMMENT_MAX ? `Too long for a LinkedIn comment: ${text.length} of ${LINKEDIN_COMMENT_MAX} characters. Shorten the first comment and approve again.` : null;
+      if (isMetaNetwork(network) || network === "mastodon") {
+        const id = await companyId();
+        if (!id) return null;
+        return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs) : metaTooLong(network, text);
+      }
+      return postTooLong(network, text);
+    },
+    accountOf: async (network) => {
+      const id = await companyId();
+      if (!id || !isSocialNetwork(network)) return null;
+      const row = await accountRow(env.DB, id, network).catch(() => null);
+      return row && row.last_error !== "reconnect" ? row.account_id : null;
+    },
+    mediaFingerprint: async (payload) => {
+      const id = await companyId();
+      if (!id) return { error: "No company here." };
+      return mediaFingerprints(env, id, [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)], docs);
+    }
   };
 }
 

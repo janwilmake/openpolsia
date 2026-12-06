@@ -603,6 +603,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "sendWeeklyUpdate",
       // The founder's social accounts (social.ts): posts only on their approval
       "connectSocial", "listSocialAccounts", "disconnectSocial",
+      // The posts that went out (social-posts.ts)
+      "listPosts", "deletePost", "reschedulePost",
       // The newsletter (newsletter.ts): only the founder's approval sends to the list
       "listSubscribers", "draftNewsletter", "sendToList"
     ].sort()

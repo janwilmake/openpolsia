@@ -338,6 +338,8 @@ export interface FileInfo {
   size: number;
   contentType: string;
   uploaded: Date;
+  /** R2's etag: changes when the file is replaced */
+  etag?: string;
 }
 export interface FileBody extends FileInfo {
   body: ReadableStream;
@@ -389,7 +391,8 @@ export class ScopedFiles {
       path: o.key.slice(this.prefix.length),
       size: o.size,
       contentType: o.httpMetadata?.contentType || guessContentType(o.key),
-      uploaded: o.uploaded
+      uploaded: o.uploaded,
+      ...(o.httpEtag ? { etag: o.httpEtag } : {})
     };
   }
 

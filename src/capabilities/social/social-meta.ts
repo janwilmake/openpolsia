@@ -194,6 +194,8 @@ function longLived(json: any): Tokens | null {
 export interface MetaPage {
   id: string;
   name: string;
+  /** What the founder granted (Facebook Login) */
+  scopes?: string;
   /** The Page access token (sealed whenever it is stored) */
   token: string;
 }
@@ -221,7 +223,8 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     const id = idOf(me.json?.id);
     if (me.status !== 200 || !ID.test(id)) return noProfile(me);
     const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
-    return { profile: { id, handle, name: cleanName(me.json.name), ownerId: id }, tokens };
+    // Threads' screen grants what was asked, all or nothing
+    return { profile: { id, handle, name: cleanName(me.json.name), ownerId: id }, tokens: { ...tokens, scopes: META_SCOPES.threads } };
   }
 
   if (n === "instagram") {
@@ -242,7 +245,8 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     const scoped = idOf(me.json?.id);
     if (me.status !== 200 || !ID.test(userId)) return noProfile(me);
     const handle = typeof me.json.username === "string" && USERNAME.test(me.json.username) ? me.json.username : undefined;
-    return { profile: { id: userId, handle, name: cleanName(me.json.name), ownerId: ID.test(scoped) ? scoped : userId }, tokens };
+    const scopes = (granted || META_SCOPES.instagram.split(",")).map((x: string) => x.trim()).join(",").slice(0, 300);
+    return { profile: { id: userId, handle, name: cleanName(me.json.name), ownerId: ID.test(scoped) ? scoped : userId }, tokens: { ...tokens, scopes } };
   }
 
   // Facebook: the code, a long-lived user token, who, what was allowed, the Pages
@@ -272,7 +276,9 @@ export async function metaSignIn(env: Env, n: MetaNetwork, code: string, redirec
     pages.push({ id, name: cleanName(p.name) || `Page ${id}`, token });
   }
   if (!pages.length) return { error: "No Facebook Page you can post on was shared. Connect again and pick the Page." };
-  return { pages: pages.slice(0, 50), ownerId };
+  // What the founder granted, kept with each Page (social.ts hasScope)
+  const scopes = granted.length ? granted.join(",").slice(0, 300) : undefined;
+  return { pages: pages.slice(0, 50).map((p) => (scopes ? { ...p, scopes } : p)), ownerId };
 }
 
 // ---------- Tokens over time ----------
@@ -312,7 +318,7 @@ async function renew(env: Env, row: AccountRow, token: string): Promise<string |
 
 /** A usable token for the account: Threads' and Instagram's renewed when
  *  they near their end; a Page's doesn't expire. */
-async function accessToken(env: Env, row: AccountRow): Promise<string | { error: string }> {
+export async function metaAccessToken(env: Env, row: AccountRow): Promise<string | { error: string }> {
   const n = row.network as MetaNetwork;
   const token = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName(n), row.token_enc);
   if (!token) return { error: reconnectLine(n) };
@@ -632,11 +638,11 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
 
 // ---------- Posting ----------
 
-type Posted = { url: string } | { error: string };
+type Posted = { url: string; ref?: string } | { error: string };
 
 function refused(n: MetaNetwork, status: number): string {
   const l = META_LABEL[n];
-  if (status === 0) return `${l} didn't answer. Approve again to retry.`;
+  if (status === 0) return `${l} didn't answer: it may have posted anyway. Check the account before approving again.`;
   if (status === 429) return `${l} is limiting posts right now (429). Approve again later.`;
   if (status === 403) return `${l} refused the post (403): the account may not post this.`;
   if (status === 400) return `${l} refused the post (400): check the text and media, and approve again.`;
@@ -749,9 +755,9 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
   const link = await get(`${g}/${id}`, { fields: "permalink", access_token: token });
   const permalink = String(link.json?.permalink || "");
   const host = n === "threads" ? /^https:\/\/(www\.)?threads\.(com|net)\/[^\s<>"]{1,300}$/ : /^https:\/\/(www\.)?instagram\.com\/[^\s<>"]{1,300}$/;
-  if (link.status === 200 && host.test(permalink)) return { url: permalink };
+  if (link.status === 200 && host.test(permalink)) return { url: permalink, ref: id };
   const { profileUrl } = metaProfileOf(n, row);
-  return { url: profileUrl || (n === "threads" ? "https://www.threads.com/" : "https://www.instagram.com/") };
+  return { url: profileUrl || (n === "threads" ? "https://www.threads.com/" : "https://www.instagram.com/"), ref: id };
 }
 
 /** A Page: /feed (text; a link gets its preview) or /photos (one photo). */
@@ -771,7 +777,7 @@ async function postPage(env: Env, row: AccountRow, token: string, text: string, 
     console.log("facebook post failed", r.status);
     return { error: refused("facebook", r.status === 200 ? 0 : r.status) };
   }
-  return { url: `https://www.facebook.com/${id}` };
+  return { url: `https://www.facebook.com/${id}`, ref: id };
 }
 
 /** Post one text (and its media) from the company's account on a Meta
@@ -785,7 +791,7 @@ export async function publishMeta(env: Env, row: AccountRow, text: string, media
   if ("error" in items) return items;
   const bad = metaMediaProblem(n, items);
   if (bad) return { error: bad };
-  const token = await accessToken(env, row);
+  const token = await metaAccessToken(env, row);
   if (typeof token !== "string") return token;
   return n === "facebook" ? postPage(env, row, token, text, items) : postContainers(env, row, token, text, items);
 }
@@ -799,6 +805,138 @@ export async function metaPostProblem(env: Env, companyId: string, n: MetaNetwor
   const items = await resolveMedia(env, companyId, media, docs);
   if ("error" in items) return items.error;
   return metaMediaProblem(n, items);
+}
+
+// ---------- Replies, deleting, numbers (social-posts.ts) ----------
+
+/** One reply of a post card: on Threads a reply to the last part
+ *  (reply_to_id: the account owns the thread), on a Facebook Page a comment
+ *  on the post as the Page (pages_manage_engagement; social.ts
+ *  replyModeOf asks for it). Instagram's comments need a permission we
+ *  don't ask for. */
+export async function metaReply(env: Env, row: AccountRow, chain: string[], text: string): Promise<{ ref: string } | { error: string }> {
+  const n = row.network as MetaNetwork;
+  const parent = chain[chain.length - 1] || "";
+  const token = await metaAccessToken(env, row);
+  if (typeof token !== "string") return token;
+  const dead = async () => {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine(n) };
+  };
+  if (n === "facebook") {
+    const root = chain[0] || "";
+    if (!/^\d{1,30}(_\d{1,30})?$/.test(root)) return { error: "Facebook: the post to comment on isn't known." };
+    const k = appKeys(env, "facebook")!;
+    const r = await post(`${fbGraph(env)}/${root}/comments`, { message: text, access_token: token, appsecret_proof: await proof(k.secret, token) });
+    if (tokenDead(r)) return dead();
+    const id = String(r.json?.id || "");
+    if (r.status !== 200 || !/^\d{1,30}(_\d{1,30})?$/.test(id)) return { error: refused(n, r.status === 200 ? 0 : r.status) };
+    return { ref: id };
+  }
+  if (n !== "threads") return { error: `${META_LABEL[n]} takes no replies here.` };
+  if (!ID.test(parent)) return { error: "Threads: the post to reply to isn't known." };
+  const g = THREADS_API.graph;
+  const c = await post(`${g}/${row.account_id}/threads`, { media_type: "TEXT", text, reply_to_id: parent, access_token: token });
+  if (tokenDead(c)) return dead();
+  const cid = idOf(c.json?.id);
+  if (c.status !== 200 || !ID.test(cid)) return { error: refused(n, c.status === 200 ? 0 : c.status) };
+  const s = await waitReady(() => get(`${g}/${cid}`, { fields: "status", access_token: token }), "status", { leftMs: metaTiming.imageBudgetMs });
+  if (s === "DEAD") return dead();
+  if (s !== "FINISHED") return { error: "Threads didn't get the reply ready. Approve again to retry." };
+  const pub = await post(`${g}/${row.account_id}/threads_publish`, { creation_id: cid, access_token: token });
+  if (tokenDead(pub)) return dead();
+  const id = idOf(pub.json?.id);
+  if (pub.status !== 200 || !ID.test(id)) return { error: refused(n, pub.status === 200 ? 0 : pub.status) };
+  return { ref: id };
+}
+
+/** Delete a post (and its replies: refs, the post's first) on a Meta
+ *  network: a Page's post (pages_manage_posts: its comments go with it);
+ *  Threads only with threads_delete granted. Instagram's API deletes
+ *  nothing. */
+export async function metaDelete(env: Env, row: AccountRow, refs: string[]): Promise<{ ok: true } | { error: string }> {
+  const n = row.network as MetaNetwork;
+  if (n === "instagram") return { error: "Instagram's API can't delete posts: delete it in the Instagram app." };
+  if (n === "threads" && !String(row.scopes || "").split(/[\s,]+/).includes("threads_delete")) {
+    return { error: "Threads deletes posts only with the threads_delete permission, which this connection wasn't asked for: delete it in the Threads app." };
+  }
+  const token = await metaAccessToken(env, row);
+  if (typeof token !== "string") return token;
+  const ids = n === "facebook" ? refs.slice(0, 1) : [...refs].reverse();
+  for (const id of ids) {
+    if (!/^\d{1,30}(_\d{1,30})?$/.test(id)) return { error: `${META_LABEL[n]}: this post's id isn't known.` };
+    const auth: Record<string, string> = { access_token: token };
+    if (n === "facebook") auth.appsecret_proof = await proof(appKeys(env, "facebook")!.secret, token);
+    const r = await call(`${n === "facebook" ? fbGraph(env) : THREADS_API.graph}/${id}?${new URLSearchParams(auth)}`, { method: "DELETE", headers: { Accept: "application/json" } });
+    if (tokenDead(r)) {
+      await markReconnect(env.DB, row);
+      return { error: reconnectLine(n) };
+    }
+    // Gone already counts as deleted
+    if (!(r.status === 200 && r.json?.success !== false) && r.status !== 404) return { error: `${META_LABEL[n]} didn't delete it (${r.status || "no answer"}).` };
+  }
+  return { ok: true };
+}
+
+/** A post's numbers on a Meta network, where the connection may read them:
+ *  Instagram's likes and comments (instagram_business_basic), its views
+ *  with instagram_business_manage_insights; a Page post's reactions,
+ *  comments and shares (pages_read_engagement), its views with
+ *  read_insights; Threads' only with threads_manage_insights. null: none
+ *  readable. */
+export async function metaStats(env: Env, row: AccountRow, ref: string): Promise<Record<string, number> | null | { error: string }> {
+  const n = row.network as MetaNetwork;
+  const has = (s: string) => String(row.scopes || "").split(/[\s,]+/).includes(s);
+  if (!/^\d{1,30}(_\d{1,30})?$/.test(ref)) return null;
+  if (n === "threads" && !has("threads_manage_insights")) return null;
+  const token = await metaAccessToken(env, row);
+  if (typeof token !== "string") return token;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const out: Record<string, number> = {};
+  const insights = (json: any) => {
+    for (const m of Array.isArray(json?.data) ? json.data : []) {
+      const v = num(m?.values?.[0]?.value ?? m?.total_value?.value);
+      if (typeof m?.name === "string" && v !== undefined) out[m.name] = v;
+    }
+  };
+  if (n === "threads") {
+    const r = await get(`${THREADS_API.graph}/${ref}/insights`, { metric: "views,likes,replies,reposts,quotes,shares", access_token: token });
+    if (r.status !== 200) return { error: `Threads didn't give the numbers (${r.status || "no answer"}).` };
+    insights(r.json);
+    return { ...(out.views !== undefined ? { views: out.views } : {}), ...(out.likes !== undefined ? { likes: out.likes } : {}), ...(out.replies !== undefined ? { comments: out.replies } : {}), ...(out.reposts !== undefined || out.quotes !== undefined || out.shares !== undefined ? { shares: (out.reposts || 0) + (out.quotes || 0) + (out.shares || 0) } : {}) };
+  }
+  if (n === "instagram") {
+    const r = await get(`${igGraph(env)}/${ref}`, { fields: "like_count,comments_count", access_token: token });
+    if (r.status !== 200) return { error: `Instagram didn't give the numbers (${r.status || "no answer"}).` };
+    const stats: Record<string, number> = {};
+    if (num(r.json?.like_count) !== undefined) stats.likes = r.json.like_count;
+    if (num(r.json?.comments_count) !== undefined) stats.comments = r.json.comments_count;
+    if (has("instagram_business_manage_insights")) {
+      const i = await get(`${igGraph(env)}/${ref}/insights`, { metric: "views,shares", access_token: token });
+      if (i.status === 200) {
+        insights(i.json);
+        if (out.views !== undefined) stats.views = out.views;
+        if (out.shares !== undefined) stats.shares = out.shares;
+      }
+    }
+    return stats;
+  }
+  const k = appKeys(env, "facebook")!;
+  const auth = { access_token: token, appsecret_proof: await proof(k.secret, token) };
+  const r = await get(`${fbGraph(env)}/${ref}`, { fields: "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares", ...auth });
+  if (r.status !== 200) return { error: `Facebook didn't give the numbers (${r.status || "no answer"}).` };
+  const stats: Record<string, number> = {};
+  if (num(r.json?.reactions?.summary?.total_count) !== undefined) stats.likes = r.json.reactions.summary.total_count;
+  if (num(r.json?.comments?.summary?.total_count) !== undefined) stats.comments = r.json.comments.summary.total_count;
+  stats.shares = num(r.json?.shares?.count) ?? 0;
+  if (has("read_insights")) {
+    const i = await get(`${fbGraph(env)}/${ref}/insights`, { metric: "post_impressions", ...auth });
+    if (i.status === 200) {
+      insights(i.json);
+      if (out.post_impressions !== undefined) stats.views = out.post_impressions;
+    }
+  }
+  return stats;
 }
 
 // ---------- Meta's deauthorize and data deletion callbacks ----------

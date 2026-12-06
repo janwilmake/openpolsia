@@ -89,7 +89,7 @@ function telegramRefused(status: number, json: any): string {
   if (code === 429) return "Telegram is limiting the bot right now (429). Approve again in a minute.";
   if (code === 413) return "Telegram refused the file: too large for a bot (photos 10 MB, videos 50 MB).";
   if (code === 400) return "Telegram refused the post (400): check the text and media, and approve again.";
-  return status === 0 ? "Telegram didn't answer. Approve again to retry." : `Telegram refused the post (${code}). Approve again to retry.`;
+  return status === 0 ? "Telegram didn't answer: it may have posted anyway. Check the channel before approving again." : `Telegram refused the post (${code}). Approve again to retry.`;
 }
 
 export async function publishTelegram(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
@@ -122,7 +122,23 @@ export async function publishTelegram(env: Env, row: AccountRow, text: string, p
     console.log("telegram post failed", r.status);
     return { error: telegramRefused(r.status === 200 ? 0 : r.status, r.json) };
   }
-  return { url: telegramPostUrl(row, id), id: String(id) };
+  return { url: telegramPostUrl(row, id), id: String(id), ref: String(id) };
+}
+
+/** Delete the bot's posts in the channel (deleteMessage; refs: message
+ *  ids). Telegram lets a bot delete only what is under 48 hours old. */
+export async function deleteTelegram(env: Env, row: AccountRow, refs: string[]): Promise<{ ok: true } | { error: string }> {
+  const token = await open(env.BETTER_AUTH_SECRET, row.company_id, "social:telegram:token", row.token_enc);
+  const chat = row.account_id;
+  if (!token || !TELEGRAM_TOKEN.test(token) || !/^-?\d{1,20}$/.test(chat)) return { error: reconnectLine(LABEL) };
+  for (const id of [...refs].reverse()) {
+    if (!/^\d{1,15}$/.test(id)) return { error: "Telegram: this post's id isn't known." };
+    const r = await json(token, "deleteMessage", { chat_id: chat, message_id: Number(id) });
+    if (r.status === 200 && r.json?.ok === true) continue;
+    if (/message to delete not found/i.test(String(r.json?.description || ""))) continue;
+    return { error: `Telegram didn't delete it (${Number(r.json?.error_code) || r.status || "no answer"}): a bot deletes only posts under 48 hours old; else delete it in Telegram.` };
+  }
+  return { ok: true };
 }
 
 /** A post's link: the public channel's, else the private one's (members only). */
