@@ -5,7 +5,9 @@
 // Who reaches what:
 // - anyone: the metadata (/.well-known/oauth-authorization-server and
 //   /.well-known/oauth-protected-resource[/mcp]), client registration
-//   (POST /oauth/register, rate-limited per IP address), the token endpoint
+//   (POST /oauth/register: a public client that registers again with the
+//   same name and redirect URIs gets the client it has; new clients are
+//   limited per IP address and in all), the token endpoint
 //   (POST /oauth/token) and revocation (POST /oauth/revoke). These take no
 //   cookies: a client proves itself with a code and its PKCE verifier, or a
 //   refresh token (and its secret, if it registered one).
@@ -38,12 +40,14 @@
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
 import type { Auth } from "./auth";
 import { googleSignInRedirect } from "./auth";
-import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "./caps";
 import { b64url, sha256, sha256Hex, timingSafeEqual } from "./encode";
 import { PLATFORM_DOMAIN } from "./hosts";
 import { brandOfHost, siteBrandOf } from "./brand";
 import { hostBlockReason, readCapped } from "./net-guard";
 import { ipLimitKey } from "./repos-host";
+import { alertOwner } from "./owner-alert";
+import { escapeHtml } from "./types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import type { Env } from "./types";
 import { withOAuthTouch } from "./signup-source";
@@ -57,8 +61,12 @@ const CODE_TTL_MS = 5 * 60_000;
 /** The consent form's signature is good this long */
 const CONSENT_TTL_MS = 60 * 60_000;
 export const MAX_GRANTS_PER_USER = 20;
-/** Client registrations per IP address and day (also DAILY_CAPS.mcp_register) */
-const REGISTER_PER_IP = 20;
+/** New clients registered per IP address (or IPv6 /64) and day (also
+ *  DAILY_CAPS.mcp_register in all). High, because directories (ChatGPT,
+ *  Vercel) register their users' connections from a few shared IP
+ *  addresses; a public client that registers the same metadata again gets
+ *  its existing client_id and uses up nothing (register). */
+export const REGISTER_PER_IP = 500;
 /** Metadata document fetches per IP address (or IPv6 /64) and day */
 const CIMD_PER_IP = 30;
 /** A stored metadata document is fetched again after a day */
@@ -320,9 +328,24 @@ async function storeCimd(db: D1Database, c: Client): Promise<void> {
 const AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post"];
 const strings = (v: unknown, allowed: string[]) => Array.isArray(v) && v.every((x) => typeof x === "string" && allowed.includes(x));
 
+/** A public client registered before with exactly this name and these
+ *  redirect URIs (one that never got a grant is pruned after a week). */
+async function sameClient(db: D1Database, name: string, uris: string): Promise<{ client_id: string; created_at: string } | null> {
+  return db
+    .prepare(`SELECT client_id, created_at FROM mcp_client WHERE kind = 'dcr' AND secret_hash IS NULL AND client_name = ? AND redirect_uris = ? ORDER BY created_at LIMIT 1`)
+    .bind(name, uris)
+    .first<{ client_id: string; created_at: string }>()
+    .catch(() => null);
+}
+
 /** POST /oauth/register (RFC 7591): public clients, or with a client secret
- *  when the client asks for one. Only valid metadata counts towards the
- *  limits (20 per IP address or IPv6 /64 a day, DAILY_CAPS.mcp_register). */
+ *  when the client asks for one. A public client whose name and redirect
+ *  URIs are registered already gets that client_id again: a directory
+ *  registers the same metadata for each of its users, and sharing a public
+ *  client_id gives nothing away (codes go only to those redirect URIs and
+ *  need the PKCE verifier). Only new clients with valid metadata count
+ *  towards the limits: REGISTER_PER_IP per IP address or IPv6 /64 a day,
+ *  and DAILY_CAPS.mcp_register in all; reaching either alerts the owner. */
 async function register(request: Request, env: Env): Promise<Response> {
   const text = await request.text().catch(() => "");
   if (text.length > 16_000) return oauthError("invalid_client_metadata", "Too large");
@@ -345,30 +368,45 @@ async function register(request: Request, env: Env): Promise<Response> {
     return oauthError("invalid_client_metadata", "token_endpoint_auth_method: none, client_secret_basic or client_secret_post");
   }
   if (b.client_name !== undefined && typeof b.client_name !== "string") return oauthError("invalid_client_metadata", "client_name: a string");
+  const name = cleanName(b.client_name);
+  const registered = (clientId: string, issuedAt: Date, secret: string | null) =>
+    json(
+      {
+        client_id: clientId,
+        client_id_issued_at: Math.floor(issuedAt.getTime() / 1000),
+        ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
+        client_name: name,
+        redirect_uris: uris,
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: method
+      },
+      201
+    );
+  if (method === "none") {
+    const same = await sameClient(env.DB, name, JSON.stringify(uris));
+    if (same) return registered(same.client_id, new Date(same.created_at), null);
+  }
   const ipKey = await ipLimitKey(request.headers.get("cf-connecting-ip"), "mcp_register_ip");
-  if (!(await reserveDailyLimit(env.DB, ipKey, REGISTER_PER_IP)) || !(await reserveDailyCap(env.DB, "mcp_register"))) {
+  const ipOk = await reserveDailyLimit(env.DB, ipKey, REGISTER_PER_IP);
+  if (!ipOk || !(await reserveDailyCap(env.DB, "mcp_register"))) {
+    // Real clients should never get here: tell the owner (at most once in 6
+    // hours each), with the client's name, never the address
+    await alertOwner(
+      env,
+      ipOk ? "mcp_register_cap" : "mcp_register_ip",
+      ipOk ? "MCP client registrations: the daily cap is reached" : "MCP client registrations: one IP address reached its daily limit",
+      `<p>${ipOk ? `All ${DAILY_CAPS.mcp_register} new MCP clients for today are registered` : `One IP address (or IPv6 /64) registered ${REGISTER_PER_IP} new MCP clients today`}; more registrations get 429 until tomorrow (UTC). The last one was named ${escapeHtml(name)}. If that is a real client, raise REGISTER_PER_IP (src/mcp-oauth.ts) or DAILY_CAPS.mcp_register (src/caps.ts).</p>`
+    ).catch(() => false);
     return json({ error: "too_many_requests", error_description: "Too many client registrations today. Try again tomorrow." }, 429, { "Retry-After": "3600" });
   }
   const clientId = crypto.randomUUID();
-  const name = cleanName(b.client_name);
   const secret = method === "none" ? null : randomToken("opcs_");
   const now = new Date();
   await env.DB.prepare(`INSERT INTO mcp_client (client_id, client_name, redirect_uris, secret_hash, kind, created_at) VALUES (?, ?, ?, ?, 'dcr', ?)`)
     .bind(clientId, name, JSON.stringify(uris), secret ? await hashOf(secret) : null, now.toISOString())
     .run();
-  return json(
-    {
-      client_id: clientId,
-      client_id_issued_at: Math.floor(now.getTime() / 1000),
-      ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
-      client_name: name,
-      redirect_uris: uris,
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: method
-    },
-    201
-  );
+  return registered(clientId, now, secret);
 }
 
 /** The client of a token or revocation request, authenticated: public

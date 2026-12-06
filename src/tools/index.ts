@@ -2,8 +2,8 @@
 // by area: documents.ts, mail.ts, company.ts, and those of apps.ts,
 // repos.ts, trash.ts, stripe-tools.ts, mcp-upload.ts, mcp-secret.ts,
 // routine-triggers.ts and mcp-dashboard.ts. One access level (decision of
-// 6 December 2026): the founder is driving the agent, so it does what the
-// founder did on the dashboard, directly: mail (with the same limits, dry
+// 6 December 2026): the founder is driving the agent, so it acts for the
+// founder directly: mail (with the same limits, dry
 // run and untrusted markers), the founder's secrets (uploadSecretLink: the
 // value comes by a one-time link, never through the chat, see
 // mcp-secret.ts; deleteSecret), domains, updateCompany, and Stripe's API
@@ -157,11 +157,12 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     const t = out.repoCloneLink;
     out.repoCloneLink = {
       ...t,
-      description: t.description + ` Here only for "founder" (connected agents).`,
+      description:
+        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token, and you can\'t make a repo public (only the founder can, on the repo page).',
       execute: async (input: { for?: string }, opts: unknown) =>
         input?.for === "founder"
           ? t.execute(input, opts)
-          : { error: `Connected agents: only for "founder" here. A customer link is a card the founder makes on the dashboard.` }
+          : { error: `It works only for "founder" here: a link for a customer isn't made over this connection. The founder can make the repo public on its page (listRepos), or clone it and share a copy.` }
     };
   }
   return out;

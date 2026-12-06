@@ -1430,7 +1430,8 @@ await test("stripeStatus: taking payments, but Stripe needs details or payouts a
   assert.equal(ok.ai, "taking real payments");
   const due = at({ due: ["individual.verification.document"] });
   assert.match(due.ai, /^taking real payments, but Stripe needs details: individual\.verification\.document\./);
-  assert.match(due.ai, /Continue with Stripe" in the Payments section/);
+  assert.match(due.ai, /setupPayments gives the founder Stripe.s form to add them/);
+  assert.doesNotMatch(due.ai, /dashboard/);
   const paused = at({ payoutsEnabled: false, disabledReason: "requirements.past_due" });
   assert.match(paused.ai, /^taking real payments, but payouts are paused \(requirements past due\)/);
   const both = at({ due: ["external_account"], payoutsEnabled: false });

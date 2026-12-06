@@ -456,9 +456,9 @@ export function liveModeText(s: Pick<PaymentsSummary, "live">): string {
   if (state !== "ready") return `verifying with Stripe; still needed: ${due.join(", ") || "Stripe is checking"}`;
   const issues: string[] = [];
   if (due.length)
-    issues.push(`Stripe needs details: ${due.join(", ")}. Ask the founder to add them with "Continue with Stripe" in the Payments section of the dashboard (the dashboard shows "Live · Stripe needs details"); until then Stripe may pause payments or payouts`);
+    issues.push(`Stripe needs details: ${due.join(", ")}. setupPayments gives the founder Stripe's form to add them; until then Stripe may pause payments or payouts`);
   if (!payoutsEnabled)
-    issues.push(`payouts are paused${disabledReason ? ` (${disabledReason.replace(/[._]/g, " ")})` : ""}: Stripe keeps the money until it pays out again (the dashboard shows "Live · Payouts paused")${due.length ? "; adding the details above lifts it" : "; usually while Stripe checks the account, and Stripe emails the founder if it needs anything"}`);
+    issues.push(`payouts are paused${disabledReason ? ` (${disabledReason.replace(/[._]/g, " ")})` : ""}: Stripe keeps the money until it pays out again${due.length ? "; adding the details above lifts it" : "; usually while Stripe checks the account, and Stripe emails the founder if it needs anything"}`);
   return issues.length ? `taking real payments, but ${issues.join("; and ")}.` : "taking real payments";
 }
 
@@ -631,7 +631,7 @@ export function stripeTools(c: StripeToolsContext) {
   return {
     stripeStatus: tool({
       description:
-        "Where payments stand: test and live mode (live: verified with Stripe or not, what Stripe still needs), the keys you have in justBash, the apps that take payments, revenue (amounts in the currency's cents), recent payments (read from Stripe now, so also payments whose webhook event never arrived: use it when asked whether a payment came in), and the kinds of live requests the founder allowed or refused for apps.",
+        "Where payments stand: test and live mode (live: verified with Stripe or not, what Stripe still needs), the apps that take payments, revenue (amounts in the currency's cents), recent payments (read from Stripe now, so also payments whose webhook event never arrived: use it when asked whether a payment came in), and the kinds of live requests the founder allowed or refused for apps.",
       inputSchema: z.object({}),
       execute: async () => {
         if (!ready()) return off;
@@ -671,7 +671,7 @@ export function stripeTools(c: StripeToolsContext) {
     }),
 
     setupPayments: tool({
-      description: `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in their inbox that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell).`,
+      description: `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in pendingApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell).`,
       inputSchema: z.object({
         country: z.string().describe("Two-letter country of the founder's business (e.g. NL, DE, US); it can't change later. Ask the founder when you don't know it.")
       }),

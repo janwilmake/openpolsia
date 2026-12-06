@@ -1,11 +1,11 @@
 ---
 name: setup-routines
-description: "Set up Claude scheduled tasks (formerly routines) that run the founder's OpenPolsia company while they're away: a weekly review emailed to them, a weekly growth run and a daily email check, with the exact prompts; routines that start on an event (a customer email, payment, sign-up, app error); and turn the company's existing tasks and routines into scheduled tasks. Use when the founder wants things to run by themselves, asks about routines or schedules, or moves from OpenPolsia's company AI to Claude."
+description: "Set up Claude scheduled tasks (formerly routines) that run the founder's OpenPolsia company while they're away: a weekly review emailed to them, a weekly growth run and a daily email check, with the exact prompts; routines that start on an event (a customer email, payment, sign-up, app error); and turn the company's older recurring tasks into scheduled tasks. Use when the founder wants things to run by themselves or asks about routines or schedules."
 ---
 
 # Set up routines
 
-You are the founder's own Claude, working through the OpenPolsia connector. OpenPolsia's company AI used to run a weekly update, a weekly growth routine and a daily email check by itself. Now Claude does that work, as cloud scheduled tasks on the founder's own Claude account. This skill sets them up, one at a time, with the founder's yes for each.
+You are the founder's own Claude, working through the OpenPolsia connector. A company runs best with a weekly growth run, a weekly review and a daily email check. Claude does that work as cloud scheduled tasks on the founder's own Claude account. This skill sets them up, one at a time, with the founder's yes for each.
 
 ## Be honest about what this is
 
@@ -20,8 +20,8 @@ Say this in a few lines before you start:
 ## 1. What runs today
 
 1. `whoami` for the company's slug and the founder's email; `listCompanies` if there are several (one set of tasks per company).
-2. `listTasks`: the company's tasks. Those with a recurrence (hourly, daily, weekly) are routines. The company AI's own are marked by their routine field: weekly_update (the weekly update), growth (weekly growth) and email_replies (customer email). The rest are the founder's own.
-3. Show the founder the list in short lines: name, how often, paused or not.
+2. `listTasks`: the company's older tasks, if it has any (a record: nothing runs them). Those with a recurrence (hourly, daily, weekly) were routines. Those with the routine field weekly_update, growth or email_replies are covered by the three standard ones below; the rest are the founder's own.
+3. If there are any, show the founder the list in short lines: name, how often, paused or not.
 
 ## 2. The three standard ones
 
@@ -57,6 +57,6 @@ A routine can also start when something happens: a customer email (email), mail 
 3. The token comes by the answer's one-time link: the founder opens it, signed in to OpenPolsia, and pastes the token from the API trigger; or your shell sends it with the answer's curl, from stdin. Never in the chat or a tool call.
 4. `testRoutineTrigger` starts a test run: the founder checks there that OpenPolsia's tools are in the session. `listRoutineTriggers` shows the last runs (at most one per event every 15 minutes); `deleteRoutineTrigger` stops an event.
 
-## 6. The old routines
+## 6. Older tasks
 
-The company AI's routines no longer run: OpenPolsia moved to Claude, and they stay in `listTasks` only as a record of what the company did. Nothing needs turning off. The scheduled tasks you set up here are what runs now.
+Nothing in `listTasks` runs, and nothing there needs turning off. The scheduled tasks you set up here are what runs.

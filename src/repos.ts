@@ -561,7 +561,7 @@ export function proposeCloneLink(ctx: RepoCtx, input: { repo: string; customer: 
     `${customer} gets a link to download the code of ${row.name} (${row.folder || "all files"}). It only allows reading and works for ${days} day${days === 1 ? "" : "s"}. The link is shown to you when you approve; send it only to them.`,
     { repo: row.name, customer, days, _action: REPO_CLONE_LINK_ACTION }
   );
-  return { card, note: "The founder creates the link from their \"Needs you\" inbox and sends it to the customer themselves. You don't get the link." };
+  return { card, note: "The founder creates the link from pendingApprovals and sends it to the customer themselves. You don't get the link." };
 }
 
 export interface CloneLink {
