@@ -8,7 +8,9 @@
 -- (its queries name company_id and network, which still find the one
 -- account it knows), but connecting an account fails with "try again in a
 -- minute" (its upsert names the old primary key). Nothing is lost: every
--- row is copied before the old table goes.
+-- row is copied, and the old table stays as social_account_v1 (renamed,
+-- not dropped; the new code only deletes from it what a disconnect or a
+-- company's deletion removes). Dropping it later needs Jan's OK (TODO.md).
 --
 -- social_account: one row per account. The old primary key (company_id,
 -- network) becomes (company_id, network, account_id): the same account
@@ -47,11 +49,12 @@ CREATE TABLE social_account_v2 (
 );
 INSERT INTO social_account_v2 (company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error, owner_id, client_id)
   SELECT company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error, owner_id, client_id FROM social_account;
-DROP INDEX IF EXISTS social_account_owner;
-DROP TABLE social_account;
+-- The old table keeps its rows (and its index social_account_owner) as
+-- social_account_v1; the new one takes the name
+ALTER TABLE social_account RENAME TO social_account_v1;
 ALTER TABLE social_account_v2 RENAME TO social_account;
 CREATE UNIQUE INDEX social_account_key ON social_account (company_id, account_key);
-CREATE INDEX social_account_owner ON social_account (network, owner_id);
+CREATE INDEX social_account_by_owner ON social_account (network, owner_id);
 CREATE INDEX social_account_invite ON social_account (invite_id);
 
 -- inviteSocial's links (/connect/invite/<token>): the founder's agent makes

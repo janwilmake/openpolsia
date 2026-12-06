@@ -110,6 +110,10 @@ await test("migration 0060: the old rows stay (the founder's, a key each), a net
   assert.equal(rows[0].owner_kind, "founder");
   assert.match(rows[0].account_key, /^[a-f0-9]{10}$/);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_connect_link")[0].n, 1, "links kept");
+  // The old table is kept (renamed), as it was
+  const v1 = q("SELECT * FROM social_account_v1");
+  assert.equal(v1.length, 1);
+  assert.equal(v1[0].token_enc, oldToken);
   const ins = (id: string) => main.prepare(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at) VALUES ('c9', 'x', ?, 't', ?, ?)`).run(id, now, now);
   ins("1");
   ins("2");
@@ -705,6 +709,7 @@ await test("a deleted company: every account (the founder's and the colleagues')
   await forgetSocialAccounts(env, "c1");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c1'")[0].n, 0);
   assert.equal(q("SELECT COUNT(*) AS n FROM social_invite WHERE company_id = 'c1'")[0].n, 0);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account_v1 WHERE company_id = 'c1'")[0].n, 0, "the kept copy's rows too");
   assert.ok(q("SELECT COUNT(*) AS n FROM social_account WHERE company_id = 'c2'")[0].n > 0, "another company's stay");
 });
 

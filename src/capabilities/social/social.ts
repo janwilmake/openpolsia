@@ -757,6 +757,8 @@ export async function forgetSocialAccounts(env: Env, companyId: string): Promise
     .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   await env.DB.prepare(`DELETE FROM social_invite WHERE company_id = ?`).bind(companyId).run().catch(() => {});
+  // The copy migration 0060 kept of the old table: its tokens go too
+  await env.DB.prepare(`DELETE FROM social_account_v1 WHERE company_id = ?`).bind(companyId).run().catch(() => {});
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
 }
@@ -1806,6 +1808,8 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
     .first<SealedRow>()
     .catch(() => null);
   if (!gone) return false;
+  // The copy migration 0060 kept of the old table: this account's tokens go too
+  await db.prepare(`DELETE FROM social_account_v1 WHERE company_id = ? AND network = ? AND account_id = ?`).bind(companyId, row.network, row.account_id).run().catch(() => {});
   if (env) await revokeSealed(env, companyId, row.network, gone);
   return true;
 }
