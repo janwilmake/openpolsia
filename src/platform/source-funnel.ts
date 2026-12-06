@@ -41,6 +41,9 @@ export type FunnelBrand = "openpolsia" | "firmkit";
 export interface CompanyFacts {
   live: boolean;
   signup: boolean;
+  /** When an app first went live (its first production version), for the
+   *  trial funnel's backfill (trial-funnel.ts) */
+  liveAt?: string | null;
 }
 
 interface Sql {
@@ -57,11 +60,16 @@ export function companyFunnelFacts(sql: Sql): CompanyFacts {
       return false; // no such table yet
     }
   };
+  let liveAt: string | null = null;
+  try {
+    liveAt = (sql.exec("SELECT MIN(created_at) AS at FROM app_version WHERE env = 'production'").toArray()[0] as { at?: string | null } | undefined)?.at || null;
+  } catch {}
   return {
     live: any("SELECT 1 FROM app_version WHERE env = 'production' LIMIT 1"),
     signup:
       any("SELECT 1 FROM an_day WHERE env = 'production' AND forms > 0 LIMIT 1") ||
-      any("SELECT 1 FROM an_dim WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1")
+      any("SELECT 1 FROM an_dim WHERE env = 'production' AND kind = 'api' AND key IN ('POST /signup', 'POST /signup/') LIMIT 1"),
+    ...(liveAt ? { liveAt } : {})
   };
 }
 

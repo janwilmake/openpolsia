@@ -359,7 +359,8 @@ export function edgeControlOf(apps: CompanyApps): EdgeControl {
     appEdgeRecord: async (app, env, known) => copy(await apps.edgeRecord(app, env, known)),
     appEdgeCode: async (app, env, versionId) => copy(await apps.edgeCode(app, env, versionId)),
     appEdgeFile: async (filesId, path) => apps.edgeFile(filesId, path),
-    appEdgeReport: async (report) => copy(await apps.edgeReport(copy(report)))
+    appEdgeReport: async (report) => copy(await apps.edgeReport(copy(report))),
+    appStaticSignup: async (app, env, signup, visitor) => copy(await apps.staticSignup(app, env, copy(signup), visitor))
   };
 }
 

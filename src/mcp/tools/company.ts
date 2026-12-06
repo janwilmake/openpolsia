@@ -19,6 +19,7 @@ import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
+import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
@@ -109,7 +110,8 @@ export function companyInfoTools(ctx: ToolContext) {
         if (!ctx.env) return { error: "Domains can't be changed from here." };
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
         const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}/domain` });
-        if (!r.ok) return { error: r.error };
+        // Not on the Company plan: the paywall (paywall.ts)
+        if (!r.ok) return /Company plan/.test(r.error) ? { error: r.error, ...paywall("own_domain") } : { error: r.error };
         await ctx.apps.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
         return {
@@ -297,6 +299,56 @@ export function companyInfoTools(ctx: ToolContext) {
   };
 }
 
+/** whoami's trial line (paywall.ts): while trialing, when it ends, what
+ *  stops then and the three day-1 steps; on the free plan, the offer (not
+ *  for ChatGPT: mcp-chatgpt.ts); a failed payment, the billing page. */
+async function trialView(
+  ctx: ToolContext,
+  tier: string | null,
+  plan: PlanState | null,
+  done: { ownDomain: boolean; signup: boolean }
+): Promise<Record<string, unknown> | null> {
+  // ChatGPT: no billing; an agent trial: its claim link comes first (mcp.ts withTrial)
+  if (!plan || ctx.mcp?.chatgpt || ctx.mcp?.trial) return null;
+  const origin = platformOrigin(ctx);
+  if (tier === "paid" && plan.trialEndsAt) {
+    const test = await ctx.db
+      .prepare(`SELECT 1 AS x FROM stripe_charge WHERE company_id = ? AND mode = 'test' AND captured > 0 LIMIT 1`)
+      .bind(ctx.companyId)
+      .first()
+      .catch(() => null);
+    const firstDay = trialFirstDay({ ownDomain: done.ownDomain, testPayment: !!test, signup: done.signup });
+    return {
+      endsAt: plan.trialEndsAt,
+      endsIn: trialEndsIn(plan.trialEndsAt),
+      atEnd: `Then ${PLAN_PRICE}. ${TRIAL_END_STOPS}`,
+      firstDay,
+      ...(firstDay.some((s) => !s.done) ? { next: "Do the open firstDay steps with the founder now: they make the trial worth keeping. Mention endsIn once when under 24 hours are left." } : {})
+    };
+  }
+  if (tier !== "free") return null;
+  if (plan.status === "past_due" || plan.status === "unpaid") {
+    return { paymentFailed: true, link: billingUrl(origin), note: "The plan's last payment failed: give the founder this link to update their card." };
+  }
+  // One trial per founder: after one, the plan itself
+  if (plan.trialUsed) {
+    return {
+      available: false,
+      subscribe: { link: subscribeLink(origin), price: PLAN_PRICE },
+      unlocks: TRIAL_UNLOCKS,
+      when: `Their free trial was used. Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the Company plan for it (subscribe: ${PLAN_PRICE}) in the same session.`
+    };
+  }
+  return {
+    available: true,
+    days: TRIAL_DAYS,
+    price: PLAN_PRICE,
+    link: trialLink(origin),
+    unlocks: TRIAL_UNLOCKS,
+    when: "Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the trial for it in the same session."
+  };
+}
+
 /** whoami (MCP only): the company this session works on, its plan,
  *  addresses, this month's app budget, its stage and the skill for it
  *  (mcp-stage.ts), and its documents (ids for readFile). */
@@ -308,13 +360,14 @@ export function whoamiTool(ctx: ToolContext) {
     execute: async () => {
       const apps = ctx.apps;
       const liveWebsite = !!apps?.list(ctx.companySlug).find((a) => a.main)?.production;
-      const [tier, usage, own, signups, live, weekly] = await Promise.all([
+      const [tier, usage, own, signups, live, weekly, planNow] = await Promise.all([
         apps ? apps.tier().catch(() => null) : null,
         apps ? apps.usageStatus().catch(() => null) : null,
         apps ? apps.ownDomains().catch(() => ({})) : {},
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
         getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
-        weeklyReviewState(ctx.db, ctx.companyId)
+        weeklyReviewState(ctx.db, ctx.companyId),
+        ctx.mcp?.userId ? planState(ctx.db, ctx.mcp.userId, ctx.companyId).catch(() => null) : null
       ]);
       let forms = 0;
       try {
@@ -322,6 +375,7 @@ export function whoamiTool(ctx: ToolContext) {
       } catch {}
       const timeZone = knownTimeZone(ctx.sql);
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
+      const trial = await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
@@ -342,7 +396,9 @@ export function whoamiTool(ctx: ToolContext) {
                   }
             }
           : {}),
-        plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
+        plan: tier === "paid" ? (planNow ? (planNow.trialEndsAt ? "trial" : "paid") : "trial or paid") : tier === "free" ? "free" : "unknown",
+        // The trial: its end and day-1 steps, or the offer (paywall.ts)
+        ...(trial ? { trial } : {}),
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
         ...(ctx.mcp && !ctx.mcp.chatgpt ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {

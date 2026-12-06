@@ -45,7 +45,7 @@ import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } f
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
-import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "../capabilities/payments/stripe";
+import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
@@ -53,6 +53,7 @@ import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../ca
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import type { Company, Env } from "../platform/types";
+import { PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, isPaywallFeature, planOffer, planState, recordFunnel, subscribeLink, trialLink, trialUsedOf } from "../platform/paywall";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 export const DELETE_LINK_PATH = "/mcp/delete/";
@@ -63,6 +64,8 @@ const SESSIONS_PER_DAY = 500;
 export const NEW_COMPANIES_PER_DAY = 10;
 /** deleteCompany links per grant and day */
 const DELETE_LINKS_PER_DAY = 20;
+/** Checkout sessions the trial link (/billing?start=trial) makes per founder and day */
+export const TRIAL_LINK_CHECKOUTS_PER_DAY = 20;
 const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
 const DELETE_TOKEN = /^opdl_[A-Za-z0-9_-]{43}$/;
 const hashOf = (kind: string, s: string) => sha256Hex(`mcp-${kind}:` + s);
@@ -263,8 +266,22 @@ export const billingApi = {
   customer: createOrGetCustomer,
   checkout: createCheckoutSession,
   portal: createPortalSession,
-  subscriptionUpdate: createSubscriptionUpdateSession
+  subscriptionUpdate: createSubscriptionUpdateSession,
+  subscriptions: customerSubscriptions
 };
+
+/** Where a founder without a plan (on our side) goes to subscribe: Stripe's
+ *  billing portal when Stripe still has a live subscription of theirs (no
+ *  second subscription), else Checkout, with the 3-day trial only for a
+ *  founder who never had a subscription or a trial (ours and Stripe's,
+ *  ended ones included: one trial per founder). */
+export async function checkoutFor(env: Env, userId: string, email: string, count: number, returnUrl: string): Promise<{ url: string; portal: boolean; trial: boolean }> {
+  const customer = await billingApi.customer(env, userId, email);
+  const subs = await billingApi.subscriptions(env, customer);
+  if (subs.live) return { url: await billingApi.portal(env, customer, returnUrl), portal: true, trial: false };
+  const trial = !subs.any && !(await trialUsedOf(env.DB, userId));
+  return { url: await billingApi.checkout(env, customer, count, returnUrl, { trial }), portal: false, trial };
+}
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
@@ -320,15 +337,24 @@ async function founder(env: Env, userId: string): Promise<{ id: string; email: s
  *  that means and where to upgrade (ChatGPT: the pricing page, no billing
  *  link), said to the founder once the website is live; on a paid plan
  *  with a free slot: covered. */
-function newCompanyPlan(subscribed: boolean, state: McpState): Record<string, string> {
+function newCompanyPlan(subscribed: boolean, state: McpState, trialUsed = false): Record<string, unknown> {
   if (subscribed) return { name: "covered", means: "The founder's Company plan covers it." };
-  const link: Record<string, string> = state.chatgpt ? { plans: pricingUrl(state.origin) } : { upgrade: billingUrl(state.origin) };
-  return {
-    name: "free",
-    means: "Free plan: a static website and app, apps' use up to $1 a month, 20 emails a day. The Company plan adds apps with code and a database, sign-ups that save, payments and an own domain.",
-    ...link,
-    next: `Once the website is live (not before the work), mention the plan to the founder once, with the ${state.chatgpt ? "plans" : "upgrade"} link. No hard sell.`
-  };
+  const means = "Free plan: a static website (its sign-up form saves sign-ups) and one static app, apps' use up to $1 a month, 20 emails a day.";
+  if (state.chatgpt) return { name: "free", means, plans: pricingUrl(state.origin) };
+  // One trial per founder: after one, the plan itself
+  return trialUsed
+    ? {
+        name: "free",
+        means,
+        subscribe: { ...planOffer(state.origin, true), unlocks: TRIAL_UNLOCKS },
+        next: "First the website live on the free plan. Then, in the same session, propose the next step the business needs (payments, its own domain, an app with data) and offer the Company plan for it with subscribe.link (their free trial was used)."
+      }
+    : {
+        name: "free",
+        means,
+        trial: { ...planOffer(state.origin, false), unlocks: TRIAL_UNLOCKS },
+        next: "First the website live on the free plan. Then, in the same session, propose the next step the business needs (payments, its own domain, an app with data) and offer the trial for it with trial.link."
+      };
 }
 
 /** One of the account tools, or null when name isn't one (whoami without
@@ -418,7 +444,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
         ...(isInactive(plan, c)
           ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
-          : { plan: newCompanyPlan(plan.subscribed, state) })
+          : { plan: newCompanyPlan(plan.subscribed, state, !plan.subscribed && (await trialUsedOf(db, userId))) })
       });
     }
 
@@ -478,9 +504,19 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const plan = await getPlan(env, userId);
       if (action === "subscribe") {
         if (plan.subscribed) return no("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
-        const customer = await billingApi.customer(env, userId, user.email);
-        const url = await billingApi.checkout(env, customer, count ?? 1, returnUrl);
-        return ok({ url, note: "Give the founder this link: Stripe's own checkout page. Nothing is charged until they pay there." });
+        // A failed payment: fix the card, never a second subscription
+        const status = (await planState(db, userId, null).catch(() => null))?.status;
+        if (status === "past_due" || status === "unpaid") return no("The founder's last payment failed: billing portal gives them the link to update their card.");
+        const c = await checkoutFor(env, userId, user.email, count ?? 1, returnUrl);
+        if (c.portal) return ok({ url: c.url, note: "Stripe still has a subscription of the founder's (a payment may be due): give them this link to Stripe's billing portal. No second subscription." });
+        waitUntil(recordFunnel(db, userId, "checkout"));
+        return ok({
+          url: c.url,
+          trial: c.trial,
+          note: c.trial
+            ? `Give the founder this link: Stripe's own checkout page, with a ${TRIAL_DAYS}-day free trial (card at checkout; nothing is charged if they cancel within ${TRIAL_DAYS} days).`
+            : `Give the founder this link: Stripe's own checkout page for the Company plan, ${PLAN_PRICE}, charged at checkout (their free trial was used).`
+        });
       }
       if (action === "portal") {
         const customer = await billingApi.customer(env, userId, user.email);
@@ -600,21 +636,42 @@ const toStripe = (url: string) => new Response(null, { status: 303, headers: { L
  *  portal for a founder who subscribed meanwhile. */
 export async function handleBillingPage(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return billingPage("Not here", "Open the page in your browser.", 405);
+  // The paywalls' link (paywall.ts): /billing?start=trial or
+  // ?start=subscribe (a founder whose trial was used), &from=<feature>
+  const from = url.searchParams.get("from");
+  const start = url.searchParams.get("start");
+  const startTrial = start === "trial" || start === "subscribe";
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return billingPage("Signed out", "Sign in, then open billing again.", 401);
-    return (await googleSignInRedirect(auth, request, BILLING_PATH)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
+    const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH;
+    return (await googleSignInRedirect(auth, request, back)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
   }
   const userId = session.user.id;
   const plan = await getPlan(env, userId);
-  if (request.method === "GET" && !plan.subscribed) {
-    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname)), { headers: BILLING_PAGE_HEADERS });
+  // A subscription whose payment failed (past_due, unpaid) has the portal
+  // to fix the card, never a second checkout
+  const status = plan.subscribed ? "active" : (await planState(env.DB, userId, null).catch(() => null))?.status || "none";
+  const hasSubscription = plan.subscribed || status === "past_due" || status === "unpaid";
+  // The trial link opened, signed in, on the free plan: straight on to
+  // Checkout (a fresh session; a few a day, then the page with its button)
+  const straight = request.method === "GET" && startTrial && !hasSubscription && (await reserveDailyLimit(env.DB, `billing_trial_link:${userId}`, TRIAL_LINK_CHECKOUTS_PER_DAY));
+  if (request.method === "GET" && startTrial && !hasSubscription) {
+    await recordFunnel(env.DB, userId, "checkout", { feature: isPaywallFeature(from) ? from : "" });
+  }
+  if (request.method === "GET" && !hasSubscription && !straight) {
+    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname), await trialUsedOf(env.DB, userId)), { headers: BILLING_PAGE_HEADERS });
   }
   if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
   const returnUrl = url.origin + "/dashboard";
   try {
-    const customer = await billingApi.customer(env, userId, session.user.email);
-    return toStripe(plan.subscribed ? await billingApi.portal(env, customer, returnUrl) : await billingApi.checkout(env, customer, 1, returnUrl));
+    if (hasSubscription) {
+      const customer = await billingApi.customer(env, userId, session.user.email);
+      return toStripe(await billingApi.portal(env, customer, returnUrl));
+    }
+    // Checkout (the trial once per founder), or the portal when Stripe
+    // still has a live subscription of theirs
+    return toStripe((await checkoutFor(env, userId, session.user.email, 1, returnUrl)).url);
   } catch (e) {
     console.error("billing page: stripe failed", String((e as Error)?.message || e).slice(0, 200));
     return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);

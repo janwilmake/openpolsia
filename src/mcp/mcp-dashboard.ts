@@ -28,7 +28,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { getPlan, isInactive } from "../platform/plan";
-import { pricingUrl } from "./mcp-chatgpt";
+import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { MAIN_APP, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { removeAppDomain } from "../capabilities/domains/domains";
@@ -90,18 +90,18 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
 };
 
 /** The domain and email routes' rule: the Company plan, this company
- *  active (one the plan covers). */
-async function planOf(ctx: ToolContext): Promise<{ eligible: boolean; refusal: string }> {
+ *  active (one the plan covers). refusal: the tool's answer, with its
+ *  paywall (paywall.ts: mcp.ts adds the trial offer, or activateCompany
+ *  for a subscriber's inactive company). */
+async function planOf(ctx: ToolContext, feature: "own_domain" | "mail_domain" = "own_domain"): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
   const company = await ctx.db.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(ctx.companyId).first<Company>();
   const plan = company ? await getPlan(ctx.env!, company.user_id) : { subscribed: false, count: 0, lastSwitchAt: null };
   const eligible = !!company && plan.subscribed && !isInactive(plan, company);
   return {
     eligible,
     refusal: plan.subscribed
-      ? "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)."
-      : ctx.mcp?.chatgpt
-        ? `Own domains and email on them come with the Company plan (the plans: ${pricingUrl(ctx.mcp.origin)}).`
-        : "Own domains and email on them come with the Company plan (billing gives the founder the link)."
+      ? { error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany).", ...paywall(feature) }
+      : paywallError(feature)
   };
 }
 
@@ -273,7 +273,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
       execute: async ({ app, domain, www, bare, preview, wildcard, email }) => {
         if (!ctx.env) return noEnv;
         const p = await planOf(ctx);
-        if (!p.eligible) return { error: p.refusal };
+        if (!p.eligible) return p.refusal;
         const name = cleanAppName(app);
         if (!name) return { error: "Unknown app name." };
         if (name !== MAIN_APP && !ctx.apps?.hasApp(name)) return { error: `There is no app called ${name}.` };
@@ -331,8 +331,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
       }),
       execute: async ({ domain, localPart, makeDefault }) => {
         if (!ctx.env) return noEnv;
-        const p = await planOf(ctx);
-        if (!p.eligible) return { error: p.refusal };
+        const p = await planOf(ctx, "mail_domain");
+        if (!p.eligible) return p.refusal;
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
         const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
         if (mine && mine.status !== "failed") {

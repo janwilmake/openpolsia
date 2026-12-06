@@ -12,6 +12,7 @@ import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics, trialOn } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
+import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -205,6 +206,33 @@ ${r.companiesUnread ? `<p class="note">${r.companiesUnread} companies not read: 
 <div class="box"><table><thead><tr><th>Week of</th><th>Source</th>${FUNNEL_HEAD}</tr></thead><tbody>${weeks || '<tr><td colspan="8">None yet</td></tr>'}</tbody></table></div>`;
 }
 
+const TRIAL_HEAD = `<th title="First MCP connection in the period">Connected</th><th title="An app put live (promoteApp)">Site live</th><th title="A tool answered with a paywall">Paywall</th><th title="Opened the trial link or got a Checkout link">Trial link</th><th title="Stripe Checkout done, trialing">Trial</th><th title="A paid subscription invoice">Paid</th><th title="The subscription ended before a paid invoice">Trial cancelled</th>`;
+
+/** One trial-funnel row: counts, each step's share of the step before in small. */
+export function trialCells(c: TrialFunnelRow): string {
+  const p = (n: number, r: number | null) => `${n}${r === null ? "" : ` <small>${Math.round(r * 100)}%</small>`}`;
+  return `<td>${c.connected}</td><td>${p(c.siteLive, c.rates.siteLive)}</td><td>${p(c.paywall, c.rates.paywall)}</td><td>${c.checkout}</td><td>${p(c.trialStarted, c.rates.trialStarted)}</td><td>${p(c.paid, c.rates.paid)}</td><td>${c.trialCancelled}</td>`;
+}
+
+/** The free -> trial -> paid funnel (trial-funnel.ts): per ?ref and per
+ *  client, median times, paywalls and the trials' outcome. Counts only. */
+export function trialFunnelSection(r: TrialFunnelReport | null): string {
+  const head = `<h2>Free → trial → paid (${r ? r.days : 30} days)</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0063 not applied, or the query failed).</p>';
+  const h = (x: number | null) => (x === null ? "–" : x < 48 ? `${x} h` : `${Math.round(x / 2.4) / 10} d`);
+  const m = r.medianHours;
+  const refs = r.byRef.map((s) => `<tr><td>${esc(s.ref)}</td>${trialCells(s)}</tr>`).join("");
+  const clients = r.byClient.map((s) => `<tr><td>${esc(s.client)}</td>${trialCells(s)}</tr>`).join("");
+  const walls = r.paywalls.map((w) => `<tr><td>${esc(w.feature)}</td><td>${w.founders}</td><td>${w.hits}</td><td>${w.trialAfter}</td></tr>`).join("");
+  const t = r.trials;
+  return `${head}
+<p class="note">Founders who first connected in the period; % is of the step before. Median time: connected → site live ${h(m.connectedToSiteLive)}, site live → paywall ${h(m.siteLiveToPaywall)}, paywall → trial ${h(m.paywallToTrial)}, connected → trial ${h(m.connectedToTrial)}, trial → paid ${h(m.trialToPaid)}. JSON: /admin/api/trial-funnel?days=30 · backfill: POST /admin/api/trial-funnel/backfill</p>
+<div class="box"><table><thead><tr><th>?ref</th>${TRIAL_HEAD}</tr></thead><tbody>${refs || '<tr><td colspan="8">None yet</td></tr>'}${refs ? `<tr><td><strong>All</strong></td>${trialCells(r.total)}</tr>` : ""}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Client</th>${TRIAL_HEAD}</tr></thead><tbody>${clients || '<tr><td colspan="8">None yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Paywall (all founders)</th><th>Founders</th><th>Hits</th><th>Trial after</th></tr></thead><tbody>${walls || '<tr><td colspan="4">None yet</td></tr>'}</tbody></table></div>
+<p class="note">Trials started in the period: ${t.started} · paid ${t.paid} · cancelled ${t.cancelled} · still on trial ${t.open} · ended unpaid ${t.endedUnpaid}.</p>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -309,6 +337,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("source funnel failed", String(e).slice(0, 200));
     return null;
   });
+  const trialReport = await trialFunnel(env).catch((e) => {
+    console.error("trial funnel failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -384,6 +416,7 @@ ${mail ? `<div class="kpi"${mail.warn ? ' style="border-color:#b00020;color:#b00
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
 ${sourceFunnelSection(funnelBySource)}
+${trialFunnelSection(trialReport)}
 ${signupSourcesSection(sources)}
 ${reconcileHtml}
 ${walletHtml}

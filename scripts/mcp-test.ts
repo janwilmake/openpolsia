@@ -140,10 +140,11 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
+import { PAYWALL_WHY, TRIAL_UNLOCKS } from "../src/platform/paywall";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp/mcp-oauth";
-import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp/mcp-account";
+import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS, TRIAL_LINK_CHECKOUTS_PER_DAY } from "../src/mcp/mcp-account";
 import { syncActiveCompanies } from "../src/platform/plan";
 import { movedPageHTML } from "../src/platform/pages/moved";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp/mcp-upload";
@@ -250,6 +251,9 @@ main.exec(`
 // The brand of users and companies (Firmkit next to OpenPolsia)
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
+// The trial funnel (paywall.ts): trial_ends_at and funnel_event (the
+// migration's backfill INSERT reads revenue_event, not made here)
+for (const st of readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) main.exec(st);
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
 // The same public client registered again (mcp-oauth.ts sameClient), and
@@ -593,7 +597,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "testAppWrite", "shareLinks",
       // How a page looks (app-browser.ts)
       "screenshotPage",
-      "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
+      "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
@@ -738,7 +742,8 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   const w = JSON.parse((who.content as any)[0].text);
   assert.equal(w.company.slug, "acme");
   assert.equal(w.company.name, "Acme");
-  assert.equal(w.plan, "trial or paid");
+  assert.equal(w.plan, "paid", "subscribed, no trial end stored");
+  assert.equal(w.trial, undefined, "no trial line on a paid plan");
   assert.equal(w.addresses.website, "https://acme.openpolsia.app");
   assert.equal(w.addresses.email, "acme@openpolsia.app");
   assert.equal(w.connection.client, "Claude Code (check)");
@@ -1683,7 +1688,9 @@ await test("a free company's deployApp still takes static apps only, also on the
   const ctx3 = mcpContext({ sql: co.sql, db: DB, apps: co.apps, companyId: "c3", companySlug: "free", companyName: "Free", paid: false }, { userId: "u3", grantId: "g3", client: "x" });
   const out = await mcpRunTool(ctx3, "deployApp", { name: "tool" });
   assert.equal((out as any).isError, true);
-  assert.match((out as any).content[0].text, /Worker apps \(index\.js\) need the trial or subscription/);
+  const refused = JSON.parse((out as any).content[0].text);
+  assert.match(refused.error, /^Apps with code \(index\.js\) need the Company plan\. On the free plan, make it a static app/);
+  assert.equal(refused.paywall, "server_code", "the marker the endpoint expands (paywall.ts)");
   co.cleanup?.();
 });
 
@@ -2883,8 +2890,8 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   // The free plan: one short plan line, the billing page, said once the site is live
   assert.equal(r.json.plan.name, "free");
   assert.match(r.json.plan.means, /up to \$1 a month/);
-  assert.equal(r.json.plan.upgrade, ORIGIN + "/billing");
-  assert.match(r.json.plan.next, /Once the website is live \(not before the work\), mention the plan to the founder once/);
+  assert.deepEqual(r.json.plan.trial, { link: ORIGIN + "/billing?start=trial", days: 3, price: "$50 a month per company", unlocks: TRIAL_UNLOCKS });
+  assert.match(r.json.plan.next, /^First the website live on the free plan\. Then, in the same session, propose the next step/);
   assert.equal(r.json.inactive, undefined);
   // surprise with a link; existing with text
   const sur = await sessionTool(g.access_token, s, "createCompany", { method: "surprise", link: "https://example.org/me" });
@@ -3169,7 +3176,10 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
   const calls: any[] = [];
   const saved = { ...billingApi };
   billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
-  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_1");
+  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string, opts?: { trial?: boolean }) => (calls.push(["checkout", customer, quantity, returnUrl, !!opts?.trial]), "https://checkout.stripe.com/c/pay/cs_test_1");
+  // Stripe's subscriptions of the customer (one trial per founder, no second subscription)
+  let stripeSubs = { any: false, live: false };
+  billingApi.subscriptions = async () => stripeSubs;
   billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), "https://billing.stripe.com/p/session/test_1");
   billingApi.subscriptionUpdate = async (_e: any, customer: string, sub: string, returnUrl: string) => (calls.push(["update", customer, sub, returnUrl]), "https://billing.stripe.com/p/session/test_2/flow");
   env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
@@ -3180,7 +3190,38 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     assert.equal(sub.isError, false, JSON.stringify(sub.json));
     assert.equal(sub.json.url, "https://checkout.stripe.com/c/pay/cs_test_1");
     assert.equal(sub.json.settings, ORIGIN + "/billing", "the founder's billing page, every answer");
-    assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 2, ORIGIN + "/dashboard"]]);
+    assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 2, ORIGIN + "/dashboard", true]]);
+    assert.match(sub.json.note, /a 3-day free trial \(card at checkout; nothing is charged if they cancel within 3 days\)/);
+    assert.equal(sub.json.trial, true);
+    // One trial per founder: Stripe has an ended subscription of theirs: Checkout without a trial
+    calls.length = 0;
+    stripeSubs = { any: true, live: false };
+    const again = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]]);
+    assert.equal(again.json.trial, false);
+    assert.match(again.json.note, /Company plan, \$50 a month per company, charged at checkout \(their free trial was used\)/);
+    // Our own record of a trial counts too
+    stripeSubs = { any: false, live: false };
+    main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES ('u4', 'trial_started', '', '2026-11-01', '2026-11-01')`).run();
+    calls.length = 0;
+    await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.equal(calls[1][4], false, "a trial in the funnel: no second one");
+    // A subscription still live at Stripe (our record lags): the portal, no second subscription
+    stripeSubs = { any: true, live: true };
+    calls.length = 0;
+    const live = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+    assert.match(live.json.note, /No second subscription/);
+    stripeSubs = { any: false, live: false };
+    main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
+    calls.length = 0;
+    await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count: 2 });
+    // A failed payment: the portal fixes the card, never a second subscription
+    main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u4', 'past_due') ON CONFLICT(user_id) DO UPDATE SET subscription_status = 'past_due'`).run();
+    const due = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.match(due.json.error, /last payment failed: billing portal/);
+    main.prepare(`UPDATE user_billing SET subscription_status = 'none' WHERE user_id = 'u4'`).run();
+    main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
     const portal = await sessionTool(g4.access_token, s4, "billing", { action: "portal" });
     assert.equal(portal.json.url, "https://billing.stripe.com/p/session/test_1");
     const noSub = await sessionTool(g4.access_token, s4, "billing", { action: "companies", count: 3 });
@@ -3236,7 +3277,9 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
   const calls: any[] = [];
   const saved = { ...billingApi };
   billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
-  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_page");
+  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string, opts?: { trial?: boolean }) => (calls.push(["checkout", customer, quantity, returnUrl, !!opts?.trial]), "https://checkout.stripe.com/c/pay/cs_test_page");
+  let stripeSubs = { any: false, live: false };
+  billingApi.subscriptions = async () => stripeSubs;
   billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), `https://billing.stripe.com/p/session/test_${calls.length}`);
   env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
   const BILLING = ORIGIN + "/billing";
@@ -3289,11 +3332,51 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     assert.equal(go.status, 303);
     assert.equal(go.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_page");
     safe(go);
-    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard"]]);
+    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", true]]);
     // A subscriber's POST: the portal, never a second subscription
     calls.length = 0;
     assert.equal((await call(BILLING, { method: "POST", headers: sameSite(three) })).status, 303);
     assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+
+    // The paywalls' trial link (paywall.ts): signed in on the free plan,
+    // straight on to a fresh Checkout; the click counted for the funnel
+    calls.length = 0;
+    const trial = await call(BILLING + "?start=trial&from=payments", { headers: { cookie: four } });
+    assert.equal(trial.status, 303);
+    assert.equal(trial.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_page");
+    safe(trial);
+    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", true]]);
+    assert.deepEqual(q(`SELECT kind, feature, hits FROM funnel_event WHERE user_id = 'u4' AND kind = 'checkout'`), [{ kind: "checkout", feature: "payments", hits: 1 }]);
+    // An unknown from: counted without a feature
+    await call(BILLING + "?start=trial&from=<x>", { headers: { cookie: four } });
+    assert.equal(q(`SELECT COUNT(*) AS n FROM funnel_event WHERE user_id = 'u4' AND kind = 'checkout' AND feature = ''`)[0].n, 1);
+    // Over the day's sessions: the page with its button, no Stripe call
+    const day = new Date().toISOString().slice(0, 10);
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'billing_trial_link:u4', ?)`).run(day, TRIAL_LINK_CHECKOUTS_PER_DAY);
+    calls.length = 0;
+    assert.equal((await call(BILLING + "?start=trial", { headers: { cookie: four } })).status, 200);
+    assert.equal(calls.length, 0);
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'billing_trial_link:u4'`).run();
+    // A failed payment (past_due): the portal to fix the card, never a second checkout
+    main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u4', 'past_due') ON CONFLICT(user_id) DO UPDATE SET subscription_status = 'past_due'`).run();
+    calls.length = 0;
+    assert.equal((await call(BILLING + "?start=trial", { headers: { cookie: four } })).status, 303);
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+    main.prepare(`UPDATE user_billing SET subscription_status = 'none' WHERE user_id = 'u4'`).run();
+    main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
+    // One trial per founder: after one, ?start=subscribe is Checkout without a trial, and the page says the price
+    main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES ('u4', 'trial_started', '', '2026-11-01', '2026-11-01')`).run();
+    calls.length = 0;
+    assert.equal((await call(BILLING + "?start=subscribe&from=payments", { headers: { cookie: four } })).status, 303);
+    assert.deepEqual(calls[1], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]);
+    assert.match(await (await call(BILLING, { headers: { cookie: four } })).text(), /Company plan, \$50 a month per company\./);
+    main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
+    // Stripe still has a live subscription of theirs: the portal from the Subscribe button too
+    stripeSubs = { any: true, live: true };
+    calls.length = 0;
+    assert.equal((await call(BILLING, { method: "POST", headers: sameSite(four) })).status, 303);
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+    stripeSubs = { any: false, live: false };
 
     // Firmkit: the same page on firmkit.cc, in its brand
     const fk = await call("https://firmkit.cc/billing", { headers: { cookie: four } });
@@ -3424,8 +3507,8 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.equal(freeMade.isError, false, JSON.stringify(freeMade.json));
     assert.equal(freeMade.json.plan.name, "free");
     assert.equal(freeMade.json.plan.plans, PRICING);
-    assert.equal(freeMade.json.plan.upgrade, undefined);
-    assert.match(freeMade.json.plan.next, /mention the plan to the founder once, with the plans link/);
+    assert.equal(freeMade.json.plan.trial, undefined, "no trial link on ChatGPT");
+    assert.equal(freeMade.json.plan.next, undefined);
     assert.doesNotMatch(JSON.stringify(freeMade.json), MENTIONS);
     assert.ok(!JSON.stringify(freeMade.json).includes("/billing"));
     main.prepare(`DELETE FROM "company" WHERE id = ?`).run(freeMade.json.company.id);
@@ -3438,7 +3521,10 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     await withPlan("none", null, async () => {
       const r = await rawCall(gpt1.access_token, "", "setupDomain", { domain: "acme-shop.com" });
       assert.equal(r.isError, true);
-      assert.equal(JSON.parse(r.content[0].text).error, `Own domains and email on them come with the Company plan (the plans: ${PRICING}).`);
+      const a = JSON.parse(r.content[0].text);
+      assert.equal(a.error, "Your own domain needs the Company plan.");
+      // ChatGPT: why and the pricing page; no trial link, no offer
+      assert.deepEqual(a.paywall, { feature: "own_domain", why: "Your own domain needs the Company plan.", plans: PRICING });
     });
   } finally {
     for (const g of grants) await revokeGrant(DB, g.grant);
@@ -4246,8 +4332,26 @@ await test("domains: setupDomain and setupMailDomain need the Company plan and a
     for (const [tool, args] of [["setupDomain", { domain: "acme-shop.com" }], ["setupMailDomain", { domain: "acme-shop.com" }]] as const) {
       const r = await s7(tool, args);
       assert.equal(r.isError, true);
-      assert.match(r.json.error, /come with the Company plan/);
+      const feature = tool === "setupDomain" ? "own_domain" : "mail_domain";
+      assert.equal(r.json.error, PAYWALL_WHY[feature]);
+      // The hint the agent relays (paywall.ts): why, the trial, the offer
+      assert.deepEqual(r.json.paywall, {
+        feature,
+        why: PAYWALL_WHY[feature],
+        trial: { link: `${ORIGIN}/billing?start=trial&from=${feature}`, days: 3, price: "$50 a month per company" },
+        offer: r.json.paywall.offer
+      });
+      assert.match(r.json.paywall.offer, /^Offer the founder the 3-day free trial now/);
     }
+    // Each hit recorded for the funnel: one row per feature, counted
+    const hits = q(`SELECT feature, hits FROM funnel_event WHERE user_id = 'u1' AND kind = 'paywall' AND feature IN ('own_domain', 'mail_domain') ORDER BY feature`);
+    assert.deepEqual(hits.map((h: any) => h.feature), ["mail_domain", "own_domain"]);
+  });
+  // A failed payment: the card, never a new checkout
+  await withPlan("past_due", null, async () => {
+    const r = await s7("setupDomain", { domain: "acme-shop.com" });
+    assert.equal(r.json.paywall.trial, undefined);
+    assert.equal(r.json.paywall.fix.link, ORIGIN + "/billing");
   });
   await withPlan("active", 0, async () => {
     assert.match((await s7("setupDomain", { domain: "acme-shop.com" })).json.error, /isn't covered by the founder's plan.*activateCompany/);
@@ -4257,6 +4361,26 @@ await test("domains: setupDomain and setupMailDomain need the Company plan and a
     assert.match((await s7("setupDomain", { domain: "not a domain" })).json.error, /./);
   });
   assert.equal(q(`SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 0, "nothing connected");
+});
+
+await test("the trial (paywall.ts): whoami and overview say when it ends and what stops then; whoami has the day-1 steps", async () => {
+  await withPlan("active", 1, async () => {
+    const ends = new Date(Date.now() + 31 * 3600_000 + 60_000).toISOString();
+    main.prepare(`UPDATE user_billing SET trial_ends_at = ? WHERE user_id = 'u1'`).run(ends);
+    const who = await s7("whoami");
+    assert.equal(who.json.plan, "trial");
+    assert.equal(who.json.trial.endsAt, ends);
+    assert.equal(who.json.trial.endsIn, "trial ends in 31 hours");
+    assert.match(who.json.trial.atEnd, /^Then \$50 a month per company\. If the founder cancels or the payment fails/);
+    assert.deepEqual(who.json.trial.firstDay.map((s: any) => s.step.split(" ")[0]), ["Connect", "A", "A"]);
+    assert.ok(who.json.trial.firstDay.every((s: any) => typeof s.done === "boolean"));
+    freshMinute();
+    const ov = (await callTool(build.access_token, "overview", {})).result;
+    assert.equal(ov.structuredContent.plan.trialEndsAt, ends);
+    const text = ov.content[0].text as string;
+    assert.match(text, /on the trial \(trial ends in 31 hours; then \$50 a month per company, or back to the free plan/);
+  });
+  assert.equal((await s7("whoami")).json.trial, undefined, "a paid plan: no trial line");
 });
 
 await test("domainSteps and removeDomain: c1's addresses with the steps, DNS, \"*\" and Cloudflare link; another company's domain is never shown or removed", async () => {
@@ -5257,7 +5381,7 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       assert.equal(r.isError, false, r.text);
       const d = r.data;
       assert.deepEqual(d.company, { name: "Acme", slug: "acme" });
-      assert.deepEqual(d.plan, { subscribed: true, companiesCovered: 1, active: true, tier: "paid" });
+      assert.deepEqual(d.plan, { subscribed: true, companiesCovered: 1, active: true, tier: "paid", trialEndsAt: null });
       const site = d.apps.find((a: any) => a.name === "site");
       assert.equal(site.main, true);
       assert.equal(site.visitors, 12, "live only, last 7 days");

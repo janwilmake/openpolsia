@@ -1,6 +1,24 @@
 # A sign-up form that saves sign-ups
 
-A form saves nothing on its own. Make the app (the website "site", or any app with a waitlist or contact form) a worker app with exactly this apps/<app>/index.js, and let every form post to /signup:
+Let every form post to /signup. On a static site (index.html, no index.js) OpenPolsia saves the sign-ups itself, on every plan, the free one included: nothing else to add. The form, in plain HTML (no JavaScript needed; the visitor gets a thank-you page):
+
+```html
+<form method="post" action="/signup">
+  <input type="email" name="email" required placeholder="you@example.com">
+  <input type="text" name="name" placeholder="Your name">
+  <button type="submit">Get early access</button>
+</form>
+```
+
+Optional fields such as name and message are kept, with the page and ref (the ?ref= tag the visitor came with). One sign-up per email, at most 5 per visitor a day. A company keeps up to 500 live sign-ups on the free plan (50 a day), 5,000 on the Company plan (500 a day); test sign-ups in the preview don't count. `deleteSignups` deletes some (by address, or all before a date) when the founder asks.
+
+Turnstile: when `listSubscribers` shows `turnstile.siteKey`, every form on the apps-domain address must have the widget, or its sign-ups are refused: add `<div class="cf-turnstile" data-sitekey="SITE_KEY"></div>` inside the form and `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` to the page. On the company's own domain leave it out. Without a site key, leave out both.
+
+Test it after `deployApp`: `testAppWrite` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb` (app "site", env preview or production): on a static site it lists the sign-ups, newest first, whatever the SQL.
+
+## With the Company plan: the app's own database
+
+A worker app keeps sign-ups in its own database instead, and can email each new sign-up. Make the app a worker app with exactly this apps/<app>/index.js:
 
 ```js
 import { DurableObject } from "cloudflare:workers";
@@ -16,23 +34,7 @@ export class App extends DurableObject {
 }
 ```
 
-The other files of the folder (index.html, CSS, images) are served as they are.
-
-The form, in plain HTML (no JavaScript needed; the visitor gets a thank-you page):
-
-```html
-<form method="post" action="/signup">
-  <input type="email" name="email" required placeholder="you@example.com">
-  <input type="text" name="name" placeholder="Your name">
-  <button type="submit">Get early access</button>
-</form>
-```
-
-Optional fields such as name and message are kept. Sign-ups land in the signups table of the app's database: email, name, message, fields (the other fields as JSON), page, ref (the ?ref= tag the visitor came with), created_at. One row per email, at most 5 per visitor a day.
-
-Worker apps need the trial or subscription. On the free plan, use a mailto: link to the company address instead.
-
-Test it after `deployApp`: `testAppWrite` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb`:
+The other files of the folder (index.html, CSS, images) are served as they are, and the same form works. Sign-ups land in the signups table of the app's database: email, name, message, fields (the other fields as JSON), page, ref, created_at. One row per email, at most 5 per visitor a day. Sign-ups saved while the site was static aren't moved into that database: read them with `queryAppDb` before the switch. Read the database's with SQL:
 
 ```sql
 SELECT email, name, ref, created_at FROM signups ORDER BY id DESC LIMIT 50

@@ -11,6 +11,7 @@
     "check:domains": "node scripts/check.mjs domains",
     "check:repos": "node scripts/check.mjs repos",
     "check:files": "node scripts/check.mjs files",
+    "check:funnel": "node scripts/check.mjs funnel",
     "check:app-logs": "node scripts/check.mjs app-logs",
     "check:app-edge": "node scripts/check.mjs app-edge",
     "check:app-host": "node scripts/check.mjs app-host",

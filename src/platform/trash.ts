@@ -245,7 +245,7 @@ export function listTrash(sql: any): TrashView[] {
 
 /** keep: refused for a reason that can pass (a plan limit, a name in use):
  *  the item gets more days in the trash, once. */
-export type RestoreResult = { restored: string; note?: string; [k: string]: unknown } | { error: string; keep?: boolean };
+export type RestoreResult = { restored: string; note?: string; [k: string]: unknown } | { error: string; keep?: boolean; paywall?: string };
 
 /** What a kind does to come back, or to go for good. A purge that throws
  *  is tried again later (the trash row stays). */
@@ -287,10 +287,12 @@ export class CompanyTrash {
         if (!out.keep) return out;
         // Not lost meanwhile: 7 more days, once (then it goes as planned)
         const d = trashData(row);
-        if (d.extended) return { error: `${out.error} It is deleted for good on ${row.purge_at.slice(0, 10)}.` };
+        // A refusal for the plan keeps its marker (paywall.ts)
+        const marker: { paywall?: string } = typeof out.paywall === "string" ? { paywall: out.paywall } : {};
+        if (d.extended) return { error: `${out.error} It is deleted for good on ${row.purge_at.slice(0, 10)}.`, ...marker };
         const until = new Date(Math.max(Date.parse(row.purge_at), Date.now()) + TRASH_DAYS * 86400_000).toISOString();
         this.sql.exec("UPDATE trash SET purge_at = ?, data = ? WHERE id = ?", until, JSON.stringify({ ...d, extended: true }), row.id);
-        return { error: `${out.error} It stays in the trash ${TRASH_DAYS} days longer, until ${until.slice(0, 10)}; tell the founder.` };
+        return { error: `${out.error} It stays in the trash ${TRASH_DAYS} days longer, until ${until.slice(0, 10)}; tell the founder.`, ...marker };
       }
       // The handler may have removed the row already (an app: in one step
       // with putting it back)

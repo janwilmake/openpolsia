@@ -8,7 +8,7 @@ Every newsletter's footer shows the company's postal address (the law asks for i
 
 ## 2. The form asks
 
-The app must save sign-ups (start-my-business, signup-form.md: the worker app that saves sign-ups). Add the box to its form; `newsletter` is the field name OpenPolsia reads, `consent` keeps the words the visitor agreed to, `form` names the form:
+The form must post to /signup (start-my-business, signup-form.md), on a static site or a worker app. Add the box to its form; `newsletter` is the field name OpenPolsia reads, `consent` keeps the words the visitor agreed to, `form` names the form:
 
 ```html
 <form method="post" action="/signup">

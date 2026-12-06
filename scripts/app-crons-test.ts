@@ -426,7 +426,7 @@ await test("gating: paused crons resume on a changed schedule and when the plan 
     await pause();
     // Free plan (no trial or subscription): runAppCron refuses; the card says why
     (c.apps as any).paidCache = { value: false, at: Date.now() };
-    assert.match(String((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "preview" })).error), /need the trial or subscription/);
+    assert.match(String((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "preview" })).error), /^Scheduled jobs need the Company plan\.$/);
     assert.equal(c.apps.list("acme").find((a) => a.name === "news")!.crons[0].paused, "plan");
     // Seen on a trial or subscription again: resumed, and the DO told
     const changes = c.cronChanges();

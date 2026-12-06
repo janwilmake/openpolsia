@@ -78,7 +78,9 @@ export interface FilesBindings {
 export class FilesError extends Error {
   constructor(
     public status: number,
-    message: string
+    message: string,
+    /** A refusal for the plan (paywall.ts): the MCP answer carries it */
+    public paywall?: "storage"
   ) {
     super(message);
   }
@@ -461,7 +463,11 @@ export class ScopedFiles {
     }
     if (!r) {
       cancel();
-      throw new FilesError(507, `The files of this company would be over ${sizeLabel(quota)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`);
+      throw new FilesError(
+        507,
+        `The files of this company would be over ${sizeLabel(quota)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
+        this.o.tier === "paid" ? undefined : "storage"
+      );
     }
     let stored: R2Object;
     try {

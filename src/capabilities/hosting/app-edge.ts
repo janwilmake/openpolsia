@@ -117,6 +117,7 @@ import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
 import { imageBytes } from "../files/images";
 import { hitFrom, visitorHash } from "../analytics/analytics";
+import { handleStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
  *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
@@ -125,6 +126,8 @@ export interface EdgeControl {
   appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
   appEdgeFile(filesId: string, path: string): Promise<string | null>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
+  /** A sign-up on a static site (static-signups.ts), stored in the company DO */
+  appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer>;
 }
 
 export const EDGE_LIMITS = {
@@ -525,7 +528,15 @@ export class AppEdge {
         {
           file: (v, path) => this.file(control, target.companyId, v, path),
           image: (v, path) => this.image(control, target.companyId, v, path),
-          run: (req) => this.run(env, ctx, control, target, rec, req)
+          run: (req) => this.run(env, ctx, control, target, rec, req),
+          signup: (req) =>
+            handleStaticSignup(req, {
+              env,
+              companyId: target.companyId,
+              app: target.app,
+              appEnv: target.env,
+              store: (s, visitor) => control.appStaticSignup(target.app, target.env, s, visitor)
+            })
         },
         seo
       );

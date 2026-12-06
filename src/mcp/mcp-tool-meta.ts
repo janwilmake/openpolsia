@@ -82,6 +82,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   promoteApp: destructive("Put App Live", true, true),
   rollbackApp: destructive("Roll Back App", false, true),
   deleteApp: destructive("Delete App", true, true),
+  deleteSignups: destructive("Delete Sign-ups", true),
   setAppEnabled: destructive("Turn App On or Off", true, true),
   appLogs: read("Read App Logs"),
   appEmailLog: read("App Email Log"),

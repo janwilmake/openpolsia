@@ -38,13 +38,18 @@ Only for a company you just made with `createCompany` in this conversation, stra
 
 1. `updateCompany`: a short name, a slug and a one-line description you pick from the founder's words (say them in one line). The slug is the address of the website and the email (slug.openpolsia.app, slug@openpolsia.app): lowercase letters and digits, words joined by hyphens, at most 15 characters. Set it now, before anyone has the address: changing it later breaks the old addresses.
 2. The page: one complete apps/site/index.html from landing-page.md (in this skill): the design direction that fits the business (say it in one line), then its starting page. A clear headline, who it's for, what they get, and the sign-up form (an early-access sign-up for a new idea; contact or order for an existing business). Short is fine: it gets better in step 4.
-3. The form saves nothing on its own: follow signup-form.md (in this skill) exactly, so apps/site/ also gets its index.js. On the free plan apps are static only (`whoami` shows the plan): use a mailto: link to the company address instead, and tell the founder that the trial or subscription adds a real sign-up form.
+3. The form posts to /signup: follow signup-form.md (in this skill). It saves sign-ups on every plan, the free one included; no index.js needed.
 4. Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
 7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change."
+8. On the free plan (`whoami` plan), in this same session: name the next step this business needs anyway (taking payments or pre-orders, its own domain, an app with data) and offer the 3-day trial for it in two lines with `whoami` trial.link (one trial per founder: when `whoami` trial says it was used, offer the Company plan at $50 a month per company with its subscribe link). A tool that answers with paywall has the same link: offer it then. No is fine: go on with step 3.
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
+
+## During the trial
+
+`whoami` trial shows when it ends and the three steps that make it worth keeping. Do the open ones on day 1, with the founder: their own domain on the website (`setupDomain`, `domainSteps`), a Stripe test payment on the website (the launch skill, test mode), and a first real sign-up (share the live link: the grow skill). Mention when the trial ends once, when under a day is left.
 
 ## 3. The business profile and the plan
 
@@ -58,7 +63,7 @@ With the profile done, propose the improved page in six lines: the design direct
 
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Keep the sign-up form of step 2 (signup-form.md). `deployApp` "site", `testApp` and `testAppWrite` again, then the visual check of landing-page.md (`screenshotPage` desktop and phone, fix, at most 3 rounds), and show the founder the preview address.
-- A confirmation email to each new sign-up (worker apps): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appEmailLog` env preview shows it after `testAppWrite` on /signup; in the preview it goes to the founder only.
+- A confirmation email to each new sign-up (worker apps, Company plan): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to. `appEmailLog` env preview shows it after `testAppWrite` on /signup; in the preview it goes to the founder only.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.
 
 ## 5. The email address

@@ -75,7 +75,8 @@ export const CAPABILITIES: Capability[] = [
       ["Deploy and test", "Every change goes to a preview first. Your AI tests the pages and the forms, reads the logs, and fixes what fails.", ["deployApp", "testApp", "testAppWrite", "appLogs"]],
       ["See it like a visitor", "Screenshots on a desktop or a phone, so your AI checks the layout too.", ["screenshotPage"]],
       ["Live and back", "Putting it live is a separate step; a rollback is one step.", ["promoteApp", "rollbackApp"]],
-      ["Apps with data", "Sign-up forms, a database per app with restore, scheduled jobs and scripts (Company plan).", ["queryAppDb", "restoreAppDb", "runAppCron", "runAppScript"]],
+      ["Sign-ups", "A form on your website saves each sign-up, also on the Free plan.", ["testAppWrite", "queryAppDb"]],
+      ["Apps with data", "A database per app with restore, scheduled jobs and scripts (Company plan).", ["queryAppDb", "restoreAppDb", "runAppCron", "runAppScript"]],
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
       ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]]
     ],
@@ -85,8 +86,8 @@ export const CAPABILITIES: Capability[] = [
       { id: "repo", prompt: "Something broke: roll the site back to the version from this morning." }
     ],
     facts: [
-      ["Free plan", "The website at name.openpolsia.app and one static app; apps' use up to $1 a month"],
-      ["Company plan", "Up to 10 apps besides the website, with code, a database, scheduled jobs and sign-up forms; $50 of apps' use a month included"],
+      ["Free plan", "The website at name.openpolsia.app with a sign-up form (up to 500 sign-ups), and one static app; apps' use up to $1 a month"],
+      ["Company plan", "Up to 10 apps besides the website, with code, a database and scheduled jobs; $50 of apps' use a month included"],
       ["Files", "100 MB on Free, 1 GB on the Company plan"],
       ["Analytics", "Cookie-free visitor stats on every website"]
     ],

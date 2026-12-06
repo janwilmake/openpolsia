@@ -20,7 +20,7 @@ Fast: one HTML file with inline CSS, no fonts or scripts from other sites, image
 
 ## The starting page
 
-Copy it to apps/site/index.html. Set the direction in :root (colours, fonts, radius), replace every [bracket] with the business's own words, and add, drop or reorder sections to fit. The form follows signup-form.md (on the free plan, the mailto: link instead).
+Copy it to apps/site/index.html. Set the direction in :root (colours, fonts, radius), replace every [bracket] with the business's own words, and add, drop or reorder sections to fit. The form follows signup-form.md (it saves sign-ups on every plan).
 
 ```html
 <!doctype html>

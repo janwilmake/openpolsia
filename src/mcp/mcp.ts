@@ -66,6 +66,7 @@ import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage
 import { withToolMeta } from "./mcp-tool-meta";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
+import { expandPaywall, recordFunnel } from "../platform/paywall";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -174,6 +175,9 @@ export function mcpInstructions(
     chatgpt
       ? `The founder's account: activateCompany (which companies the paid plan covers; the plans: ${pricingUrl(origin)}), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).`
       : "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), the usage wallet (wallet: prepaid credit that pays apps' use above the $50 a month each paid company includes; topUpLink, setWalletCap and autoRecharge, where adding money and raising limits are links the founder opens), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).",
+    chatgpt
+      ? "Plans: the free plan has a static website whose sign-up form saves sign-ups, one static app and 20 emails a day. A tool that needs the Company plan answers with paywall (why, plans): tell the founder why in one line."
+      : "Plans: the free plan has a static website whose sign-up form saves sign-ups, one static app and 20 emails a day. A tool that needs the Company plan answers with paywall (why; trial: link, days, price, or subscribe: link, price once the founder's one trial is used): offer it to the founder then, with the link. First session: the website live on the free plan first; then propose the next step the business needs (payments, its own domain, an app with data) and offer the trial (or the plan, whoami trial says which) for it in the same session. During the trial (whoami trial) do its firstDay steps: own domain connected, a Stripe test payment, a first real sign-up.",
     `An app is a folder of documents, apps/<app>/ (the website is "site"). The usual flow: uploadLink for apps/<app>/ (replace: true when the folder should match yours exactly), send the folder from your shell (tar czf - -C <folder> . | curl -sS -T - '<url>'; without a shell, as in claude.ai chat, uploadFiles shows the founder a drop zone instead), deployApp (a preview), testApp on the important paths and testAppWrite for forms and POSTs (appLogs when something fails), then promoteApp to put it live; rollbackApp puts the previous live version back. writeFile changes one text document. Keep an app's assets small enough to be documents (images up to about 1.4 MB): a larger or non-text file in an app folder goes to the app's preview files only (env.FILES in the preview), and promoteApp doesn't copy it to the live app: copyFile does (apps/<app>/preview/<path> to apps/<app>/production/<path>). An app sends email (sign-up confirmations, receipts) with "email": true in its openpolsia.json and Resend's API (deployApp says how), from the company address, one recipient per email; preview email goes only to the founder, and appEmailLog shows what was sent.`,
     `Cards are what waits for the founder's approval (from apps, scheduled runs and you); decide them here, with the founder: pendingApprovals shows them, one at a time where the client shows MCP apps; decideCard decides one only when the founder says so for that card (it can send email; a live Stripe request or a live Stripe rule for an app only gets a confirm link for the founder; what follows from a decision comes back to you to do); stripeRule revokes a kind of live Stripe request for apps at once, and asks the founder to allow one again (a confirm link: you can't allow it yourself); proposeCard adds a card. overview shows the company at a glance. listTasks is only a record of older tasks: nothing runs them. Secret values are never shown, also not the ones you set: apps use them by name.`,
     `Company argument: every company tool takes an optional company (slug or id). With it, that call works on that company of the founder's (one they don't own is an error); without it, on the session's company (or, without a session, the connection's: the last switchCompany of any chat on it). Scheduled tasks and parallel chats on one connection pass company on every call.`,
@@ -532,8 +536,24 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         console.error("mcp call failed", name, String((e as Error)?.message || e).slice(0, 200));
         answer = { content: [{ type: "text", text: JSON.stringify({ error: "Something went wrong on our side. Try again in a minute." }) }], isError: true };
       }
-      const ok = !("unknownTool" in answer) && !answer.isError;
       const companyId = (named ?? state.company)?.id ?? "";
+      // A refusal for the plan (paywall.ts): the trial offer for this
+      // founder and connection, and the hit for the funnel
+      try {
+        // An unclaimed agent trial (mcp-trial.ts): its claim link instead,
+        // and no funnel hit for its placeholder user
+        const x = await expandPaywall(answer, { db: env.DB, userId: grant.user_id, companyId: companyId || null, origin: issuer, chatgpt, ...(trialInfo ? { claimUrl: trialInfo.claimUrl } : {}) });
+        answer = x.answer;
+        if (x.feature && !trial) ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "paywall", { feature: x.feature, companyId }));
+      } catch (e) {
+        console.error("paywall hint failed", String((e as Error)?.message || e).slice(0, 200));
+      }
+      const ok = !("unknownTool" in answer) && !answer.isError;
+      // The funnel: an app put live (the first one is "first site live")
+      if (ok && companyId && (name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true))) {
+        const app = (args as Record<string, unknown>).name;
+        ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
+      }
       ctx.waitUntil(
         env.DB.batch([
           env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(

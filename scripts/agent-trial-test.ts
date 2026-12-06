@@ -136,6 +136,8 @@ const COMPANY_DO = {
       if (!(await mcpToolListWithoutCompany()).some((t) => t.name === name)) return { unknownTool: true };
       doCalls.push({ company: id, name, args, caller });
       const c = q(`SELECT id, slug, name FROM "company" WHERE id = ?`, id)[0];
+      // A worker app on the free plan: the paywall's marker (paywall.ts)
+      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need the Company plan.", paywall: "server_code" }, null, 1) }], isError: true };
       return { content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { company: c, nextSkill: { skill: "start-my-business", why: "No website yet." } } : { ok: true, tool: name }) }], isError: false };
     },
     mcpAccountNote: async () => {},
@@ -436,6 +438,13 @@ await test("allowed tools reach the DO; updateCompany without the slug; whoami a
   assert.equal(claim.data.claimUrl, first.claimUrl);
   assert.equal(claim.data.expiresAt, first.expiresAt);
   // Not for a founder's connection: no claimLink there (checked below too)
+  // A paywall in a trial (paywall.ts): the claim link first, never a billing or trial link
+  const wall = await toolCall(first.token, "deployApp", { name: "worker" });
+  assert.equal(wall.isError, true);
+  assert.deepEqual(Object.keys(wall.data.paywall), ["feature", "why", "claim"]);
+  assert.equal(wall.data.paywall.claim.link, first.claimUrl);
+  assert.match(wall.data.paywall.claim.note, /keeps the company first/);
+  assert.ok(!JSON.stringify(wall.data).includes("/billing"), "no billing link in a trial");
 });
 
 await test("the daily call limit of a trial", async () => {

@@ -23,6 +23,7 @@ import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
+import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
@@ -218,6 +219,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.edgeFile(String(filesId), String(path));
+  }
+
+  /** A sign-up on a static site, from the edge (static-signups.ts). */
+  async appStaticSignup(app: string, env: AppEnv, signup: StaticSignup, visitor: string): Promise<StaticSignupAnswer> {
+    if (!this.hasApps()) return { ok: false, error: "This site isn't here anymore.", status: 404 };
+    await this.ensureInit();
+    return this.apps.staticSignup(String(app), env === "preview" ? "preview" : "production", signup, String(visitor));
   }
 
   /** A batch of counts, usage, log lines, errors and hits from the edge (or

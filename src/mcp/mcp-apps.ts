@@ -69,6 +69,7 @@ import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueL
 import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
 import { getPlan, isInactive } from "../platform/plan";
+import { PLAN_PRICE, trialEndsAtOf, trialEndsIn } from "../platform/paywall";
 import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, monthText } from "../capabilities/payments/stripe-tools";
 import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
@@ -229,7 +230,7 @@ const APPROVALS_OUTPUT = obj({ company: obj({ name: STR }), cards: { type: "arra
 const REVENUE_LINE = obj({ currency: STR, payments: NUM, gross: NUM, refunds: NUM, fee: NUM, net: NUM });
 const OVERVIEW_OUTPUT = obj({
   company: obj({ name: STR, slug: STR }),
-  plan: obj({ subscribed: BOOL, companiesCovered: orNull("number"), active: BOOL, tier: { type: ["string", "null"], enum: ["paid", "free", null] } }),
+  plan: obj({ subscribed: BOOL, companiesCovered: orNull("number"), active: BOOL, tier: { type: ["string", "null"], enum: ["paid", "free", null] }, trialEndsAt: orNull("string") }),
   apps: {
     type: "array",
     description: "The website first; numbers of the last 7 days, live version (null: no numbers)",
@@ -452,7 +453,7 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
       try {
         t = analyticsSummary(o.sql, a.name, "production", 7, Date.now(), 1);
       } catch {}
-      const s = a.database && a.production ? await o.apps.signupSummary(a.name).catch(() => null) : null;
+      const s = a.production ? await o.apps.signupSummary(a.name).catch(() => null) : null;
       return {
         name: a.name,
         main: !!a.main,
@@ -1076,6 +1077,8 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       : Promise.resolve(null),
     getPlan(x.env, x.userId)
   ]);
+  // The trial's end, while trialing (paywall.ts)
+  const trialEndsAt = plan.subscribed ? await trialEndsAtOf(x.env.DB, x.userId) : null;
   const revenue = (lines: RevenueLine[]) => lines.map((r) => ({ currency: r.currency, payments: r.payments, gross: r.gross, refunds: r.refunds + r.disputes, fee: r.fee, net: r.net }));
   const data = {
     company: { name: company.name, slug: company.slug },
@@ -1083,7 +1086,8 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
       subscribed: plan.subscribed,
       companiesCovered: plan.subscribed ? plan.count : null,
       active: !isInactive(plan, x.company),
-      tier: inDo.tier
+      tier: inDo.tier,
+      trialEndsAt
     },
     apps: inDo.apps,
     revenue: payments
@@ -1119,8 +1123,9 @@ const money = (lines: { currency: string; gross: number; fee: number; net: numbe
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 
 function overviewText(d: any): string {
+  const ends = trialEndsIn(d.plan.trialEndsAt);
   const plan = d.plan.subscribed
-    ? `subscribed (covers ${d.plan.companiesCovered} compan${d.plan.companiesCovered === 1 ? "y" : "ies"}), this one ${d.plan.active ? "active" : "inactive: activateCompany"}`
+    ? `${ends ? `on the trial (${ends}; then ${PLAN_PRICE}, or back to the free plan: apps with code pause, the own domain goes)` : "subscribed"} (covers ${d.plan.companiesCovered} compan${d.plan.companiesCovered === 1 ? "y" : "ies"}), this one ${d.plan.active ? "active" : "inactive: activateCompany"}`
     : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
   const lines = [`${d.company.name} (${d.company.slug}) · ${plan}`, "", "Apps (last 7 days):"];
   for (const a of d.apps as AppLine[]) {

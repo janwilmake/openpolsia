@@ -16,7 +16,7 @@ import { copyBox, urlFor } from "./site-kit";
  *  every client page; each client brings its own prompt) */
 export const USES = {
   landing: { cap: "site", title: "Launch a landing page", does: "Writes the page, deploys a preview, tests it, and puts it live when you say yes.", tools: ["deployApp", "testApp", "promoteApp"] },
-  signup: { cap: "site", title: "Collect sign-ups", does: "A form that saves each sign-up in the app's own database and emails them what's next (Company plan).", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
+  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, on every plan; an email to each sign-up with the Company plan.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
   checkout: { cap: "pay", title: "Take payments with Stripe", does: "The company's own Stripe account and a checkout on your site. Test mode first; every live write waits for your click.", tools: ["setupPayments", "stripeWrite", "stripeStatus"] },
   download: { cap: "files", title: "Sell a digital download", does: "Uploads your file, copies it into the live app and sells it through Stripe Checkout.", tools: ["uploadLink", "copyFile", "stripeWrite"] },
   domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL (Company plan).", tools: ["checkDomain", "setupDomain", "assignDomain"] },

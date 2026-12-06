@@ -267,6 +267,11 @@ ok((await usedBytes(db, "c1")) === sum(), "deleting gives the bytes back");
 const freeCo = scoped({ kind: "company" }, "c2", "free");
 db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c2/files/filler', 'c2', ?, 'x', ?)").run(FILE_QUOTA_BYTES.free - 10, new Date().toISOString());
 await throws(() => freeCo.put("a.bin", new Uint8Array(20)), /over 100 MB/, "a put over the quota is refused", 507);
+try {
+  await freeCo.put("a.bin", new Uint8Array(20));
+} catch (e) {
+  ok((e as FilesError).paywall === "storage", "the free plan's quota is a paywall (paywall.ts: the MCP answer carries the trial offer)");
+}
 ok(!r2.objects.has("c2/files/a.bin") && (await usedBytes(db, "c2")) === FILE_QUOTA_BYTES.free - 10, "nothing stored, usage unchanged");
 await freeCo.put("a.bin", new Uint8Array(10));
 ok((await usedBytes(db, "c2")) === FILE_QUOTA_BYTES.free, "a put that fits exactly is stored");
