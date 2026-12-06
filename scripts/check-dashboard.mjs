@@ -15,6 +15,10 @@
 // - The docs page (/docs, public/docs.html): every tool it names is a real
 //   one, every real tool is named, the safety and support lines, relative
 //   links to our own pages; every public page's footer links it.
+// - The guides (pages/guides.ts): one page per AI client and the
+//   comparisons, each with its title, description and the one-liner; a
+//   client page's connector URL carries its own ?ref; /docs, /agents and the
+//   landing page's footer link them. (Served on both brands: the sites check.)
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +35,8 @@ writeFileSync(
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/domain-guide.ts"))};`,
     `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/pages/moved.ts"))};`,
-    `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp-tool-meta.ts"))};`
+    `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp-tool-meta.ts"))};`,
+    `export { GUIDE_PAGES, CLIENT_GUIDES } from ${JSON.stringify(join(root, "src/pages/guides.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -271,6 +276,51 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
   }
   check("moved screen: the footer links /docs", m.movedPageHTML({ user: "A", grants: [], notice: null }).includes('<a href="/docs">Docs</a>'));
+}
+
+// ---------- The guides: per-client pages and comparisons ----------
+{
+  const ONE_LINER = "The company MCP: your AI starts and runs a company with you.";
+  const paths = Object.keys(m.GUIDE_PAGES);
+  check(
+    "guides: every client, /agents and the comparisons",
+    ["/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode", "/agents", "/vs/polsia", "/vs/diy"].every((p) => paths.includes(p)),
+    paths.join(", ")
+  );
+  for (const [path, html] of Object.entries(m.GUIDE_PAGES)) {
+    const title = html.match(/<title>([^<]+)<\/title>/)?.[1] || "";
+    const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1] || "";
+    check(`${path}: title, description and the one-liner`, title.includes("OpenPolsia") && description.length > 50 && description.length <= 200 && html.includes(`<p class="sub">${ONE_LINER}</p>`), `${title} | ${description}`);
+    check(
+      `${path}: footer links /docs and /agents; own links relative; written for OpenPolsia (brandText renames it)`,
+      html.includes('<a href="/docs">Docs</a>') &&
+        html.includes('<a href="/agents">Agents</a>') &&
+        ![...html.matchAll(/href="([^"]+)"/g)].some((x) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(x[1])) &&
+        !html.includes("firmkit.cc")
+    );
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+    let parses = scripts.length > 0;
+    for (const js of scripts) {
+      try {
+        new Function(js);
+      } catch {
+        parses = false;
+      }
+    }
+    check(`${path}: inline script parses`, parses);
+  }
+  for (const g of m.CLIENT_GUIDES) {
+    const html = m.GUIDE_PAGES[g.path];
+    const refs = [...html.matchAll(/openpolsia\.com(?:\/|%2F)mcp(?:\?|%3F)ref(?:=|%3D)([a-z0-9-]+)/g)].map((x) => x[1]);
+    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, refs.length > 0 && refs.every((r) => r === g.ref), refs.join(", "));
+  }
+  check("/chatgpt: says stripeRead, stripeWrite and billing aren't there", /Not in ChatGPT: <code>stripeRead<\/code>, <code>stripeWrite<\/code> and <code>billing<\/code>/.test(m.GUIDE_PAGES["/chatgpt"]));
+  const agents = m.GUIDE_PAGES["/agents"];
+  check("/agents: links every client page and the comparisons", m.CLIENT_GUIDES.every((g) => agents.includes(`href="${g.path}"`)) && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"'));
+  const docs = readFileSync(join(root, "public/docs.html"), "utf8");
+  check("docs: links every guide", paths.every((p) => docs.includes(`href="${p}"`)), paths.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
+  const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
+  check("landing page footer: /agents, /vs/polsia, /vs/diy", ['<a href="/agents">', '<a href="/vs/polsia">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
