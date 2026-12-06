@@ -165,7 +165,7 @@ export interface OperatorContext {
   /** An outside agent's call over MCP (mcp-tools.ts): its grant, the
    *  platform origin its links point to (uploadLink, uploadSecretLink),
    *  and what the DO does after a secret is deleted (deleteSecret) */
-  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void> };
+  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean };
 }
 
 /** Runs that only get some tools, by routine type (static, not by what the
@@ -410,12 +410,12 @@ function mcpOnlyTools(ctx: OperatorContext) {
   };
 }
 
-/** whoami (MCP only): the company this connection is for, its plan,
+/** whoami (MCP only): the company this session works on, its plan,
  *  addresses, this month's app budget and its documents (ids for readFile). */
 function whoamiTool(ctx: OperatorContext) {
   return tool({
     description:
-      "The company this connection is for: name, slug, plan, its addresses (website, email, dashboard), this month's app budget, and its documents (id and title, for readFile). Call it first.",
+      "The company this session works on: name, slug, plan, its addresses (website, email, dashboard), this month's app budget, and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
@@ -435,6 +435,7 @@ function whoamiTool(ctx: OperatorContext) {
         },
         appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
         connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
+        workingOn: `This ${ctx.mcp?.inSession === false ? "connection (no MCP session)" : "session"} works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
         documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
         ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
       };

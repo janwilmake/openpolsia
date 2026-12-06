@@ -1,5 +1,6 @@
 // "Connected agents" on the dashboard (third column, under Secrets): the
-// company's active MCP grants (mcp-oauth.ts), one compact row each: client,
+// owner's active MCP grants (a grant is the user's, mcp-oauth.ts; this panel goes
+// in step 9 of research/mcp-only.md), one compact row each: client,
 // last used, Revoke (one access level, so none is shown). With none, one line with the command that
 // connects Claude Code; "How to connect" opens /mcp (public/mcp.html).
 // Revoke posts to /api/company/:id/mcp/grants/:id/revoke (owner only,

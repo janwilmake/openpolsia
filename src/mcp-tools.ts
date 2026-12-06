@@ -26,6 +26,8 @@ export interface McpCaller {
   client: string;
   /** The platform origin (upload links point there) */
   origin?: string;
+  /** In an MCP session (Mcp-Session-Id), or a request without one */
+  inSession?: boolean;
 }
 
 export interface McpToolDef {
@@ -91,7 +93,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
     toolScope: "mcp",
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange },
+    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession },
     onDataChange: d.onDataChange,
     onMetadataUpdate: d.onMetadataUpdate
   };
@@ -172,6 +174,25 @@ export async function mcpToolList(ctx: OperatorContext): Promise<McpToolDef[]> {
       return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema } };
     })
   );
+}
+
+let toolsWithoutCompany: Promise<McpToolDef[]> | null = null;
+/** tools/list when the user has no company yet (mcp.ts): the same tools,
+ *  built without running any (a call answers that a company is needed). */
+export function mcpToolListWithoutCompany(): Promise<McpToolDef[]> {
+  toolsWithoutCompany ??= mcpToolList({
+    sql: { exec: () => [] },
+    db: {} as D1Database,
+    companyId: "c",
+    companySlug: "s",
+    companyName: "n",
+    resendApiKey: "",
+    anthropicApiKey: "",
+    apps: {} as CompanyApps,
+    toolScope: "mcp",
+    mcp: { grantId: "", origin: "" }
+  } as OperatorContext);
+  return toolsWithoutCompany;
 }
 
 const text = (v: unknown, isError: boolean): McpCallAnswer => {

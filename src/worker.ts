@@ -1,5 +1,5 @@
 import { createAuth, googleSignInRedirect } from "./auth";
-import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
+import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt } from "./plan";
 import { TASK_CREDITS, type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
 import { documentsPageHTML } from "./pages/documents";
@@ -16,13 +16,12 @@ import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
-import { checkMailDomains, removeMailDomain, sweepMailDomains } from "./mail-domain";
+import { checkMailDomains, sweepMailDomains } from "./mail-domain";
 import { handleMailDomainRoutes } from "./mail-domain-routes";
 import {
   isPlatformHost,
   isServable,
   getDomainByHostname,
-  removeCompanyDomains,
   sweepDomains,
   targetOf,
 } from "./domains";
@@ -31,13 +30,12 @@ import { appEdge } from "./app-edge";
 import { activeOwnDomains } from "./app-address";
 import { PLATFORM_DOMAIN, companyAddress, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
-import { newCompanySlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
 import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
 import { pruneDailyCaps } from "./caps";
-import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, cleanupFiles, cleanupPrefix, sweepFileCleanups, reconcileFileUsage } from "./files";
+import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, sweepFileCleanups, reconcileFileUsage } from "./files";
 import {
   STRIPE_API_HOST,
   CONNECT_WEBHOOK_PATH,
@@ -46,7 +44,6 @@ import {
   checkConnectWebhooks,
   refreshStaleAccounts,
   pruneStripeData,
-  removeCompanyStripe,
   startLiveOnboarding,
   refreshAccount,
   getAccount,
@@ -59,7 +56,9 @@ import { reconcileUsage } from "./usage-reconcile";
 import { handleMcp, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
-import { handleMcpOAuth, listCompanyGrants, revokeCompanyGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
+import { handleMcpOAuth, listCompanyGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
+import { handleDeleteLink, markCompanyUsed, DELETE_LINK_PATH } from "./mcp-account";
+import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -100,10 +99,6 @@ async function dashboardDomains(env: Env, companyId: string, waitUntil?: (p: Pro
   return { customDomains, domainCloudflare: cloudflareConnectAvailable(env), payments, mcpGrants };
 }
 
-function generateId() {
-  return crypto.randomUUID();
-}
-
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*
  * that another site started. Company websites and apps are on openpolsia.app
@@ -113,14 +108,15 @@ function generateId() {
  * browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
  * must be this origin. Exempt: the Stripe webhook (server to server). Better
  * Auth's cross-site step, the Google OAuth callback, is a GET.
- * Also the MCP consent form (/oauth/consent, mcp-oauth.ts); the endpoints
- * MCP clients call (/oauth/register, /oauth/token, /mcp) take no cookies
- * and are meant for other origins.
+ * Also the MCP consent form (/oauth/consent, mcp-oauth.ts) and the
+ * confirm button of deleteCompany's link (/mcp/delete/, mcp-account.ts);
+ * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
+ * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent")) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
@@ -318,6 +314,8 @@ export default {
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
     const mcpAuth = await handleMcpOAuth(request, env, url, auth);
     if (mcpAuth) return mcpAuth;
+    // ... and deleteCompany's confirm link (the signed-in founder clicks; mcp-account.ts)
+    if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
 
     // Handle all Better Auth routes (/api/auth/*)
     if (url.pathname.startsWith("/api/auth")) {
@@ -383,7 +381,8 @@ export default {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(grantMatch[1], session.user.id).first<{ id: string }>();
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
-      return (await revokeGrant(env.DB, grantMatch[2], company.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
+      // A grant is the user's: any of their own, from any of their companies
+      return (await revokeGrant(env.DB, grantMatch[2], session.user.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
     }
 
     const onboardMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/onboard$/);
@@ -464,70 +463,8 @@ export default {
           method: string;
           sourceInput?: string;
         }>();
-        const id = generateId();
-        const now = new Date().toISOString();
-
-        // Generate a name based on method
-        let name: string;
-        if (body.method === "describe") {
-          name = (body.sourceInput || "").slice(0, 60) || "My Company";
-        } else if (body.method === "website") {
-          try {
-            name = new URL(body.sourceInput || "").hostname;
-          } catch {
-            name = "Website Company";
-          }
-        } else if (body.method === "existing") {
-          const input = (body.sourceInput || "").trim();
-          const host = input.match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i)?.[1];
-          name = host || input.slice(0, 60) || "My Business";
-        } else {
-          name = "Surprise Co. #" + id.slice(0, 4);
-        }
-
-        // The slug: host name label and email address, words joined by
-        // single hyphens, with a short id suffix for uniqueness (never a
-        // reserved slug, see slugs.ts)
-        const finalSlug = newCompanySlug(name, id);
-
-        // A subscriber's new company is active when their plan has a free
-        // slot, else inactive: its setup waits until they make it active
-        // (see plan.ts). Decided in the INSERT itself, so two new companies
-        // at once can't both take the last slot. Free plan: NULL (n/a).
-        await env.DB.prepare(
-          `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at)
-           SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a`
-        )
-          .bind(
-            session.user.id,
-            id,
-            name,
-            finalSlug,
-            body.sourceInput || null,
-            body.method,
-            now
-          )
-          .run();
-
-        // Initialize the Durable Object and create initial tasks
-        const doId = env.COMPANY_DO.idFromName(id);
-        const stub = env.COMPANY_DO.get(doId);
-        await stub.fetch(
-          new Request("https://do/init", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              method: body.method,
-              sourceInput: body.sourceInput || undefined,
-              companyId: id,
-              companyName: name,
-              companySlug: finalSlug,
-              userEmail: session.user.email || undefined,
-              userName: session.user.name || undefined,
-            }),
-          })
-        );
-
+        // The row, then the DO's /init with the setup tasks (companies.ts)
+        const { id } = await createCompanyRecord(env, session.user, body.method, body.sourceInput || undefined);
         return Response.json({ id });
       }
 
@@ -580,38 +517,8 @@ export default {
       if (!company)
         return Response.json({ error: "Not found" }, { status: 404 });
 
-      // Outside agents (MCP) lose access first
-      await revokeCompanyGrants(env.DB, companyId).catch((e) =>
-        console.log("mcp grant revoke on company delete failed", String(e).slice(0, 120))
-      );
-
-      // Destroy the Durable Object's data
-      const doId = env.COMPANY_DO.idFromName(companyId);
-      const stub = env.COMPANY_DO.get(doId);
-      await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
-
-      // Release its custom domains (Cloudflare custom hostnames + D1 rows)
-      // (force: the rows go even if Cloudflare fails; the failure is logged)
-      await removeCompanyDomains(env, companyId, true).catch((e) =>
-        console.log("custom domain release on company delete failed", String(e).slice(0, 120))
-      );
-      // ... and its email domain at Resend
-      await removeMailDomain(env, companyId, true).catch((e) =>
-        console.log("mail domain release on company delete failed", String(e).slice(0, 120))
-      );
-      // ... and its payment keys, test account and Stripe rows
-      await removeCompanyStripe(env, companyId).catch((e) =>
-        console.log("stripe cleanup on company delete failed", String(e).slice(0, 120))
-      );
-
-      await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`)
-        .bind(companyId, session.user.id)
-        .run();
-
-      // Its files in R2 go too, only now that the company row is gone:
-      // queued in D1 first, so the cron finishes what this doesn't (files.ts)
-      ctx.waitUntil(cleanupFiles(env, cleanupPrefix(company.id)));
-
+      // Everything of it goes (companies.ts; deleteCompany over MCP does the same)
+      await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, session.user.id);
       return Response.json({ ok: true });
     }
 
@@ -797,6 +704,9 @@ export default {
       if (companyIdParam && !selectedCompany) {
         return Response.redirect(url.origin + "/dashboard", 302);
       }
+      // The founder works on it: a new MCP session starts on the latest
+      // used paid and active company (mcp-account.ts; once an hour at most)
+      if (selectedCompany) ctx.waitUntil(markCompanyUsed(env.DB, selectedCompany.id, 3600_000).catch(() => {}));
 
       // /dashboard/:id/domain?app=<name>: one app's own-domain setup (domain-routes.ts)
       if (subpage === "domain" && selectedCompany) {

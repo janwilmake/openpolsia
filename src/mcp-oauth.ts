@@ -12,15 +12,19 @@
 // - the signed-in founder: GET /oauth/authorize (without a session: Google
 //   sign-in first, then back here) shows the consent page; POST
 //   /oauth/consent (same-origin only: isCrossSiteWrite in worker.ts) makes
-//   a one-time code for the company the founder picked.
+//   a one-time code. The founder picks no company there: a grant is the
+//   user's, and each MCP session works on one of their companies (mcp.ts,
+//   mcp-account.ts: the latest paid and active one, switchCompany).
 //
 // The rules: PKCE with S256 only; tokens only for this server's /mcp (the
 // `resource` parameter, RFC 8707: any other value is refused); access
 // tokens 1 hour, refresh tokens 30 days and rotated on use, a refresh token
 // or code used twice revokes its grant; everything stored as a SHA-256
-// hash. A grant ties the tokens to one user and one company (mcp_grant);
-// every use checks that it isn't revoked and that the user still owns the
-// company. At most 10 active grants per company.
+// hash. A grant ties the tokens to one user (mcp_grant); every use checks
+// that it isn't revoked, and every MCP request that the user still owns the
+// company it works on (mcp-account.ts). mcp_grant.company_id is the company
+// it last worked on (for requests without a session). At most 20 active
+// grants per user.
 //
 // One access level, "full" (decision of 6 December 2026): a grant may do
 // what the founder does on the dashboard, except deciding cards and
@@ -45,10 +49,12 @@ import type { Env } from "./types";
 export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
 export const REFRESH_TTL_MS = 30 * 86400_000;
+/** An MCP session idle this long is gone (mcp-account.ts) */
+export const SESSION_IDLE_MS = 30 * 86400_000;
 const CODE_TTL_MS = 5 * 60_000;
 /** The consent form's signature is good this long */
 const CONSENT_TTL_MS = 60 * 60_000;
-export const MAX_GRANTS_PER_COMPANY = 10;
+export const MAX_GRANTS_PER_USER = 20;
 /** Client registrations per IP address and day (also DAILY_CAPS.mcp_register) */
 const REGISTER_PER_IP = 20;
 /** Metadata document fetches per IP address (or IPv6 /64) and day */
@@ -386,49 +392,52 @@ async function authenticateClient(db: D1Database, request: Request, p: URLSearch
 export interface Grant {
   id: string;
   user_id: string;
-  company_id: string;
+  /** The company it last worked on (requests without a session), or null.
+   *  Not checked here: mcp-account.ts checks the owner on every request. */
+  company_id: string | null;
   client_id: string;
   client_name: string;
-  company_name: string;
-  company_slug: string;
+  /** Made before sessions (a company picked on the consent page): new
+   *  sessions start on company_id until switchCompany is used */
+  start_on_company: boolean;
 }
 
-/** A grant that may be used now: not revoked, and its user still owns the
- *  company (a grant whose company is gone or has another owner is revoked
- *  here). null otherwise. */
+/** A grant that may be used now: not revoked, of the one access level (an
+ *  old preset is revoked here). null otherwise. */
 export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
   const g = await db
-    .prepare(
-      `SELECT g.id, g.user_id, g.company_id, g.preset, g.client_id, g.client_name, g.revoked_at, c.user_id AS owner, c.name AS company_name, c.slug AS company_slug
-         FROM mcp_grant g LEFT JOIN "company" c ON c.id = g.company_id WHERE g.id = ?`
-    )
+    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, revoked_at, start_on_company FROM mcp_grant WHERE id = ?`)
     .bind(grantId)
-    .first<Grant & { preset: string; revoked_at: string | null; owner: string | null }>();
+    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; revoked_at: string | null; start_on_company: number | null }>();
   if (!g || g.revoked_at) return null;
-  if (!g.owner || g.owner !== g.user_id || g.preset !== MCP_SCOPE) {
+  if (g.preset !== MCP_SCOPE) {
     await revokeGrant(db, g.id);
     return null;
   }
-  return { id: g.id, user_id: g.user_id, company_id: g.company_id, client_id: g.client_id, client_name: g.client_name, company_name: g.company_name, company_slug: g.company_slug };
+  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name, start_on_company: g.start_on_company === 1 };
 }
 
-/** Revoke a grant (optionally only of this company): its tokens stop at
- *  once. True when it was active. */
-export async function revokeGrant(db: D1Database, grantId: string, companyId?: string): Promise<boolean> {
+/** Revoke a grant (optionally only of this user): its tokens stop at once
+ *  and its sessions go. True when it was active. */
+export async function revokeGrant(db: D1Database, grantId: string, userId?: string): Promise<boolean> {
   const row = await db
-    .prepare(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ? ${companyId ? "AND company_id = ?" : ""} AND revoked_at IS NULL RETURNING id`)
-    .bind(...[new Date().toISOString(), grantId, ...(companyId ? [companyId] : [])])
+    .prepare(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ? ${userId ? "AND user_id = ?" : ""} AND revoked_at IS NULL RETURNING id`)
+    .bind(...[new Date().toISOString(), grantId, ...(userId ? [userId] : [])])
     .first<{ id: string }>();
-  // (another company's grant: left alone)
-  if (companyId && !row) return false;
-  await db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?`).bind(grantId).run();
+  // (another user's grant: left alone)
+  if (userId && !row) return false;
+  await db.batch([db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?`).bind(grantId), db.prepare(`DELETE FROM mcp_session WHERE grant_id = ?`).bind(grantId)]);
   return !!row;
 }
 
-/** Every grant of a company: when it is deleted or changes owner. */
-export async function revokeCompanyGrants(db: D1Database, companyId: string): Promise<void> {
-  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL`).bind(companyId).all<{ id: string }>();
-  for (const r of results ?? []) await revokeGrant(db, r.id);
+/** A company is deleted or changes owner: grants and sessions that worked
+ *  on it forget it (their next request picks another of the user's
+ *  companies; the owner check of every request refuses it anyway). */
+export async function forgetMcpCompany(db: D1Database, companyId: string): Promise<void> {
+  await db.batch([
+    db.prepare(`UPDATE mcp_grant SET company_id = NULL, start_on_company = 0 WHERE company_id = ?`).bind(companyId),
+    db.prepare(`UPDATE mcp_session SET company_id = NULL WHERE company_id = ?`).bind(companyId)
+  ]);
 }
 
 export interface GrantListItem {
@@ -438,17 +447,21 @@ export interface GrantListItem {
   lastUsedAt: string | null;
 }
 
-/** The company's active grants, for the dashboard ("Connected agents"). */
+/** The active grants of the company's owner, for the dashboard ("Connected
+ *  agents"; a grant is the user's, so each of their companies shows all). */
 export async function listCompanyGrants(db: D1Database, companyId: string): Promise<GrantListItem[]> {
   const { results } = await db
-    .prepare(`SELECT id, client_name, created_at, last_used_at FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 20`)
+    .prepare(
+      `SELECT id, client_name, created_at, last_used_at FROM mcp_grant
+        WHERE user_id = (SELECT user_id FROM "company" WHERE id = ?) AND revoked_at IS NULL ORDER BY created_at DESC LIMIT ${MAX_GRANTS_PER_USER}`
+    )
     .bind(companyId)
     .all<{ id: string; client_name: string; created_at: string; last_used_at: string | null }>();
   return (results ?? []).map((r) => ({ id: r.id, client: r.client_name, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
 }
 
-const activeGrantCount = async (db: D1Database, companyId: string) =>
-  Number((await db.prepare(`SELECT COUNT(*) AS n FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL`).bind(companyId).first<{ n: number }>())?.n ?? 0);
+const activeGrantCount = async (db: D1Database, userId: string) =>
+  Number((await db.prepare(`SELECT COUNT(*) AS n FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL`).bind(userId).first<{ n: number }>())?.n ?? 0);
 
 // ---------- Tokens ----------
 
@@ -513,7 +526,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     const row = await db
       .prepare(`UPDATE mcp_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL RETURNING *`)
       .bind(Date.now(), codeHash)
-      .first<{ user_id: string; company_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; expires_at: number }>();
+      .first<{ user_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; expires_at: number }>();
     if (!row) {
       // Used before: whatever it gave stops (RFC 9700 4.4)
       const used = await db.prepare(`SELECT grant_id FROM mcp_code WHERE code_hash = ?`).bind(codeHash).first<{ grant_id: string | null }>();
@@ -527,19 +540,18 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     if (row.resource !== resource) return oauthError("invalid_target", "Wrong resource");
     // A code made before the one access level (5 minutes, at the deploy)
     if (row.preset !== MCP_SCOPE) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
-    const owner = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
-    if (owner?.user_id !== row.user_id) return oauthError("invalid_grant", "The company isn't yours any more");
+    // The grant is the user's: no company here (each session picks one)
     const grantId = crypto.randomUUID();
     const made = await db
       .prepare(
         `INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-          WHERE (SELECT COUNT(*) FROM mcp_grant WHERE company_id = ?3 AND revoked_at IS NULL) < ?8
+         SELECT ?1, ?2, NULL, ?3, ?4, ?5, ?6
+          WHERE (SELECT COUNT(*) FROM mcp_grant WHERE user_id = ?2 AND revoked_at IS NULL) < ?7
          RETURNING id`
       )
-      .bind(grantId, row.user_id, row.company_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_COMPANY)
+      .bind(grantId, row.user_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_USER)
       .first<{ id: string }>();
-    if (!made) return oauthError("invalid_grant", `This company has ${MAX_GRANTS_PER_COMPANY} connected agents. Revoke one on the dashboard first.`);
+    if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one on the dashboard first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     return issueTokens(db, { id: grantId, client_id: row.client_id }, resource);
   }
@@ -634,7 +646,6 @@ const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
   hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
 
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
-  const { results } = await env.DB.prepare(`SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at DESC`).bind(userId).all<{ id: string; name: string }>();
   const ts = String(Date.now());
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);
@@ -644,7 +655,6 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
     verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
     known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
     webRedirect: web,
-    companies: results ?? [],
     hidden: {
       client_id: r.client.client_id,
       redirect_uri: r.redirect_uri,
@@ -676,19 +686,18 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     return errorPage("This page expired. Connect again from the app.");
   }
   if (p.get("decision") !== "allow") return redirectWith(r.redirect_uri, { error: "access_denied", error_description: "The founder said no", state: r.state, iss: issuer });
-  const companyId = p.get("company_id") || "";
-  const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<{ id: string }>();
-  if (!company) return consentPage(env, session.user.id, r, "Pick one of your companies.", 400);
-  if ((await activeGrantCount(env.DB, company.id)) >= MAX_GRANTS_PER_COMPANY) {
-    return consentPage(env, session.user.id, r, `This company has ${MAX_GRANTS_PER_COMPANY} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400);
+  // No company is picked here: the grant is the user's (a company_id the
+  // form may still send is ignored)
+  if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
+    return consentPage(env, session.user.id, r, `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400);
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   const code = randomToken("opac_");
   await env.DB.prepare(
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(await hashOf(code), session.user.id, company.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, Date.now() + CODE_TTL_MS)
+    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, Date.now() + CODE_TTL_MS)
     .run();
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
@@ -729,8 +738,10 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
 }
 
 /** The daily cron: expired codes and tokens, grants with no live token left
- *  (a day after they were made), registered clients that never got a grant
- *  in a week, metadata document clients with no grant after a day. */
+ *  (a day after they were made), sessions idle for 30 days or of a revoked
+ *  grant, delete links a day after they expired, registered clients that
+ *  never got a grant in a week, metadata document clients with no grant
+ *  after a day. */
 export async function pruneMcpAuth(db: D1Database): Promise<void> {
   const now = Date.now();
   const iso = new Date(now).toISOString();
@@ -743,6 +754,11 @@ export async function pruneMcpAuth(db: D1Database): Promise<void> {
     )
     .bind(iso, new Date(now - 86400_000).toISOString(), now)
     .run();
+  await db
+    .prepare(`DELETE FROM mcp_session WHERE last_used_at < ? OR grant_id IN (SELECT id FROM mcp_grant WHERE revoked_at IS NOT NULL)`)
+    .bind(new Date(now - SESSION_IDLE_MS).toISOString())
+    .run();
+  await db.prepare(`DELETE FROM mcp_delete_link WHERE expires_at < ?`).bind(now - 86400_000).run();
   await db
     .prepare(`DELETE FROM mcp_client WHERE kind = 'dcr' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id)`)
     .bind(new Date(now - 7 * 86400_000).toISOString())

@@ -68,7 +68,7 @@ import { refreshRoutineTexts } from "./routine-texts";
 import { websiteAddress } from "./app-address";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
-import { mcpContext, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
+import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
 
@@ -369,6 +369,13 @@ export class CompanyDO extends DurableObject<Env> {
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
     return mcpRunTool(mcpContext(await this.mcpDeps(), caller), String(name), args);
+  }
+
+  /** A note in the chat about an account tool's write over MCP
+   *  (activateCompany, deleteCompany: mcp-account.ts). */
+  async mcpAccountNote(what: string): Promise<void> {
+    await this.ensureInit();
+    mcpNote({ sql: this.ctx.storage.sql, onDataChange: (type) => this.onTaskData(type) }, String(what).slice(0, 300));
   }
 
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link
@@ -863,7 +870,26 @@ export class CompanyDO extends DurableObject<Env> {
         companySlug: string;
         userEmail?: string;
         userName?: string;
+        /** Made over MCP (createCompany, mcp-account.ts): no setup tasks
+         *  and no routines, the founder's own agent does that work */
+        mcpOnly?: boolean;
       }>();
+
+      if (body.mcpOnly === true) {
+        await this.ctx.storage.put({
+          companyId: body.companyId,
+          companySlug: body.companySlug,
+          companyName: body.companyName,
+          userEmail: body.userEmail || "",
+          userName: body.userName || "",
+          // ensureInit adds these routines otherwise
+          weeklyRoutineAdded: true,
+          emailRoutineAdded: true,
+          growthRoutineAdded: true
+        });
+        mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, "created this company. No setup tasks run: the founder's own agent does that work");
+        return Response.json({ ok: true, tasks_created: 0 });
+      }
 
       const now = new Date().toISOString();
       const tasks: { title: string; description: string }[] = [];
