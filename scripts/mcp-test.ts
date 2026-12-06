@@ -1145,6 +1145,19 @@ await test("upload: a .tar.gz from tar on macOS (zeros after the gzip data, to a
   assert.equal(c1Doc("apps/mac/index.html").content, "<!doctype html><h1>Mac</h1>");
 });
 
+await test("upload: a corrupt .tar.gz (a wrong checksum, bytes after the gzip data that aren't zeros) is refused, not left hanging", async () => {
+  const gz = tgz(tarEntry("./index.html", "<!doctype html><h1>Bad</h1>"));
+  const badCrc = gz.slice();
+  badCrc[badCrc.byteLength - 8] ^= 1;
+  const garbage = concat(gz, new TextEncoder().encode("A".repeat(9000)));
+  for (const body of [badCrc, garbage]) {
+    const res = await put(await uploadLink(build.access_token, { folder: "apps/bad/" }), body);
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as any).error, /couldn't be unpacked/);
+  }
+  assert.equal(c1Doc("apps/bad/index.html"), undefined);
+});
+
 await test("a link works once; an expired link, a revoked grant and a grant of a company the user lost are refused", async () => {
   const again = await put(blogLink, tgz(tarEntry("x.txt", "x")));
   assert.equal(again.status, 410);

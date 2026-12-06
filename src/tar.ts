@@ -163,11 +163,20 @@ export function gunzip(input: ReadableStream<Uint8Array>): ReadableStream<Uint8A
     ended = true;
     poke();
   });
+  /** Rejects the write in progress: on bad data zlib emits "error" and
+   *  never calls the write's callback (workerd), so without this a corrupt
+   *  .tar.gz would hang the upload */
+  let rejectFeed: ((e: unknown) => void) | null = null;
   z.on("error", (e: unknown) => {
     failed = e;
+    rejectFeed?.(e);
     poke();
   });
-  const feed = (piece: Uint8Array) => new Promise<void>((res, rej) => z.write(piece, (e?: Error | null) => (e ? rej(e) : res())));
+  const feed = (piece: Uint8Array) =>
+    new Promise<void>((res, rej) => {
+      rejectFeed = rej;
+      z.write(piece, (e?: Error | null) => (e ? rej(e) : res()));
+    }).finally(() => (rejectFeed = null));
   return new ReadableStream<Uint8Array>({
     async pull(c) {
       for (;;) {
