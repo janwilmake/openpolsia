@@ -4,6 +4,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Approvals post card** ([#185](https://github.com/janwilmake/openpolsia/pull/185)): the post card redone (video inline, chips, one Post click with a loading state, Posted with links or Retry). Look it over and merge and deploy; it also changes the signed media link (byte ranges, CORP, images by path).
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): texts OK'd; rebased on main and in the company's brand (Firmkit's from "Firmkit <noreply@openpolsia.com>" until firmkit.cloud is verified at Resend). Review and merge; apply `migrations/0052_weekly_review.sql` to the remote D1 before deploying. The first 07:00 UTC run after the deploy sends up to 300 (oldest companies first, mostly "Connect <company> to your AI" to every founder who never connected), then up to 300 a day until that backlog is through.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
