@@ -1008,6 +1008,17 @@ await test("client registration from a directory's shared IP addresses: the same
   assert.deepEqual(q(`SELECT user_id FROM mcp_grant WHERE id IN (?, ?) ORDER BY user_id`, a.grant, b.grant).map((r: any) => r.user_id), ["u1", "u2"]);
   await revokeGrant(DB, a.grant);
   await revokeGrant(DB, b.grant);
+  // A row without a grant that the daily prune may delete soon (over 6 days
+  // old) is not handed out again: the registration gets a new client
+  const lone = { client_name: "Lone Agent", redirect_uris: [REDIRECT] };
+  const old = await reg(lone, "192.0.2.92");
+  main.prepare(`UPDATE mcp_client SET created_at = ? WHERE client_id = ?`).run(new Date(Date.now() - 6.5 * 86400_000).toISOString(), old.client_id);
+  const fresh = await reg(lone, "192.0.2.92");
+  assert.notEqual(fresh.client_id, old.client_id, "an old row without a grant is not reused");
+  assert.equal((await reg(lone, "192.0.2.92")).client_id, fresh.client_id, "the newest one is");
+  // ...but one with a grant is never pruned, so it is reused at any age
+  main.prepare(`UPDATE mcp_client SET created_at = ? WHERE client_id = ?`).run(new Date(Date.now() - 30 * 86400_000).toISOString(), first.client_id);
+  assert.equal((await reg(gpt, "192.0.2.92")).client_id, first.client_id, "a client with a grant is reused at any age");
 });
 
 await test("a client ID metadata document: the https client_id is fetched, checked and shown with its host", async () => {

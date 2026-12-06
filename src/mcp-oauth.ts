@@ -329,11 +329,17 @@ const AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post"];
 const strings = (v: unknown, allowed: string[]) => Array.isArray(v) && v.every((x) => typeof x === "string" && allowed.includes(x));
 
 /** A public client registered before with exactly this name and these
- *  redirect URIs (one that never got a grant is pruned after a week). */
+ *  redirect URIs. One that never got a grant is pruned after a week, so only
+ *  a row with a grant, or one under 6 days old, is handed out again: the
+ *  daily prune can't delete it in the middle of a connection. */
 async function sameClient(db: D1Database, name: string, uris: string): Promise<{ client_id: string; created_at: string } | null> {
   return db
-    .prepare(`SELECT client_id, created_at FROM mcp_client WHERE kind = 'dcr' AND secret_hash IS NULL AND client_name = ? AND redirect_uris = ? ORDER BY created_at LIMIT 1`)
-    .bind(name, uris)
+    .prepare(
+      `SELECT client_id, created_at FROM mcp_client WHERE kind = 'dcr' AND secret_hash IS NULL AND client_name = ? AND redirect_uris = ?
+         AND (created_at > ? OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id))
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .bind(name, uris, new Date(Date.now() - 6 * 86400_000).toISOString())
     .first<{ client_id: string; created_at: string }>()
     .catch(() => null);
 }
@@ -396,7 +402,7 @@ async function register(request: Request, env: Env): Promise<Response> {
       env,
       ipOk ? "mcp_register_cap" : "mcp_register_ip",
       ipOk ? "MCP client registrations: the daily cap is reached" : "MCP client registrations: one IP address reached its daily limit",
-      `<p>${ipOk ? `All ${DAILY_CAPS.mcp_register} new MCP clients for today are registered` : `One IP address (or IPv6 /64) registered ${REGISTER_PER_IP} new MCP clients today`}; more registrations get 429 until tomorrow (UTC). The last one was named ${escapeHtml(name)}. If that is a real client, raise REGISTER_PER_IP (src/mcp-oauth.ts) or DAILY_CAPS.mcp_register (src/caps.ts).</p>`
+      `<p>${ipOk ? `All ${DAILY_CAPS.mcp_register} new MCP clients for today are registered` : `One IP address (or IPv6 /64) registered ${REGISTER_PER_IP} new MCP clients today`}; more registrations get 429 until tomorrow (UTC). The last one gave the name ${escapeHtml(name)} (chosen by the client, not verified). If that is a real client, raise REGISTER_PER_IP (src/mcp-oauth.ts) or DAILY_CAPS.mcp_register (src/caps.ts).</p>`
     ).catch(() => false);
     return json({ error: "too_many_requests", error_description: "Too many client registrations today. Try again tomorrow." }, 429, { "Retry-After": "3600" });
   }
