@@ -39,12 +39,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { CompanyDO } from "../src/company-do";
-import { ADD_TO_CLAUDE_URL, movedNotice, movedPageHTML } from "../src/pages/moved";
-import { handleInboundMail, type InboundMail } from "../src/inbound-mail";
-import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/signup-source";
-import { createCard } from "../src/cards";
-import { BRANDS, brandText } from "../src/brand";
+import { CompanyDO } from "../src/platform/company-do";
+import { ADD_TO_CLAUDE_URL, movedNotice, movedPageHTML } from "../src/platform/pages/moved";
+import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
+import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/platform/signup-source";
+import { createCard } from "../src/platform/cards";
+import { BRANDS, brandText } from "../src/platform/brand";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -239,8 +239,8 @@ await test("signed out: /dashboard pages go to Google sign-in, which comes back 
 await test("Stripe Checkout and the billing portal come back to /dashboard; the moved screen says what happened in one line", async () => {
   // The return address of both (the portal in worker.ts, the billing tool in mcp-account.ts)
   const workerSrc = readFileSync(join(ROOT, "src/worker.ts"), "utf8");
-  const accountSrc = readFileSync(join(ROOT, "src/mcp-account.ts"), "utf8");
-  const stripeSrc = readFileSync(join(ROOT, "src/stripe.ts"), "utf8");
+  const accountSrc = readFileSync(join(ROOT, "src/mcp/mcp-account.ts"), "utf8");
+  const stripeSrc = readFileSync(join(ROOT, "src/capabilities/payments/stripe.ts"), "utf8");
   assert.match(workerSrc, /const returnUrl = url\.origin \+ "\/dashboard";/);
   assert.match(accountSrc, /const returnUrl = state\.origin \+ "\/dashboard";/);
   assert.match(stripeSrc, /success_url: `\$\{returnUrl\}\?billing=success`/);
@@ -683,10 +683,10 @@ await test("a founder's email: stored in the inbox, no chat turn (no /inbound/fo
 });
 
 await test("the MCP instructions and sendMessage don't point the founder at the company chat (there is none)", () => {
-  const mcpSrc = readFileSync(join(ROOT, "src/mcp.ts"), "utf8");
+  const mcpSrc = readFileSync(join(ROOT, "src/mcp/mcp.ts"), "utf8");
   assert.ok(!/shows as a line in the company|company chat, so the founder/.test(mcpSrc));
   assert.match(mcpSrc, /recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed/);
-  const op = readFileSync(join(ROOT, "src/tools/company.ts"), "utf8");
+  const op = readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8");
   assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
 });
 

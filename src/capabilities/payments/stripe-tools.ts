@@ -1,0 +1,810 @@
+// Payments for the AI and the founder (part 2 of Stripe Connect; the API,
+// keys, accounts and webhooks are in stripe-connect.ts, stripe-proxy.ts and
+// stripe-apps.ts):
+//
+// - The prompt's Payments section (paymentsPromptSection).
+// - Tools: stripeStatus (where payments stand, revenue), setupPayments (a
+//   founder-only card that opens Stripe's verification), stripeEvents (recent events and their
+//   deliveries to apps), stripeTestEvent (a test event to a preview),
+//   stripeBranding (name, icon, logo, colours, statement descriptor: test
+//   directly, live through a founder card; directly for an outside agent
+//   over MCP, which the founder drives), stripeRead and stripeWrite (MCP
+//   only: Stripe's API in test or live mode with the AI's keys, GET, and
+//   POST or DELETE; a live write waits for the founder's click on a
+//   confirm link, stripe-approval-link.ts).
+// - Live approval (which requests: liveApprovalNeeded in stripe-proxy.ts,
+//   for the AI's live key and for apps' production keys): the request
+//   becomes a founder-only card with the exact request and what it does in
+//   plain words (amounts with their currency; for a refund, which payment);
+//   approving sends it once, with the key of whoever asked. A record per
+//   card (stripe_sent_request) makes sure a second approval never sends it
+//   again, even after Stripe's 24-hour idempotency window.
+
+import { tool } from "ai";
+import { z } from "zod/v4";
+import type { Env } from "../../platform/types";
+import { createCard, CARD_REJECTED, type CardActions } from "../../platform/cards";
+import {
+  STRIPE_API_HOST,
+  STRIPE_MODES,
+  getAccount,
+  refreshAccount,
+  isStale,
+  paymentsSummary,
+  accountView,
+  syncRecentCharges,
+  listDeliveries,
+  platformCall,
+  platformUpload,
+  formParams,
+  startLiveOnboarding,
+  webhookOrigin,
+  allowAppKind,
+  refuseAppKind,
+  appKindRefusedUntil,
+  moneyText,
+  type StripeMode,
+  type PaymentsSummary,
+  type MonthLine,
+  type FeeMonthLine
+} from "./stripe-connect";
+import { FEE_TEXT } from "./fee-tiers";
+import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
+import { isImageTitle } from "../files/images";
+import { filePathError } from "../files/files";
+import { moneyText as money } from "./stripe-connect";
+import type { CompanyApps } from "../hosting/apps";
+import type { CompanyStripe } from "./stripe-apps";
+import { linkSite } from "../../platform/brand";
+
+export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
+export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
+export const STRIPE_BRANDING_ACTION = "stripe_branding_live";
+export const STRIPE_APP_RULE_ACTION = "stripe_app_rule";
+/** What Stripe's verification asks an individual (measured in test mode:
+ *  16 fields) takes about this long. */
+export const ONBOARDING_MINUTES = 5;
+
+// ---------- The prompt ----------
+
+// ---------- Live approval ----------
+
+export const AMOUNT_KEY = /(^|\[)(amount|unit_amount|amount_off|amount_\w+)\]?$/;
+/** An amount parameter's value: whole cents, negative too (a customer's
+ *  balance transaction) */
+export const AMOUNT_VALUE = /^-?\d+$/;
+
+/** Every parameter of a held request, as the proxy forwards it: the query
+ *  string's and the body's (a POST may have both). */
+export function heldParams(held: Pick<HeldRequest, "query" | "body">): URLSearchParams {
+  return new URLSearchParams([String(held.query || "").replace(/^\?/, ""), String(held.body || "")].filter(Boolean).join("&"));
+}
+
+/** One line for the founder, whatever the caller sent: control characters
+ *  (a newline in a parameter could fake a line, like "amount = €1.00") are
+ *  shown as \uXXXX escapes. */
+export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+
+/** What a held request does, in plain lines for the founder: amounts with
+ *  their currency, and for a refund which payment and what it was. */
+export async function describeHeld(env: Env, account: string | null, held: HeldRequest): Promise<string[]> {
+  return (await describeHeldWithCurrency(env, account, held)).lines;
+}
+
+/** describeHeld, and the currency of its amounts (the request's own, or
+ *  the refunded payment's; "" when none is known). */
+export async function describeHeldWithCurrency(env: Env, account: string | null, held: HeldRequest): Promise<{ lines: string[]; currency: string }> {
+  const params = heldParams(held);
+  const lines: string[] = [];
+  let currency = params.get("currency") || "";
+  if (held.path === "/v1/refunds" && account) {
+    const pi = params.get("payment_intent");
+    const ch = params.get("charge");
+    const id = pi || ch;
+    if (id && /^[A-Za-z0-9_]+$/.test(id)) {
+      try {
+        const o = await platformCall(env, "live", "GET", `/v1/${pi ? "payment_intents" : "charges"}/${id}`, undefined, { account });
+        currency = String(o.currency || currency);
+        const paid = Number(pi ? o.amount_received ?? o.amount : o.amount_captured ?? o.amount) || 0;
+        const amount = params.get("amount");
+        lines.push(
+          `Refund ${amount ? money(Number(amount), currency) : `the full ${money(Math.max(0, paid - (Number(o.amount_refunded) || 0)), currency)}`} of payment ${id} (${money(paid, currency)}${o.description ? `, ${String(o.description).slice(0, 80)}` : ""}).`
+        );
+      } catch {
+        lines.push(`Refund of payment ${id} (its details couldn't be read).`);
+      }
+    }
+  }
+  if (held.method === "POST" && /^\/v1\/(coupons|promotion_codes)$/.test(held.path)) lines.push(...couponLines(held.path, params));
+  for (const [k, v] of params) {
+    const shown = AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v) && currency ? `${money(Number(v), currency)}` : v;
+    lines.push(`${k} = ${shown}`);
+  }
+  return { lines: lines.length ? lines.map(oneLine) : ["(no parameters)"], currency: oneLine(currency).slice(0, 10) };
+}
+
+/** What a new coupon or promotion code gives, and how often it can be used. */
+function couponLines(path: string, params: URLSearchParams): string[] {
+  const out: string[] = [];
+  if (path === "/v1/coupons") {
+    const pct = params.get("percent_off");
+    const amt = params.get("amount_off");
+    const off = pct ? `${pct}% off` : amt && /^\d+$/.test(amt) ? `${money(Number(amt), params.get("currency") || "")} off` : "a discount";
+    const d = params.get("duration") || "once";
+    const how = d === "forever" ? "on every payment, forever" : d === "repeating" ? `for ${params.get("duration_in_months") || "some"} months` : "once";
+    out.push(`Coupon: ${off}, ${how}.`);
+  } else {
+    out.push(`Promotion code ${params.get("code") || "(Stripe picks the code)"} for coupon ${params.get("coupon") || params.get("promotion[coupon]") || "?"}.`);
+  }
+  const max = params.get("max_redemptions");
+  out.push(
+    max && /^\d+$/.test(max)
+      ? `It can be used at most ${max} times.`
+      : "No limit: once approved, apps can apply it to any number of sign-ups (it has no max_redemptions)."
+  );
+  return out;
+}
+
+export interface ApprovalContext {
+  sql: any;
+  env: Env;
+  companyId: string;
+  slug: string;
+  onCard?: () => void;
+  /** Over MCP: the origin its confirm link goes to (the card names that host) */
+  linkOrigin?: string;
+}
+
+/** A held live request: its card (one per identical request and key) and
+ *  the Stripe-shaped 403 the caller gets. */
+export async function askApproval(c: ApprovalContext, held: HeldRequest, holder: string, kind?: ApprovalKind): Promise<Response> {
+  // An app's request: never a card per request (every visitor would make
+  // one); its kind is asked about once
+  if (holder.startsWith("app:")) return askKindApproval(c, held, holder, kind || { kind: `${held.method} ${held.path}: this request`, reasons: ["this request"] });
+  const out = await holdLiveRequest(c, held, holder, "ai");
+  if ("error" in out) return stripeError(out.status, out.error, out.status === 429 ? { code: "approval_required" } : {});
+  return stripeError(
+    403,
+    `This live request needs the founder's approval: it is waiting on a card (${out.cardId}) and runs once when they approve. Don't send it again.`,
+    { code: "approval_required" }
+  );
+}
+
+/** A live request held for the founder: its card (one per identical
+ *  request and key; an open one is reused). via "mcp": a connected agent's
+ *  stripeWrite, approved only by the founder's confirm link
+ *  (stripe-approval-link.ts). */
+export async function holdLiveRequest(
+  c: ApprovalContext,
+  held: HeldRequest,
+  holder: string,
+  via: "ai" | "mcp"
+): Promise<{ cardId: string; existing: boolean } | { error: string; status: number }> {
+  const same = ([...c.sql.exec(`SELECT id, payload FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_LIVE_REQUEST_ACTION)] as any[]).find((row) => {
+    try {
+      const p = JSON.parse(row.payload);
+      return p._holder === holder && JSON.stringify(p._req) === JSON.stringify(held);
+    } catch {
+      return false;
+    }
+  });
+  if (same) return { cardId: same.id, existing: true };
+  if (held.body.length + held.query.length > 3000) return { error: "This live request is too large to ask the founder about. Split it up.", status: 400 };
+  const live = await getAccount(c.env.DB, c.companyId, "live");
+  const { lines: what, currency } = await describeHeldWithCurrency(c.env, live?.account_id || null, held);
+  const who = via === "mcp" ? "Your connected agent" : holder.startsWith("app:") ? `Your app ${holder.split(":")[1]}` : "The AI";
+  const out = createCard(
+    c.sql,
+    c.slug,
+    {
+      kind: "decision",
+      title: `Live payments: approve ${held.method} ${held.path}`.slice(0, 120),
+      body: `${who} wants to send this to your live Stripe account (real money or real prices). It runs once when you ${via === "mcp" ? `confirm it on ${linkSite(c.linkOrigin).host}` : "approve"}.`,
+      payload: {
+        request: `${held.method} ${held.path}${held.query}`,
+        what: what.join("\n"),
+        _action: STRIPE_LIVE_REQUEST_ACTION,
+        _req: held,
+        _holder: holder,
+        // The currency of its amounts (the confirm page shows them with it)
+        _currency: currency,
+        _ref: crypto.randomUUID(),
+        ...(via === "mcp" ? { _via: "mcp" } : {})
+      }
+    },
+    via === "mcp" ? "mcp" : "operator",
+    { allowAction: true }
+  );
+  if ("error" in out) return { error: `This live request needs the founder's approval, but no card can be added now: ${out.error}`, status: 429 };
+  c.onCard?.();
+  return { cardId: out.card.id, existing: false };
+}
+
+/** After a "no", the same kind isn't asked about again for this long. */
+export const KIND_REFUSED_FOR_MS = 7 * 86400000;
+const dayText = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+/** An app's live request that needs approval: refused, and its kind asked
+ *  about with at most one card (the requests so far are counted on it).
+ *  The card says plainly everything an approval allows. Approving it
+ *  stores a rule: that kind of request from that app goes through from
+ *  then on, until revoked in the Payments section. Nothing is replayed:
+ *  the visitor's request was refused. After a "no" the kind isn't asked
+ *  about until KIND_REFUSED_FOR_MS later (the Payments section can still
+ *  allow it). */
+async function askKindApproval(c: ApprovalContext, held: HeldRequest, holder: string, kind: ApprovalKind): Promise<Response> {
+  const app = holder.split(":")[1];
+  const allows = kind.reasons.join("; and ");
+  const answer = (state: string) =>
+    stripeError(
+      403,
+      `This live request needs the founder's approval. Approving it would let ${app} ${allows}, for every customer. ${state} Until then every request of this kind from ${app} gets this answer.`,
+      { code: "approval_required" }
+    );
+  const refusedUntil = await appKindRefusedUntil(c.env.DB, c.companyId, app, kind.kind);
+  if (refusedUntil)
+    return answer(
+      `The founder said no to this kind of request; it isn't asked about again until ${dayText(refusedUntil)} (they can still allow it in the Payments section). Change the app so it doesn't need it, or ask the founder in chat.`
+    );
+  const open = [...c.sql.exec(
+    `SELECT id, payload FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ? AND json_extract(payload, '$._app') = ? AND json_extract(payload, '$._kind') = ? LIMIT 1`,
+    STRIPE_APP_RULE_ACTION,
+    app,
+    kind.kind
+  )][0] as any;
+  if (open) {
+    try {
+      const p = JSON.parse(open.payload);
+      p.asked = (Number(p.asked) || 1) + 1;
+      c.sql.exec("UPDATE card SET payload = ? WHERE id = ? AND status = 'pending'", JSON.stringify(p), open.id);
+    } catch {}
+    return answer(`A card asks them (${open.id}).`);
+  }
+  const live = await getAccount(c.env.DB, c.companyId, "live");
+  const example = await describeHeld(c.env, live?.account_id || null, held);
+  const out = appRuleCard(c, { app, kind: kind.kind, allows, example: `${held.method} ${held.path}${held.query}\n${example.join("\n")}` });
+  if ("error" in out) return answer(`No card can be added now (${out.error}).`);
+  return answer(`A card now asks them (${out.cardId}).`);
+}
+
+/** A card asking the founder to allow a kind of live request for an app:
+ *  the open one for that app and kind, else a new one. Approving it is
+ *  link-only over MCP (stripe-approval-link.ts); via "mcp": stripeRule
+ *  allow asked for a kind the founder refused before. */
+export function appRuleCard(
+  c: { sql: any; slug: string; onCard?: () => void },
+  o: { app: string; kind: string; allows: string; example?: string; via?: "mcp" }
+): { cardId: string; existing: boolean } | { error: string } {
+  const open = [...c.sql.exec(
+    `SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ? AND json_extract(payload, '$._app') = ? AND json_extract(payload, '$._kind') = ? LIMIT 1`,
+    STRIPE_APP_RULE_ACTION,
+    o.app,
+    o.kind
+  )][0] as any;
+  if (open) return { cardId: open.id, existing: true };
+  const out = createCard(
+    c.sql,
+    c.slug,
+    {
+      kind: "decision",
+      title: `Your app ${o.app} wants to ${o.allows}`.slice(0, 120),
+      body: `Allow ${o.app} to ${o.allows}, for every customer? This is for this app, including future versions of it, until you revoke it in the Payments section. ${
+        o.via === "mcp" ? "You refused it before; your connected agent asks to allow it again." : "Nothing was sent for the requests so far."
+      }`,
+      payload: { allows: o.allows, ...(o.example ? { example: o.example } : {}), asked: 1, _action: STRIPE_APP_RULE_ACTION, _app: o.app, _kind: o.kind },
+    },
+    o.via === "mcp" ? "mcp" : "operator",
+    { allowAction: true }
+  );
+  if ("error" in out) return out;
+  c.onCard?.();
+  return { cardId: out.card.id, existing: false };
+}
+
+/** The founder-only card actions of payments (passed to decideCard by the
+ *  company DO's founder handler only). */
+export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Promise<string | null>; stripe: CompanyStripe }): CardActions {
+  const company = async () => {
+    const id = await o.companyId();
+    if (!id) throw new Error("This company isn't known here; try again from the dashboard.");
+    return id;
+  };
+  return {
+    // Send an approved live request once, with the key of whoever asked
+    [STRIPE_LIVE_REQUEST_ACTION]: async (p) => {
+      const h = p._req as HeldRequest | undefined;
+      const ref = String(p._ref || "");
+      const holder = String(p._holder || "");
+      if (!h || !ref || !holder) return { error: "This card has no request.", close: true };
+      const companyId = await company();
+      // Sent before (an approval whose answer was lost): never again
+      const sent = [...o.sql.exec("SELECT at FROM stripe_sent_request WHERE ref = ?", ref)][0] as any;
+      if (sent) return { result: `Already sent once (${String(sent.at).slice(0, 16)} UTC); not sent again. Check your Stripe dashboard.` };
+      const key = await o.stripe.keyOf(holder);
+      if (!key) return { error: "The key that asked for this no longer exists (the app or live payments changed).", close: true };
+      o.sql.exec("INSERT INTO stripe_sent_request (ref, at) VALUES (?, ?)", ref, new Date().toISOString());
+      const res = await handleStripeApi(
+        new Request(`https://${STRIPE_API_HOST}${h.path}${h.query || ""}`, {
+          method: h.method,
+          headers: {
+            authorization: `Bearer ${key}`,
+            "idempotency-key": `approval-${ref}`,
+            ...(h.method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {})
+          },
+          body: h.method === "POST" ? h.body : undefined
+        }),
+        o.env,
+        { via: holder.startsWith("app:") ? "app" : "ai", companyId, approved: true, ...(p._via === "mcp" ? { logAs: "mcp_live" } : {}) }
+      );
+      const j = (await res.json().catch(() => ({}))) as any;
+      if (!res.ok) return { error: `Not done: ${String(j?.error?.message || res.status).slice(0, 300)}`, close: true };
+      return { result: `Done in live mode: ${[j?.object, j?.id].filter(Boolean).join(" ") || "ok"}.` };
+    },
+    // Open Stripe's verification for live payments
+    [STRIPE_ONBOARD_ACTION]: async (p) => {
+      const companyId = await company();
+      const origin = webhookOrigin(o.env) || "https://openpolsia.com";
+      const back = `${origin}/api/company/${companyId}/stripe/onboard`;
+      const email = await o.env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`)
+        .bind(companyId)
+        .first<{ email: string }>()
+        .catch(() => null);
+      const r = await startLiveOnboarding(o.env, companyId, { country: String(p.country || ""), email: email?.email || undefined, returnUrl: back, refreshUrl: back });
+      if ("error" in r) return { error: r.error, close: r.status === 403 };
+      // The link goes to the founder's browser only (it opens it), never stored
+      return { result: "Opened Stripe's verification. The Payments section shows when it's done.", reply: { url: r.url } };
+    },
+    // A kind of live request the founder allows for an app from now on
+    [STRIPE_APP_RULE_ACTION]: async (p) => {
+      const companyId = await company();
+      const app = String(p._app || "");
+      const kind = String(p._kind || "");
+      if (!app || !kind) return { error: "This card has no request kind.", close: true };
+      await allowAppKind(o.env.DB, companyId, app, kind);
+      return { result: `${app} can send this kind of live request now. Revoke it any time with stripeRule.` };
+    },
+    // The founder said no: not asked about again for a while
+    [STRIPE_APP_RULE_ACTION + CARD_REJECTED]: async (p) => {
+      const app = String(p._app || "");
+      const kind = String(p._kind || "");
+      if (app && kind) await refuseAppKind(o.env.DB, await company(), app, kind, new Date(Date.now() + KIND_REFUSED_FOR_MS));
+      return { result: "" };
+    },
+    // Live branding the founder approved
+    [STRIPE_BRANDING_ACTION]: async (p) => {
+      const companyId = await company();
+      const row = await getAccount(o.env.DB, companyId, "live");
+      if (!row) return { error: "Live payments aren't set up yet.", close: true };
+      const r = await applyBranding(o.sql, o.env, companyId, "live", row.account_id, p as BrandingInput);
+      return r.ok ? { result: "Your live Stripe pages and receipts use it now." } : { error: r.error, close: true };
+    }
+  };
+}
+
+// ---------- Branding ----------
+
+interface BrandingInput {
+  businessName?: string;
+  icon?: string;
+  logo?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  statementDescriptor?: string;
+}
+
+async function brandingImage(sql: any, env: Env, companyId: string, ref: string): Promise<{ bytes: Uint8Array; type: string; filename: string } | { error: string }> {
+  const name = ref.trim().replace(/^\/+/, "").replace(/^docs\//, "");
+  const doc = [...sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", name)][0] as any;
+  const typeOf = (n: string) => (/\.png$/i.test(n) ? "image/png" : /\.jpe?g$/i.test(n) ? "image/jpeg" : /\.gif$/i.test(n) ? "image/gif" : "");
+  const filename = name.split("/").pop() || "image";
+  if (doc && isImageTitle(name)) {
+    if (!typeOf(name)) return { error: `${name}: Stripe takes PNG, JPG or GIF.` };
+    const bin = atob(String(doc.content).replace(/^data:[^,]*,/, ""));
+    return { bytes: Uint8Array.from(bin, (c) => c.charCodeAt(0)), type: typeOf(name), filename };
+  }
+  const bad = filePathError(name);
+  if (bad || !env.FILES) return { error: `No image named ${name} in the documents or company files.` };
+  const obj = await env.FILES.get(`${companyId}/files/${name}`);
+  if (!obj) return { error: `No image named ${name} in the documents or company files.` };
+  if (!typeOf(name)) return { error: `${name}: Stripe takes PNG, JPG or GIF.` };
+  if (obj.size > 512 * 1024) return { error: `${name} is over 512 KB; Stripe takes icons and logos up to 512 KB.` };
+  return { bytes: new Uint8Array(await obj.arrayBuffer()), type: typeOf(name), filename };
+}
+
+function brandingError(input: BrandingInput): string | null {
+  const color = (v?: string) => (v === undefined || /^#[0-9a-fA-F]{6}$/.test(v) ? null : `${v} isn't a colour like #1a2b3c.`);
+  const d = input.statementDescriptor;
+  return (
+    color(input.primaryColor) ||
+    color(input.secondaryColor) ||
+    (d !== undefined && (!/^[\x20-\x7e]{5,22}$/.test(d) || !/[A-Za-z]/.test(d) || /[<>\\'"*]/.test(d)) ? "statementDescriptor: 5-22 latin characters with at least one letter, no < > \\ ' \" *." : null)
+  );
+}
+
+async function applyBranding(sql: any, env: Env, companyId: string, mode: StripeMode, account: string, input: BrandingInput): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const branding: Record<string, string> = {};
+    for (const k of ["icon", "logo"] as const) {
+      if (!input[k]) continue;
+      const img = await brandingImage(sql, env, companyId, input[k]!);
+      if ("error" in img) return { ok: false, error: img.error };
+      const f = await platformUpload(env, mode, account, { purpose: k === "icon" ? "business_icon" : "business_logo", ...img });
+      branding[k] = f.id;
+    }
+    if (input.primaryColor) branding.primary_color = input.primaryColor;
+    if (input.secondaryColor) branding.secondary_color = input.secondaryColor;
+    await platformCall(env, mode, "POST", `/v1/accounts/${account}`, {
+      ...(input.businessName ? { business_profile: { name: input.businessName } } : {}),
+      ...(Object.keys(branding).length || input.statementDescriptor
+        ? { settings: { ...(Object.keys(branding).length ? { branding } : {}), ...(input.statementDescriptor ? { payments: { statement_descriptor: input.statementDescriptor } } : {}) } }
+        : {})
+    });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: `Stripe refused it: ${String((e as Error)?.message || e).slice(0, 200)}` };
+  }
+}
+
+// ---------- Tools ----------
+
+/** The live account for the AI, in the same states as the dashboard's
+ *  Payments section: taking payments can still mean "Live · Stripe needs
+ *  details" or "Live · Payouts paused" (payments-panel.ts statusLine). */
+export function liveModeText(s: Pick<PaymentsSummary, "live">): string {
+  const { state, due, payoutsEnabled, disabledReason } = s.live;
+  if (state === "none") return "not set up: setupPayments makes the card for the founder";
+  if (state !== "ready") return `verifying with Stripe; still needed: ${due.join(", ") || "Stripe is checking"}`;
+  const issues: string[] = [];
+  if (due.length)
+    issues.push(`Stripe needs details: ${due.join(", ")}. setupPayments gives the founder Stripe's form to add them; until then Stripe may pause payments or payouts`);
+  if (!payoutsEnabled)
+    issues.push(`payouts are paused${disabledReason ? ` (${disabledReason.replace(/[._]/g, " ")})` : ""}: Stripe keeps the money until it pays out again${due.length ? "; adding the details above lifts it" : "; usually while Stripe checks the account, and Stripe emails the founder if it needs anything"}`);
+  return issues.length ? `taking real payments, but ${issues.join("; and ")}.` : "taking real payments";
+}
+
+export interface StripeToolsContext {
+  sql: any;
+  env?: Env;
+  companyId: string;
+  slug: () => string;
+  apps?: CompanyApps;
+  onDataChange?: (type: string) => void;
+  /** An outside agent over MCP: the founder drives it, so what would wait
+   *  for the founder's approval card is done directly (decision of 6
+   *  December 2026), except live Stripe writes (stripeWrite) */
+  founderDriving?: boolean;
+  /** stripeWrite over MCP: a confirm link for a held live request's card
+   *  (stripe-approval-link.ts makeApprovalLink), for the founder only */
+  approvalLink?: (cardId: string) => Promise<{ url: string; expiresInMinutes: number } | { error: string }>;
+  /** The origin approvalLink's links go to (the connection's issuer) */
+  linkOrigin?: string;
+}
+
+/** One request to Stripe's own API for this company (MCP only: stripeRead
+ *  sends GET, stripeWrite POST and DELETE), test or live, through the same
+ *  proxy and keys as the AI's $STRIPE_KEY and $STRIPE_LIVE_KEY in justBash
+ *  (same allowlist, stripped and refused parameters, rate limits and log).
+ *  Test mode and live reads (GET) are sent at once. Every live write (POST,
+ *  DELETE) waits for the founder (decision of 6 December 2026, for the
+ *  connector directories): after the proxy's own checks (and the live
+ *  refund cap) it becomes a card holding the exact request, and the answer
+ *  has a one-use confirm link that only the founder, signed in, can use
+ *  (stripe-approval-link.ts). The model can't approve it (decideCard gives
+ *  a link too, mcp-apps.ts). */
+async function sendStripeRequest(
+  c: StripeToolsContext,
+  { mode, method, path, body, idempotencyKey }: { mode: StripeMode; method: "GET" | "POST" | "DELETE"; path: string; body?: string | Record<string, any>; idempotencyKey?: string }
+) {
+  const stripe = c.apps?.stripe;
+  if (!c.env || !stripe?.available()) return { error: "Payments aren't available here." };
+  if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
+  if (body !== undefined && method !== "POST") return { error: "body is for POST only: a DELETE sends none." };
+  const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
+  if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
+  const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
+  // A live write: held for the founder (a card), never sent from here
+  const holds = mode === "live" && method !== "GET";
+  let held: { cardId: string; existing: boolean } | null = null;
+  const res = await handleStripeApi(
+    new Request(`https://${STRIPE_API_HOST}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${key}`,
+        ...(method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+        ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {})
+      },
+      body: method === "POST" ? form : undefined
+    }),
+    c.env,
+    holds
+      ? {
+          via: "ai",
+          companyId: c.companyId,
+          logAs: "mcp_live",
+          holdLiveWrites: true,
+          approve: async (h, holder) => {
+            const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card"), linkOrigin: c.linkOrigin }, h, holder, "mcp");
+            if ("error" in out) return stripeError(out.status, out.error);
+            held = out;
+            return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
+          }
+        }
+      : { via: "ai", companyId: c.companyId, logAs: `mcp_${mode}` }
+  );
+  if (held) {
+    const { cardId, existing } = held as { cardId: string; existing: boolean };
+    const link = c.approvalLink ? await c.approvalLink(cardId).catch(() => ({ error: "No confirm link could be made now." })) : { error: "No confirm link from here." };
+    return {
+      waitingForFounder: true,
+      cardId,
+      ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
+      request: `${method} ${path.split("?")[0]}`,
+      note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
+        "url" in link
+          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once.`
+          : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
+      } Say in one line what it does (amount and currency, who). Don't send it again; listCards shows its result once the founder confirmed it.`
+    };
+  }
+  const text = await res.text();
+  let json: unknown = text;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  const stripped = res.headers.get("openpolsia-stripped-params");
+  if (!res.ok) {
+    const e = (json as any)?.error;
+    return { error: `Stripe answered ${res.status}: ${String(e?.message || text).slice(0, 500)}`, status: res.status, ...(e?.code ? { code: e.code } : {}) };
+  }
+  return { status: res.status, mode, body: json, ...(stripped ? { strippedParams: stripped } : {}) };
+}
+
+const STRIPE_NOT_THERE = "Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself.";
+
+/** stripeRead (MCP only): GET on Stripe's API, test or live, at once. No
+ *  method parameter, and no other keys (strict): a POST or a body is
+ *  refused, never sent as a read. */
+export function stripeReadTool(c: StripeToolsContext) {
+  return tool({
+    description: `Read from the Stripe API (https://docs.stripe.com/api) for this company: a GET with the same paths and query parameters as Stripe's API reference, on the company's own Stripe account. Changes nothing, and runs at once in test and live mode. ${STRIPE_NOT_THERE} Answers are Stripe's JSON (status and body). To create, change or delete: stripeWrite.`,
+    inputSchema: z
+      .object({
+        mode: z.enum(["test", "live"]),
+        path: z.string().describe('From /v1/, with the query string, e.g. "/v1/charges?limit=10"')
+      })
+      .strict(),
+    execute: async ({ mode, path }) => sendStripeRequest(c, { mode, method: "GET", path })
+  });
+}
+
+/** stripeWrite (MCP only): POST or DELETE on Stripe's API. Test mode is
+ *  sent at once; a live write waits for the founder's confirm link. One
+ *  tool for both methods: both are writes with the same safeguard. */
+export function stripeWriteTool(c: StripeToolsContext) {
+  return tool({
+    description: `Create, change or delete through the Stripe API (https://docs.stripe.com/api) for this company: a POST or DELETE with the same paths and parameters as Stripe's API reference, on the company's own Stripe account. mode "test" runs at once (no real money). A live write never runs here: it waits for the founder's click. The answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (pendingApprovals shows it; decideCard approve gives a fresh link). ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body). To read: stripeRead.`,
+    inputSchema: z.object({
+      mode: z.enum(["test", "live"]),
+      method: z.enum(["POST", "DELETE"]),
+      path: z.string().describe('From /v1/, e.g. "/v1/products" or "/v1/coupons/SPRING"'),
+      body: z
+        .union([z.string(), z.record(z.string(), z.any())])
+        .optional()
+        .describe('POST parameters: form-encoded ("name=Box&metadata[a]=b") or an object ({"name": "Box", "metadata": {"a": "b"}})'),
+      idempotencyKey: z.string().max(200).optional().describe("Stripe's Idempotency-Key: a retry with the same key is sent once")
+    }),
+    execute: async ({ mode, method, path, body, idempotencyKey }) => sendStripeRequest(c, { mode, method, path, body, idempotencyKey })
+  });
+}
+
+/** Old chats keep a cached tool list from before stripeRead and stripeWrite
+ *  (6 December 2026) and may still call stripeRequest {mode, method, path,
+ *  body?, idempotencyKey?}. Not listed, but tools/call takes it: GET goes to
+ *  stripeRead (without the method), the rest to stripeWrite (whose schema
+ *  refuses anything but POST and DELETE). */
+export function stripeRequestAlias(args: Record<string, unknown>): { name: "stripeRead" | "stripeWrite"; args: Record<string, unknown> } {
+  if (args.method === "GET") {
+    const { method: _get, idempotencyKey: _key, ...rest } = args;
+    return { name: "stripeRead", args: rest };
+  }
+  return { name: "stripeWrite", args };
+}
+
+/** This month in the brackets, in one line ("live: €150.00 this month ...") */
+export function monthText(mode: StripeMode, l: MonthLine): string {
+  const m = (n: number) => moneyText(n, l.currency);
+  const head = `${mode}${mode === "test" ? " (no real money)" : ""}: ${m(l.revenue)} this month (${l.month})`;
+  if (!l.tier) return `${head}. ${l.note || ""}`.trim();
+  const t = l.tier;
+  const next = t.next ? `; ${t.ratePercent}% until ${m(t.next.at)}, then ${t.next.ratePercent}%` : `; ${t.ratePercent}% from here on`;
+  return `${head}: fee ${m(t.fee)} by the brackets (${t.effectivePercent}%)${next}. Stripe took 20%; the difference comes back early next month.`;
+}
+function pastMonthText(mode: StripeMode, l: FeeMonthLine): string {
+  const m = (n: number) => moneyText(n, l.currency);
+  return `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} by the brackets, ${m(l.refunded)} of Stripe's 20% came back`;
+}
+
+export function stripeTools(c: StripeToolsContext) {
+  const ready = () => !!(c.env && c.apps?.stripe?.available());
+  const off = { error: "Payments aren't available here." };
+
+  return {
+    stripeStatus: tool({
+      description:
+        "Where payments stand: test and live mode (live: verified with Stripe or not, what Stripe still needs), the apps that take payments, revenue (amounts in the currency's cents), recent payments (read from Stripe now, so also payments whose webhook event never arrived: use it when asked whether a payment came in), and the kinds of live requests the founder allowed or refused for apps.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        if (!ready()) return off;
+        const env = c.env!;
+        // A row may be behind Stripe (charges switch on a moment later)
+        for (const mode of STRIPE_MODES) {
+          const row = await getAccount(env.DB, c.companyId, mode);
+          if (row && isStale(row, 60_000)) await refreshAccount(env, c.companyId, mode).catch(() => null);
+        }
+        // Payments straight from Stripe too: webhook events may not have
+        // arrived (a missing endpoint), and the AI is asked "did it come in?"
+        const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000, timeoutMs: 5_000 });
+        const s = await paymentsSummary(env, c.companyId);
+        return {
+          testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
+          liveMode: liveModeText(s),
+          keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
+          apps: c.apps!.stripeApps(),
+          revenue: s.revenue,
+          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else about 20%), less what went back on refunds and in the monthly refunds; net is what goes to the founder. OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${FEE_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`,
+          ...(s.thisMonth.live.length || s.thisMonth.test.length
+            ? { feeThisMonth: [...s.thisMonth.live.map((l) => monthText("live", l)), ...s.thisMonth.test.map((l) => monthText("test", l))] }
+            : {}),
+          ...(s.pastMonths.live.length || s.pastMonths.test.length
+            ? { feeLastMonths: [...s.pastMonths.live.map((l) => pastMonthText("live", l)), ...s.pastMonths.test.map((l) => pastMonthText("test", l))] }
+            : {}),
+          recentPayments: s.recent,
+          paymentsCheckedAtStripe: fromStripe.checked.length ? `now (${fromStripe.checked.join(", ")} mode${fromStripe.checked.length === 1 ? "" : "s"})` : "not now",
+          ...(fromStripe.errors.length ? { paymentsCheckError: fromStripe.errors.join("; ") } : {}),
+          // What the founder decided about apps' live requests that need approval
+          appApprovals: {
+            allowed: s.rules.map((r) => `${r.app} may ${r.allows} (${r.request}); the founder can revoke it${c.founderDriving ? ` (stripeRule kind ${r.id})` : ""}`),
+            refused: s.refused.map((r) => `${r.app} may not ${r.allows} (${r.request}); not asked again until ${dayText(r.at)}, unless the founder allows it ${c.founderDriving ? `(stripeRule kind ${r.id})` : "in the Payments section"}`)
+          }
+        };
+      }
+    }),
+
+    setupPayments: tool({
+      description: `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in pendingApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell).`,
+      inputSchema: z.object({
+        country: z.string().describe("Two-letter country of the founder's business (e.g. NL, DE, US); it can't change later. Ask the founder when you don't know it.")
+      }),
+      execute: async ({ country }) => {
+        if (!ready()) return off;
+        const env = c.env!;
+        const cc = String(country || "").trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
+        const row = await getAccount(env.DB, c.companyId, "live");
+        if (row?.charges_enabled) {
+          // Taking payments, but Stripe may still need details: no new card, the founder continues in the Payments section
+          const live = liveModeText({ live: accountView(row) });
+          return { done: true, note: live === "taking real payments" ? "This company already takes real payments." : `This company is ${live}` };
+        }
+        const open = [...c.sql.exec(`SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_ONBOARD_ACTION)][0] as any;
+        if (open) return { error: `The card is already waiting for the founder (${open.id}).` };
+        const out = createCard(
+          c.sql,
+          c.slug(),
+          {
+            kind: "decision",
+            title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
+            body: "Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is 20% of the first €100 a month, less above (down to 5%); the rest goes to your bank.",
+            payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
+          },
+          "operator",
+          { allowAction: true }
+        );
+        if ("error" in out) return out;
+        c.onDataChange?.("card");
+        return { cardId: out.card.id, note: "The founder opens Stripe from the card. stripeStatus shows when it's done." };
+      }
+    }),
+
+    stripeEvents: tool({
+      description: "Stripe's recent events for this company (test and live) and how each was delivered to the apps that take them (status code, attempts, error).",
+      inputSchema: z.object({
+        app: z.string().optional().describe("Only deliveries to this app"),
+        limit: z.number().int().min(1).max(50).optional()
+      }),
+      execute: async ({ app, limit }) => {
+        if (!ready()) return off;
+        const n = limit || 20;
+        const { results } = await c.env!.DB.prepare("SELECT id, type, mode, received_at FROM stripe_event WHERE company_id = ? ORDER BY received_at DESC LIMIT ?")
+          .bind(c.companyId, n)
+          .all<{ id: string; type: string; mode: StripeMode; received_at: string }>();
+        const deliveries = await listDeliveries(c.env!.DB, c.companyId, { app, limit: n });
+        return {
+          events: results,
+          deliveries: deliveries.map((d) => ({
+            event: d.event_id,
+            type: d.type,
+            app: d.app,
+            env: d.env,
+            status: d.status,
+            httpStatus: d.last_status,
+            attempts: d.attempts,
+            ...(d.last_error ? { error: d.last_error } : {}),
+            ...(d.manual ? { test: true } : {}),
+            at: d.updated_at
+          })),
+          note: `Events are kept 7 days. A failed delivery is tried again after about 15 minutes, 1, 4 and 12 hours; appLogs shows what the app did.${results.length ? "" : " No events here doesn't mean no payments: stripeStatus (recentPayments) reads the latest charges straight from Stripe."}`
+        };
+      }
+    }),
+
+    stripeTestEvent: tool({
+      description:
+        "Send a Stripe test event to an app's preview webhook (test mode only): a recent test event of that type again (or by id). When there is none: payment_intent.succeeded, charge.succeeded, customer.created and product.created are made in test mode; checkout.session.completed, invoice.paid, customer.subscription.created/updated/deleted and charge.refunded are built from the latest real test object of that kind (a checkout from the app's own /buy, for example), signed like Stripe's. synthetic: true builds one even when a real event exists.",
+      inputSchema: z.object({
+        app: z.string(),
+        type: z.string().optional().describe("Event type, e.g. checkout.session.completed"),
+        eventId: z.string().optional(),
+        synthetic: z.boolean().optional().describe("Build the event from the latest test object even when a real one exists")
+      }),
+      execute: async (input) => {
+        if (!ready()) return off;
+        return c.apps!.stripeTestEvent(input, c.slug());
+      }
+    }),
+
+    stripeBranding: tool({
+      description:
+        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). " +
+        (c.founderDriving ? "Test and live mode (once set up) change at once." : "Test mode changes at once; live mode (once set up) waits for the founder's approval as a card."),
+      inputSchema: z.object({
+        businessName: z.string().max(100).optional(),
+        icon: z.string().optional().describe("Image document title or company file path (square)"),
+        logo: z.string().optional().describe("Image document title or company file path (wide)"),
+        primaryColor: z.string().optional(),
+        secondaryColor: z.string().optional(),
+        statementDescriptor: z.string().optional()
+      }),
+      execute: async (input) => {
+        if (!ready()) return off;
+        const env = c.env!;
+        const why = brandingError(input);
+        if (why) return { error: why };
+        if (!Object.values(input).some((v) => v !== undefined && v !== "")) return { error: "Give at least one thing to change." };
+        for (const k of ["icon", "logo"] as const) {
+          if (!input[k]) continue;
+          const img = await brandingImage(c.sql, env, c.companyId, input[k]!);
+          if ("error" in img) return img;
+        }
+        await c.apps!.stripe.aiKey(true);
+        const test = await getAccount(env.DB, c.companyId, "test");
+        const results: Record<string, string> = {};
+        if (test) {
+          const r = await applyBranding(c.sql, env, c.companyId, "test", test.account_id, input);
+          results.test = r.ok ? "updated" : r.error;
+        }
+        const live = await getAccount(env.DB, c.companyId, "live");
+        if (live && c.founderDriving) {
+          const r = await applyBranding(c.sql, env, c.companyId, "live", live.account_id, input);
+          results.live = r.ok ? "updated" : r.error;
+        } else if (live) {
+          const out = createCard(
+            c.sql,
+            c.slug(),
+            {
+              kind: "decision",
+              title: "Live payments: use this branding on your Stripe pages",
+              body: "Your business name, statement descriptor and look on live Checkout pages, receipts and bank statements.",
+              payload: { ...Object.fromEntries(Object.entries(input).filter(([, v]) => v)), _action: STRIPE_BRANDING_ACTION }
+            },
+            "operator",
+            { allowAction: true }
+          );
+          results.live = "error" in out ? out.error : `waiting for the founder's approval (card ${out.card.id})`;
+          if (!("error" in out)) c.onDataChange?.("card");
+        }
+        return { results };
+      }
+    })
+  };
+}

@@ -31,12 +31,12 @@ const entry = join(dir, "entry.ts");
 writeFileSync(
   entry,
   [
-    `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/pages/domain-panel.ts"))};`,
-    `export { domainPageHTML } from ${JSON.stringify(join(root, "src/pages/domain-page.ts"))};`,
-    `export { buildGuide } from ${JSON.stringify(join(root, "src/domain-guide.ts"))};`,
-    `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/pages/moved.ts"))};`,
-    `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp-tool-meta.ts"))};`,
-    `export { GUIDE_PAGES, CLIENT_GUIDES } from ${JSON.stringify(join(root, "src/pages/guides.ts"))};`
+    `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-panel.ts"))};`,
+    `export { domainPageHTML } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-page.ts"))};`,
+    `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
+    `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/moved.ts"))};`,
+    `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
+    `export { GUIDE_PAGES, CLIENT_GUIDES } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -243,7 +243,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const docs = readFileSync(join(root, "public/docs.html"), "utf8");
   // The real tools: mcp-tool-meta.ts, and the MCP App tools that set their
   // own title (mcp-apps.ts)
-  const appSource = readFileSync(join(root, "src/mcp-apps.ts"), "utf8");
+  const appSource = readFileSync(join(root, "src/mcp/mcp-apps.ts"), "utf8");
   const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1])]);
   const table = docs.slice(docs.indexOf('id="tools"'), docs.indexOf('id="safety"'));
   const named = [...table.matchAll(/<code>(\w+)<\/code>/g)].map((x) => x[1]);

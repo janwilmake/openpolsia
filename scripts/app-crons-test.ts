@@ -20,10 +20,10 @@ import {
   earlierAlarm,
   alarmWithCrons,
   CRON_LIMITS
-} from "../src/app-crons";
-import { appTools, parseAppSettings } from "../src/apps";
-import { saveSecret } from "../src/secrets";
-import { readAppLogs } from "../src/app-logs";
+} from "../src/capabilities/hosting/app-crons";
+import { appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
+import { saveSecret } from "../src/platform/secrets";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;

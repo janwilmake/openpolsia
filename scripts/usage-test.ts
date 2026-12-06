@@ -23,12 +23,12 @@ import {
   usageBuffer,
   usageCost,
   usd
-} from "../src/usage";
-import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/app-serve";
-import { cpuOfTraces } from "../src/app-tail";
-import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/apps";
-import { FILE_DAILY_OPS } from "../src/files";
-import { FILE_OPS_PER_REQUEST } from "../src/app-runtime";
+} from "../src/platform/usage";
+import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
+import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
+import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/capabilities/hosting/apps";
+import { FILE_DAILY_OPS } from "../src/capabilities/files/files";
+import { FILE_OPS_PER_REQUEST } from "../src/capabilities/hosting/app-runtime";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
 let passed = 0;

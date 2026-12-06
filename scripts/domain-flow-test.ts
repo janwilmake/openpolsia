@@ -5,19 +5,19 @@
 //   npx esbuild scripts/domain-flow-test.ts --bundle --platform=node --alias:cloudflare:workers=<a stub with class WorkerEntrypoint {}> --outfile=/tmp/dom-test/t.js && node /tmp/dom-test/t.js
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
-import { handleDomainRoutes, domainPage } from "../src/domain-routes";
-import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries, recheckLiveDomains } from "../src/domain-setup";
-import { domainStepsPage } from "../src/pages/domain-steps";
-import { DOMAIN_PANEL_SCRIPT } from "../src/pages/domain-panel";
-import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/domain-guide";
-import { doh, findZone } from "../src/domain-dns";
-import { isReservedSlug } from "../src/slugs";
-import { connectDomain, DOMAIN_CONNECTS_PER_DAY } from "../src/domains";
-import { parseAppHost, resolveAppHost } from "../src/apps";
-import { activeOwnDomains } from "../src/app-address";
-import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/domain-cloudflare";
-import { assignSubdomain, getWildcard } from "../src/domain-wildcard";
-import { ownZones } from "../src/app-address";
+import { handleDomainRoutes, domainPage } from "../src/capabilities/domains/domain-routes";
+import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries, recheckLiveDomains } from "../src/capabilities/domains/domain-setup";
+import { domainStepsPage } from "../src/capabilities/domains/pages/domain-steps";
+import { DOMAIN_PANEL_SCRIPT } from "../src/capabilities/domains/pages/domain-panel";
+import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/capabilities/domains/domain-guide";
+import { doh, findZone } from "../src/capabilities/domains/domain-dns";
+import { isReservedSlug } from "../src/platform/slugs";
+import { connectDomain, DOMAIN_CONNECTS_PER_DAY } from "../src/capabilities/domains/domains";
+import { parseAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
+import { activeOwnDomains } from "../src/capabilities/hosting/app-address";
+import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/capabilities/domains/domain-cloudflare";
+import { assignSubdomain, getWildcard } from "../src/capabilities/domains/domain-wildcard";
+import { ownZones } from "../src/capabilities/hosting/app-address";
 
 let failures = 0;
 function ok(cond: unknown, msg: string) {

@@ -1,0 +1,206 @@
+// Live Stripe money from a connected agent waits for the founder's click
+// (decision of 6 December 2026, for the connector directories):
+// - stripeRead and stripeWrite over MCP send test mode and live reads at
+//   once, but every live write (stripeWrite) becomes a card (stripe_live_request, stripe-tools.ts) and the
+//   answer carries a confirm link for the founder.
+// - A rule that lets an app send a kind of live request (refunds, coupons,
+//   invoices, subscriptions: a stripe_app_rule card, made when the app asked
+//   or by stripeRule allow for a kind the founder refused) is approved the
+//   same way: otherwise the model could write an app script that asks, allow
+//   it, and run the script again.
+// Only the link approves these cards (LINK_ONLY_ACTIONS): decideCard over
+// MCP can't (mcp-apps.ts gives a fresh link instead, and the company DO's
+// MCP path has no such actions: mcpFounderDeps here), because a tool call
+// can't tell the founder's tap in the approvals view from the model's own
+// call. Rejecting, and revoking a rule, stay direct.
+//
+// The link: /mcp/approve/<token>, one use, APPROVAL_LINK_TTL_MS. Only the
+// token's SHA-256 is stored (stripe_approval_link, migration 0045). GET
+// shows the signed-in founder it was made for exactly what is sent (the
+// request, amounts with their currency, the Stripe ids, what each
+// parameter is) with Confirm and Reject, or for a rule what it permits
+// (which app, which kind, live, until revoked); signed out, it goes to sign-in
+// first. The POST (same-origin only, worker.ts isCrossSiteWrite) needs the
+// same founder's session, that they still own the company, that the
+// connection that made the link is still live, and that the card still
+// waits; it uses the link first (a second click is refused), then the
+// company DO decides the card on the founder's path: the stored request is
+// sent once (the card's own idempotency key and stripe_sent_request record
+// it), or the rule is stored, and the result is stored on the card. The agent can't use the link:
+// it needs the founder's browser session.
+import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { reserveDailyLimit } from "../../platform/caps";
+import { b64url, sha256Hex } from "../../platform/encode";
+import { liveGrant } from "../../mcp/mcp-oauth";
+import type { Card } from "../../platform/cards";
+import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
+import { CONSENT_HEADERS, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
+import { moneyText } from "./money";
+import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
+import type { Env } from "../../platform/types";
+
+export const APPROVAL_LINK_PATH = "/mcp/approve/";
+export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
+/** Confirm links per connection and day */
+export const APPROVAL_LINKS_PER_DAY = 50;
+/** Card actions only a confirm link approves, never decideCard over MCP */
+export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION];
+const TOKEN = /^opap_[A-Za-z0-9_-]{43}$/;
+const MINUTES = APPROVAL_LINK_TTL_MS / 60_000;
+const hashOf = (token: string) => sha256Hex("stripe-approval:" + token);
+
+/** What deciding a card over MCP gets (decideCard, company-do.ts
+ *  mcpFounderCard): the founder's path without the link-only actions, so
+ *  approving such a card there can't run it, whoever calls (the model or
+ *  the approvals view). */
+export function mcpFounderDeps(d: FounderCardDeps): FounderCardDeps {
+  return {
+    ...d,
+    actions: async () => Object.fromEntries(Object.entries(await d.actions()).filter(([name]) => !LINK_ONLY_ACTIONS.includes(name)))
+  };
+}
+
+/** Who asks for a link: the MCP connection (the worker checked its grant). */
+export interface ApprovalLinkOwner {
+  grantId: string;
+  userId: string;
+  origin: string;
+}
+
+/** A confirm link for one card, or why none was made. */
+export async function makeApprovalLink(
+  db: D1Database,
+  o: ApprovalLinkOwner & { companyId: string; cardId: string }
+): Promise<{ url: string; expiresInMinutes: number } | { error: string }> {
+  if (!o.grantId || !o.userId) return { error: "No confirm link from here." };
+  if (!(await reserveDailyLimit(db, `stripe_approval_links:${o.grantId}`, APPROVAL_LINKS_PER_DAY))) {
+    return { error: `This connection made ${APPROVAL_LINKS_PER_DAY} confirm links today, the most a day (UTC).` };
+  }
+  const token = "opap_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  await db
+    .prepare(`INSERT INTO stripe_approval_link (token_hash, grant_id, user_id, company_id, card_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(await hashOf(token), o.grantId, o.userId, o.companyId, o.cardId, new Date(now).toISOString(), now + APPROVAL_LINK_TTL_MS)
+    .run();
+  return { url: o.origin + APPROVAL_LINK_PATH + token, expiresInMinutes: MINUTES };
+}
+
+/** The daily cron: links a day past their end go. */
+export async function pruneApprovalLinks(db: D1Database): Promise<void> {
+  await db.prepare(`DELETE FROM stripe_approval_link WHERE expires_at < ?`).bind(Date.now() - 86400_000).run();
+}
+
+/** The company DO's methods the link uses (company-do.ts). */
+export interface ApprovalLinkStub {
+  mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>;
+  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject"): Promise<FounderCardAnswer>;
+}
+
+const STRIPE_ID = /\b(?:cus|ch|py|pi|re|in|ii|sub|si|price|prod|plink|cs|promo|seti|pm|src|dp|txn|cn|bps)_[A-Za-z0-9]+\b/g;
+
+/** The page's view of a card's stored request: exactly what is sent. */
+export function approvalView(companyName: string, card: Card): LiveApprovalView {
+  const p = (card.payload || {}) as Record<string, any>;
+  const held = (p._req || {}) as { method?: string; path?: string; query?: string; body?: string };
+  // Every parameter that is sent (the query string's too)
+  const params = heldParams({ query: String(held.query || ""), body: String(held.body || "") });
+  const what = String(p.what || "")
+    .split("\n")
+    .filter(Boolean)
+    .map(oneLine);
+  // Amounts from the parameters themselves (never from the text above, which
+  // holds what the caller wrote), with the request's currency or the one
+  // read from the refunded payment when the card was made
+  const currency = (typeof p._currency === "string" && p._currency) || params.get("currency") || "";
+  const amounts = [...params]
+    .filter(([k, v]) => AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v))
+    .map(([k, v]) => `${oneLine(k)}: ${currency ? moneyText(Number(v), currency) : `${v} (cents, in the payment's currency)`}`);
+  const ids = [...new Set([...`${held.path || ""} ${[...params.values()].join(" ")}`.matchAll(STRIPE_ID)].map((m) => m[0]))];
+  return { companyName, request: oneLine(`${held.method || "?"} ${held.path || "?"}${held.query || ""}`), amounts, ids, what: what.length ? what : ["(no parameters)"] };
+}
+
+/** The page's view of an app rule's card: what allowing it permits. */
+export function appRuleView(companyName: string, card: Card): AppRuleApprovalView {
+  const p = (card.payload || {}) as Record<string, any>;
+  return {
+    companyName,
+    app: oneLine(String(p._app || "?")),
+    allows: oneLine(String(p.allows || "send this kind of request")),
+    kind: oneLine(String(p._kind || "?")),
+    example: String(p.example || "")
+      .split("\n")
+      .filter(Boolean)
+      .map(oneLine)
+  };
+}
+
+const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
+
+/** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
+ *  was made for. POST decision=approve|reject: the click (one use). */
+export async function handleApprovalLink(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
+  const token = url.pathname.slice(APPROVAL_LINK_PATH.length);
+  if (!TOKEN.test(token)) return pageOf("Unknown link", "This confirm link doesn't exist. Ask your agent for a new one.", 404);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
+    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+  }
+  const userId = session.user.id;
+  const hash = await hashOf(token);
+  const now = Date.now();
+  const why = async () => {
+    const row = await env.DB.prepare(`SELECT user_id, used_at FROM stripe_approval_link WHERE token_hash = ?`).bind(hash).first<{ user_id: string; used_at: number | null }>();
+    if (!row || row.user_id !== userId) return pageOf("Unknown link", "This confirm link doesn't exist, or it is for another account.", 404);
+    if (row.used_at) return pageOf("Link used", "This confirm link was used already: each works once.", 410);
+    return pageOf("Link expired", `Confirm links work ${MINUTES} minutes. Ask your agent for a new one.`, 410);
+  };
+
+  const link = await env.DB.prepare(
+    `SELECT grant_id, company_id, card_id FROM stripe_approval_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`
+  )
+    .bind(hash, userId, now)
+    .first<{ grant_id: string; company_id: string; card_id: string }>();
+  if (!link) return why();
+  const grant = await liveGrant(env.DB, link.grant_id);
+  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  // The founder still owns the company, now
+  const company = await env.DB.prepare(`SELECT id, slug, name FROM "company" WHERE id = ? AND user_id = ?`)
+    .bind(link.company_id, userId)
+    .first<{ id: string; slug: string; name: string }>();
+  if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
+  const ref = { id: company.id, slug: company.slug || "", name: company.name };
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as ApprovalLinkStub;
+  const card = (await stub.mcpAppData(ref, "cards")).cards.find((c) => c.id === link.card_id && c.status === "pending");
+  const action = String((card?.payload as any)?._action || "");
+  if (!card || !LINK_ONLY_ACTIONS.includes(action)) {
+    return pageOf("Already handled", "This request isn't waiting any more: it was approved, rejected or sent already. Nothing was done now.", 410);
+  }
+  const rule = action === STRIPE_APP_RULE_ACTION;
+
+  if (request.method === "GET") {
+    const html = rule ? appRuleApprovalPageHTML(appRuleView(company.name, card), url.pathname) : liveApprovalPageHTML(approvalView(company.name, card), url.pathname);
+    return new Response(html, { headers: CONSENT_HEADERS });
+  }
+
+  const body = await request.text().catch(() => "");
+  const decision = body.length <= 2000 ? new URLSearchParams(body).get("decision") : null;
+  if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
+  // Used at once (one use), only by the founder it was made for: a second
+  // click finds it used
+  const used = await env.DB.prepare(
+    `UPDATE stripe_approval_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING card_id`
+  )
+    .bind(now, hash, userId)
+    .first<{ card_id: string }>();
+  if (!used) return why();
+  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision);
+  if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
+  if (rule) {
+    if (decision === "reject") return pageOf("Refused", "The app can't send this kind of live request, and it isn't asked about again for 7 days.");
+    return pageOf("Allowed", `${out.body.card.result || "Done."} Your agent can revoke it with stripeRule.`);
+  }
+  if (decision === "reject") return pageOf("Rejected", "Nothing was sent to Stripe. Your agent sees it as rejected.");
+  return pageOf("Sent to Stripe", `${out.body.card.result || "Done."} Your agent sees the result on the card.`);
+}

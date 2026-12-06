@@ -23,15 +23,15 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { sqlShim, fakeLoader, fakeFacets, edgeControlOf, fakeAppHosts } from "./app-fakes";
-import { AppEdge } from "../src/app-edge";
-import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/apps";
-import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/cards";
-import { SECRET_TABLE_SQL, saveSecret, seal } from "../src/secrets";
-import { ScopedFiles } from "../src/files";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { isReservedSlug } from "../src/slugs";
-import { maskObviousSecrets } from "../src/app-logs";
-import { NET_LOG_TABLE_SQL, DOC_REV_SQL } from "../src/doc-store";
+import { AppEdge } from "../src/capabilities/hosting/app-edge";
+import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/capabilities/hosting/apps";
+import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/platform/cards";
+import { SECRET_TABLE_SQL, saveSecret, seal } from "../src/platform/secrets";
+import { ScopedFiles } from "../src/capabilities/files/files";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { isReservedSlug } from "../src/platform/slugs";
+import { maskObviousSecrets } from "../src/capabilities/hosting/app-logs";
+import { NET_LOG_TABLE_SQL, DOC_REV_SQL } from "../src/platform/doc-store";
 import {
   STRIPE_API_HOST,
   STRIPE_API_VERSION,
@@ -58,20 +58,20 @@ import {
   syncRecentCharges,
   checkConnectWebhooks,
   WEBHOOK_CHECK_EVERY_MS
-} from "../src/stripe-connect";
-import { sha256Hex } from "../src/encode";
-import { handleStripeApi, checkParams, isStripeApiUrl, stripeError, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
-import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
-import { approvalView } from "../src/stripe-approval-link";
-import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
-import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
-import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
-import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/stripe-connect";
-import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/pages/admin-metrics";
-import { askApproval, liveModeText, monthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/stripe-tools";
-import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/fee-tiers";
-import { planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/stripe-fee-rebates";
-import { webhookWarningsHTML } from "../src/pages/admin-metrics";
+} from "../src/capabilities/payments/stripe-connect";
+import { sha256Hex } from "../src/platform/encode";
+import { handleStripeApi, checkParams, isStripeApiUrl, stripeError, STRIPE_PROXY_LIMITS } from "../src/capabilities/payments/stripe-proxy";
+import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/capabilities/payments/stripe-apps";
+import { approvalView } from "../src/capabilities/payments/stripe-approval-link";
+import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/capabilities/payments/stripe-tools";
+import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
+import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
+import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
+import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/platform/pages/admin-metrics";
+import { askApproval, liveModeText, monthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
+import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/capabilities/payments/fee-tiers";
+import { planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/capabilities/payments/stripe-fee-rebates";
+import { webhookWarningsHTML } from "../src/platform/pages/admin-metrics";
 
 let passed = 0;
 let failed = 0;
@@ -2339,7 +2339,7 @@ await test("synthetic test events: checkout.session.completed built from the app
 });
 
 await test("no text says payments can't be taken or asks for the founder's own payment link", () => {
-  const src = readFileSync(join(ROOT, "src/stripe-tools.ts"), "utf8") + readFileSync(join(ROOT, "src/company-do.ts"), "utf8");
+  const src = readFileSync(join(ROOT, "src/capabilities/payments/stripe-tools.ts"), "utf8") + readFileSync(join(ROOT, "src/platform/company-do.ts"), "utf8");
   assert.ok(!/can't take payments|ask the founder for a payment link|founder's own payment link/i.test(src));
 });
 
@@ -2911,7 +2911,7 @@ await test("a refund that fails after its fee went back is kept for /admin/metri
         { refund_id: viaApi.id, mode: "test", charge_id: "ch_fail1", returned: null, by_stripe: 1, status: "canceled" }
       ].sort((x, y) => (x.refund_id < y.refund_id ? -1 : 1))
     );
-    const { feeReturnProblems } = await import("../src/stripe-connect");
+    const { feeReturnProblems } = await import("../src/capabilities/payments/stripe-connect");
     const html = feeReturnWarningsHTML(await feeReturnProblems(DB));
     assert.match(html, /Fees returned for refunds that didn't go through/);
     assert.ok(html.includes(r.id) && html.includes("€1.00 returned by OpenPolsia") && html.includes("fee returned by Stripe"));

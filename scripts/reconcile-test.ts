@@ -13,8 +13,8 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, RECONCILE_FRESH_MS, raiseAllowed, lastReconciledAt, usageCost } from "../src/usage";
-import { RECONCILE, dayDrift, daysBetween, graphql, isFlagged, parseHostName, reconcileReport, reconcileUsage, runDays, settledThrough } from "../src/usage-reconcile";
+import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, RECONCILE_FRESH_MS, raiseAllowed, lastReconciledAt, usageCost } from "../src/platform/usage";
+import { RECONCILE, dayDrift, daysBetween, graphql, isFlagged, parseHostName, reconcileReport, reconcileUsage, runDays, settledThrough } from "../src/platform/usage-reconcile";
 import { fakeCompany, sqlShim } from "./app-fakes";
 
 let passed = 0;

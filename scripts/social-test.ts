@@ -57,10 +57,10 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
-import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp-tools";
-import { founderCard, type FounderCardDeps } from "../src/founder-cards";
-import { appDataInDo, runAppTool } from "../src/mcp-apps";
-import { decideCard } from "../src/cards";
+import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
+import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
+import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
+import { decideCard } from "../src/platform/cards";
 import {
   blueskyFacets,
   forgetSocialAccounts,
@@ -76,9 +76,9 @@ import {
   xLength,
   POSTS_PER_DAY,
   TIKTOK_CHUNK_BYTES
-} from "../src/social";
-import { seal } from "../src/secrets";
-import approvalsHTML from "../src/mcp-apps/approvals.html";
+} from "../src/capabilities/social/social";
+import { seal } from "../src/platform/secrets";
+import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
 
 const ROOT = process.env.OP_ROOT || process.cwd();

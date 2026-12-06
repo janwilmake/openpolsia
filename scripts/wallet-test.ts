@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { fakeCompany, sqlShim } from "./app-fakes";
-import { CompanyUsage, USAGE_CAPS, monthOf, dayOf } from "../src/usage";
+import { CompanyUsage, USAGE_CAPS, monthOf, dayOf } from "../src/platform/usage";
 import {
   WALLET,
   adjustWallet,
@@ -37,13 +37,13 @@ import {
   walletOverview,
   walletSettings,
   walletView
-} from "../src/wallet";
-import { walletStripe, walletCheck, rechargeNow, RECHARGE_BACKOFF_MS, TOPUP_KIND, RECHARGE_KIND, type WalletPayment } from "../src/wallet-stripe";
-import { WALLET_TOOL_NAMES, WALLET_LINK_PATH, handleWalletLink, runWalletTool, type WalletCaller } from "../src/wallet-tools";
-import { handleWebhook } from "../src/stripe";
-import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp-chatgpt";
-import { TOOL_META } from "../src/mcp-tool-meta";
-import { ACCOUNT_TOOL_NAMES } from "../src/mcp-account";
+} from "../src/capabilities/payments/wallet";
+import { walletStripe, walletCheck, rechargeNow, RECHARGE_BACKOFF_MS, TOPUP_KIND, RECHARGE_KIND, type WalletPayment } from "../src/capabilities/payments/wallet-stripe";
+import { WALLET_TOOL_NAMES, WALLET_LINK_PATH, handleWalletLink, runWalletTool, type WalletCaller } from "../src/capabilities/payments/wallet-tools";
+import { handleWebhook } from "../src/capabilities/payments/stripe";
+import { CHATGPT_HIDDEN_TOOLS } from "../src/mcp/mcp-chatgpt";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 
 let passed = 0;
 let failed = 0;
@@ -714,7 +714,7 @@ await test("review 2: deleting a company books its apps' last wallet use and rel
       DB: d1,
       COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletFinal: () => c.apps.walletFinal(), fetch: async () => (destroyed.push("c1"), new Response("ok")) }) }
     } as any;
-    const { deleteCompanyEverything } = await import("../src/companies");
+    const { deleteCompanyEverything } = await import("../src/platform/companies");
     await deleteCompanyEverything(env, (p) => void Promise.resolve(p).catch(() => {}), { id: "c1" }, "u1");
     assert.deepEqual(destroyed, ["c1"]);
     const n = await walletNumbers(d1, "u1");
@@ -728,7 +728,7 @@ await test("review 2: deleting a company books its apps' last wallet use and rel
   const { d1: d2 } = freshDb();
   await credit(d2, 10);
   await drawHold(d2, "c2", "2026-12", 3 * M);
-  const { deleteCompanyEverything } = await import("../src/companies");
+  const { deleteCompanyEverything } = await import("../src/platform/companies");
   await deleteCompanyEverything(
     { DB: d2, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ appWalletFinal: async () => { throw new Error("down"); }, fetch: async () => new Response("ok") }) } } as any,
     (p) => void Promise.resolve(p).catch(() => {}),

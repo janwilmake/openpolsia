@@ -1,0 +1,7 @@
+# src/
+
+- `worker.ts`: the entry (wrangler.json `main`): routes, cron, email, Durable Object exports.
+- `platform/`: accounts, companies and their Durable Object, brands and hosts, plans, usage and caps, cards, secrets, trash, admin and monitoring; `pages/` for the moved screen, guides, admin metrics.
+- `mcp/`: the MCP server (OAuth, account, tools, skills, uploads, routine triggers); `tools/` the company tools, `mcp-apps/` the views, `pages/` consent and secret links.
+- `capabilities/<name>/`: one folder per thing a company can do, each with its own `pages/`: `hosting` (apps and their runtime), `domains`, `email`, `payments` (Stripe, billing, the wallet), `git` (repos), `files`, `social`, `analytics`.
+- `*.d.ts`: typings for imports of `.html`, `.md`, `.png` and `node:zlib`.

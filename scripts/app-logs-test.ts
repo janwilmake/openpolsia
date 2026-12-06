@@ -22,10 +22,10 @@ import {
   decodeHeaderText,
   maskCutSecrets,
   formatLogLines
-} from "../src/app-logs";
-import { LOG_HEADER, EXC_HEADER } from "../src/app-runtime";
-import { appTools } from "../src/apps";
-import { saveSecret } from "../src/secrets";
+} from "../src/capabilities/hosting/app-logs";
+import { LOG_HEADER, EXC_HEADER } from "../src/capabilities/hosting/app-runtime";
+import { appTools } from "../src/capabilities/hosting/apps";
+import { saveSecret } from "../src/platform/secrets";
 import { sqlShim, fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
