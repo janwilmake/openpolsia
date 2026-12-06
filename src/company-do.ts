@@ -2,7 +2,7 @@ import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { companyTrash } from "./tools/context";
-import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
+import { TRASH_SQL, type CompanyTrash } from "./trash";
 
 import {
   visitorHash,
@@ -12,17 +12,13 @@ import {
   AnalyticsBuffer,
   MAX_HITS_PER_BATCH,
   FLUSH_MS,
-  analyticsSummary,
   analyticsTotals,
-  clearAnalytics,
-  validAnalyticsApp,
-  validEnv
+  clearAnalytics
 } from "./analytics";
-import { CARD_TABLE_SQL, createCard, listCards, resetInterruptedActionCards, type SiteRef } from "./cards";
+import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { reserveDailyCap } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
-import { DOC_LIST_COLUMNS } from "./images";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
@@ -35,23 +31,20 @@ import {
   REPO_COLUMN_MIGRATIONS,
   REPO_HANDOFF_TABLE_SQL,
   REPO_PROXY_TOKEN_TABLE_SQL,
-  listRepos,
   repoCardActions,
   deleteAllRepos,
   handleRepoHostRoute,
   type RepoCtx
 } from "./repos";
-import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
+import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
-import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
+import { cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
 import { appDataInDo, companyRequest, type McpAppCompany } from "./mcp-apps";
-
-const FILES_CACHE_MS = 30_000;
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
@@ -68,17 +61,14 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
-      onChange: () => this.notifySSE("update", { type: "app" }),
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
       onHits: (hits) => {
         for (const hit of hits) this.countHit(hit);
       },
-      // A new sign-up: open dashboards refresh (the counts come from the
-      // app's own signups table)
+      // A new sign-up: the founder's signup routine, for live apps
+      // (routine-triggers.ts)
       onSignup: (app, env) => {
-        this.notifySSE("update", { type: "app" });
-        // ... and the founder's signup routine, for live apps (routine-triggers.ts)
         if (env === "production") this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
       },
       // A live app failed (apps.ts: at most once a minute per app): the
@@ -103,7 +93,6 @@ export class CompanyDO extends DurableObject<Env> {
         this.ctx.waitUntil(
           (async () => {
             const companyId = (await this.ctx.storage.get("companyId")) as string;
-            this.filesCache = null;
             if (companyId) await cleanupFiles(this.env, cleanupPrefix(companyId, name));
           })().catch((e) => console.error("app files cleanup failed", String(e).slice(0, 200)))
         );
@@ -168,7 +157,7 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   // --- The edge's door (RPC from the worker, app-edge.ts): only the worker
-  // calls these; the owner proxy forwards fetch requests, never RPC ---
+  // calls these ---
 
   /** Whether this DO has apps at all. A deleted company's DO is wiped
    *  (/destroy): the edge's checks must not bring it back (ensureInit would
@@ -250,7 +239,6 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     const out = await this.apps.setBudget(value, force === true);
     if ("error" in out) return out;
-    this.notifySSE("update", { type: "app" });
     return { usage: out.status };
   }
 
@@ -261,7 +249,6 @@ export class CompanyDO extends DurableObject<Env> {
     if (!/^\d{4}-\d{2}$/.test(String(month))) return { error: "month must be YYYY-MM" };
     await this.ensureInit();
     const usage = await this.apps.ignoreCloud(String(month), ignore !== false);
-    this.notifySSE("update", { type: "app" });
     return { usage };
   }
 
@@ -325,7 +312,7 @@ export class CompanyDO extends DurableObject<Env> {
   private async afterSecretChange(name: string, saved: boolean): Promise<void> {
     this.apps.recordsChanged();
     if (!saved) return;
-    if (closeSecretRequests(this.ctx.storage.sql, name)) this.notifySSE("update", { type: "card" });
+    closeSecretRequests(this.ctx.storage.sql, name);
   }
 
   /** tools/list for an MCP grant (mcp-tools.ts). */
@@ -380,8 +367,7 @@ export class CompanyDO extends DurableObject<Env> {
         ...repoCardActions(await this.repoCtx(request)),
         // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
         ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe })
-      }),
-      notify: (type) => this.notifySSE("update", { type })
+      })
     };
   }
 
@@ -433,19 +419,6 @@ export class CompanyDO extends DurableObject<Env> {
       this.analyticsBuffer.flush(this.ctx.storage.sql);
     } catch (e) {
       console.error("analytics flush failed", String(e).slice(0, 200));
-    }
-  }
-
-  private sseWriters = new Set<WritableStreamDefaultWriter>();
-
-  private notifySSE(event: string, data?: any) {
-    const payload = data ? JSON.stringify(data) : "{}";
-    const msg = `event: ${event}\ndata: ${payload}\n\n`;
-    const encoded = new TextEncoder().encode(msg);
-    for (const writer of this.sseWriters) {
-      writer.write(encoded).catch(() => {
-        this.sseWriters.delete(writer);
-      });
     }
   }
 
@@ -603,7 +576,7 @@ export class CompanyDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const sql = this.ctx.storage.sql;
-    // Admin (blocked in the owner proxy): analytics totals per app. Before
+    // Admin: analytics totals per app. Before
     // ensureInit and read-only: creates nothing, schedules nothing
     if (url.pathname === "/analytics/totals" && request.method === "GET") {
       let apps: ReturnType<typeof analyticsTotals> = [];
@@ -613,8 +586,8 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ apps });
     }
     await this.ensureInit();
-    // Counted visits are written before anything (the dashboard, the chat,
-    // the stats routes) reads numbers; serving doesn't wait for it
+    // Counted visits are written before anything (the admin API, the MCP
+    // tools) reads numbers; serving doesn't wait for it
     if (url.pathname !== "/app-serve" && this.analyticsBuffer.size) this.flushAnalytics();
 
     // DELETE /destroy — wipe all DO data
@@ -641,9 +614,8 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
-    // --- Apps (see apps.ts). /app-serve is internal: the worker forwards
-    // visits of apps with a database (class App) and other companies' AI
-    // requests (app-edge.ts); the owner proxy blocks it. Everything else is
+    // --- Apps (see apps.ts). /app-serve is internal (forwardToApp in
+    // app-edge.ts; nothing calls it since the company AI is gone). Apps are
     // served at the edge, which reaches this DO by RPC (appEdge* above) ---
     if (url.pathname === "/app-serve") {
       return this.apps.serveFromWorker(request);
@@ -652,8 +624,7 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ apps: await this.appsList(request) });
     }
     // --- Stripe events for the company's apps (internal: the worker calls
-    // them for the Connect webhook, see stripe-connect.ts; the owner proxy
-    // blocks /stripe/) ---
+    // them for the Connect webhook, see stripe-connect.ts) ---
     if (url.pathname === "/stripe/targets" && request.method === "POST") {
       const b = await request.json<{ mode?: string; type?: string }>().catch(() => ({}) as { mode?: string; type?: string });
       const mode = b.mode === "live" ? "live" : "test";
@@ -671,7 +642,7 @@ export class CompanyDO extends DurableObject<Env> {
       const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
       if (!companyId) return Response.json({ error: { type: "api_error", message: "Unknown company." } }, { status: 500 });
       return askApproval(
-        { sql, env: this.env, companyId, slug: await this.slug(request), onCard: () => this.notifySSE("update", { type: "card" }) },
+        { sql, env: this.env, companyId, slug: await this.slug(request) },
         { method: h.method, path: h.path, query: h.query, body: h.body },
         holder,
         b.kind && typeof b.kind.kind === "string" && Array.isArray(b.kind.reasons) ? { kind: b.kind.kind.slice(0, 500), reasons: b.kind.reasons.map(String).slice(0, 10) } : undefined
@@ -683,7 +654,7 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(await this.apps.deliverStripeEvent(b.app, b.env === "production" ? "production" : "preview", b.payload, await this.slug(request)));
     }
     // GET /app-logs?app=<name>&env=production|preview&limit=50 — the last
-    // log lines of one app environment, for its Logs fold on the dashboard
+    // log lines of one app environment, for the admin API
     if (url.pathname === "/app-logs" && request.method === "GET") {
       const app = url.searchParams.get("app") || "";
       const env = url.searchParams.get("env") === "preview" ? "preview" : "production";
@@ -691,15 +662,7 @@ export class CompanyDO extends DurableObject<Env> {
       const out = this.apps.dashboardLogs(app, env, Number(url.searchParams.get("limit")) || 50);
       return Response.json(out, { status: "error" in out ? 404 : 200 });
     }
-    // The founder rolls an app back from the dashboard (owner route)
-    const rollbackMatch = url.pathname.match(/^\/app-rollback\/([^/]+)$/);
-    if (rollbackMatch && request.method === "POST" && validAppName(rollbackMatch[1])) {
-      const slug = await this.slug(request);
-      await this.apps.ownDomains();
-      const out = this.apps.rollback(rollbackMatch[1], slug);
-      return Response.json(out, { status: out.error ? 400 : 200 });
-    }
-    // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
+    // Admin kill switch (internal: the admin API calls it)
     const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
     if (appToggle && request.method === "POST" && validAppName(appToggle[1])) {
       const b = await request.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
@@ -707,15 +670,8 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(out, { status: out.error ? 404 : 200 });
     }
 
-    // Internal (blocked in the owner proxy): the founder uploaded or
-    // deleted a file on the dashboard (worker.ts, files.ts)
-    if (url.pathname === "/files-changed" && request.method === "POST") {
-      this.onTaskData("files");
-      return Response.json({ ok: true });
-    }
-
-    // Internal (blocked in the owner proxy): the company became active, or
-    // the owner left the subscription
+    // Internal: the company became active, or the owner left the
+    // subscription (plan.ts)
     if (url.pathname === "/wake" && request.method === "POST") {
       // Crons paused for the plan get another look (app-crons.ts)
       this.apps.resumeCrons();
@@ -758,15 +714,6 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true, documents: docs.length });
     }
 
-    // GET /analytics?app=<name>&env=production|preview&days=7|30 — one app's
-    // numbers (the website is app "site"), for its panel on the dashboard
-    if (url.pathname === "/analytics" && request.method === "GET") {
-      const app = url.searchParams.get("app") || MAIN_APP;
-      const env = url.searchParams.get("env") || "production";
-      if (!validAnalyticsApp(app) || !validEnv(env)) return Response.json({ error: "Unknown app" }, { status: 400 });
-      return Response.json(analyticsSummary(sql, app, env, Number(url.searchParams.get("days")) === 30 ? 30 : 7));
-    }
-
     // POST /init: a new company's metadata (companies.ts). Nothing runs by
     // itself: the founder's own agent does the setup work
     if (url.pathname === "/init" && request.method === "POST") {
@@ -788,108 +735,15 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true, tasks_created: 0 });
     }
 
-    // --- The apps' monthly budget (usage.ts): what they cost this month.
-    // The budget is set server-side only (appSetBudget, the admin API) ---
-    if (url.pathname === "/usage" && request.method === "GET") {
-      return Response.json({ usage: await this.apps.usageStatus(true) });
-    }
-
-    if (url.pathname === "/data" && request.method === "GET") {
-      const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
-      const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
-      const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
-      const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
-      const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
-      const cards = listCards(sql, await this.site(request));
-      const apps = await this.appsList(request);
-      const repos = listRepos(sql);
-      // Sign-ups saved by apps with the sign-up recipe (cached, see apps.ts)
-      const signups: Record<string, unknown> = {};
-      await Promise.all(
-        apps.filter((a) => a.database && a.production).map(async (a) => {
-          const s = await this.apps.signupSummary(a.name).catch(() => null);
-          if (s) signups[a.name] = s;
-        })
-      );
-      // Secrets: names, dates, where they were sent and which apps get
-      // them (never a value)
-      const secrets = listSecrets(sql);
-      // Files in R2 (files.ts): the company's, and each live app's
-      const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
-      const files = companyId ? await this.filesForDashboard(companyId, apps.filter((a) => a.production && !a.disabled).map((a) => a.name)) : null;
-      const usage = await this.apps.usageStatus().catch(() => null);
-      // What the AI deleted (restorable for 7 days)
-      const trash = listTrash(sql);
-      return Response.json({ documents, tasks, chat, emails, logs, cards, repos, apps, signups, secrets, files, usage, trash });
-    }
-
-    // --- Secrets (see secrets.ts): the owner adds, replaces and deletes
-    // them on the dashboard (the Secrets card and "Add key" cards both post
-    // here); no route returns a value ---
-    if (url.pathname === "/secrets" && request.method === "GET") {
-      return Response.json({ secrets: listSecrets(sql) });
-    }
-    if (url.pathname === "/secrets" && request.method === "POST") {
-      const b = await request.json<{ name?: unknown; value?: unknown }>().catch(() => ({}) as Record<string, unknown>);
-      const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
-      if (!companyId) return Response.json({ error: "Company not found" }, { status: 404 });
-      // Only the name and the value; anything else is ignored
-      const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, { name: b.name, value: b.value });
-      if ("error" in out) return Response.json(out, { status: 400 });
-      await this.afterSecretChange(out.secret.name, true);
-      return Response.json({ secret: out.secret, secrets: listSecrets(sql) });
-    }
-    const secretDel = url.pathname.match(/^\/secrets\/([A-Z0-9_]{1,64})$/);
-    if (secretDel && request.method === "DELETE") {
-      const deleted = deleteSecret(sql, secretDel[1]);
-      await this.afterSecretChange(secretDel[1], false);
-      return Response.json({ deleted, secrets: listSecrets(sql) });
-    }
-
-    // --- "Needs you" cards (see cards.ts) ---
-    if (url.pathname === "/cards" && request.method === "GET") {
-      return Response.json({ cards: listCards(sql, await this.site(request)) });
-    }
-
-    // The founder's decision: the same path as decideCard over MCP (founder-cards.ts)
-    const cardMatch = url.pathname.match(/^\/cards\/([^/]+)\/(decide|edit)$/);
-    if (cardMatch && request.method === "POST") {
-      const b = await request.json<FounderCardInput>().catch(() => ({}) as FounderCardInput);
-      const out = await founderCard(await this.founderCardDeps(request), cardMatch[1], cardMatch[2] as "decide" | "edit", b && typeof b === "object" ? b : {});
-      return Response.json(out.body, { status: out.status });
-    }
-
-    // --- The trash (trash.ts): the owner restores what the AI deleted
-    // ("Undo" in the chat, the Trash box), or deletes it for good now ---
-    if (url.pathname === "/trash" && request.method === "GET") {
-      return Response.json({ trash: listTrash(sql) });
-    }
-    const trashMatch = url.pathname.match(/^\/trash\/([0-9a-f-]{36})(\/restore)?$/);
-    if (trashMatch && ((trashMatch[2] && request.method === "POST") || (!trashMatch[2] && request.method === "DELETE"))) {
-      const trash = await this.trash(request);
-      const out = trashMatch[2] ? await trash.restore(trashMatch[1]) : await trash.purge(trashMatch[1]);
-      if ("error" in out) return Response.json(out, { status: 400 });
-      // One refresh covers it (the dashboard reloads everything); files too
-      this.onTaskData("files");
-      this.notifySSE("update", { type: "trash" });
-      return Response.json(out);
-    }
-
-    // --- Git repos (see repos.ts): the AI creates and commits; the owner
-    // works with them on the repos host (below) ---
-    if (url.pathname === "/repos" && request.method === "GET") {
-      return Response.json({ repos: listRepos(sql) });
-    }
-
     // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
-    // Internal: only the worker calls these (the owner proxy blocks
-    // /repos-host), after it checked the owner's sign-in ---
+    // Internal: only the worker calls these, after it checked the owner's
+    // sign-in ---
     if (url.pathname.startsWith("/repos-host/")) {
-      return handleRepoHostRoute(await this.repoCtx(request), request, url, () => this.notifySSE("update", { type: "repo" }));
+      return handleRepoHostRoute(await this.repoCtx(request), request, url);
     }
 
-    // GET /admin-data — what /data returns, but bounded so very large
-    // companies still load in the admin API. Long texts are cut in SQL (with
+    // GET /admin-data — the company's data for the admin API, bounded so
+    // very large companies still load. Long texts are cut in SQL (with
     // `truncated` and the full `length`); ?full=1 returns documents and chat
     // in full.
     if (url.pathname === "/admin-data" && request.method === "GET") {
@@ -914,83 +768,6 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ documents, tasks, chat, emails, logs, logsTotal, apps, netLog, secrets });
     }
 
-    // GET /sse — Server-Sent Events stream
-    if (url.pathname === "/sse" && request.method === "GET") {
-      const { readable, writable } = new TransformStream();
-      const writer = writable.getWriter();
-      this.sseWriters.add(writer);
-
-      // Send initial ping
-      writer.write(new TextEncoder().encode("event: connected\ndata: {}\n\n")).catch(() => {});
-
-      // Clean up on close
-      request.signal.addEventListener("abort", () => {
-        clearTimeout(maxAge);
-        this.sseWriters.delete(writer);
-        writer.close().catch(() => {});
-      });
-      // End the stream after a few minutes; the dashboard reconnects at once.
-      // An open stream keeps this object on its old code after a deploy, so
-      // a dashboard left open would otherwise pin the company to old code.
-      const maxAge = setTimeout(() => {
-        this.sseWriters.delete(writer);
-        writer.close().catch(() => {});
-      }, (4 + Math.random() * 2) * 60 * 1000);
-
-      return new Response(readable, {
-        headers: {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
-          "Connection": "keep-alive",
-        },
-      });
-    }
-
-    // GET /documents — list all documents
-    if (url.pathname === "/documents" && request.method === "GET") {
-      const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
-      return Response.json({ documents });
-    }
-
-    // GET /documents/:id — single document
-    const docGetMatch = url.pathname.match(/^\/documents\/(.+)$/);
-    if (docGetMatch && request.method === "GET") {
-      const doc = [...sql.exec("SELECT * FROM document WHERE id = ?", docGetMatch[1])][0];
-      if (!doc) return Response.json({ error: "Not found" }, { status: 404 });
-      return Response.json(doc);
-    }
-
-    // PUT /documents/:id — update document
-    const docPutMatch = url.pathname.match(/^\/documents\/([^/]+)$/);
-    if (docPutMatch && request.method === "PUT") {
-      const body = await request.json<{ title?: string; content?: string }>();
-      const existing = sql.exec("SELECT * FROM document WHERE id = ?", docPutMatch[1]).one();
-      if (!existing) return Response.json({ error: "Not found" }, { status: 404 });
-      sql.exec(
-        "UPDATE document SET title = ?, content = ? WHERE id = ?",
-        body.title ?? existing.title,
-        body.content ?? existing.content,
-        docPutMatch[1]
-      );
-      const updated = sql.exec("SELECT * FROM document WHERE id = ?", docPutMatch[1]).one();
-      return Response.json(updated);
-    }
-
-    // DELETE /documents/:id — delete document
-    const docDelMatch = url.pathname.match(/^\/documents\/([^/]+)$/);
-    if (docDelMatch && request.method === "DELETE") {
-      const existing = sql.exec("SELECT * FROM document WHERE id = ?", docDelMatch[1]).one();
-      if (!existing) return Response.json({ error: "Not found" }, { status: 404 });
-      sql.exec("DELETE FROM document WHERE id = ?", docDelMatch[1]);
-      return Response.json({ ok: true });
-    }
-
-    // GET /emails — list all emails
-    if (url.pathname === "/emails" && request.method === "GET") {
-      const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
-      return Response.json({ emails });
-    }
-
     // POST /emails — insert an inbound email
     if (url.pathname === "/emails" && request.method === "POST") {
       const body = await request.json<{
@@ -1013,14 +790,12 @@ export class CompanyDO extends DurableObject<Env> {
         body.needs_reply ? 1 : 0,
         now
       );
-      if (body.needs_reply) this.notifySSE("update", { type: "email" });
       return Response.json({ id });
     }
 
     return new Response("Not found", { status: 404 });
   }
 
-  /** The company slug: from the owner proxy's header, else the stored one. */
   /** What repos.ts needs, for owner requests (not for creating repos). */
   private async repoCtx(request: Request): Promise<RepoCtx> {
     return {
@@ -1050,6 +825,8 @@ export class CompanyDO extends DurableObject<Env> {
     return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug });
   }
 
+  /** The company slug: from the request's header (mcp-apps.ts, the
+   *  worker), else the stored one. */
   private async slug(request: Request): Promise<string> {
     return request.headers.get("x-company-slug") || (await this.storedSlug()) || "unknown";
   }
@@ -1128,7 +905,6 @@ export class CompanyDO extends DurableObject<Env> {
         : [`Your apps are paused: this month's budget is used`, `Your apps cost ${usd(s.cost)} this month, your whole ${usd(s.cap)} budget.${cloud}${top} They don't run until ${resets}: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`];
     try {
       createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
-      this.notifySSE("update", { type: "card" });
     } catch (e) {
       console.error("budget card failed", String(e).slice(0, 200));
     }
@@ -1209,22 +985,9 @@ export class CompanyDO extends DurableObject<Env> {
     return row?.subscription_status === "active" && row.active === 1;
   }
 
-  /** The dashboard's Files section, cached for FILES_CACHE_MS so live
-   *  refreshes don't list R2 every time; known changes clear it. */
-  private filesCache: { key: string; at: number; value: unknown } | null = null;
-  private async filesForDashboard(companyId: string, liveApps: string[]) {
-    const tier = await this.apps.tier();
-    const key = `${companyId}|${tier}|${liveApps.join(",")}`;
-    if (this.filesCache && this.filesCache.key === key && Date.now() - this.filesCache.at < FILES_CACHE_MS) return this.filesCache.value;
-    const value = await filesSummary(this.env, companyId, tier, liveApps).catch(() => null);
-    this.filesCache = { key, at: Date.now(), value };
-    return value;
-  }
-
+  /** A tool changed company data: something deleted into the trash needs
+   *  the alarm for its purge. */
   private onTaskData(type: string) {
-    if (type === "files") this.filesCache = null;
-    this.notifySSE("update", { type });
-    // Something deleted into the trash (its purge)
     if (type === "trash") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
@@ -1264,9 +1027,7 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(
       (async () => {
         const purgeAt = this.nextPurgeAt();
-        if (purgeAt !== null && purgeAt <= Date.now() && (await (await this.trash()).purgeDue())) {
-          this.onTaskData("files");
-        }
+        if (purgeAt !== null && purgeAt <= Date.now()) await (await this.trash()).purgeDue();
         const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.nextPurgeAt());
         if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
       })().catch((e) => console.error("trash purge failed", String(e).slice(0, 200)))

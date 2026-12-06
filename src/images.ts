@@ -17,10 +17,6 @@ const IMAGE_EXT_RE = /\.(jpe?g|png|webp)$/i;
 export const IMAGE_TITLE_SQL =
   "(lower(title) LIKE '%.jpg' OR lower(title) LIKE '%.jpeg' OR lower(title) LIKE '%.png' OR lower(title) LIKE '%.webp')";
 
-/** Document columns for lists: image content (base64) left out, to keep
- *  responses small. Fetch a single document to get the image itself. */
-export const DOC_LIST_COLUMNS = `id, title, CASE WHEN ${IMAGE_TITLE_SQL} THEN '' ELSE content END AS content, created_at`;
-
 export function isImageTitle(title: string): boolean {
   return IMAGE_EXT_RE.test(title);
 }

@@ -322,16 +322,12 @@ function depsOf(id: string) {
 }
 /** What deciding a card needs in the fake DO (company-do.ts founderCardDeps):
  *  the founder-only actions of apps and payments, live updates, tasks */
-const founderNotified: string[] = [];
 function founderDeps(id: string, company: { id: string; slug: string; name: string }): FounderCardDeps {
   const d = depsOf(id);
   return {
     sender: { sql: d.sql, resendApiKey: "", companySlug: company.slug, companyName: company.name, mailDryRun: true, db: DB, companyId: company.id },
     site: async () => company.slug,
     actions: () => ({ ...d.apps!.cardActions(), ...stripeCardActions({ env: d.env, sql: d.sql, companyId: async () => company.id, stripe: (d.apps as any).stripe }) }),
-    notify: (type) => void founderNotified.push(type),
-    addTask: async (title, description) =>
-      d.sql.exec("INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, 'todo', ?)", crypto.randomUUID(), title, description, new Date().toISOString())
   };
 }
 const COMPANY_DO = {
@@ -358,7 +354,7 @@ const COMPANY_DO = {
     mcpAccountNote: async (what: string) => void accountNotes.push({ company: id, what }),
     // The MCP apps' side of the DO (company-do.ts: the same functions)
     // As company-do.ts: no company AI task from a decision over MCP
-    mcpFounderCard: async (company: any, cardId: string, op: "decide" | "edit", input: any) => founderCard({ ...founderDeps(id, company), addTask: undefined }, cardId, op, input),
+    mcpFounderCard: async (company: any, cardId: string, op: "decide" | "edit", input: any) => founderCard(founderDeps(id, company), cardId, op, input),
     mcpAppData: async (company: any, what: "cards" | "overview") => {
       const co = companies[id] || (depsOf(id), companies[id]);
       return appDataInDo({ sql: co.sql, apps: co.apps, slug: company.slug, site: company.slug }, what);
@@ -833,18 +829,15 @@ await test("consent: cross-site posts and forged fields are refused; a company_i
   assert.deepEqual(q(`SELECT user_id, company_id FROM mcp_code ORDER BY rowid DESC LIMIT 1`)[0], { user_id: "u1", company_id: null });
 });
 
-await test("revoking on the dashboard stops the tokens at once (owner, same-origin only)", async () => {
+await test("revoking on the moved screen stops the tokens at once (the user's own grants, same-origin only)", async () => {
   const c = await rawConnect(founder);
   assert.equal((await rpc(c.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200);
-  const path = `${ORIGIN}/api/company/c1/mcp/grants/${c.grant}/revoke`;
-  assert.equal((await call(path, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403);
-  assert.equal((await call(path.replace("/c1/", "/c2/"), { method: "POST", headers: sameSite(founder) })).status, 404, "not the founder's company");
-  assert.equal((await call(path.replace("/c1/", "/c2/"), { method: "POST", headers: sameSite(await sessionCookie("u2")) })).status, 404, "another user's grant, from their own company");
-  assert.equal((await call(path, { method: "POST", headers: sameSite(await sessionCookie("u2")) })).status, 404, "another user");
-  assert.equal((await call(path, { method: "POST", headers: sameSite(founder) })).status, 200);
-  assert.equal((await rpc(c.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
+  // The old company-scoped route went with the dashboard (step 9)
+  const old = `${ORIGIN}/api/company/c1/mcp/grants/${c.grant}/revoke`;
+  assert.equal((await call(old, { method: "POST", headers: sameSite(founder) })).status, 404);
+  assert.equal((await rpc(c.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200, "still live");
   // The account's own route (no company needed): only the signed-in user's grants, same-origin
-  const d = await rawConnect(founder);
+  const d = c;
   const own = `${ORIGIN}/api/mcp/grants/${d.grant}/revoke`;
   assert.equal((await call(own, { method: "POST" })).status, 401, "signed out");
   assert.equal((await call(own, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403);
@@ -3748,7 +3741,7 @@ await test("pendingApprovals: the open cards, oldest first, with what approving 
   assert.match(r.text, /Post on X: https:\/\/twitter\.com\/intent\/tweet\?text=/);
 });
 
-await test("decideCard: an email reply edited, then sent with the edited text (the dashboard's path: sent once, card done, a note)", async () => {
+await test("decideCard: an email reply edited, then sent with the edited text (sent once, card done, a note)", async () => {
   const [reply] = (await tool("pendingApprovals")).data.cards;
   const notes = accountNotes.length;
   const edited = await tool("decideCard", { id: reply.id, decision: "edit", text: "Hi Jane, it shipped this morning." });
@@ -3765,7 +3758,6 @@ await test("decideCard: an email reply edited, then sent with the edited text (t
   assert.match(sent.text, /^Approved: /);
   assert.match(sent.text, /1 card still waits\./);
   assert.equal(sent.data.remaining, 1);
-  assert.ok(founderNotified.includes("email") && founderNotified.includes("card"), "live updates as from the dashboard");
   assert.deepEqual(
     accountNotes.slice(notes).map((n) => n.what),
     ["edited the card `a reply drafted from a customer email`", "approved the card `a reply drafted from a customer email`"]
@@ -3796,7 +3788,7 @@ await test("decideCard: a post edited (its links follow), then marked as posted;
   assert.match(rej.text, /Nothing else waits\./);
 });
 
-await test("decideCard: a decision the company AI asked for: over MCP no company AI task, the follow-up comes back to the agent; the dashboard's path still makes one", async () => {
+await test("decideCard: a decision the company AI asked for: no company AI task, the follow-up comes back to the agent", async () => {
   const tasks = () => [...companies.c1.sql.exec("SELECT title, description FROM task")] as any[];
   const before = tasks().length;
   const ai = createCard(companies.c1.sql, "acme", { kind: "decision", title: "Raise the price to 19?", body: "Three customers asked for more.", payload: { price: 19 } }, "operator");
@@ -3821,14 +3813,6 @@ await test("decideCard: a decision the company AI asked for: over MCP no company
   assert.equal(c1Card(mine.id).status, "rejected");
   assert.equal(no.data.followUp, undefined, "an agent's own card: nothing follows");
   assert.equal(tasks().length, before);
-  // The dashboard (founderCard with addTask, company-do.ts's route): the founder's answer is a task, as before
-  const dash = createCard(companies.c1.sql, "acme", { kind: "decision", title: "Open on Sundays?" }, "operator");
-  assert.ok("card" in dash);
-  const out = await founderCard(founderDeps("c1", { id: "c1", slug: "acme", name: "Acme" }), dash.card.id, "decide", { action: "approve", answer: "Yes" });
-  assert.equal(out.status, 200);
-  assert.equal(out.body.followUp, undefined);
-  assert.equal(tasks().length, before + 1);
-  assert.match(tasks().at(-1).description, /The founder approved the card "Open on Sundays\?".*answered: "Yes"/s);
 });
 
 await test("decideCard: text or an answer with the untrusted-input markers is refused; the view gets the stored text in _meta, not the wrapped one", async () => {

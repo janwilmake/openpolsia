@@ -1,6 +1,5 @@
-// Making and deleting a company, the same from the dashboard (worker.ts:
-// POST /api/companies, DELETE /api/companies/:id) and over MCP
-// (mcp-account.ts: createCompany, and deleteCompany's confirm link).
+// Making and deleting a company over MCP (mcp-account.ts: createCompany,
+// and deleteCompany's confirm link); the admin API deletes eval companies.
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { newCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "./mcp-oauth";

@@ -20,7 +20,7 @@
 //   /new (the old "start a company" page) goes to "/"; the public pages
 //   don't send anyone to the dashboard to start or chat.
 // - The company AI is gone (step 9): the DO has no chat, admin chat,
-//   support task, founder email or task retry (404); POST /api/companies
+//   support task, founder email or task retry (404); createCompanyRecord
 //   makes a company without setup tasks or routines; the alarm runs the
 //   app crons that are due but no task, routine or setup task (no AI slot
 //   taken), and its next alarm is the next cron, not a task; ensureInit
@@ -227,7 +227,7 @@ await test("signed out: /dashboard pages go to Google sign-in, which comes back 
 // ---------- Return addresses into /dashboard ----------
 
 await test("Stripe Checkout and the billing portal come back to /dashboard; the moved screen says what happened in one line", async () => {
-  // The return address of both (worker.ts and the billing tool, mcp-account.ts)
+  // The return address of both (the portal in worker.ts, the billing tool in mcp-account.ts)
   const workerSrc = readFileSync(join(ROOT, "src/worker.ts"), "utf8");
   const accountSrc = readFileSync(join(ROOT, "src/mcp-account.ts"), "utf8");
   const stripeSrc = readFileSync(join(ROOT, "src/stripe.ts"), "utf8");
@@ -404,13 +404,26 @@ await test("/api/github-stars: from the cache when it holds the answer", async (
   }
 });
 
-await test("POST /api/companies: a company, and the DO's /init (which makes no tasks now)", async () => {
+await test("the dashboard's company routes are gone: /api/companies, activate, delete, the DO proxy, billing checkout (404)", async () => {
   const before = doFetches.length;
-  const res = await call("/api/companies", { method: "POST", headers: { ...sameSite, "content-type": "application/json" }, body: JSON.stringify({ method: "describe", sourceInput: "Socks" }) });
-  assert.equal(res.status, 200);
-  const { id } = (await res.json()) as any;
-  assert.equal(q(`SELECT user_id FROM "company" WHERE id = ?`, id)[0].user_id, "u1");
-  assert.deepEqual(doFetches.slice(before), [[id, "/init"]]);
+  const json = { ...sameSite, "content-type": "application/json" };
+  for (const [method, path, body] of [
+    ["POST", "/api/companies", { method: "describe", sourceInput: "Socks" }],
+    ["GET", "/api/companies", undefined],
+    ["POST", "/api/companies/c1/activate", {}],
+    ["DELETE", "/api/companies/c1", undefined],
+    ["GET", "/api/company/c1/data", undefined],
+    ["POST", "/api/company/c1/emails/send", { to: "a@example.com", subject: "s", body: "b" }],
+    ["GET", "/api/company/c1/files/a.txt", undefined],
+    ["POST", "/api/company/c1/mcp/grants/g1/revoke", {}],
+    ["POST", "/api/billing/checkout", { quantity: 1 }],
+    ["POST", "/api/billing/update-quantity", { quantity: 2 }]
+  ] as [string, string, unknown][]) {
+    const res = await call(path, { method, headers: json, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    assert.equal(res.status, 404, `${method} ${path}`);
+  }
+  assert.equal(doFetches.length, before, "no call to a company DO");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = 'c1'`)[0].n, 1, "nothing deleted");
 });
 
 // ---------- The company AI is gone: the company DO ----------
@@ -565,23 +578,18 @@ await test("the alarm: the due app crons run, no task, routine or setup task doe
   assert.deepEqual(st.alarms, [], "no alarm at all without crons");
 });
 
-await test("a card the founder decides on an open dashboard (founderCard): no follow-up task for the company AI; the follow-up comes back in the answer", async () => {
+await test("a card the founder decides (decideCard over MCP, founderCard): no follow-up task for the company AI; the follow-up comes back in the answer", async () => {
   const st = doStorage();
   const { d } = makeDO(st);
   await doReq(d, "/init", "POST", { method: "describe", companyId: "c1", companyName: "Acme", companySlug: "acme" });
   const made = createCard(st.sql, "acme", { kind: "decision", title: "Which price?", body: "$10 or $20" }) as any;
   const id = made.card?.id ?? made.id;
   assert.ok(id, JSON.stringify(made));
-  const res = await d.fetch(
-    new Request(`https://do/cards/${id}/decide`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-company-id": "c1", "x-company-slug": "acme", "x-company-name": "Acme" },
-      body: JSON.stringify({ action: "approve", answer: "$20" })
-    })
-  );
-  const out = (await res.json()) as any;
+  const res = await d.mcpFounderCard({ id: "c1", slug: "acme", name: "Acme" }, id, "decide", { action: "approve", answer: "$20" });
+  const out = res.body as any;
   assert.equal(res.status, 200, JSON.stringify(out));
   assert.equal(out.card.status, "approved");
+  assert.equal((await doReq(d, `/cards/${id}/decide`, "POST", { action: "approve" })).status, 404, "the dashboard's route is gone");
   assert.deepEqual(sqlRows(st, "SELECT id FROM task"), [], "no task");
   assert.equal(out.followUp?.answer, "$20", "the follow-up is in the answer");
 });

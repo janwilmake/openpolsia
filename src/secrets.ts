@@ -19,7 +19,6 @@
 // secret); nothing adds to it since the AI is gone.
 
 import { b64url, fromB64url } from "./encode";
-import { formatCard, pendingCardCount, MAX_PENDING_CARDS, type Card } from "./cards";
 import { APP_SETTINGS_FILE } from "./app-runtime";
 
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (

@@ -569,8 +569,8 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
   const [inDo, domains, payments, plan] = await Promise.all([
     x.stub.mcpAppData(company, "overview"),
     storedDomainSummaries(x.env.DB, company.id).catch(() => []),
-    // As the dashboard's Payments section (dashboardDomains, worker.ts): a
-    // mode whose webhook events may not arrive is read from Stripe first
+    // As the old dashboard's Payments section: a mode whose webhook events
+    // may not arrive is read from Stripe first
     x.env.STRIPE_TEST_SECRET_KEY
       ? paymentsSummary(x.env, company.id, { fromStripe: true, waitMs: 1_500, waitUntil: x.waitUntil, since: monthStart() }).catch(() => null)
       : Promise.resolve(null),

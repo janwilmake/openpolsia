@@ -1,14 +1,7 @@
 import { createAuth, googleSignInRedirect } from "./auth";
-import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation } from "./plan";
 import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
-import {
-  createOrGetCustomer,
-  createCheckoutSession,
-  createPortalSession,
-  updateSubscriptionQuantity,
-  handleWebhook,
-} from "./stripe";
+import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
 import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport } from "./monitor";
@@ -28,12 +21,12 @@ import { appEdge } from "./app-edge";
 import { activeOwnDomains } from "./app-address";
 import { PLATFORM_DOMAIN, companyAddress, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
-import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
-import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
+import { checkPendingDomains, aliasRedirect } from "./domain-setup";
+import { cleanupOAuthStates } from "./domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
 import { pruneDailyCaps } from "./caps";
-import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, sweepFileCleanups, reconcileFileUsage } from "./files";
+import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./files";
 import {
   STRIPE_API_HOST,
   CONNECT_WEBHOOK_PATH,
@@ -44,9 +37,7 @@ import {
   pruneStripeData,
   startLiveOnboarding,
   refreshAccount,
-  getAccount,
-  paymentsSummary,
-  changeAppRule
+  getAccount
 } from "./stripe-connect";
 import { handleStripeApi } from "./stripe-proxy";
 import { runFeeRebates } from "./stripe-fee-rebates";
@@ -55,9 +46,8 @@ import { handleMcp, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
-import { handleMcpOAuth, listCompanyGrants, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
+import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
-import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -78,24 +68,6 @@ export { AppTail } from "./app-tail";
 // app's sandbox (via ctx.exports), see app-host.ts
 export { AppHost, AppObjects } from "./app-host";
 export type { Env } from "./types";
-
-/** The company's custom domains for the dashboard cards (as stored, one
- *  line each: see domainSummary in domain-setup.ts), one list with app and
- *  env, and whether "Connect with Cloudflare" may be shown.
- *  The whole setup is on the domain page (/dashboard/:id/domain?app=). */
-async function dashboardDomains(env: Env, companyId: string, waitUntil?: (p: Promise<unknown>) => void) {
-  // The Payments section (payments-panel.ts), when payments are set up
-  // here: charges read from Stripe for a mode whose events may not arrive,
-  // waited for at most 1.5 s (the rest lands for the next refresh)
-  // ... and the outside agents connected over MCP ("Connected agents",
-  // mcp-oauth.ts; undefined before migration 0038: the box stays empty)
-  const [customDomains, payments, mcpGrants] = await Promise.all([
-    storedDomainSummaries(env.DB, companyId).catch(() => []),
-    env.STRIPE_TEST_SECRET_KEY ? paymentsSummary(env, companyId, { fromStripe: true, waitMs: 1_500, waitUntil }).catch(() => null) : Promise.resolve(null),
-    listCompanyGrants(env.DB, companyId).catch(() => undefined)
-  ]);
-  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env), payments, mcpGrants };
-}
 
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*
@@ -360,23 +332,6 @@ export default {
       return handleConnectWebhook(request, env, connectHook[1] as "test" | "live", (p) => ctx.waitUntil(p));
     }
 
-    // --- Live payments: the founder onboards with Stripe (owner only).
-    // POST {country} makes the account and answers an onboarding link; GET
-    // (Stripe's return and refresh address) makes a new link, or goes back
-    // to the dashboard once onboarding is done ---
-    // --- The founder revokes a kind of live request allowed for an app, or
-    // allows one they refused (Payments section; owner only, same-site
-    // writes only) ---
-    const ruleMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/(rules|refusals)\/([^/]+)\/(revoke|allow)$/);
-    if (ruleMatch && request.method === "POST" && (ruleMatch[2] === "rules") === (ruleMatch[4] === "revoke")) {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
-      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(ruleMatch[1], session.user.id).first<{ id: string }>();
-      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
-      const done = await changeAppRule(env.DB, company.id, ruleMatch[4] as "revoke" | "allow", ruleMatch[3]);
-      return done ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
-    }
-
     // --- The founder revokes an outside agent ("Connected agents"; a grant
     // is the user's: only their own; same-site writes only; mcp-oauth.ts) ---
     const userGrantMatch = url.pathname.match(/^\/api\/mcp\/grants\/([^/]+)\/revoke$/);
@@ -385,17 +340,10 @@ export default {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       return (await revokeGrant(env.DB, userGrantMatch[1], session.user.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
     }
-    // (the same from a company's dashboard, kept for open pages)
-    const grantMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/mcp\/grants\/([^/]+)\/revoke$/);
-    if (grantMatch && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
-      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(grantMatch[1], session.user.id).first<{ id: string }>();
-      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
-      // A grant is the user's: any of their own, from any of their companies
-      return (await revokeGrant(env.DB, grantMatch[2], session.user.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
-    }
-
+    // --- Live payments: the founder onboards with Stripe (owner only).
+    // POST {country} makes the account and answers an onboarding link; GET
+    // (Stripe's return and refresh address, setupPayments' link) makes a
+    // new link, or goes back to the dashboard once onboarding is done ---
     const onboardMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/onboard$/);
     if (onboardMatch && (request.method === "POST" || request.method === "GET")) {
       const session = await auth.api.getSession({ headers: request.headers });
@@ -419,7 +367,8 @@ export default {
       return "url" in r ? Response.json({ url: r.url }) : Response.json({ error: r.error }, { status: r.status });
     }
 
-    // --- Billing API ---
+    // --- Billing: Stripe's portal (the moved screen's Billing link;
+    // subscribing goes through the billing tool over MCP) ---
     if (url.pathname.startsWith("/api/billing")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session)
@@ -427,257 +376,13 @@ export default {
 
       const returnUrl = url.origin + "/dashboard";
 
-      if (url.pathname === "/api/billing/checkout" && request.method === "POST") {
-        const body = await request.json<{ quantity?: number }>();
-        const quantity = body.quantity || 1;
-        const customerId = await createOrGetCustomer(env, session.user.id, session.user.email);
-        const checkoutUrl = await createCheckoutSession(env, customerId, quantity, returnUrl);
-        return Response.json({ url: checkoutUrl });
-      }
-
       if (url.pathname === "/api/billing/portal" && request.method === "POST") {
         const customerId = await createOrGetCustomer(env, session.user.id, session.user.email);
         const portalUrl = await createPortalSession(env, customerId, returnUrl);
         return Response.json({ url: portalUrl });
       }
 
-      if (url.pathname === "/api/billing/update-quantity" && request.method === "POST") {
-        const body = await request.json<{ quantity?: number; activateCompanyId?: string }>();
-        const quantity = body.quantity;
-        if (!quantity || quantity < 1 || quantity > 100) {
-          return Response.json({ error: "Invalid quantity" }, { status: 400 });
-        }
-        // New slots go to the company the founder upgraded from, then the
-        // oldest. Stored before the Stripe call, so the webhook (which may
-        // come first) and the sync below fill the same slot.
-        await setPreferredActivation(env, session.user.id, typeof body.activateCompanyId === "string" ? body.activateCompanyId : null);
-        const result = await updateSubscriptionQuantity(env, session.user.id, quantity);
-        if (!result.success) {
-          await setPreferredActivation(env, session.user.id, null);
-          return Response.json({ error: result.error }, { status: 400 });
-        }
-        await syncActiveCompanies(env, session.user.id, quantity);
-        return Response.json({ ok: true, quantity });
-      }
-
       return new Response("Not found", { status: 404 });
-    }
-
-    // --- API: Companies ---
-    if (url.pathname === "/api/companies") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session)
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-
-      if (request.method === "POST") {
-        const body = await request.json<{
-          method: string;
-          sourceInput?: string;
-        }>();
-        // The row, then the DO's /init with the setup tasks (companies.ts)
-        const { id } = await createCompanyRecord(env, session.user, body.method, body.sourceInput || undefined);
-        return Response.json({ id });
-      }
-
-      if (request.method === "GET") {
-        const { results } = await env.DB.prepare(
-          `SELECT * FROM "company" WHERE user_id = ? ORDER BY created_at DESC`
-        )
-          .bind(session.user.id)
-          .all<Company>();
-        return Response.json({ companies: results });
-      }
-
-      return new Response("Method not allowed", { status: 405 });
-    }
-
-    // --- API: Make a company active (subscribers; see plan.ts) ---
-    const activateMatch = url.pathname.match(/^\/api\/companies\/([^/]+)\/activate$/);
-    if (activateMatch && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session)
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-      const body = await request.json<{ replaceCompanyId?: unknown }>().catch(() => ({} as { replaceCompanyId?: unknown }));
-      const r = await activateCompany(
-        env,
-        session.user.id,
-        activateMatch[1],
-        typeof body.replaceCompanyId === "string" ? body.replaceCompanyId : undefined
-      );
-      if (!r.ok) {
-        const { status, ...rest } = r;
-        return Response.json(rest, { status });
-      }
-      return Response.json(r);
-    }
-
-    // --- API: Delete a company ---
-    const deleteCompanyMatch = url.pathname.match(/^\/api\/companies\/([^/]+)$/);
-    if (deleteCompanyMatch && request.method === "DELETE") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session)
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-
-      const companyId = deleteCompanyMatch[1];
-      const company = await env.DB.prepare(
-        `SELECT * FROM "company" WHERE id = ? AND user_id = ?`
-      )
-        .bind(companyId, session.user.id)
-        .first<Company>();
-
-      if (!company)
-        return Response.json({ error: "Not found" }, { status: 404 });
-
-      // Everything of it goes (companies.ts; deleteCompany over MCP does the same)
-      await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, session.user.id);
-      return Response.json({ ok: true });
-    }
-
-    // --- The founder's files: download, upload, delete, streamed to and
-    // from R2 here, not through the DO (files.ts; owner only) ---
-    const ownerFiles = await handleOwnerFilesRoute(
-      env,
-      request,
-      url,
-      () => auth.api.getSession({ headers: request.headers }),
-      // Open dashboards refresh, with the new list (the DO caches it briefly)
-      async (companyId) => {
-        await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/files-changed", { method: "POST" }));
-      }
-    );
-    if (ownerFiles) return ownerFiles;
-
-    // --- API: Proxy to Company DO ---
-    const companyApiMatch = url.pathname.match(
-      /^\/api\/company\/([^/]+)(\/.*)/
-    );
-    if (companyApiMatch) {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session)
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-
-      const companyId = companyApiMatch[1];
-      const doPath = companyApiMatch[2]; // e.g. /data, /documents, /documents/doc-1
-      // Internal DO routes that owners can't call directly
-      if (
-        (doPath === "/tasks" && request.method === "POST") ||
-        // The admin API's chat turns, task logs and eval setup (admin.ts)
-        doPath.startsWith("/admin/") ||
-        doPath.startsWith("/inbound/") ||
-        doPath === "/wake" ||
-        doPath.startsWith("/app-serve") ||
-        doPath.startsWith("/apps/") ||
-        doPath.startsWith("/analytics/") ||
-        doPath.startsWith("/repos-host") ||
-        doPath.startsWith("/files-changed") ||
-        // Stripe event delivery to apps (stripe-connect.ts)
-        doPath.startsWith("/stripe/")
-      ) {
-        return Response.json({ error: "Not found" }, { status: 404 });
-      }
-
-      // Verify ownership
-      const company = await env.DB.prepare(
-        `SELECT * FROM "company" WHERE id = ? AND user_id = ?`
-      )
-        .bind(companyId, session.user.id)
-        .first<Company>();
-      if (!company)
-        return Response.json({ error: "Not found" }, { status: 404 });
-
-      const doId = env.COMPANY_DO.idFromName(companyId);
-      const stub = env.COMPANY_DO.get(doId);
-
-      // --- Send email via Resend ---
-      if (doPath === "/emails/send" && request.method === "POST") {
-        const body = await request.json<{
-          to: string;
-          subject: string;
-          body: string;
-        }>();
-        if (!body.to || !body.subject || !body.body) {
-          return Response.json(
-            { error: "to, subject, and body are required" },
-            { status: 400 }
-          );
-        }
-
-        const fromAddr = companyAddress(company.slug);
-
-        // Send via Resend API
-        const resendRes = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${env.RESEND_API_KEY}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            from: `${company.name} <${fromAddr}>`,
-            to: [body.to],
-            subject: body.subject,
-            text: body.body
-          })
-        });
-
-        if (!resendRes.ok) {
-          const err = await resendRes.text();
-          return Response.json(
-            { error: "Failed to send email", details: err },
-            { status: 502 }
-          );
-        }
-
-        // Store the sent email in the DO
-        await stub.fetch(
-          new Request("https://do/emails", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              subject: body.subject,
-              body: body.body,
-              from_addr: fromAddr,
-              to_addr: body.to,
-              origin: "sent"
-            })
-          })
-        );
-
-        const resendData = await resendRes.json();
-        return Response.json({ ok: true, resend_id: (resendData as any).id });
-      }
-
-      const companyOverLimit = isInactive(await getPlan(env, session.user.id), company);
-
-      // Forward to DO with company metadata headers
-      const doHeaders = new Headers(request.headers);
-      doHeaders.set("x-company-id", company.id);
-      doHeaders.set("x-company-slug", company.slug);
-      doHeaders.set("x-company-name", company.name);
-      doHeaders.set("x-company-user-id", company.user_id);
-      doHeaders.set("x-user-email", session.user.email || "");
-      doHeaders.set("x-user-name", session.user.name || "");
-      doHeaders.set("x-company-over-limit", companyOverLimit ? "1" : "0");
-
-      const doRes = await stub.fetch(
-        // GET /analytics takes ?app, env and days; GET /app-logs ?app, env and limit;
-        // GET /chat ?after, before and limit; GET /chat/rows ?ids
-        new Request("https://do" + doPath + (["/analytics", "/app-logs", "/chat", "/chat/rows"].includes(doPath) ? url.search : ""), {
-          method: request.method,
-          headers: doHeaders,
-          body:
-            request.method !== "GET" && request.method !== "HEAD"
-              ? request.body
-              : undefined
-        })
-      );
-      // The dashboard's refresh: the app domains (D1) next to the DO data,
-      // as the server render has them
-      if (doPath === "/data" && request.method === "GET" && doRes.ok) {
-        const data = (await doRes.json()) as Record<string, unknown>;
-        Object.assign(data, await dashboardDomains(env, company.id, (p) => ctx.waitUntil(p)));
-        return Response.json(data);
-      }
-      return doRes;
     }
 
     // --- The dashboard since the move to Claude (research/mcp-only.md step

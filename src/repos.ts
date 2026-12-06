@@ -1294,9 +1294,9 @@ export function takeHandoffNonce(sql: any, nonce: string, expMs: number): boolea
   return taken.length === 1;
 }
 
-/** The company DO's /repos-host/* routes. Only the worker calls them (the
- *  owner proxy blocks /repos-host); x-repos-owner is set by the worker
- *  alone, after it checked the owner's sign-in (repos-host.ts). */
+/** The company DO's /repos-host/* routes. Only the worker calls them;
+ *  x-repos-owner is set by the worker alone, after it checked the owner's
+ *  sign-in (repos-host.ts). */
 export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?: () => void): Promise<Response> {
   const sql = ctx.sql;
   const owner = request.headers.get("x-repos-owner") === "1";

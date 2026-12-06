@@ -24,9 +24,7 @@ import {
   folderError,
   parseFilesTarget,
   handleFilesApi,
-  handleOwnerFilesRoute,
   publicFilesResponse,
-  filesSummary,
   cleanupFiles,
   cleanupPrefix,
   deleteFilesUnder,
@@ -468,97 +466,9 @@ console.log("files API");
   ok(direct.status === 503, "without the FILES binding: 503");
 }
 
-// ---------- The founder's routes ----------
-console.log("dashboard routes");
-{
-  const origin = "https://openpolsia.com";
-  const session = (id: string | null) => async () => (id ? { user: { id } } : null);
-  const call = (path: string, init: RequestInit & { site?: string } = {}, who: string | null = "u1") => {
-    const headers = new Headers(init.headers);
-    if (init.site) headers.set("sec-fetch-site", init.site);
-    const req = new Request(origin + path, { ...init, headers, ...(init.body ? { duplex: "half" } : {}) } as RequestInit);
-    return handleOwnerFilesRoute(env, req, new URL(req.url), session(who));
-  };
-  ok((await call("/api/company/c1/data")) === null, "other company routes are left alone");
-  ok((await call("/api/company/c1/files/reports/report.pdf", {}, null))!.status === 401, "not signed in: 401");
-  ok((await call("/api/company/c2/files/a.bin"))!.status === 404, "another founder's company: 404");
-  ok((await call("/api/company/c1/files/reports/report.pdf", {}, "u2"))!.status === 404, "the other founder can't read c1's file");
-  let res = (await call("/api/company/c1/files/reports/report.pdf"))!;
-  ok(
-    res.status === 200 &&
-      (await res.text()) === "%PDF report" &&
-      /^attachment; filename="report.pdf"/.test(res.headers.get("content-disposition") || "") &&
-      res.headers.get("x-content-type-options") === "nosniff" &&
-      /sandbox/.test(res.headers.get("content-security-policy") || "") &&
-      res.headers.get("content-type") === "application/pdf" &&
-      res.headers.get("cross-origin-resource-policy") === "same-origin",
-    "download: attachment, nosniff, sandboxed, same-origin only (CORP), its type",
-    Object.fromEntries(res.headers)
-  );
-  await scoped({ kind: "app", app: "shop", env: "production" }).put("videos/intro v2.mp4", "MP4");
-  res = (await call("/api/company/c1/files/apps/shop/production/videos/intro%20v2.mp4"))!;
-  ok(res.status === 200 && (await res.text()) === "MP4" && /filename\*=UTF-8''intro%20v2.mp4/.test(res.headers.get("content-disposition") || ""), "download of a live app's file");
-  res = (await call("/api/company/c1/files"))!;
-  const listed = (await res.json()) as any;
-  ok(res.status === 200 && listed.files.some((f: any) => f.path === "reports/report.pdf") && listed.quotaBytes === FILE_QUOTA_BYTES.paid && listed.usedBytes > 0, "the company files as JSON, with usage", listed);
-  const body = new TextEncoder().encode("my upload");
-  const put = (path: string, extra: any = {}, who: string | null = "u1") =>
-    call(path, { method: "PUT", body: new Response(body).body, headers: { "content-length": String(body.byteLength), "content-type": "text/plain", ...(extra.headers || {}) }, site: extra.site ?? "same-origin" }, who);
-  const getsBefore = r2.gets;
-  res = (await call("/api/company/c1/files/reports/report.pdf", { method: "HEAD" }))!;
-  ok(res.status === 200 && res.headers.get("content-length") === "11" && r2.gets === getsBefore && !(await res.text()), "HEAD answers from head(), without reading the file");
-  await company.put("uploads/my (1).txt", "p");
-  res = (await call("/api/company/c1/files/uploads/my%20(1).txt"))!;
-  ok(/filename\*=UTF-8''my%20%281%29\.txt/.test(res.headers.get("content-disposition") || ""), "filename* encodes ( and )", res.headers.get("content-disposition"));
-  await company.delete("uploads/my (1).txt");
-  res = (await call("/api/company/c1/files/uploads/empty.txt", { method: "PUT", site: "same-origin", headers: { "content-length": "0" } }))!;
-  ok(res.status === 200 && r2.objects.get("c1/files/uploads/empty.txt")?.bytes.byteLength === 0, "an empty file can be uploaded", res.status);
-  const notified: string[] = [];
-  const putNotify = (path: string) => {
-    const req = new Request(origin + path, { method: "PUT", body: new Response(body).body, headers: { "content-length": String(body.byteLength), "sec-fetch-site": "same-origin" }, duplex: "half" } as RequestInit);
-    return handleOwnerFilesRoute(env, req, new URL(req.url), session("u1"), async (c) => void notified.push(c));
-  };
-  res = (await putNotify("/api/company/c1/files/uploads/dup.txt?rename=1"))!;
-  const second = (await (await putNotify("/api/company/c1/files/uploads/dup.txt?rename=1"))!.json()) as any;
-  const third = (await (await putNotify("/api/company/c1/files/uploads/dup.txt?rename=1"))!.json()) as any;
-  ok(second.saved?.path === "uploads/dup (2).txt" && third.saved?.path === "uploads/dup (3).txt" && r2.text("c1/files/uploads/dup.txt") === "my upload", "an upload with ?rename=1 never replaces a file: name (2), (3)", [second, third]);
-  ok(notified.length === 3 && notified.every((c) => c === "c1"), "each founder upload tells the company (dashboards refresh)", notified);
-  res = (await put("/api/company/c1/files/uploads/my%20notes.txt"))!;
-  ok(res.status === 200 && r2.text("c1/files/uploads/my notes.txt") === "my upload" && r2.objects.get("c1/files/uploads/my notes.txt")?.contentType === "text/plain", "upload: streamed with its Content-Length", await res.clone().text());
-  ok((await put("/api/company/c1/files/uploads/x.txt", { site: "cross-site" }))!.status === 403, "a cross-site upload is refused");
-  ok((await put("/api/company/c1/files/uploads/x.txt", { site: "same-site" }))!.status === 403, "an upload from a company site (same-site) is refused");
-  ok((await call("/api/company/c1/files/uploads/x.txt", { method: "PUT", body: "x", headers: { origin: "https://evil.openpolsia.com" } }))!.status === 403, "an upload with another Origin is refused");
-  ok(!r2.objects.has("c1/files/uploads/x.txt"), "(nothing stored)");
-  res = (await call("/api/company/c1/files/uploads/x.txt", { method: "PUT", body: new Response(body).body, site: "same-origin" }))!;
-  ok(res.status === 411, "an upload without Content-Length is refused", res.status);
-  res = (await call("/api/company/c1/files/uploads/x.txt", { method: "PUT", body: new Response(body).body, site: "same-origin", headers: { "content-length": String(MAX_FILE_BYTES + 1) } }))!;
-  ok(res.status === 413, "over 100 MB is refused from its Content-Length", res.status);
-  res = (await call("/api/company/c1/files/uploads/x.txt", { method: "PUT", body: new Response(body).body, site: "same-origin", headers: { "content-length": "3" } }))!;
-  ok(res.status >= 400 && !r2.objects.has("c1/files/uploads/x.txt"), "a body longer than its Content-Length isn't stored", res.status);
-  ok((await put("/api/company/c1/files/apps/shop/production/x.txt"))!.status === 405, "the founder can't write into an app's folder here");
-  res = (await put("/api/company/c1/files/%2e%2e/%2e%2e/c2/files/x.txt"))!;
-  ok(res.status === 404 && !r2.objects.has("c2/files/x.txt"), "a .. path (normalized by the URL parser) can't reach another company", res.status);
-  ok((await put("/api/company/c2/files/x.txt"))!.status === 404, "nor upload to another founder's company");
-  res = (await call("/api/company/c1/files/uploads/my%20notes.txt", { method: "DELETE", site: "cross-site" }))!;
-  ok(res.status === 403 && r2.objects.has("c1/files/uploads/my notes.txt"), "a cross-site delete is refused");
-  res = (await call("/api/company/c1/files/uploads/my%20notes.txt", { method: "DELETE", site: "same-origin" }))!;
-  ok(res.status === 200 && !r2.objects.has("c1/files/uploads/my notes.txt"), "delete");
-  res = (await call("/api/company/c1/files/uploads/my%20notes.txt", { method: "DELETE", site: "same-origin" }))!;
-  ok(res.status === 404, "a second delete: 404");
-}
-
-// ---------- The dashboard summary ----------
-console.log("dashboard summary");
-{
-  const s = await filesSummary(env, "c1", "paid", ["shop", "blog"]);
-  ok(
-    !!s && s.company.some((f) => f.path === "reports/report.pdf" && /^2026-11-30T/.test(f.uploaded)) && s.quotaBytes === FILE_QUOTA_BYTES.paid && s.usedBytes === (await usedBytes(db, "c1")),
-    "company files, usage and quota",
-    s
-  );
-  ok(!!s && s.apps.length === 1 && s.apps[0].app === "shop" && s.apps[0].files.map((f) => f.path).join() === "videos/intro v2.mp4", "only live apps with live files (not preview files)", s?.apps);
-  ok((await filesSummary({ DB: db } as any, "c1", "paid", [])) === null, "no summary without the FILES binding");
-}
+// (The founder's dashboard routes for files went in step 9 of
+// research/mcp-only.md; a live app's file, as the cleanup below expects)
+await scoped({ kind: "app", app: "shop", env: "production" }).put("videos/intro v2.mp4", "MP4");
 
 // ---------- Cleanup ----------
 console.log("cleanup");
