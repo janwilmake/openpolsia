@@ -3,362 +3,276 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Open Polsia MCP: your whole company in one connection for Claude</title>
-  <meta name="description" content="One MCP server with hosting, databases, email, payments, domains and analytics built in. Add it to Claude once and ask for what your company needs." />
+  <title>Open Polsia: skip the forest of tools</title>
+  <meta name="description" content="Hosting, a database, email, payments, a domain, analytics: Open Polsia is all of them, already set up, inside Claude." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
+    :root {
+      --paper: #f7f5ef;
+      --ink: #14130f;
+      --muted: #6b6a62;
+      --forest: #2f5d46;
+      --leaf: rgba(47, 93, 70, 0.08);
+      --leaf-line: rgba(47, 93, 70, 0.28);
+      --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      --serif: Georgia, 'Times New Roman', serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #10120f;
+        --ink: #ecebe5;
+        --muted: #9a9a92;
+        --forest: #8fc3a5;
+        --leaf: rgba(143, 195, 165, 0.08);
+        --leaf-line: rgba(143, 195, 165, 0.3);
+      }
+    }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { background: var(--paper); color: var(--ink); overflow-x: hidden; }
     body {
-      font-family: Georgia, 'Times New Roman', serif;
-      color: #111;
-      background: #fff;
+      font-family: var(--serif);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
     }
-    .container {
-      max-width: 860px;
-      margin: 0 auto;
-      padding: 40px 24px 60px;
-    }
-    .header {
+    a { color: inherit; }
+    .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 28px; }
+
+    nav {
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: 48px;
+      align-items: center;
+      padding-top: 28px;
     }
-    .header h1 {
-      font-size: 42px;
-      font-weight: 700;
-      letter-spacing: -0.5px;
-    }
-    .header a {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      color: #111;
-      text-decoration: underline;
-      text-underline-offset: 3px;
-    }
-    h2 {
-      font-size: 28px;
-      font-weight: 700;
-      margin-bottom: 20px;
-    }
-    h3 {
-      font-size: 22px;
-      font-weight: 700;
-      margin: 40px 0 16px;
-    }
-    p {
-      font-size: 18px;
-      line-height: 1.7;
-      color: #222;
-      margin-bottom: 16px;
-    }
-    p a, li a { color: #111; text-underline-offset: 2px; }
-    .sans {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      line-height: 1.6;
-      color: #222;
-    }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.9em;
-    }
-    .cmd {
+    .brand {
       display: flex;
       align-items: center;
       gap: 10px;
-      border: 1px solid #ddd;
-      border-radius: 6px;
-      padding: 8px 10px;
-      margin: 6px 0 4px;
-    }
-    .cmd code {
-      flex: 1;
-      min-width: 0;
-      font-size: 13px;
-      overflow-x: auto;
-      white-space: nowrap;
-      user-select: all;
-    }
-    .copy {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 13px;
-      color: #111;
-      background: none;
-      border: 1px solid #ccc;
-      border-radius: 4px;
-      padding: 3px 10px;
-      cursor: pointer;
-    }
-    .connect dt {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      font-weight: 600;
-      margin-top: 18px;
-    }
-    .connect dd {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      line-height: 1.6;
-      color: #222;
-    }
-    .note {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 13px;
-      color: #555;
-      margin: 6px 0 16px;
-    }
-    .plans {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-      margin: 8px 0;
-    }
-    .plan {
-      border: 1px solid #ddd;
-      border-radius: 8px;
-      padding: 20px 24px;
-    }
-    .plan.featured { border-color: #111; }
-    .plan h4 {
-      font-size: 20px;
+      font-size: 22px;
       font-weight: 700;
+      text-decoration: none;
+      letter-spacing: -0.3px;
     }
-    ul, ol {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
+    .brand svg { width: 26px; height: 26px; }
+    .links { display: flex; gap: 24px; font-family: var(--sans); font-size: 15px; }
+    .links a { text-decoration: none; color: var(--muted); }
+    .links a:hover { color: var(--ink); }
+
+    main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 40px 0 32px; }
+    h1 {
+      font-size: clamp(38px, 5.4vw, 66px);
+      line-height: 1.04;
+      letter-spacing: -1.5px;
+      font-weight: 700;
+      max-width: 18ch;
+    }
+    h1 em { font-style: italic; color: var(--forest); }
+    .sub {
+      font-size: clamp(19px, 2vw, 23px);
       line-height: 1.5;
-      color: #222;
+      color: var(--muted);
+      max-width: 34em;
+      margin-top: 20px;
     }
-    ul { list-style: none; }
-    ul li {
-      padding-left: 22px;
+    .sub b { color: var(--ink); font-weight: 400; }
+
+    .stage {
       position: relative;
-      margin-bottom: 8px;
+      height: clamp(220px, 24vw, 280px);
+      margin: 24px 0 24px;
+      overflow: hidden;
     }
-    ul li::before {
-      content: "✓";
+    .tool {
       position: absolute;
-      left: 0;
+      transform: translate(-50%, -50%) scale(0.6);
+      opacity: 0;
+      transition: transform 0.9s cubic-bezier(0.55, 0, 0.75, 0.2), opacity 0.7s ease;
+      will-change: transform, opacity;
     }
-    ul.never li::before { content: "✕"; }
-    ol { padding-left: 22px; }
-    ol li { margin-bottom: 8px; }
-    .divider {
-      border: none;
-      border-top: 1px solid #ddd;
-      margin: 60px 0 24px;
-    }
-    .footer {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    .tool.grown { transform: translate(-50%, -50%) scale(1); opacity: 1; transition: transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.3), opacity 0.5s ease; }
+    .tool span {
+      display: inline-block;
+      font-family: var(--sans);
       font-size: 14px;
-      color: #555;
+      white-space: nowrap;
+      color: var(--forest);
+      background: var(--leaf);
+      border: 1px solid var(--leaf-line);
+      border-radius: 999px;
+      padding: 6px 13px;
+      transform-origin: 50% 120%;
+      animation: sway var(--d, 4s) ease-in-out infinite alternate;
+    }
+    @keyframes sway { from { transform: rotate(-2.5deg); } to { transform: rotate(2.5deg); } }
+    .one {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%) scale(0.7);
+      opacity: 0;
       display: flex;
       align-items: center;
-      gap: 24px;
-      flex-wrap: wrap;
+      gap: 14px;
+      font-size: clamp(30px, 4.4vw, 46px);
+      font-weight: 700;
+      letter-spacing: -0.8px;
+      white-space: nowrap;
+      transition: transform 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.25), opacity 0.5s ease;
     }
-    .footer a {
-      color: #111;
-      text-decoration: underline;
-      text-underline-offset: 2px;
-    }
-    @media (max-width: 640px) {
-      .header h1 { font-size: 32px; }
-      .plans { grid-template-columns: 1fr; }
+    .one svg { width: 1.05em; height: 1.05em; }
+    .one.shown { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+    .one small {
+      position: absolute;
+      left: 50%;
+      top: 100%;
+      transform: translateX(-50%);
+      margin-top: 14px;
+      font-family: var(--sans);
+      font-size: 15px;
+      font-weight: 400;
+      letter-spacing: 0;
+      color: var(--muted);
     }
 
-    @media (prefers-color-scheme: dark) {
-      body { background: #1a1a1a; color: #e0e0e0; }
-      .header h1 { color: #e0e0e0; }
-      .header a { color: #e0e0e0; }
-      h2, h3, .plan h4, .connect dt { color: #e0e0e0; }
-      p, ul, ol, .sans, .connect dd { color: #ccc; }
-      p a, li a { color: #e0e0e0; }
-      .cmd { border-color: #333; background: #1e1e1e; }
-      .copy { color: #e0e0e0; border-color: #444; }
-      .plan { border-color: #333; background: #1e1e1e; }
-      .plan.featured { border-color: #e0e0e0; }
-      .note { color: #999; }
-      .divider { border-top-color: #333; }
-      .footer { color: #999; }
-      .footer a { color: #e0e0e0; }
-    }
-    .lead { font-size: 21px; line-height: 1.6; color: #111; }
+    .act { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
     .cta {
-      display: inline-block;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--sans);
+      font-size: 18px;
       font-weight: 600;
-      color: #fff;
-      background: #111;
-      border-radius: 6px;
-      padding: 12px 22px;
+      color: var(--paper);
+      background: var(--ink);
+      border-radius: 999px;
+      padding: 16px 30px;
       text-decoration: none;
-      margin: 8px 0 4px;
+      transition: transform 0.15s ease;
     }
-    .cta-alt {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      color: #111;
-      margin-left: 16px;
-      text-underline-offset: 3px;
+    .cta:hover { transform: translateY(-1px); }
+    .cta svg { width: 18px; height: 18px; }
+    .hint { font-family: var(--sans); font-size: 14px; color: var(--muted); }
+
+    footer {
+      font-family: var(--sans);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      gap: 22px;
+      flex-wrap: wrap;
+      padding: 28px 0 32px;
     }
-    table.swap {
-      width: 100%;
-      border-collapse: collapse;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      line-height: 1.5;
-      margin: 8px 0 8px;
-    }
-    table.swap th {
-      text-align: left;
-      font-weight: 600;
-      border-bottom: 1px solid #111;
-      padding: 8px 10px 8px 0;
-    }
-    table.swap td {
-      border-bottom: 1px solid #ddd;
-      padding: 10px 10px 10px 0;
-      vertical-align: top;
-      color: #222;
-    }
-    table.swap td.usual { color: #666; }
-    .asks { margin: 8px 0; }
-    .asks p {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 16px;
-      line-height: 1.5;
-      border-left: 3px solid #111;
-      padding: 4px 0 4px 14px;
-      margin-bottom: 12px;
-    }
+    footer a { color: var(--muted); text-underline-offset: 2px; }
+
     @media (max-width: 640px) {
-      table.swap td.usual, table.swap th.usual { display: none; }
+      .links a.hide-s { display: none; }
+      .tool span { font-size: 12px; padding: 5px 10px; }
+      .tool.far { display: none; }
     }
-    @media (prefers-color-scheme: dark) {
-      .lead { color: #e0e0e0; }
-      .cta { background: #e0e0e0; color: #111; }
-      .cta-alt { color: #e0e0e0; }
-      table.swap th { border-bottom-color: #e0e0e0; color: #e0e0e0; }
-      table.swap td { border-bottom-color: #333; color: #ccc; }
-      table.swap td.usual { color: #888; }
-      .asks p { border-left-color: #e0e0e0; color: #ccc; }
+    @media (prefers-reduced-motion: reduce) {
+      .tool span { animation: none; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
-      <a href="/">Home</a>
-    </div>
-
-    <h2>Your whole company in one connection for Claude.</h2>
-    <p class="lead">Claude can already write your website, your emails and your shop. Running them is the hard part: a host, a database, an email provider, payments, a domain, analytics, each with its own account, API key and bill. Open Polsia is one MCP server that comes with all of it. Add it to Claude once, and ask for what your company needs.</p>
-    <a class="cta" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp" target="_blank" rel="noopener">Add to Claude</a>
-    <a class="cta-alt" href="#install">How it works</a>
-
-    <h3>One connection instead of ten</h3>
-    <table class="swap">
-      <tr><th>Your company needs</th><th class="usual">Usually a separate</th><th>With Open Polsia</th></tr>
-      <tr><td>A website and web apps</td><td class="usual">hosting account</td><td>Apps on your address, with a preview before they go live and a rollback</td></tr>
-      <tr><td>A database</td><td class="usual">database service</td><td>Each app has its own</td></tr>
-      <tr><td>Email</td><td class="usual">mailbox and sending service</td><td>name@yourdomain: send, read and reply</td></tr>
-      <tr><td>Payments</td><td class="usual">Stripe account, keys and webhooks</td><td>Payments through Open Polsia's Stripe: you verify once, no keys to paste</td></tr>
-      <tr><td>Your own domain</td><td class="usual">DNS setup</td><td>Connected for the website, apps and email</td></tr>
-      <tr><td>Visitor stats</td><td class="usual">analytics tool</td><td>Cookie-free stats for every app</td></tr>
-      <tr><td>Code history</td><td class="usual">Git host</td><td>Git repositories</td></tr>
-      <tr><td>Scheduled jobs, logs, files, API keys</td><td class="usual">four more tools</td><td>Crons, logs, file storage and secrets, built in</td></tr>
-    </table>
-    <p class="note">What you still need: Claude, and your own domain if you want one. No AI runs on our side when Claude uses Open Polsia, so it costs no credits.</p>
-
-    <h3>Then just ask</h3>
-    <div class="asks">
-      <p>"Make a booking page for my yoga classes and put it on yoga.mybusiness.com."</p>
-      <p>"Sell my e-book for €19, and show me every sale."</p>
-      <p>"Read my inbox and answer the customers who ask about prices."</p>
-      <p>"How many people visited the site this week, and where did they come from?"</p>
-      <p>"Something on the booking page is broken. Find out what and fix it."</p>
-    </div>
-    <p class="sans">Claude builds it, tests it on a preview, and puts it live. Your company has its own dashboard on openpolsia.com, where you see everything Claude did.</p>
-
-    <h3 id="install">Install (about 5 minutes)</h3>
-    <ol>
-      <li><a class="cta" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp" target="_blank" rel="noopener">Add to Claude</a><br>Claude opens with Open Polsia filled in. Click <b>Add</b>, then <b>Connect</b>.</li>
-      <li>Sign in with Google and choose your company, or create one: it's free to start. Click <b>Allow</b>.</li>
-      <li>Open the <a href="https://claude.ai/download">Claude desktop app</a>, go to the <b>Code</b> tab and ask Claude for something. Code can send files and folders to your company; a plain chat can only write text.</li>
-    </ol>
-    <p class="note">The button doesn't work? In Claude: <b>Customize → Connectors → + Add → Add custom connector</b>, with this address:</p>
-    <div class="cmd"><code>https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
-    <p class="note">One connection is one company: add the connector twice for two companies.</p>
-
-    <h3>What Claude can do</h3>
-    <p class="sans">Everything you can do on your dashboard: build and run apps, send and answer email, take payments (also real ones), connect domains, set API keys, change company details. Two things stay with you: deciding the cards in "Needs you", and starting tasks for your company's own AI.</p>
-    <ul>
-      <li>Every change shows as a line in your company chat.</li>
-      <li>Deleted things go to the trash for 7 days, and a live app can be rolled back.</li>
-      <li>Live refunds have a daily limit, and you get an email for every refund and dispute.</li>
-      <li>You can disconnect Claude at once on the dashboard, under "Connected agents".</li>
-    </ul>
-
-    <h3>What it costs</h3>
-    <div class="plans">
-      <div class="plan">
-        <h4>Free</h4>
-        <div class="note">To try it</div>
-        <ul>
-          <li>A website at name.openpolsia.app (static pages)</li>
-          <li>An email address, up to 20 emails a day</li>
-          <li>Documents and the dashboard</li>
-        </ul>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="/"><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</a>
+      <div class="links">
+        <a href="/pricing">Pricing</a>
+        <a class="hide-s" href="/about">About</a>
+        <a href="/dashboard">Sign in</a>
       </div>
-      <div class="plan featured">
-        <h4>Company: $50 a month</h4>
-        <div class="note">Per company, 3-day free trial</div>
-        <ul>
-          <li>Apps with databases, crons and payments</li>
-          <li>Your own domain</li>
-          <li>App hosting included up to a monthly budget</li>
-          <li>Cancel anytime</li>
-        </ul>
-      </div>
+    </nav>
+  </div>
+
+  <main class="wrap">
+    <h1>Every business starts lost in a <em>forest of tools.</em></h1>
+    <p class="sub">Which host, which database, which email, which payments? Then accounts, keys and bills for each, and wiring them together. <b>Open Polsia is all of it, already set up, inside Claude.</b></p>
+
+    <div class="stage" id="stage" aria-hidden="true">
+      <div class="one" id="one"><svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia<small>One connection. Nothing to set up.</small></div>
     </div>
-    <p class="note">Payments: Open Polsia keeps 20% of each payment your company takes, Stripe's own fees included (<a href="/terms">terms</a>). Claude itself is your own plan with Anthropic. More on the <a href="/pricing">pricing</a> page.</p>
 
-    <h3>For developers</h3>
-    <dl class="connect">
-      <dt>Claude Code in the terminal</dt>
-      <dd>
-        <div class="cmd"><code>claude mcp add --transport http openpolsia https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
-        Then <code>/mcp</code> to sign in.
-      </dd>
-      <dt>Cursor and other MCP clients</dt>
-      <dd>The same URL: Streamable HTTP with OAuth.</dd>
-      <dt>Deploy a folder</dt>
-      <dd>Ask "deploy ./dist as the app blog". Claude gets a one-time upload link (<code>uploadLink</code>, up to 25 MB), sends the folder with <code>tar czf - -C ./dist . | curl -sS -T - '&lt;url&gt;'</code>, then runs <code>deployApp</code>, <code>testApp</code> and <code>promoteApp</code>.</dd>
-    </dl>
+    <div class="act">
+      <a class="cta" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add to Claude</a>
+      <span class="hint">Free to start. Then open the Code tab in the Claude app.</span>
+    </div>
+  </main>
 
-    <hr class="divider" />
-    <div class="footer">
+  <div class="wrap">
+    <footer>
       <a href="/about">About</a>
       <a href="/pricing">Pricing</a>
-      <a href="/mcp">MCP</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
-      <span>GitHub: <a href="https://github.com/janwilmake/openpolsia">janwilmake/openpolsia</a></span>
-    </div>
+      <a href="https://github.com/janwilmake/openpolsia">GitHub</a>
+    </footer>
   </div>
 
   <script>
-    document.querySelectorAll('.copy').forEach(function(btn) {
-      btn.addEventListener('click', function() {
-        var code = btn.parentNode.querySelector('code');
-        if (!code || !navigator.clipboard) return;
-        navigator.clipboard.writeText(code.textContent).then(function() { btn.textContent = 'Copied'; setTimeout(function() { btn.textContent = 'Copy'; }, 1500); });
+    (function () {
+      // The forest: what a business usually sets up one by one. [label, x%, y%, far]
+      var TOOLS = [
+        ["Hosting", 9, 18], ["Database", 27, 10], ["Email inbox", 49, 12, 1], ["Payments", 72, 10], ["Domain", 90, 20],
+        ["Email sending", 13, 50], ["Webhooks", 85, 46], ["DNS", 10, 84, 1], ["Analytics", 30, 86],
+        ["Cron jobs", 52, 90, 1], ["Logs", 74, 86], ["SSL", 91, 80, 1], ["Git", 33, 32, 1],
+        ["File storage", 68, 28], ["API keys", 22, 68, 1], ["Previews", 79, 66, 1]
+      ];
+      var stage = document.getElementById("stage");
+      var one = document.getElementById("one");
+      var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var nodes = TOOLS.map(function (t, i) {
+        var el = document.createElement("div");
+        el.className = "tool" + (t[3] ? " far" : "");
+        el.style.left = t[1] + "%";
+        el.style.top = t[2] + "%";
+        var s = document.createElement("span");
+        s.textContent = t[0];
+        s.style.setProperty("--d", (3 + (i % 5) * 0.7) + "s");
+        s.style.animationDelay = (-i * 0.6) + "s";
+        el.appendChild(s);
+        stage.appendChild(el);
+        return el;
       });
-    });
+      if (still) {
+        nodes.forEach(function (n) { n.classList.add("grown"); n.style.opacity = "0.25"; });
+        one.classList.add("shown");
+        return;
+      }
+      var timers = [];
+      function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
+      function grow() {
+        one.classList.remove("shown");
+        nodes.forEach(function (n, i) {
+          n.style.transform = "";
+          n.style.opacity = "";
+          later(150 + i * 110, function () { n.classList.add("grown"); });
+        });
+        later(150 + nodes.length * 110 + 1600, gather);
+      }
+      function gather() {
+        var box = stage.getBoundingClientRect();
+        var cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+        nodes.forEach(function (n, i) {
+          later(i * 45, function () {
+            var r = n.getBoundingClientRect();
+            var dx = cx - (r.left + r.width / 2), dy = cy - (r.top + r.height / 2);
+            n.classList.remove("grown");
+            n.style.transform = "translate(-50%, -50%) translate(" + dx + "px, " + dy + "px) scale(0.15)";
+            n.style.opacity = "0";
+          });
+        });
+        later(nodes.length * 45 + 650, function () { one.classList.add("shown"); });
+        later(nodes.length * 45 + 650 + 4200, grow);
+      }
+      document.addEventListener("visibilitychange", function () {
+        timers.forEach(clearTimeout);
+        timers = [];
+        if (!document.hidden) grow();
+      });
+      grow();
+    })();
   </script>
 </body>
 </html>

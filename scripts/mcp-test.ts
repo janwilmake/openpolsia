@@ -416,8 +416,10 @@ await test("GET /mcp: the page for browsers, 405 for an MCP client's stream; POS
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-type") || "", /^text\/html/);
   const html = await page.text();
-  assert.ok(html.includes("claude mcp add --transport http openpolsia https://openpolsia.com/mcp"), "the Claude Code command");
-  assert.match(html, /tar czf - -C \.\/dist \. \| curl -sS -T - '&lt;url&gt;'/);
+  assert.ok(
+    html.includes("https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp"),
+    "the Add to Claude link"
+  );
   for (const accept of ["text/event-stream", "text/event-stream, text/html", "application/json"]) {
     const res = await call(MCP_URL, { headers: { Accept: accept } });
     assert.equal(res.status, 405, accept);
