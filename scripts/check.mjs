@@ -26,6 +26,7 @@ const TESTS = {
   growth: ["growth-test"],
   "mail-domain": ["mail-domain-test"],
   mcp: ["mcp-test"], // the real worker, D1 on SQLite, the official MCP SDK client
+  move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   repos: ["repos-host-test"],

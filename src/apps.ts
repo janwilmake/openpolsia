@@ -1253,6 +1253,12 @@ export class CompanyApps {
     return { ok: true, ms: BUSY_LEASE_MS };
   }
 
+  /** Whether the company has an app (the website counts): its upkeep in
+   *  the alarm (usage to D1, retired databases) then runs at least daily. */
+  hasApps(): boolean {
+    return [...this.sql.exec("SELECT 1 FROM app LIMIT 1")].length > 0;
+  }
+
   /** Usage to D1 and back (mirrorUsage), at most every USAGE_MIRROR_MS
    *  unless `now` (the alarm, the admin API). */
   async mirrorUsageNow(force = false): Promise<void> {

@@ -24,7 +24,7 @@
 // :env is "production" or "preview".
 
 import { noStoreJson as json, type Env, type Company } from "./types";
-import type { createAuth } from "./auth";
+import { googleSignInRedirect, type createAuth } from "./auth";
 import { getPlan, isInactive } from "./plan";
 import {
   addBareDomain,
@@ -203,7 +203,12 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   const session = await auth.api.getSession({ headers: request.headers });
   const p = url.pathname;
   if (!session) {
-    if (request.method === "GET" && (p.endsWith("/start") || p.endsWith("/callback"))) return Response.redirect(url.origin + "/dashboard", 302);
+    // Start: sign in, then back to this same address (its query too), as
+    // the dashboard does; Cloudflare's callback: to the dashboard
+    if (request.method === "GET" && p === "/api/domains/cloudflare/start") {
+      return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin + "/dashboard", 302);
+    }
+    if (request.method === "GET" && p.endsWith("/callback")) return Response.redirect(url.origin + "/dashboard", 302);
     return json({ error: "Unauthorized" }, 401);
   }
   const available = cloudflareConnectAvailable(env);

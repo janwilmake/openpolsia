@@ -37,6 +37,7 @@ import { applyMailRecords, handleCallback, startMailConnect } from "../src/domai
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/pages/mail-panel";
 import { mailDomainView } from "../src/mail-domain";
 import { seal } from "../src/secrets";
+import { setCompanyAiForTests } from "../src/company-ai";
 
 let passed = 0;
 let failed = 0;
@@ -642,17 +643,26 @@ await test("webhook: when Resend's API fails the claim is given back, so the ret
   assert.equal(doCalls.filter((c) => c.path === "/emails").length, 1);
 });
 
-await test("inbound: the founder's authenticated email is a chat turn; its own address on the domain never gets a reply", async () => {
+await test("inbound: the founder's authenticated email stays in the inbox (a chat turn only while the company AI runs); its own address on the domain never gets a reply", async () => {
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db);
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
   const company = { id: "c1", slug: "acme", user_id: "u1" };
-  // From the founder, DMARC pass: a chat turn, which the company runs in the background
+  // From the founder, DMARC pass: stored, and no chat turn (the company AI is gone, company-ai.ts)
   const founder = fromResend(receivedFrom("u1@founder.example"), "hello@acme.com");
   let r = await handleInboundMail(env, company, founder, { background: true });
   assert.deepEqual(r, { fromFounder: true, automated: false });
-  assert.ok(doCalls.some((c) => c.path === "/inbound/founder-email" && c.body.messageId === "<m1@mail.example>" && c.body.background === true));
+  assert.ok(doCalls.some((c) => c.path === "/emails" && c.body.origin === "founder"));
+  assert.ok(!doCalls.some((c) => c.path === "/inbound/founder-email"));
+  // With the company AI on (its own checks until step 9): a chat turn, which the company runs in the background
+  setCompanyAiForTests(true);
+  try {
+    r = await handleInboundMail(env, company, founder, { background: true });
+    assert.ok(doCalls.some((c) => c.path === "/inbound/founder-email" && c.body.messageId === "<m1@mail.example>" && c.body.background === true));
+  } finally {
+    setCompanyAiForTests(null);
+  }
   // The founder's address, but nothing authenticated: an untrusted email
   const forged = fromResend(receivedFrom("u1@founder.example", { authentication: { spf: "fail", dkim: "gray", dmarc: "fail" } }), "hello@acme.com");
   assert.equal(isFromOwner(forged, "u1@founder.example"), false);
@@ -1003,9 +1013,15 @@ await test("a D1 error looking up the plan doesn't fail the inbound email (no re
   const { env, doCalls } = envFor(db);
   const base = env.DB;
   env.DB = { ...base, prepare: (q: string) => (/FROM user_billing/.test(q) ? { bind: () => ({ first: async () => { throw new Error("D1 down"); } }) } : base.prepare(q)) };
-  const r = await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, fromResend(receivedFrom("u1@founder.example"), "hello@acme.com"), { background: true });
-  assert.equal(r.fromFounder, true);
-  assert.equal(doCalls.find((c) => c.path === "/inbound/founder-email")!.body.inactive, false);
+  // (the plan is only looked up for the company AI's turn)
+  setCompanyAiForTests(true);
+  try {
+    const r = await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, fromResend(receivedFrom("u1@founder.example"), "hello@acme.com"), { background: true });
+    assert.equal(r.fromFounder, true);
+    assert.equal(doCalls.find((c) => c.path === "/inbound/founder-email")!.body.inactive, false);
+  } finally {
+    setCompanyAiForTests(null);
+  }
 });
 
 await test("a failed delete at Resend is queued and tried again; an orphan is never adopted while its delete fails", async () => {
@@ -1176,7 +1192,7 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   assert.ok(!f.body.text.includes("Belgium"), "never the body");
   assert.ok(!f.body.text.includes("ship?") && !f.body.text.includes("Do you"), "never the subject");
 
-  // The founder: the founder_email routine, and the company AI's turn as before
+  // The founder: the founder_email routine, also now that the company AI is gone
   doCalls.length = 0;
   await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { subject: "Launch the offer" }), "hello@acme.com"), { background: true, waitUntil });
   await Promise.all(pending.splice(0));
@@ -1187,7 +1203,8 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   assert.equal(ff.summary, "the founder emailed the company (DMARC passed)");
   assert.equal(ff.untrusted, undefined);
   assert.ok(!fires()[1].body.text.includes("Belgium") && !fires()[1].body.text.includes("Launch the offer"));
-  assert.ok(doCalls.some((c) => c.path === "/inbound/founder-email"), "the company AI still gets it (until step 9)");
+  assert.ok(!doCalls.some((c) => c.path === "/inbound/founder-email"), "no company AI turn (company-ai.ts)");
+  assert.ok(doCalls.some((c) => c.path === "/emails" && c.body.origin === "founder"), "in the inbox");
 
   // Automated (our own address): nothing; without waitUntil the event is awaited
   await handleInboundMail(env, company, fromResend(receivedFrom("hello@acme.com"), "hello@acme.com"));

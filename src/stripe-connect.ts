@@ -1483,7 +1483,7 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any)
           : [`A dispute at ${name} was ${o.status === "won" ? "won" : "closed"}`, `The dispute about a payment of ${amount(o.amount)} is closed: ${o.status === "won" ? "you won, the money stays yours" : o.status === "lost" ? "the customer keeps the money" : String(o.status || "closed").replace(/_/g, " ")}.`];
   await sendPlatformEmail(
     env.RESEND_API_KEY,
-    { to: f.email, subject, text: [`Hi ${first},`, "", line, "", `Your dashboard: ${(webhookOrigin(env) || "https://openpolsia.com")}/dashboard/${companyId}`, "", "OpenPolsia"].join("\n") },
+    { to: f.email, subject, text: [`Hi ${first},`, "", line, "", "In Claude, Open Polsia (stripeEvents) shows the details.", "", "OpenPolsia"].join("\n") },
     `stripe-${event.id}`
   );
 }

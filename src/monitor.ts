@@ -3,10 +3,12 @@ import { subscriptionStats } from "./stripe";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { sendOwnerEmail } from "./owner-alert";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
+import { companyAiEnabled } from "./company-ai";
 
 // Scheduled monitoring for the owner:
 // - a daily report (revenue vs cost, tasks, failures, sign-ups)
-// - an hourly health check that alerts when the AI fails and nothing succeeds
+// - an hourly health check that alerts when the AI fails and nothing
+//   succeeds (both about the company AI only while it runs: company-ai.ts)
 // Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
 
 const DAY = 24 * 3600 * 1000;
@@ -51,7 +53,8 @@ export async function sendDailyReport(env: Env): Promise<void> {
   const margin = (s: any) => s.revenue - s.ai_cost - s.parallel_cost - s.admin_cost;
   const row = (label: string, a: string, b: string) =>
     `<tr><td style="padding:4px 12px 4px 0;color:#555">${label}</td><td style="padding:4px 12px;text-align:right">${a}</td><td style="padding:4px 0 4px 12px;text-align:right">${b}</td></tr>`;
-  const failing = d1.tasks_failed + d1.chats_failed > 0 && d1.tasks + d1.chats === 0;
+  // (only while the company AI runs, company-ai.ts)
+  const failing = companyAiEnabled() && d1.tasks_failed + d1.chats_failed > 0 && d1.tasks + d1.chats === 0;
   const html = `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;color:#111">
 <h2 style="font-family:Georgia,serif;margin:0 0 8px">OpenPolsia daily report</h2>
 ${failing ? '<p style="color:#b00020"><strong>Warning: AI calls are failing and none succeeded in the last 24 hours.</strong></p>' : ""}
@@ -78,6 +81,8 @@ ${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domain
 // Alert when the AI is failing: at least 3 failures and no successes in the
 // last 6 hours. At most one alert per 6 hours.
 export async function checkHealth(env: Env): Promise<void> {
+  // No company AI, no alert about it (company-ai.ts)
+  if (!companyAiEnabled()) return;
   const since = new Date(Date.now() - 6 * 3600 * 1000).toISOString();
   const s = await env.DB.prepare(
     `SELECT COALESCE(SUM(CASE WHEN kind IN ('task','chat') THEN 1 END), 0) ok,
