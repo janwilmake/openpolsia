@@ -15,12 +15,14 @@
 | Area | Live | In progress or waiting | Not there |
 |---|---|---|---|
 | Site and apps | Build, preview (secret, noindexed link), test, live, rollback; database, files, crons, scripts; AI models (frontier at +5%), PDFs and screenshots; SEO basics; cookie-free analytics by `?ref`; Git repo per company | | Google login for apps, Turnstile for apps, queues, vector index, video and audio rooms, document processing, EU residency |
-| Money | Stripe account per company: checkout, payment links, subscriptions, usage meters, billing portal, invoices and quotes, coupons; test mode; live writes wait for a click. Fee 20% → 5% by monthly revenue | VAT through Stripe Tax (queued) | Connect payouts to the founder's own sellers, in-person payments (Terminal) |
+| Money | Stripe account per company: checkout, payment links, subscriptions, usage meters, billing portal, invoices and quotes, coupons; test mode; live writes wait for a click. A fee on sales (below) | VAT through Stripe Tax (queued) | Connect payouts to the founder's own sellers, in-person payments (Terminal) |
 | Selling | Digital downloads (licence keys, withdrawal waiver), booking with paid bookings and iCal busy times | Shop recipe (batch B) | Shipping labels, stock sync, print-on-demand |
 | Email | Company inbox and replies, own domain, 20 sends a day; email from apps (500 a day); newsletter (double opt-in, no imports, first send ≤ 500); cold outreach (20 first contacts a day) | Several mail domains (#213) | Sequences to subscribers, SMS, WhatsApp, phone |
 | Social and ads | Posting (approved cards, scheduled): LinkedIn profile, X, Bluesky, Threads, Mastodon, Telegram, Discord; colleagues' accounts by invite | Instagram, Facebook Pages (Meta block), TikTok (private until review), YouTube, Pinterest, LinkedIn pages; first-party ads (top priority); Google Business Profile (access applied) | Image and video generation (decided: not now) |
 | Domains | Connect any domain, apps on subdomains, mail on it | Buying domains (behind `DOMAIN_SALES`) | |
 | Running it | Approval cards, weekly review, routines on a schedule or an event, company documents | | Team seats and roles, ownership transfer, agency pricing, white label |
+
+Fee on sales: tiered today (20% of the first €100 a month, down to 5% above €10,000); a flat 10% (min €0.30) is coming in [#221](https://github.com/janwilmake/openpolsia/pull/221). No fit or ranking below depends on the fee.
 
 ## 1. Agencies
 
