@@ -1,5 +1,5 @@
-// Members, roles and who may do what (multiplayer v1, step 1: ROADMAP.md
-// "Multiplayer"; the members tool and its pages: src/mcp/mcp-members.ts).
+// Members, roles and who may do what (multiplayer v1, step 1: research/multiplayer-and-team.md §2;
+// the members tool and its pages: src/mcp/mcp-members.ts).
 //
 // A company has one owner (company.user_id: the plan's slot, billing, the
 // wallet, live payments, the Stripe account in their name) and up to

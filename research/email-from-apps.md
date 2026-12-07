@@ -1,6 +1,6 @@
 # Email from apps
 
-Plan of 6 December 2026. Roadmap item 2 in [ROADMAP.md](../ROADMAP.md) ("Email from apps"). Phase 1 is built (src/app-mail.ts, see "Built" below); Jan's decisions of 6 December are at the end.
+Plan of 6 December 2026. What is left: [TODO.md](../TODO.md). Phase 1 is built (src/app-mail.ts, see "Built" below); Jan's decisions of 6 December are at the end.
 
 ## Short answer
 

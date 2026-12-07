@@ -1,6 +1,6 @@
 # Hiring humans for AI-run companies
 
-Research of 30 November and 1 December 2026 (sources below; fees, statuses and worker counts mostly from vendor pages or third-party write-ups, so treat them as unverified). Not legal advice. Roadmap item: "Hire a human" (15) in [ROADMAP.md](../ROADMAP.md#connections-to-the-real-world).
+Research of 30 November and 1 December 2026 (sources below; fees, statuses and worker counts mostly from vendor pages or third-party write-ups, so treat them as unverified). Not legal advice. Still to build: "Later" in [TODO.md](../TODO.md#later).
 
 ## The question
 

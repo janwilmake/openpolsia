@@ -1,6 +1,6 @@
 # Company credits and balances
 
-Research of 1 December 2026, from official documentation and regulator pages (sources below). Not legal or tax advice: the open questions at the end go to counsel and a tax advisor before we build. Roadmap item: "Company credits" (11) in [ROADMAP.md](../ROADMAP.md#connections-to-the-real-world).
+Research of 1 December 2026, from official documentation and regulator pages (sources below). Not legal or tax advice: the open questions at the end go to counsel and a tax advisor before we build. Still to build: "Later" in [TODO.md](../TODO.md#later).
 
 ## The question
 
