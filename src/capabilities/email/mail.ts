@@ -511,7 +511,7 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  (text the model wrote: never rewritten into the brand). */
 export async function sendPlatformEmail(
   resendApiKey: string,
-  mail: { to: string; subject: string; text: string; html?: string; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean },
+  mail: { to: string; subject: string; text: string; html?: string; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean; replyTo?: string },
   idempotencyKey?: string
 ): Promise<boolean> {
   const to = singleAddress(mail.to);
@@ -533,7 +533,8 @@ export async function sendPlatformEmail(
           subject: b(mail.subject),
           text: b(mail.text),
           ...(mail.html ? { html: b(mail.html) } : {}),
-          ...(mail.headers ? { headers: mail.headers } : {})
+          ...(mail.headers ? { headers: mail.headers } : {}),
+          ...(mail.replyTo ? { reply_to: mail.replyTo } : {})
         })
       });
     let res = await post();
