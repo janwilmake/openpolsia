@@ -73,7 +73,7 @@ export const MEET_LIMITS = {
   fileRetentionDays: 30,
   /** env.MEET calls per company per minute (the MEET_RATE binding's own
    *  setting in wrangler.json says the same) */
-  callsPerMinute: 120
+  callsPerMinute: 60
 } as const;
 
 /** RealtimeKit's standard presets every company may use (read-only). */
@@ -207,7 +207,10 @@ const VIDEO_CONFIG: Spec = {
 const RECORDING_OPTIONS: Spec = {
   audio_config: AUDIO_CONFIG,
   video_config: VIDEO_CONFIG,
-  file_name_prefix: "string",
+  file_name_prefix: (v: unknown, at: string) => {
+    if (typeof v !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(v)) throw new MeetError(400, `${at}: letters, digits, _ and -, at most 64.`);
+    return v;
+  },
   max_seconds: between(60, MEET_LIMITS.recordingMaxSeconds)
 };
 const AI_CONFIG: Spec = {
@@ -298,6 +301,10 @@ export function presetBlockReason(p: unknown): string | null {
     if (perms.recorder_type !== undefined && perms.recorder_type !== "NONE") return 'permissions.recorder_type must be "NONE".';
     if (perms.can_livestream === true) return "permissions.can_livestream can't be true (livestreams aren't available).";
     if (perms.can_accept_production_requests === true) return "permissions.can_accept_production_requests can't be true (livestreams aren't available).";
+    // Breakout rooms (connected meetings) are meetings RealtimeKit makes
+    // itself: not ours, so not metered or capped
+    const cm = perms.connected_meetings;
+    if (cm !== undefined && (typeof cm !== "object" || cm === null || Object.values(cm).some((v) => v !== false))) return "permissions.connected_meetings must all be false (breakout rooms aren't available).";
   }
   const cfg = (p as any).config;
   if (cfg && typeof cfg === "object" && typeof cfg.view_type === "string" && !["GROUP_CALL", "WEBINAR", "AUDIO_ROOM"].includes(cfg.view_type)) return "config.view_type must be GROUP_CALL, WEBINAR or AUDIO_ROOM.";
@@ -308,9 +315,10 @@ export function presetBlockReason(p: unknown): string | null {
 const PRESET_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** The prefix of a company's own presets at RealtimeKit (all companies
- *  share the app): c<12 hex of SHA-256(company id)>_ */
-export async function presetPrefix(companyId: string): Promise<string> {
-  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("meet-preset|" + companyId)));
+ *  share the app), per environment (a preview never changes the live
+ *  app's): c<12 hex of SHA-256(company id, environment)>_ */
+export async function presetPrefix(companyId: string, appEnv: AppEnv = "production"): Promise<string> {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("meet-preset|" + companyId + (appEnv === "preview" ? "|preview" : ""))));
   return "c" + [...h.slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("") + "_";
 }
 
@@ -362,7 +370,7 @@ export function meetDeployNote(s: MeetAppSettings) {
       'const m = await env.MEET.createMeeting({ title, notes: true }); const p = await env.MEET.addParticipant(m.id, { name, preset_name: "group_call_guest" }); the browser joins with p.token (RealtimeKit\'s web UI kit or SDK). Presets: group_call_host, group_call_participant, group_call_guest (waiting room), webinar_presenter, webinar_viewer, or your own (createPreset). Recordings, transcripts and summaries land in the company\'s files under meetings/<meeting id>/ (env.MEET.files(id)); notes: true writes a meetings/<date>-<title>.md document. Recipe: skill add-meetings.',
     limits: `${MEET_LIMITS.participants.production} people per call (${MEET_LIMITS.participants.preview} in a preview), ${MEET_LIMITS.dailyMinutes.toLocaleString("en-US")} participant minutes a day per company, tokens last ${MEET_LIMITS.tokenHours} hours, recordings at most ${MEET_LIMITS.recordingMaxSeconds / 3600} hours.`,
     cost: "Billed to the monthly budget: $0.002 per minute per person, $0.01 per recorded minute, transcription $0.001 per minute per person.",
-    ...(s.webhook ? { webhook: `RealtimeKit's events for this app's meetings go to ${s.webhook} (POST, JSON), with header ${MEET_SIGNATURE_HEADER}: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with env.MEET_WEBHOOK_SECRET>. Check it, and answer 2xx.` } : {})
+    ...(s.webhook ? { webhook: `RealtimeKit's events for this app's meetings go to ${s.webhook} (POST, JSON), with header ${MEET_SIGNATURE_HEADER}: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with env.MEET_WEBHOOK_SECRET>. Header x-openpolsia-event-id is the same on every try: skip a repeat. Check it, and answer 2xx.` } : {})
   };
 }
 
@@ -553,9 +561,9 @@ export class MeetProxy {
     if (typeof raw !== "string" || !raw) throw new MeetError(400, `Give preset_name: ${SHARED_PRESETS.join(", ")}, or one of the company's own (presets()).`);
     if ((SHARED_PRESETS as readonly string[]).includes(raw)) return { name: raw, captions: false };
     if (!PRESET_NAME.test(raw)) throw new MeetError(400, `There is no preset "${raw.slice(0, 40)}". Presets: ${SHARED_PRESETS.join(", ")}, and the company's own (presets()).`);
-    const own = await this.d.db.prepare("SELECT preset_id, captions FROM meet_preset WHERE company_id = ? AND name = ?").bind(this.c.companyId, raw).first<{ preset_id: string; captions: number }>();
+    const own = await this.d.db.prepare("SELECT preset_id, captions FROM meet_preset WHERE company_id = ? AND env = ? AND name = ?").bind(this.c.companyId, this.c.env, raw).first<{ preset_id: string; captions: number }>();
     if (!own) throw new MeetError(404, `There is no preset "${raw}". Presets: ${SHARED_PRESETS.join(", ")}, and the company's own (presets()).`);
-    return { name: (await presetPrefix(this.c.companyId)) + raw, captions: !!own.captions };
+    return { name: (await presetPrefix(this.c.companyId, this.c.env)) + raw, captions: !!own.captions };
   }
 
   /** Room for one more person, and minutes left today; else a MeetError. */
@@ -587,8 +595,8 @@ export class MeetProxy {
     const pid = String(data?.id || "");
     if (!ANY_ID.test(pid)) throw new MeetError(502, "Adding the participant: RealtimeKit's answer had no id.");
     await this.d.db
-      .prepare("INSERT OR REPLACE INTO meet_participant (meeting_id, custom_id, participant_id, company_id, captions, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(row.id, custom, pid, this.c.companyId, preset.captions ? 1 : 0, new Date(this.now).toISOString())
+      .prepare("INSERT OR REPLACE INTO meet_participant (meeting_id, custom_id, participant_id, company_id, captions, preset, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(row.id, custom, pid, this.c.companyId, preset.captions ? 1 : 0, String(o.preset_name), new Date(this.now).toISOString())
       .run();
     return this.presetOut(data);
   }
@@ -630,7 +638,7 @@ export class MeetProxy {
     if (o.preset_name !== undefined) {
       const preset = await this.presetName(o.preset_name);
       body.preset_name = preset.name;
-      await this.d.db.prepare("UPDATE meet_participant SET captions = ? WHERE meeting_id = ? AND participant_id = ?").bind(preset.captions ? 1 : 0, row.id, pid).run();
+      await this.d.db.prepare("UPDATE meet_participant SET captions = MAX(captions, ?), preset = ? WHERE meeting_id = ? AND participant_id = ?").bind(preset.captions ? 1 : 0, o.preset_name, row.id, pid).run();
     }
     return this.presetOut(rtkData(await this.rtk()("PATCH", `/meetings/${row.id}/participants/${pid}`, body), "Updating the participant"));
   }
@@ -715,7 +723,7 @@ export class MeetProxy {
       const out: Record<string, unknown> = {};
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
         if (!/^[A-Za-z0-9_-]{1,40}$/.test(k)) throw new MeetError(400, `${at}: layer names are letters, digits, _ and -.`);
-        out[k] = checkSpec(x, { file_name_prefix: "string", media_kind: ["audio"] }, `${at}.${k}`);
+        out[k] = checkSpec(x, { file_name_prefix: RECORDING_OPTIONS.file_name_prefix, media_kind: ["audio"] }, `${at}.${k}`);
       }
       return out;
     } }, "options");
@@ -831,22 +839,37 @@ export class MeetProxy {
     const id = await this.ownSession(sessionId);
     return rtkData(await this.rtk()("GET", `/sessions/${id}/summary`), "The summary");
   }
+  /** Once per session: an AI run over the whole transcript (the
+   *  automatic summary, summarize_on_end, is part of the transcription's
+   *  price; another one would cost again). */
   async generateSummary(sessionId: unknown) {
     const id = await this.ownSession(sessionId);
+    const meetingId = await this.d.db.prepare("SELECT meeting_id FROM meet_session WHERE session_id = ?").bind(id).first<{ meeting_id: string }>();
+    if (!meetingId) {
+      const data = rtkData(await this.rtk()("GET", `/sessions/${id}`), "The session");
+      const sess = data?.session ?? data;
+      await this.d.db
+        .prepare("INSERT OR IGNORE INTO meet_session (session_id, meeting_id, company_id) VALUES (?, ?, ?)")
+        .bind(id, String(sess?.associated_id || sess?.meeting_id || "").toLowerCase(), this.c.companyId)
+        .run();
+    }
+    const first = await this.d.db.prepare("UPDATE meet_session SET summary_asked = 1 WHERE session_id = ? AND summary_asked = 0 RETURNING session_id").bind(id).first();
+    if (!first) throw new MeetError(409, "A summary of this session was asked for already: summary() gives it.");
     return rtkData(await this.rtk()("POST", `/sessions/${id}/summary`), "Making the summary");
   }
+
 
   // ----- Presets -----
 
   async presets() {
-    const { results } = await this.d.db.prepare("SELECT name, preset_id, created_at FROM meet_preset WHERE company_id = ? ORDER BY name").bind(this.c.companyId).all<any>();
+    const { results } = await this.d.db.prepare("SELECT name, preset_id, created_at FROM meet_preset WHERE company_id = ? AND env = ? ORDER BY name").bind(this.c.companyId, this.c.env).all<any>();
     return { shared: [...SHARED_PRESETS], own: (results || []).map((r) => ({ name: r.name, id: r.preset_id, createdAt: r.created_at })) };
   }
 
   private async ownPreset(name: unknown): Promise<{ id: string; name: string } | null> {
     if (typeof name !== "string") throw new MeetError(400, "Give the preset's name.");
     if ((SHARED_PRESETS as readonly string[]).includes(name)) return null;
-    const r = await this.d.db.prepare("SELECT preset_id FROM meet_preset WHERE company_id = ? AND name = ?").bind(this.c.companyId, name).first<{ preset_id: string }>();
+    const r = await this.d.db.prepare("SELECT preset_id FROM meet_preset WHERE company_id = ? AND env = ? AND name = ?").bind(this.c.companyId, this.c.env, name).first<{ preset_id: string }>();
     if (!r) throw new MeetError(404, `There is no preset "${String(name).slice(0, 40)}" (presets()).`);
     return { id: r.preset_id, name };
   }
@@ -876,14 +899,14 @@ export class MeetProxy {
     if (why) throw new MeetError(400, why);
     const extra = Object.keys(preset).filter((k) => !["config", "permissions", "ui"].includes(k));
     if (extra.length) throw new MeetError(400, `${extra[0]} isn't allowed in a preset: config, permissions, ui.`);
-    const n = await this.d.db.prepare("SELECT COUNT(*) AS n FROM meet_preset WHERE company_id = ?").bind(this.c.companyId).first<{ n: number }>();
+    const n = await this.d.db.prepare("SELECT COUNT(*) AS n FROM meet_preset WHERE company_id = ? AND env = ?").bind(this.c.companyId, this.c.env).first<{ n: number }>();
     if ((Number(n?.n) || 0) >= MEET_LIMITS.ownPresets) throw new MeetError(429, `The company has ${MEET_LIMITS.ownPresets} presets, the most: delete one first.`);
-    if (await this.d.db.prepare("SELECT 1 AS x FROM meet_preset WHERE company_id = ? AND name = ?").bind(this.c.companyId, name).first()) throw new MeetError(409, `The preset "${name}" exists: updatePreset changes it.`);
-    const data = rtkData(await rtk("POST", "/presets", { ...(preset as object), name: (await presetPrefix(this.c.companyId)) + name }), "Making the preset");
+    if (await this.d.db.prepare("SELECT 1 AS x FROM meet_preset WHERE company_id = ? AND env = ? AND name = ?").bind(this.c.companyId, this.c.env, name).first()) throw new MeetError(409, `The preset "${name}" exists: updatePreset changes it.`);
+    const data = rtkData(await rtk("POST", "/presets", { ...(preset as object), name: (await presetPrefix(this.c.companyId, this.c.env)) + name }), "Making the preset");
     const id = String(data?.id || "");
     if (!ANY_ID.test(id)) throw new MeetError(502, "Making the preset: RealtimeKit's answer had no id.");
     const captions = (preset as any).permissions?.transcription_enabled === true ? 1 : 0;
-    await this.d.db.prepare("INSERT INTO meet_preset (preset_id, company_id, name, captions, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, this.c.companyId, name, captions, new Date(this.now).toISOString()).run();
+    await this.d.db.prepare("INSERT INTO meet_preset (preset_id, company_id, env, name, captions, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(id, this.c.companyId, this.c.env, name, captions, new Date(this.now).toISOString()).run();
     return this.renameOut(data, name);
   }
 
@@ -972,16 +995,16 @@ export interface AppMeetProps {
 }
 
 /** env.MEET of a worker app. Errors reach the app as a plain Error with
- *  our words (and a status in the message's start for code that checks). */
+ *  our words (the template matches on them: "is full", "daily limit"). */
 export class AppMeet extends WorkerEntrypoint<Env, AppMeetProps> {
-  private proxy(): MeetProxy {
+  #proxy(): MeetProxy {
     const p = (this.ctx.props || {}) as Partial<AppMeetProps>;
     if (!p.companyId || !p.app || (p.env !== "preview" && p.env !== "production")) throw new MeetError(503, "Calls aren't available for this app.");
     return new MeetProxy({ rtk: rtkClient(this.env), db: this.env.DB, files: this.env.FILES }, { companyId: p.companyId, app: p.app, env: p.env, tier: p.tier === "paid" ? "paid" : "free" });
   }
-  private async run<T>(fn: (m: MeetProxy) => Promise<T>): Promise<T> {
+  async #run<T>(fn: (m: MeetProxy) => Promise<T>): Promise<T> {
     try {
-      const m = this.proxy();
+      const m = this.#proxy();
       // RealtimeKit's API limit is the platform's, shared by every company
       // (and counts toward Cloudflare's per-token API limit): a burst limit
       // per company (MEET_RATE, MEET_LIMITS.callsPerMinute)
@@ -997,126 +1020,126 @@ export class AppMeet extends WorkerEntrypoint<Env, AppMeetProps> {
     }
   }
   createMeeting(o?: unknown) {
-    return this.run((m) => m.createMeeting(o));
+    return this.#run((m) => m.createMeeting(o));
   }
   getMeeting(id: string) {
-    return this.run((m) => m.getMeeting(id));
+    return this.#run((m) => m.getMeeting(id));
   }
   listMeetings(o?: unknown) {
-    return this.run((m) => m.listMeetings(o));
+    return this.#run((m) => m.listMeetings(o));
   }
   updateMeeting(id: string, o: unknown) {
-    return this.run((m) => m.updateMeeting(id, o));
+    return this.#run((m) => m.updateMeeting(id, o));
   }
   replaceMeeting(id: string, o: unknown) {
-    return this.run((m) => m.updateMeeting(id, o, true));
+    return this.#run((m) => m.updateMeeting(id, o, true));
   }
   addParticipant(id: string, o: unknown) {
-    return this.run((m) => m.addParticipant(id, o));
+    return this.#run((m) => m.addParticipant(id, o));
   }
   listParticipants(id: string) {
-    return this.run((m) => m.listParticipants(id));
+    return this.#run((m) => m.listParticipants(id));
   }
   getParticipant(id: string, pid: string) {
-    return this.run((m) => m.getParticipant(id, pid));
+    return this.#run((m) => m.getParticipant(id, pid));
   }
   updateParticipant(id: string, pid: string, o: unknown) {
-    return this.run((m) => m.updateParticipant(id, pid, o));
+    return this.#run((m) => m.updateParticipant(id, pid, o));
   }
   deleteParticipant(id: string, pid: string) {
-    return this.run((m) => m.deleteParticipant(id, pid));
+    return this.#run((m) => m.deleteParticipant(id, pid));
   }
   refreshToken(id: string, pid: string) {
-    return this.run((m) => m.refreshToken(id, pid));
+    return this.#run((m) => m.refreshToken(id, pid));
   }
   revokeToken(id: string, pid: string, token: string) {
-    return this.run((m) => m.revokeToken(id, pid, token));
+    return this.#run((m) => m.revokeToken(id, pid, token));
   }
   activeSession(id: string) {
-    return this.run((m) => m.activeSession(id));
+    return this.#run((m) => m.activeSession(id));
   }
   kick(id: string, o: unknown) {
-    return this.run((m) => m.kick(id, o));
+    return this.#run((m) => m.kick(id, o));
   }
   kickAll(id: string) {
-    return this.run((m) => m.kickAll(id));
+    return this.#run((m) => m.kickAll(id));
   }
   mute(id: string, o: unknown) {
-    return this.run((m) => m.mute(id, o));
+    return this.#run((m) => m.mute(id, o));
   }
   muteAll(id: string, o?: unknown) {
-    return this.run((m) => m.muteAll(id, o));
+    return this.#run((m) => m.muteAll(id, o));
   }
   createPoll(id: string, o: unknown) {
-    return this.run((m) => m.createPoll(id, o));
+    return this.#run((m) => m.createPoll(id, o));
   }
   startRecording(id: string, o?: unknown) {
-    return this.run((m) => m.startRecording(id, o));
+    return this.#run((m) => m.startRecording(id, o));
   }
   startTrackRecording(id: string, o?: unknown) {
-    return this.run((m) => m.startTrackRecording(id, o));
+    return this.#run((m) => m.startTrackRecording(id, o));
   }
   recordings(id: string) {
-    return this.run((m) => m.recordings(id));
+    return this.#run((m) => m.recordings(id));
   }
   activeRecording(id: string) {
-    return this.run((m) => m.activeRecording(id));
+    return this.#run((m) => m.activeRecording(id));
   }
   recording(rid: string) {
-    return this.run((m) => m.recording(rid));
+    return this.#run((m) => m.recording(rid));
   }
   stopRecording(rid: string) {
-    return this.run((m) => m.stopRecording(rid));
+    return this.#run((m) => m.stopRecording(rid));
   }
   pauseRecording(rid: string) {
-    return this.run((m) => m.pauseRecording(rid));
+    return this.#run((m) => m.pauseRecording(rid));
   }
   resumeRecording(rid: string) {
-    return this.run((m) => m.resumeRecording(rid));
+    return this.#run((m) => m.resumeRecording(rid));
   }
   sessions(id: string) {
-    return this.run((m) => m.sessions(id));
+    return this.#run((m) => m.sessions(id));
   }
   session(sid: string) {
-    return this.run((m) => m.session(sid));
+    return this.#run((m) => m.session(sid));
   }
   sessionParticipants(sid: string) {
-    return this.run((m) => m.sessionParticipants(sid));
+    return this.#run((m) => m.sessionParticipants(sid));
   }
   sessionChat(sid: string) {
-    return this.run((m) => m.sessionChat(sid));
+    return this.#run((m) => m.sessionChat(sid));
   }
   transcript(sid: string, format?: string) {
-    return this.run((m) => m.transcript(sid, format));
+    return this.#run((m) => m.transcript(sid, format));
   }
   summary(sid: string) {
-    return this.run((m) => m.summary(sid));
+    return this.#run((m) => m.summary(sid));
   }
   generateSummary(sid: string) {
-    return this.run((m) => m.generateSummary(sid));
+    return this.#run((m) => m.generateSummary(sid));
   }
   presets() {
-    return this.run((m) => m.presets());
+    return this.#run((m) => m.presets());
   }
   getPreset(name: string) {
-    return this.run((m) => m.getPreset(name));
+    return this.#run((m) => m.getPreset(name));
   }
   createPreset(name: string, p: unknown) {
-    return this.run((m) => m.createPreset(name, p));
+    return this.#run((m) => m.createPreset(name, p));
   }
   updatePreset(name: string, p: unknown) {
-    return this.run((m) => m.updatePreset(name, p));
+    return this.#run((m) => m.updatePreset(name, p));
   }
   deletePreset(name: string) {
-    return this.run((m) => m.deletePreset(name));
+    return this.#run((m) => m.deletePreset(name));
   }
   files(id: string) {
-    return this.run((m) => m.files(id));
+    return this.#run((m) => m.files(id));
   }
   file(id: string, name: string) {
-    return this.run((m) => m.file(id, name));
+    return this.#run((m) => m.file(id, name));
   }
   usage() {
-    return this.run((m) => m.usage());
+    return this.#run((m) => m.usage());
   }
 }

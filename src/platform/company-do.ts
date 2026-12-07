@@ -727,9 +727,9 @@ export class CompanyDO extends DurableObject<Env> {
   // call's notes document ---
 
   /** Hand one RealtimeKit event to the app that made the meeting. */
-  async meetDeliver(app: string, env: AppEnv, payload: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
+  async meetDeliver(app: string, env: AppEnv, payload: string, eventId?: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
     await this.ensureInit();
-    return this.apps.deliverMeetEvent(String(app), env === "preview" ? "preview" : "production", String(payload), await this.storedSlug());
+    return this.apps.deliverMeetEvent(String(app), env === "preview" ? "preview" : "production", String(payload), await this.storedSlug(), typeof eventId === "string" ? eventId.slice(0, 100) : undefined);
   }
 
   /** Write a call's notes document (and its follow-up draft card). */

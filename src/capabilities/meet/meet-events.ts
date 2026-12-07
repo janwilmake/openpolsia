@@ -51,7 +51,7 @@ export const MEET_EVENTS = [
 export const MEET_DELIVERY_TRIES = 6;
 const MAX_BODY = 256 * 1024;
 /** A presence with no leave after this long is closed (a lost webhook) */
-const STALE_PRESENCE_MS = 12 * 3600_000;
+const STALE_PRESENCE_MS = 36 * 3600_000;
 /** Transcripts and summaries read into memory to write the notes */
 const MAX_TEXT_BYTES = 5 * 1024 * 1024;
 
@@ -108,7 +108,7 @@ export function eventSessionId(p: any): string {
 /** The company DO of a company, with the RPC methods meet uses. */
 export interface MeetCompanyStub {
   appEdgeReport(report: { requests: number; logs: never[]; errors: never[]; hits: never[]; usage: { app: string; env: "production"; m: Record<string, number> }[]; id: string }): Promise<unknown>;
-  meetDeliver(app: string, env: AppEnv, payload: string): Promise<{ status: number; error?: string; unwanted?: boolean }>;
+  meetDeliver(app: string, env: AppEnv, payload: string, eventId?: string): Promise<{ status: number; error?: string; unwanted?: boolean }>;
   meetNotes(input: MeetNotesInput): Promise<{ title?: string; card?: string; error?: string }>;
 }
 
@@ -159,10 +159,18 @@ async function meter(d: MeetEventDeps, row: MeetingRow, m: Record<string, number
 }
 
 /** Over the day's minutes: every call of the company in progress ends. */
+const lastEnded = new Map<string, number>();
+
 export async function enforceDailyMinutes(d: MeetEventDeps, companyId: string): Promise<boolean> {
   const db = d.env.DB;
-  const m = await minutesToday(db, companyId, (d.now || Date.now)());
+  const now = (d.now || Date.now)();
+  const m = await minutesToday(db, companyId, now);
   if (m.counted + m.live < MEET_LIMITS.dailyMinutes) return false;
+  // RealtimeKit's API limit is shared by every company: the calls of one
+  // company are ended at most once a minute (per isolate; the cron again)
+  if (now - (lastEnded.get(companyId) || 0) < 60_000) return true;
+  lastEnded.set(companyId, now);
+  if (lastEnded.size > 1000) lastEnded.clear();
   const { results } = await db.prepare("SELECT DISTINCT meeting_id FROM meet_presence WHERE company_id = ? AND left_at IS NULL").bind(companyId).all<{ meeting_id: string }>();
   for (const r of results || []) {
     try {
@@ -211,19 +219,48 @@ async function onLeft(d: MeetEventDeps, row: MeetingRow, p: any) {
   const left = Date.parse(p?.participant?.leftAt) || now;
   const joinedSaid = Date.parse(p?.participant?.joinedAt);
   const custom = String(p?.participant?.customParticipantId || p?.participant?.clientSpecificId || "");
-  // Only the first leave of a peer counts (a joined event that never came:
-  // the leave brings its own join time)
+  // A joined event that never came: the leave brings its own join time
   await db
     .prepare("INSERT OR IGNORE INTO meet_presence (peer_id, meeting_id, company_id, session_id, custom_id, joined_at) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(peer, row.id, row.company_id, eventSessionId(p) || null, custom || null, Number.isFinite(joinedSaid) ? joinedSaid : left)
     .run();
-  const closed = await db.prepare("UPDATE meet_presence SET left_at = ? WHERE peer_id = ? AND left_at IS NULL RETURNING joined_at, custom_id").bind(left, peer).first<{ joined_at: number; custom_id: string | null }>();
-  if (!closed) return;
-  const minutes = minutesOf(Math.max(0, left - Number(closed.joined_at)));
-  const who = closed.custom_id ? await db.prepare("SELECT captions FROM meet_participant WHERE meeting_id = ? AND custom_id = ?").bind(row.id, closed.custom_id).first<{ captions: number }>() : null;
-  await meter(d, row, { meet_minutes: minutes, meet_transcript_minutes: row.transcribe ? minutes : 0, meet_caption_minutes: who?.captions ? minutes : 0 }, `left:${peer}`);
-  await addDailyAmount(db, `meet_min:${row.company_id}`, minutes, capDay(left));
+  await closePresence(d, row, peer, left);
   await enforceDailyMinutes(d, row.company_id);
+}
+
+/** A person's minutes, once: metered first (the company DO keeps each
+ *  report id, so a retry after a failure meters nothing twice), then the
+ *  presence is closed and the day's count raised by whoever closes it. */
+async function closePresence(d: MeetEventDeps, row: MeetingRow, peer: string, left: number): Promise<void> {
+  const db = d.env.DB;
+  const open = await db.prepare("SELECT joined_at, custom_id FROM meet_presence WHERE peer_id = ? AND left_at IS NULL").bind(peer).first<{ joined_at: number; custom_id: string | null }>();
+  if (!open) return;
+  const minutes = minutesOf(Math.max(0, left - Number(open.joined_at)));
+  // Live captions: the participant's preset had them when added, or has them now
+  const who = open.custom_id
+    ? await db
+        .prepare("SELECT p.captions AS captions, COALESCE(s.captions, 0) AS now FROM meet_participant p LEFT JOIN meet_preset s ON s.company_id = p.company_id AND s.env = ? AND s.name = p.preset WHERE p.meeting_id = ? AND p.custom_id = ?")
+        .bind(row.env, row.id, open.custom_id)
+        .first<{ captions: number; now: number }>()
+    : null;
+  await meter(d, row, { meet_minutes: minutes, meet_caption_minutes: who?.captions || who?.now ? minutes : 0 }, `left:${peer}`);
+  const closed = await db.prepare("UPDATE meet_presence SET left_at = ? WHERE peer_id = ? AND left_at IS NULL RETURNING peer_id").bind(left, peer).first();
+  if (closed) await addDailyAmount(db, `meet_min:${row.company_id}`, minutes, capDay(left));
+}
+
+/** Post-meeting transcription works on each person's audio of the whole
+ *  session: metered once per session, when its transcript comes, by the
+ *  minutes of everyone in it. */
+async function meterTranscript(d: MeetEventDeps, row: MeetingRow, sessionId: string) {
+  if (!sessionId) return;
+  const db = d.env.DB;
+  const s = await db.prepare("SELECT transcript_metered FROM meet_session WHERE session_id = ?").bind(sessionId).first<{ transcript_metered: number }>();
+  if (s?.transcript_metered) return;
+  const { results } = await db.prepare("SELECT joined_at, left_at FROM meet_presence WHERE meeting_id = ? AND session_id = ?").bind(row.id, sessionId).all<{ joined_at: number; left_at: number | null }>();
+  const now = (d.now || Date.now)();
+  const minutes = (results || []).reduce((a, r) => a + minutesOf(Math.max(0, (Number(r.left_at) || now) - Number(r.joined_at))), 0);
+  await meter(d, row, { meet_transcript_minutes: minutes }, `transcript:${sessionId}`);
+  await db.prepare("UPDATE meet_session SET transcript_metered = 1 WHERE session_id = ?").bind(sessionId).run();
 }
 
 /** The file name of a download, from what the event says. */
@@ -256,10 +293,12 @@ async function onRecording(d: MeetEventDeps, row: MeetingRow, p: any) {
   const db = d.env.DB;
   await db.prepare("INSERT OR IGNORE INTO meet_recording (recording_id, meeting_id, company_id, metered, created_at) VALUES (?, ?, ?, 0, ?)").bind(id, row.id, row.company_id, new Date().toISOString()).run();
   if (r.status !== "UPLOADED") return;
-  const metered = await db.prepare("UPDATE meet_recording SET metered = 1 WHERE recording_id = ? AND metered = 0 RETURNING recording_id").bind(id).first();
-  if (metered) {
+  const known = await db.prepare("SELECT metered FROM meet_recording WHERE recording_id = ?").bind(id).first<{ metered: number }>();
+  if (!known?.metered) {
+    // Metered first (the report id makes a retry safe), then marked
     const seconds = Number(r.recordingDuration) || (Date.parse(r.stoppedTime) - Date.parse(r.startedTime)) / 1000 || 0;
     if (seconds > 0) await meter(d, row, { meet_recording_minutes: minutesOf(seconds * 1000) }, `rec:${id}`);
+    await db.prepare("UPDATE meet_recording SET metered = 1 WHERE recording_id = ?").bind(id).run();
   }
   const session = eventSessionId(p);
   // Composite: a video and its audio; track recordings: one webm per person
@@ -293,7 +332,10 @@ async function processEvent(d: MeetEventDeps, row: MeetingRow, p: any) {
   if (type === "meeting.participantJoined") await onJoined(d, row, p);
   else if (type === "meeting.participantLeft") await onLeft(d, row, p);
   else if (type === "recording.statusUpdate") await onRecording(d, row, p);
-  else if (type === "meeting.transcript" && typeof p.transcriptDownloadUrl === "string") await queueFile(d, row, eventSessionId(p), "transcript.csv", "transcript", p.transcriptDownloadUrl);
+  else if (type === "meeting.transcript") {
+    await meterTranscript(d, row, eventSessionId(p));
+    if (typeof p.transcriptDownloadUrl === "string") await queueFile(d, row, eventSessionId(p), "transcript.csv", "transcript", p.transcriptDownloadUrl);
+  }
   else if (type === "meeting.summary" && typeof p.summaryDownloadUrl === "string") await queueFile(d, row, eventSessionId(p), "summary.md", "summary", p.summaryDownloadUrl);
 }
 
@@ -366,7 +408,7 @@ export async function deliverEvent(d: MeetEventDeps, id: string): Promise<{ stat
   if (!ev) return null;
   let r: { status: number; error?: string; unwanted?: boolean };
   try {
-    r = await d.company(ev.company_id).meetDeliver(ev.app, ev.env === "preview" ? "preview" : "production", ev.payload);
+    r = await d.company(ev.company_id).meetDeliver(ev.app, ev.env === "preview" ? "preview" : "production", ev.payload, ev.id);
   } catch (e) {
     r = { status: 0, error: String((e as Error)?.message || e).slice(0, 200) };
   }
@@ -573,7 +615,13 @@ export async function meetCron(d: MeetEventDeps): Promise<void> {
   try {
     // Lost leaves: closed without minutes (logged), so nobody stays "in a
     // call" for ever
-    const stale = await db.prepare("UPDATE meet_presence SET left_at = joined_at WHERE left_at IS NULL AND joined_at < ? RETURNING peer_id, company_id").bind(now - STALE_PRESENCE_MS).all<any>();
+    // (billed up to now: the call minutes are Cloudflare's to us all the same)
+    const stale = await db.prepare("SELECT peer_id, meeting_id FROM meet_presence WHERE left_at IS NULL AND joined_at < ? LIMIT 200").bind(now - STALE_PRESENCE_MS).all<{ peer_id: string; meeting_id: string }>();
+    for (const r of stale.results || []) {
+      const row = await db.prepare("SELECT * FROM meet_meeting WHERE id = ?").bind(r.meeting_id).first<MeetingRow>();
+      if (row) await closePresence(d, row, r.peer_id, now).catch((e) => console.error("meet: stale close failed", String(e).slice(0, 200)));
+      else await db.prepare("UPDATE meet_presence SET left_at = joined_at WHERE peer_id = ?").bind(r.peer_id).run();
+    }
     if ((stale.results || []).length) console.log(JSON.stringify({ meet_stale_presences: stale.results!.length }));
     const { results } = await db.prepare("SELECT DISTINCT company_id FROM meet_presence WHERE left_at IS NULL LIMIT 200").all<{ company_id: string }>();
     for (const r of results || []) await enforceDailyMinutes(d, r.company_id);
@@ -614,7 +662,8 @@ export async function forgetMeet(env: Env, companyId: string): Promise<void> {
   if (rtk) {
     const live = await db.prepare("SELECT DISTINCT meeting_id FROM meet_presence WHERE company_id = ? AND left_at IS NULL").bind(companyId).all<{ meeting_id: string }>().catch(() => ({ results: [] as { meeting_id: string }[] }));
     for (const r of live.results || []) await rtk("POST", `/meetings/${r.meeting_id}/active-session/kick-all`, {}).catch(() => null);
-    const meetings = await db.prepare("SELECT id FROM meet_meeting WHERE company_id = ? ORDER BY created_at DESC LIMIT 500").bind(companyId).all<{ id: string }>().catch(() => ({ results: [] as { id: string }[] }));
+    // Every meeting closed (a token of the day can't join it again)
+    const meetings = await db.prepare("SELECT id FROM meet_meeting WHERE company_id = ? ORDER BY created_at DESC LIMIT 5000").bind(companyId).all<{ id: string }>().catch(() => ({ results: [] as { id: string }[] }));
     for (const r of meetings.results || []) await rtk("PATCH", `/meetings/${r.id}`, { status: "INACTIVE" }).catch(() => null);
     const presets = await db.prepare("SELECT preset_id FROM meet_preset WHERE company_id = ?").bind(companyId).all<{ preset_id: string }>().catch(() => ({ results: [] as { preset_id: string }[] }));
     for (const r of presets.results || []) await rtk("DELETE", `/presets/${r.preset_id}`).catch(() => null);

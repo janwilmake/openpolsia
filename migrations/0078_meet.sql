@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS meet_participant (
   participant_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   captions INTEGER NOT NULL DEFAULT 0,
+  preset TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (meeting_id, custom_id)
 );
@@ -54,7 +55,9 @@ CREATE TABLE IF NOT EXISTS meet_session (
   started_at TEXT,
   ended_at TEXT,
   notes_doc TEXT,
-  follow_up_done INTEGER NOT NULL DEFAULT 0
+  follow_up_done INTEGER NOT NULL DEFAULT 0,
+  transcript_metered INTEGER NOT NULL DEFAULT 0,
+  summary_asked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS meet_session_company ON meet_session (company_id);
 
@@ -68,14 +71,16 @@ CREATE TABLE IF NOT EXISTS meet_recording (
 );
 CREATE INDEX IF NOT EXISTS meet_recording_company ON meet_recording (company_id);
 
--- A company's own presets (stored at RealtimeKit under its prefix)
+-- A company's own presets, per environment (stored at RealtimeKit under
+-- its prefix)
 CREATE TABLE IF NOT EXISTS meet_preset (
   preset_id TEXT PRIMARY KEY,
   company_id TEXT NOT NULL,
+  env TEXT NOT NULL,
   name TEXT NOT NULL,
   captions INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  UNIQUE (company_id, name)
+  UNIQUE (company_id, env, name)
 );
 
 -- Recordings, transcripts and summaries copied into the company's files

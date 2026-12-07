@@ -505,7 +505,7 @@ export interface CardView {
   tag: string;
   title: string;
   body: string;
-  from: "OpenPolsia" | "customer email" | "connected agent";
+  from: "OpenPolsia" | "customer email" | "connected agent" | "a call";
   /** sending: being sent or run now (no buttons) */
   status: string;
   approve: { label: string; does: string };
@@ -598,8 +598,9 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
 export function cardView(c: Card, origin?: string, connected: string[] = [], labels: Record<string, string> = {}): CardView {
   const p = (c.payload || {}) as Record<string, any>;
   const action = actionOf(c);
-  const untrusted = c.origin === "customer_email";
-  const w = (what: string, s: string) => (untrusted && s ? wrapUntrusted(`${what} of a reply card drafted from a customer email`, s) : s);
+  const untrusted = c.origin === "customer_email" || c.origin === "meeting";
+  const source = c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email";
+  const w = (what: string, s: string) => (untrusted && s ? wrapUntrusted(`${what} of ${source}`, s) : s);
   const shown = (skip: string[]) =>
     Object.entries(p)
       .filter(([k]) => !k.startsWith("_") && !skip.includes(k))
@@ -609,7 +610,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     kind: c.kind,
     title: w("title", c.title),
     body: w("body", c.body || ""),
-    from: (untrusted ? "customer email" : c.origin === "mcp" ? "connected agent" : "OpenPolsia") as CardView["from"],
+    from: (c.origin === "meeting" ? "a call" : untrusted ? "customer email" : c.origin === "mcp" ? "connected agent" : "OpenPolsia") as CardView["from"],
     status: c.status,
     text: null,
     answer: false,

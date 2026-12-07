@@ -79,12 +79,20 @@ export function writeMeetNotes(c: MeetNotesContext, input: MeetNotesInput): { ti
     if (preview) {
       followUpLine = `A draft for ${input.followUp.email} (a preview makes no email draft card):\n\n${draft.split("\n").map((l) => "> " + l).join("\n")}`;
     } else {
-      const made = createCard(sql, c.site, {
-        kind: "email_reply",
-        title: `Follow-up: ${oneLine(title, 90)}`,
-        body: `Drafted from the call's summary (${docTitle}). What was said in the call is the guests' words: check the text before you approve.`,
-        payload: { to: input.followUp.email, subject: `Our call: ${oneLine(title, 150)}`, body: draft }
-      });
+      // Origin "meeting": its text is the guests' (the title can be a
+      // booker's name, the summary what they said), so the founder's agent
+      // gets it between untrusted markers, like a customer's email
+      const made = createCard(
+        sql,
+        c.site,
+        {
+          kind: "email_reply",
+          title: `Follow-up: ${oneLine(title, 90)}`,
+          body: `Drafted from the call's summary (${docTitle}). What was said in the call is the guests' words: check the text before you approve.`,
+          payload: { to: input.followUp.email, subject: `Our call: ${oneLine(title, 150)}`, body: draft }
+        },
+        "meeting"
+      );
       if ("error" in made) followUpLine = `No follow-up draft was made: ${made.error}`;
       else {
         card = made.card.id;
@@ -125,14 +133,24 @@ export function writeMeetNotes(c: MeetNotesContext, input: MeetNotesInput): { ti
   let id: string;
   if (existing) {
     id = existing.id;
-    sql.exec("UPDATE document SET content = ? WHERE id = ?", content, id);
+    // Changed since we wrote it (any other write clears the mark): the
+    // founder's text stays, what came since is added below it
+    const ours = [...sql.exec("SELECT host FROM document_source WHERE id = ?", id)][0] as { host: string } | undefined;
+    if (ours?.host === MEET_DOC_SOURCE) sql.exec("UPDATE document SET content = ? WHERE id = ?", content, id);
+    else {
+      const old = String(([...sql.exec("SELECT content FROM document WHERE id = ?", id)][0] as { content: string } | undefined)?.content || "");
+      const more = [input.summary ? `## Summary\n\n${input.summary.trim().slice(0, MAX_SUMMARY_CHARS)}` : "", followUpLine ? `## Follow-up\n\n${followUpLine}` : ""].filter(Boolean).join("\n\n");
+      sql.exec("UPDATE document SET content = ? WHERE id = ?", more ? `${old.replace(/\s*$/, "")}\n\n(Added after your changes)\n\n${more}\n` : old, id);
+    }
   } else {
     id = crypto.randomUUID();
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", id, docTitle, content, now);
     // The timeline line, once per notes document
     const timeline = [...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", TIMELINE)][0] as { id: string; content: string } | undefined;
     if (timeline && !preview) {
-      const line = `- ${date}: call "${oneLine(title, 100)}"${input.minutes ? ` (${input.minutes} min)` : ""}, notes in ${docTitle}`;
+      // No guest text here (the title can be a booker's name): this
+      // document isn't marked as outside text
+      const line = `- ${date}: a call${input.minutes ? ` (${input.minutes} min)` : ""}, notes in ${docTitle}`;
       sql.exec("UPDATE document SET content = ? WHERE id = ?", String(timeline.content).replace(/\s*$/, "\n") + line + "\n", timeline.id);
     }
   }

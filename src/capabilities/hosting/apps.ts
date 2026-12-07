@@ -3528,7 +3528,7 @@ export class CompanyApps {
    *  "meet" webhook path, signed with its MEET_WEBHOOK_SECRET (meet.ts
    *  meetSignature), through the same door as Stripe's events. unwanted:
    *  the app takes no such event (no webhook, not in its events, gone). */
-  async deliverMeetEvent(name: string, env: AppEnv, payload: string, slug: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
+  async deliverMeetEvent(name: string, env: AppEnv, payload: string, slug: string, eventId?: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.disabled_at) return { status: 0, error: "The app no longer exists or is turned off.", unwanted: true };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
@@ -3542,7 +3542,8 @@ export class CompanyApps {
     const secret = await meetWebhookSecret(this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), name, env);
     const request = new Request(appUrl(name, slug, env, a.preview_token) + s.webhook, {
       method: "POST",
-      headers: { "content-type": "application/json; charset=utf-8", [MEET_SIGNATURE_HEADER]: await meetSignature(secret, payload), "user-agent": "OpenPolsia-Meet/1.0" },
+      // The event's id: the same on every try, so the app can skip a repeat
+      headers: { "content-type": "application/json; charset=utf-8", [MEET_SIGNATURE_HEADER]: await meetSignature(secret, payload), "user-agent": "OpenPolsia-Meet/1.0", ...(eventId ? { "x-openpolsia-event-id": eventId } : {}) },
       body: payload,
       redirect: "manual"
     });
