@@ -50,7 +50,7 @@
 import type { Auth } from "../platform/auth";
 import { googleSignInRedirect } from "../platform/auth";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
-import { b64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
+import { b64url, fromB64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
 import { brandOfHost, siteBrandOf } from "../platform/brand";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
@@ -65,7 +65,12 @@ import { clearOnboarding, hasNoCompany, onboardingFromForm, pendingOnboarding, s
 
 export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
-export const REFRESH_TTL_MS = 30 * 86400_000;
+/** A refresh token lives 90 days without use (texting assistants like Pally
+ *  and Poke may stay quiet for weeks). */
+export const REFRESH_TTL_MS = 90 * 86400_000;
+/** A retry of a refresh within this time (a phone assistant's background
+ *  job, a lost answer) gets the same tokens; later reuse still revokes. */
+export const REFRESH_GRACE_MS = 60_000;
 /** An MCP session idle this long is gone (mcp-account.ts) */
 export const SESSION_IDLE_MS = 30 * 86400_000;
 const CODE_TTL_MS = 5 * 60_000;
@@ -622,16 +627,44 @@ export async function grantForAccessToken(db: D1Database, token: string, resourc
   return grant ? { grant } : { error: "This connection was revoked" };
 }
 
-async function issueTokens(db: D1Database, grant: { id: string; client_id: string }, resource: string): Promise<Response> {
+/** The grace box's AES key: from the refresh token itself, under another
+ *  label than hashOf, so the stored hash doesn't give it. */
+async function graceKey(refresh: string): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mcp-refresh-grace:" + refresh));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function sealGrace(refresh: string, answer: Record<string, unknown>): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await graceKey(refresh), new TextEncoder().encode(JSON.stringify(answer)));
+  return b64url(iv) + "." + b64url(new Uint8Array(ct));
+}
+async function openGrace(refresh: string, box: string): Promise<Record<string, unknown> | null> {
+  try {
+    const [iv, ct] = box.split(".");
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64url(iv) }, await graceKey(refresh), fromB64url(ct));
+    return JSON.parse(new TextDecoder().decode(plain));
+  } catch {
+    return null;
+  }
+}
+
+/** A new access and refresh token for the grant. `rotated`: the refresh
+ *  token this answers; the answer is kept for it, sealed with its key, for
+ *  a retry within REFRESH_GRACE_MS. */
+async function issueTokens(db: D1Database, grant: { id: string; client_id: string }, resource: string, rotated?: string): Promise<Response> {
   const access = randomToken("opat_");
   const refresh = randomToken("oprt_");
   const now = Date.now();
+  const answer = { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: MCP_SCOPE };
   const ins = `INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`;
   await db.batch([
     db.prepare(ins).bind(await hashOf(access), "access", grant.id, grant.client_id, resource, now + ACCESS_TTL_MS, now),
-    db.prepare(ins).bind(await hashOf(refresh), "refresh", grant.id, grant.client_id, resource, now + REFRESH_TTL_MS, now)
+    db.prepare(ins).bind(await hashOf(refresh), "refresh", grant.id, grant.client_id, resource, now + REFRESH_TTL_MS, now),
+    ...(rotated
+      ? [db.prepare(`UPDATE mcp_token SET grace_box = ? WHERE token_hash = ? AND kind = 'refresh'`).bind(await sealGrace(rotated, answer), await hashOf(rotated))]
+      : [])
   ]);
-  return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: MCP_SCOPE });
+  return json(answer);
 }
 
 /** An agent trial's one access token (mcp-trial.ts): no code, no refresh
@@ -716,9 +749,9 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     const refresh = p.get("refresh_token") || "";
     const h = await hashOf(refresh);
     const t = await db
-      .prepare(`SELECT grant_id, client_id, resource, expires_at, used_at FROM mcp_token WHERE token_hash = ? AND kind = 'refresh'`)
+      .prepare(`SELECT grant_id, client_id, resource, expires_at, used_at, grace_box FROM mcp_token WHERE token_hash = ? AND kind = 'refresh'`)
       .bind(h)
-      .first<{ grant_id: string; client_id: string; resource: string; expires_at: number; used_at: number | null }>();
+      .first<{ grant_id: string; client_id: string; resource: string; expires_at: number; used_at: number | null; grace_box: string | null }>();
     if (!t) return oauthError("invalid_grant", "Unknown refresh token");
     if (t.client_id !== client.client_id) return oauthError("invalid_grant", "The refresh token is for another client");
     // Rotated before: someone else may have it, so the grant stops
@@ -726,14 +759,32 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
       await revokeGrant(db, t.grant_id);
       return oauthError("invalid_grant", "This refresh token was used before; the connection is revoked. Connect again.");
     };
-    if (t.used_at) return reuse();
+    // A retry within the grace window: the same answer, if its new refresh
+    // token is still unused (else the chain moved on: real reuse)
+    const retry = async (usedAt: number | null, box: string | null) => {
+      if (!usedAt || !box || Date.now() - usedAt > REFRESH_GRACE_MS || t.resource !== resource) return null;
+      const answer = await openGrace(refresh, box);
+      const next = typeof answer?.refresh_token === "string" ? answer.refresh_token : "";
+      if (!next) return null;
+      const fresh = await db
+        .prepare(`SELECT 1 FROM mcp_token WHERE token_hash = ? AND kind = 'refresh' AND used_at IS NULL AND grant_id = ?`)
+        .bind(await hashOf(next), t.grant_id)
+        .first();
+      if (!fresh || !(await liveGrant(db, t.grant_id))) return null;
+      return json(answer);
+    };
+    if (t.used_at) return (await retry(Number(t.used_at), t.grace_box)) ?? reuse();
     if (Number(t.expires_at) <= Date.now()) return oauthError("invalid_grant", "The refresh token expired");
     if (t.resource !== resource) return oauthError("invalid_target", "Wrong resource");
     const took = await db.prepare(`UPDATE mcp_token SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING grant_id`).bind(Date.now(), h).first();
-    if (!took) return reuse();
+    if (!took) {
+      // Two requests at once: the other one is issuing; its answer may be sealed by now
+      const again = await db.prepare(`SELECT used_at, grace_box FROM mcp_token WHERE token_hash = ?`).bind(h).first<{ used_at: number | null; grace_box: string | null }>();
+      return (await retry(again?.used_at ?? null, again?.grace_box ?? null)) ?? oauthError("invalid_grant", "This refresh token is being used by another request. Try again in a moment.");
+    }
     const grant = await liveGrant(db, t.grant_id);
     if (!grant) return oauthError("invalid_grant", "This connection was revoked");
-    return issueTokens(db, grant, resource);
+    return issueTokens(db, grant, resource, refresh);
   }
 
   return oauthError("unsupported_grant_type", "authorization_code or refresh_token");
