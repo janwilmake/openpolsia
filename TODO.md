@@ -32,6 +32,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
   - [ ] Deploy with `FEE_FLAT_FROM` = that minute (Claude also updates README, POSITIONING and store texts in `research/`).
   - [ ] Move date: `scripts/opadmin.sh post /admin/api/billing/plan-move '{}'` (dry run), then `"apply":true`.
   - [ ] Set `USAGE_MARKUP_FROM` = the email's [usage month], e.g. `2027-02-01T00:00:00Z` (deploy before that day: a month already started would be marked up whole; usage above the included amount at cost + 10% from then; texts switch by themselves).
+  - [ ] Decide ([#275](https://github.com/janwilmake/openpolsia/pull/275)): the markup also on app email ($1.00 per 1,000 is already above Resend's $0.90)? Calls are exempt in proportion to the month's cost; OK?
   - [ ] Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`. Not before the $20 exclusive price.
 - [ ] **Domain sales** ([#216](https://github.com/janwilmake/openpolsia/pull/216), [#223](https://github.com/janwilmake/openpolsia/pull/223); sandbox purchase works): remove `DOMAIN_SALES_SANDBOX`, buy one cheap real domain, check www + bare domain go live, the registrant email, the expiry. Keep the "Firmkit AI" account free of our own zones (the registrar token edits all of them). Optional: ask Cloudflare's registrar team whether reselling is covered.
 - [ ] **Resend**: set `RESEND_DOMAIN_LIMIT` to the plan's number; upgrade to Scale before announcing several domains per company ([#213](https://github.com/janwilmake/openpolsia/pull/213)).
