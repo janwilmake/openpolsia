@@ -68,7 +68,11 @@ export const DAILY_CAPS = {
   youtube_upload: 100,
   /** Agent trials started without a sign-in (POST /trial, mcp-trial.ts;
    *  also TRIALS_PER_IP and TRIALS_PER_ASN). Reaching it alerts the owner */
-  agent_trial: 300
+  agent_trial: 300,
+  /** Notices to every account (notices.ts: terms, prices, who runs the
+   *  service; an admin call per batch, one a second). A day takes about
+   *  this many accounts; the rest goes the next day */
+  notice_email: 3000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

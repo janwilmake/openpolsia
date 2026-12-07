@@ -58,6 +58,7 @@ import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertOwner } from "../platform/owner-alert";
 import { escapeHtml } from "../platform/types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
+import { recordAccepted } from "../platform/terms-versions";
 import type { Env } from "../platform/types";
 import { withOAuthTouch } from "../platform/signup-source";
 import { recordCountry } from "../platform/founder-country";
@@ -1001,6 +1002,9 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     await store?.catch((e) => console.error("onboarding not stored", String(e).slice(0, 120)));
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
+  // Allow sits under "you agree to the Terms and the Privacy policy": the
+  // version in force is accepted (terms-versions.ts); never in the way
+  await recordAccepted(env.DB, session.user.id, "consent").catch((e) => console.error("terms acceptance not stored", String(e).slice(0, 120)));
   // The founder's own browser: their country, when none is stored yet
   // (founder-country.ts; the token exchange may come from the client's servers)
   await recordCountry(env.DB, session.user.id, request);

@@ -22,11 +22,13 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 
 ## Jan
 
+- [ ] **Combined notice by 22 Dec** ([notice-mailer.md](research/notice-mailer.md), the draft at the end: pricing + ads terms + the move to the BV): approve the combined notice text, then Claude sends it (dry-run first). Before that: the bracketed dates, and where the new terms text can be read (`[new terms link]`, published as version `2027-02-01`).
+- [ ] **Move W to the BV** by 1 Feb 2027 ([move-to-bv.md](research/move-to-bv.md)): this week, say whether W has other activity, book a tax adviser, send Stripe the entity-change question (Claude drafts); voorovereenkomst signed before 31 Dec.
 - [ ] **Meta block**: your Facebook account can't link the Firmkit app to the business portfolio. Confirm your ID in Accounts Center, request review in Business Support Home → Account Quality, or add a second admin with an older account. Blocks Instagram/Facebook posting ([#181](https://github.com/janwilmake/openpolsia/pull/181)) and Meta app review.
 - [ ] **Pricing switch** ([#221](https://github.com/janwilmake/openpolsia/pull/221), merged, inert until these steps; email: [pricing-change-email.md](research/pricing-change-email.md)), in order:
   - [ ] Stripe restricted live key: add **Prices: Read**.
   - [ ] Company plan product: new price USD 20/month, tax_behavior exclusive, tax code `txcd_10103001` (live and test); secret `STRIPE_PRICE_COMPANY` = its id; `PLAN_PRICE_CENTS` = `2000`.
-  - [ ] Approve the email text and dates; Claude sends it.
+  - [ ] Approve the email text and dates; Claude sends it (now part of the combined notice above).
   - [ ] On or after the email's day: Stripe Connect → Platform pricing: 10%, min €0.30 (live and test).
   - [ ] Deploy with `FEE_FLAT_FROM` = that minute (Claude also updates README, POSITIONING and store texts in `research/`).
   - [ ] Move date: `scripts/opadmin.sh post /admin/api/billing/plan-move '{}'` (dry run), then `"apply":true`.
@@ -68,7 +70,8 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] Later: a sweep for lost disputes whose webhook never came.
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Split `src/capabilities/hosting/apps.ts` (5,000+ lines).
-- [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): a notice mailer with terms versions (30-day notices); account deletion and export; `phone_compliance` and ads rows on company deletion.
+- [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): account deletion and export (with `user_terms` and `notice_send`); `phone_compliance` and ads rows on company deletion.
+- [ ] Publish terms version `2026-12-08` (the live pages) on prod: `scripts/opadmin.sh post /admin/api/terms '{"id":"2026-12-08","effectiveAt":"2026-12-08T00:00:00Z","url":"/terms"}'`, so consent records a version ([notice-mailer.md](research/notice-mailer.md)).
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 

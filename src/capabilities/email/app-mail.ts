@@ -76,6 +76,7 @@ import { alertOwner } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN } from "../../platform/hosts";
+import { noticeEvent, noticeTag } from "../../platform/notices";
 
 /** env.RESEND_KEY of an app with "email": true. Only AppGateway takes it. */
 export const APP_MAIL_KEY = "re_openpolsia";
@@ -776,6 +777,24 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     if (fwd) {
       const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
       if (to) await forwardBounced(env.DB, fwd, to).catch((e) => console.log("forward bounce not recorded", String(e).slice(0, 120)));
+    }
+  }
+  // A notice to every account (notices.ts): its send log and its own stop
+  const notice = noticeTag(d.tags);
+  if (notice) {
+    try {
+      await noticeEvent(env, notice, {
+        type,
+        resendId,
+        hardBounce,
+        countedBounce,
+        message: String(bounce.message || d.failed?.reason || d.suppressed?.message || "").slice(0, 300) || undefined,
+        at: Date.parse(String(event.created_at || d.created_at || "")) || Date.now()
+      });
+    } catch (e) {
+      console.log("notice event failed", String(e).slice(0, 120));
+      await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
+      return json({ error: "failed" }, 500);
     }
   }
   // The account's counts (every email, ours or not) and the breaker

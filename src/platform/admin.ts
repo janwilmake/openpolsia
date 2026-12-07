@@ -11,6 +11,8 @@
 import { forgetAudit } from "./audit";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
+import { handleNoticesAdmin } from "./notices";
+import { publishVersion, termsReport } from "./terms-versions";
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -379,6 +381,24 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {
     await audit(env, actor, request);
     return (await handleAdsAdmin(request, env, url, actor)) || json({ error: "Not found" }, 404);
+  }
+
+  // Notices to every account (notices.ts): drafts, the dry run, batches, the log
+  if (path === "/admin/api/notices" || path.startsWith("/admin/api/notices/")) {
+    await audit(env, actor, request);
+    return (await handleNoticesAdmin(request, env, url, actor.label)) || json({ error: "Not found" }, 404);
+  }
+  // Terms versions (terms-versions.ts): GET the versions, their counts and
+  // whether the live pages still match; POST {id, effectiveAt, note?, url?,
+  // texts?} publishes one (the live pages' hashes, or of texts given)
+  if (path === "/admin/api/terms" && method === "GET") {
+    await audit(env, actor, request);
+    return json(await termsReport(env));
+  }
+  if (path === "/admin/api/terms" && method === "POST") {
+    await audit(env, actor, request);
+    const out = await publishVersion(env, jsonObject(await request.text()) || {}, actor.label);
+    return "error" in out ? json({ error: out.error }, out.status) : json(out);
   }
 
   // Pages and reports
