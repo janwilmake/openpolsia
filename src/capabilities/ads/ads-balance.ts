@@ -615,9 +615,10 @@ export async function invoiceMonth(env: BalanceEnv, now = Date.now()): Promise<n
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT a.company_id FROM ad_campaign a JOIN ad_campaign_period s ON s.campaign_id = a.id
       WHERE a.funding = 'balance' AND s.period <= ? AND s.billable_micros - a.invoiced_micros >= ${CENT}
-        AND NOT EXISTS (SELECT 1 FROM ad_invoice i WHERE i.company_id = a.company_id AND i.period = ? AND i.status != 'pending') LIMIT 200`
+        AND NOT EXISTS (SELECT 1 FROM ad_invoice i WHERE i.company_id = a.company_id AND i.period = ? AND i.status != 'pending')
+        AND NOT EXISTS (SELECT 1 FROM ad_invoice i2 WHERE i2.company_id = a.company_id AND i2.status = 'pending' AND i2.period < ?) LIMIT 200`
   )
-    .bind(prev, prev)
+    .bind(prev, prev, prev)
     .all<{ company_id: string }>();
   for (const r of results ?? []) {
     try {
