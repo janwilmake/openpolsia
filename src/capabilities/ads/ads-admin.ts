@@ -9,6 +9,7 @@
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
 //        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
 //        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
+//        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
 //        stripe-webhook-events
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
@@ -43,7 +44,7 @@ import {
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
 import { bvStripe, createTopUp, invoiceCompany } from "./ads-balance";
-import { loadSanctionLists, redactKyc } from "./ads-kyc";
+import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -55,6 +56,11 @@ const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: 
 /** The callbacks' paths (worker.ts) */
 export const ADS_OAUTH_PATHS = Object.values(OAUTH).map((o) => o.callback);
 const STATE_MS = 10 * 60_000;
+/** A pushed sanctions file (sanctions-upload), at most (characters). The
+ *  script pushes the CSVs (a few MB); SDN.XML (about 30 MB) is for a manual
+ *  push only: the body, its text and the parsed string together come near
+ *  the Worker's 128 MB. */
+const UPLOAD_MAX = 34_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
@@ -76,6 +82,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       networks: networksView(e),
       sanctions: {
         lists: (await env.DB.prepare(`SELECT source, names, loaded_at FROM ad_sanction_source`).all()).results,
+        ofac: await ofacState(env.DB),
         open: (await env.DB.prepare(`SELECT id, user_id, company_id, screened, matched, created_at FROM ad_sanction_hit WHERE status = 'open' ORDER BY id DESC LIMIT 50`).all()).results
       },
       kyc: (await env.DB.prepare(`SELECT user_id, status, method, country, reason, verified_at FROM ad_kyc ORDER BY updated_at DESC LIMIT 50`).all()).results,
@@ -87,11 +94,33 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
   if (path === "/admin/api/ads/tick" && method === "POST") return json(await adsTick(e));
 
   if (path === "/admin/api/ads/campaign" && method === "POST") {
+    // OFAC's SDN.XML is the largest body (about 30 MB): anything far past it isn't read
+    if (Number(request.headers.get("content-length") || 0) > UPLOAD_MAX + 1_000_000) return json({ error: "Too large" }, 413);
     const b = (await request.json().catch(() => ({}))) as Record<string, any>;
     const action = String(b.action || "");
     if (action === "sanctions-load") {
       // The lists now (the cron does it daily)
       return json(await loadSanctionLists(env));
+    }
+    if (action === "sanctions-upload") {
+      // OFAC's file from outside Workers (its servers refuse Cloudflare): loaded like a download, then everyone with ads screened again
+      const text = typeof b.text === "string" ? b.text : "";
+      if (!text || text.length > UPLOAD_MAX) return json({ error: `source (ofac: SDN.CSV or SDN.XML; ofac_alt: ALT.CSV) and text (the file, at most ${UPLOAD_MAX / 1_000_000} MB)` }, 400);
+      let loaded: Record<string, number>;
+      try {
+        loaded = await loadSanctionText(env, String(b.source || ""), text);
+      } catch (err) {
+        return json({ error: String((err as Error)?.message || err).slice(0, 300) }, 400);
+      }
+      // Kept with the admin's audit trail: which list, how many names, the file's hash
+      await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, 'POST', '/admin/api/ads/campaign', NULL, ?)`)
+        .bind(new Date().toISOString(), actor.label, JSON.stringify({ action: "sanctions-upload", source: b.source, loaded, chars: text.length, sha256: await sha256Hex(text) }))
+        .run();
+      try {
+        return json({ source: b.source, loaded, screened: await screenAll(env) });
+      } catch (err) {
+        return json({ source: b.source, loaded, screenError: String((err as Error)?.message || err).slice(0, 300) });
+      }
     }
     if (action === "kyc-decide") {
       // A person's decision on an identity check in review (or a reset to try again)

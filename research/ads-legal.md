@@ -91,6 +91,7 @@ Entities: **W** is the Dutch sole proprietorship that runs OpenPolsia and Firmki
 - Reg. 269/2014 (asset freeze) and Reg. 833/2014 art. 5n(1)(d) (**advertising** services to Russian entities) apply strictly; no intent needed for the lesser offence. Stripe also bars advertising services to anyone in Russia.
 - Block by billing, IP and identity country: Russia, Belarus, Iran, North Korea, Syria (**unverified** current status), occupied regions of Ukraine.
 - Screen the founder, the business and its known owners against the EU, UN, UK and US (OFAC SDN) lists: at the first campaign, at every launch, and daily on list updates. A possible match: pause and a human decides (GDPR art. 22). A true match: freeze, no refund, report. Records 5 years.
+  - **Interim (Claude, 8 Dec; Jan confirms):** the EU, UN and UK lists are required for a launch (they bind a Dutch BV). OFAC's servers refuse Cloudflare, so OFAC is best-effort: pushed from outside Workers (`scripts/ofac-push.mjs`), screened whenever loaded, and an admin gets a daily "OFAC list stale" email once the copy is older than 7 days. Alternatives: a relay outside Cloudflare, or a paid screening API.
 - KYC before the first campaign: reuse a verified Stripe Connect person if the founder has one (evidence, not a guarantee); otherwise [Stripe Identity](https://docs.stripe.com/identity) (document + selfie). 18+; for founders without a company the ID name is the advertiser name. A stated company: check the registry and match the ID holder as director or owner.
 
 ## The networks' rules

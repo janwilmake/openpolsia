@@ -57,6 +57,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
 - [ ] **Team approvals** (multiplayer step 3, [multiplayer-and-team.md](research/multiplayer-and-team.md)), built conservatively, decide: admins approve live payments and ad campaigns up to a per-member limit (doc: e.g. €500; now the owner only)? Members decide posts and email replies (doc's table; now admins)? A colleague's DMARC-passed email starts the founder_email routine (now internal mail, no routine)?
 - [ ] **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
+- [ ] OFAC: EU/UN/UK required, OFAC best-effort via push (decided by Claude as interim) — confirm, or pick a relay/paid API. OFAC's servers refuse Cloudflare (525); `node scripts/ofac-push.mjs` pushes it from a laptop or CI; a daily "OFAC list stale" email after 7 days.
 
 ## Claude
 
@@ -73,6 +74,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): account deletion and export (with `user_terms` and `notice_send`); `phone_compliance` and ads rows on company deletion.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
+- [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
 
 ## Waiting for others
 
