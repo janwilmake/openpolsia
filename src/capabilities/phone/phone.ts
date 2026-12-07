@@ -890,7 +890,7 @@ export async function dayCost(creds: TwilioCreds, day: string, main?: TwilioCred
   // A suspended or closed subaccount refuses its own credentials: then the
   // main account's (its auth token: Twilio refuses a Main key here, 70004)
   const r = await twilio(creds, "GET", url, params).catch((e) => {
-    if (main && e instanceof TwilioError && (e.status === 401 || e.status === 403)) return twilio(main, "GET", url, params);
+    if (main && e instanceof TwilioError && (e.status === 401 || e.status === 403 || e.status === 404)) return twilio(main, "GET", url, params);
     throw e;
   });
   let total = 0;
