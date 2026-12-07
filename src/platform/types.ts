@@ -84,6 +84,10 @@ export interface Env {
   /** From when (ISO time: when Stripe's Platform pricing rule became 10%)
    *  the flat fee applies (fee.ts: feeFlatFrom); unset: when migration 0069 ran */
   FEE_FLAT_FROM?: string;
+  /** From when (ISO time, UTC) apps' usage above the included amount is
+   *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
+   *  that starts then or later); unset or empty: at cost, as before */
+  USAGE_MARKUP_FROM?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */

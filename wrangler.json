@@ -60,6 +60,7 @@
         "DISPUTE_FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
         "FEE_FLAT_FROM": "",
+        "USAGE_MARKUP_FROM": "",
         "PLAN_PRICE_CENTS": "5000",
         "STRIPE_TAX": "",
         "RECONCILE_OK": "true",

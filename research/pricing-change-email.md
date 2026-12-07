@@ -6,7 +6,7 @@ Fill in before sending, from the real dates (nothing below is fixed):
 - [move date]: when their subscription moves to the new price (the admin route `POST /admin/api/billing/plan-move`, run after this email).
 - [fee date]: when the flat fee starts: `FEE_FLAT_FROM`, the minute Stripe's rule changed (nothing starts it but that var). Send this email first; the fee date is the same day or later.
 - [usage month]: the first day of the month after [move date] (the old $50 included usage runs to the end of the month of the move).
-- [usage month] is also when the 10% usage markup starts (decided 7 Dec: every resold service carries 10%, like the Stripe share; existing usage only after this notice).
+- [usage month] is also when the 10% usage markup starts (decided 7 Dec: every resold service carries 10%, like the Stripe share; existing usage only after this notice): the var `USAGE_MARKUP_FROM` (ISO UTC, the first of that month; a time inside a month starts it with the next month).
 - [cap month]: the calendar month that holds [fee date] + 30 days (e.g. a fee date of 15 December gives January 2027). /terms shows the same month by itself.
 
 Two versions of the plan paragraph: A for a founder with 1 company, B for one with 2 or more.
