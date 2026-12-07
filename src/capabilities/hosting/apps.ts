@@ -321,6 +321,14 @@ const OUTBOUND_MAX_BODY = 1024 * 1024;
 const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
 const TEST_BODY_BYTES = 2048;
+/** deployApp on the Free plan: what the trial adds, before the agent works
+ *  around a limit it read about */
+export const FREE_PLAN_NOTE =
+  "Free plan: static files (HTML, CSS, JS) only. The free trial adds code on the server (index.js), a database, AI in the app (env.AI: Claude, GPT, Gemini and open models, no API key), payments and the founder's own domain. If the app needs one of these, offer the founder the trial (whoami gives the link) before building around it, e.g. with an AI model that runs in the visitor's browser or an API key in the page.";
+/** deployApp and listApps while an app has no live version */
+export const NOT_LIVE_NOTE =
+  "Nothing is live yet: the preview address is secret and for the founder only. To show it to anyone else, promoteApp (with the founder's OK) and share the live address.";
+
 /** testApp reads this much of a page for its SEO check (app-seo.ts) */
 const SEO_READ_BYTES = 64 * 1024;
 
@@ -1106,6 +1114,8 @@ export interface AppView {
   production: { id: string; hash: string; files: number; bytes: number; created_at: string } | null;
   /** The preview is newer than what is live */
   previewAhead: boolean;
+  /** A preview and no live version yet (NOT_LIVE_NOTE) */
+  notLive?: string;
   /** An earlier live version exists (rollback possible) */
   canRollback: boolean;
   databaseBytes: { preview: number; production: number };
@@ -2084,6 +2094,7 @@ export class CompanyApps {
         preview: view(p),
         production: view(l),
         previewAhead: !!p && (!l || (l.source_version || l.id) !== p.id),
+        ...(p && !l ? { notLive: NOT_LIVE_NOTE } : {}),
         canRollback: earlier,
         databaseBytes: { preview: a.db_bytes_preview || 0, production: a.db_bytes_production || 0 },
         disabled: a.disabled_at ? { at: a.disabled_at, reason: a.disabled_reason, by: a.disabled_by === "founder" ? "founder" : "openpolsia" } : null,
@@ -2137,7 +2148,14 @@ export class CompanyApps {
     const main = name === MAIN_APP;
     const existing = this.app(name);
     if (existing?.disabled_at) return { error: `${offLine(existing)}. It can't be deployed.` };
-    let folder = String(input.folder || existing?.folder || (main ? MAIN_APP_FOLDER : `apps/${name}`)).trim().replace(/^\.?\/+/, "").replace(/\/+$/, "");
+    // "./apps/site/", "apps/site/." and "apps/./site" are all apps/site
+    let folder = String(input.folder || existing?.folder || (main ? MAIN_APP_FOLDER : `apps/${name}`))
+      .trim()
+      .replace(/^\.?\/+/, "")
+      .replace(/\/+$/, "")
+      .split("/")
+      .filter((seg) => seg !== ".")
+      .join("/");
     if (!folder || folder.split("/").some((s) => !s || s === "." || s === "..")) {
       return { error: `Invalid folder "${input.folder}": give a folder of documents, e.g. "apps/${name}".` };
     }
@@ -2421,11 +2439,16 @@ export class CompanyApps {
       previewNote: "The preview address is secret: give it only to the founder.",
       version: { id, created_at: now, files: files.length, bytes }
     };
-    if (input.goLive) return { ...out, ...this.promote(name, slug) };
+    // Free: say what the trial adds before the agent builds around it (an
+    // AI model in the visitor's browser, a key in the page)
+    const plan = (await this.tier()) === "free" ? { plan: FREE_PLAN_NOTE } : {};
+    if (input.goLive) return { ...out, ...plan, ...this.promote(name, slug) };
     const live = this.app(name)?.production_version;
     return {
       ...out,
+      ...plan,
       liveUrl: live ? this.address(name, slug, "production") : null,
+      ...(live ? {} : { notLive: NOT_LIVE_NOTE }),
       next: "Test the preview with testApp (the main paths) and testAppWrite (a POST if it takes forms). When it works, promoteApp puts it live (ask the founder first if it is a big change)."
     };
   }
@@ -4758,7 +4781,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     deployApp: tool({
       description:
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
-        "index.js makes a worker app (Company plan and trial only; plain ES module, no npm, no TypeScript; export default {fetch} or, for a database, export class App extends DurableObject), " +
+        "index.js makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; plain ES module, no npm, no TypeScript; export default {fetch} or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +

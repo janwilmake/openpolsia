@@ -21,6 +21,7 @@ import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
+import { FAVICON_SVG } from "../../platform/brand";
 
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
@@ -771,6 +772,13 @@ export async function runCaptured(run: () => Promise<Response>, request: Request
   }
 }
 
+const FAVICON_PATH = "/favicon.ico";
+/** OpenPolsia's mark (an SVG; browsers read it at /favicon.ico too), for an
+ *  app without a favicon.ico of its own */
+function defaultFavicon(method: string): Response {
+  return new Response(method === "HEAD" ? null : FAVICON_SVG, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
+}
+
 /** Serve a request with the record's version: turned off, not live, a
  *  static app, a worker app's images, a worker app without the plan (the
  *  website's files stay readable), or the app's sandbox. An app error is
@@ -811,6 +819,10 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     const mine = made();
     if (mine) return { response: mine, kind: "static", lines };
   }
+  // No favicon of its own: ours, so the tab has an icon and the browser's
+  // request isn't a 404 in the app's error count
+  const wantsFavicon = (request.method === "GET" || request.method === "HEAD") && new URL(request.url).pathname === FAVICON_PATH;
+  if (wantsFavicon && fromFiles && !v.files.includes("favicon.ico")) return { response: defaultFavicon(request.method), kind: "static", lines };
   // A sign-up form on a site served from files (a static app, or the
   // website without the plan): OpenPolsia saves it (static-signups.ts)
   if (deps.signup && isSignupRequest(request) && (v.kind === "static" || (rec.tier !== "paid" && rec.main))) {
@@ -840,6 +852,10 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   }
   try {
     const response = await runCaptured(() => deps.run(request), request, lines);
+    if (wantsFavicon && response.status === 404) {
+      response.body?.cancel().catch(() => {});
+      return { response: defaultFavicon(request.method), kind: "worker", lines };
+    }
     // The app has no robots.txt or sitemap.xml of its own: ours
     if (ownFile && response.status === 404 && !rec.budget) {
       const mine = made();
