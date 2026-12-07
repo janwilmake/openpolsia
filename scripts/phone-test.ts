@@ -679,15 +679,18 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   await meterPhoneUsage(env);
   assert.equal(q(db, `SELECT user_id FROM wallet_ledger WHERE kind = 'phone'`)[0].user_id, "u2");
   assert.equal(balance(db), 30, "the old owner's wallet untouched");
-  // Calls still running: 30 minutes of 2 calls at the in-flight rate reach a $10 cap
+  // Legs still running: 30 minutes each at the in-flight rate; the second would pass the $10 cap, so it is ended (no stop)
   const start = new Date(Date.now() - 30 * 60_000).toUTCString();
   tw.running = [
     { sid: "CA" + "1".repeat(32), status: "in-progress", start_time: start, direction: "outbound-api" },
     { sid: "CA" + "2".repeat(32), status: "in-progress", start_time: start, direction: "outbound-api" }
   ];
   await phoneTick(env);
-  assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "cap");
-  assert.ok(callsTo(/Calls\/CA1+\.json/, "POST").some((c) => c.form.get("Status") === "completed"), "ended before the suspension");
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "active", "estimates never stop the line");
+  assert.equal(q(db, `SELECT user_id FROM phone_account`)[0].user_id, "u2", "the owner written back (a deleted company's last charge)");
+  const endedNow = callsTo(/Calls\/CA\w+\.json/, "POST").map((c) => c.url.pathname);
+  assert.equal(endedNow.length, 1);
+  assert.match(endedNow[0], /CA2+\.json/);
   // Too long a call is ended, without a stop
   resetTwilio();
   const g = freshDb(30);
@@ -697,8 +700,8 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   await setDailyCap(genv, "c1", 5000);
   await phoneTick(genv);
   assert.ok(callsTo(/Calls\/CA3+\.json/, "POST").some((c) => c.form.get("Status") === "completed"));
-  // Strangers calling in (and the forwarded legs) never stop the line; the
-  // apps' own calls beyond the limit: the newest ended, no stop
+  // Strangers calling in never stop the line; outbound legs (the apps' own
+  // and forwarded ones) past the limit: the newest ended, no stop
   const old = new Date(Date.now() - 90_000).toUTCString();
   const fresh = new Date(Date.now() - 10_000).toUTCString();
   tw.running = [
@@ -710,7 +713,9 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   await setDailyCap(genv, "c1", 5000);
   await phoneTick(genv, Date.now() + 1000);
   const ended = callsTo(/Calls\/CA\w+\.json/, "POST").map((c) => c.url.pathname.split("/").pop()!.slice(0, -5));
-  assert.deepEqual(ended.sort(), ["CA" + "0".padStart(32, "c"), "CA" + "1".padStart(32, "c")].map((s, i) => "CA" + String(PHONE.maxConcurrentCalls + i).padStart(32, "c")).sort(), "only the 2 newest app calls");
+  assert.equal(ended.length, 30 + PHONE.maxConcurrentCalls + 2 - PHONE.maxConcurrentCalls, "every outbound leg past the limit (forwarded ones too)");
+  assert.ok(!ended.some((s) => s.endsWith("a") || /^CAa+\d+$/.test(s)), "inbound calls are left alone");
+  for (const i of [PHONE.maxConcurrentCalls, PHONE.maxConcurrentCalls + 1]) assert.ok(ended.includes("CA" + String(i).padStart(32, "c")), "the newest app calls among them");
   assert.equal((await phoneAccount(g.d1, "c1"))!.status, "active");
   tw.running = [];
   // The daily cap: not above the company's monthly wallet cap ($50 by default)

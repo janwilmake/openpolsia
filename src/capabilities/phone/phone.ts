@@ -157,6 +157,8 @@ export interface PhoneAccountRow {
   daily_cap_cents: number;
   warned_at: string | null;
   checked_at: string | null;
+  /** phone_account.user_id as stored (user_id is the company's owner now) */
+  paid_by?: string;
   created_at: string;
   updated_at: string;
 }
@@ -194,7 +196,7 @@ export function phoneOnFor(env: PhoneEnv, company: { id: string; slug?: string |
 /** phone_account's columns, with user_id the company's owner now: after an
  *  ownership transfer (members.ts) the new owner's wallet pays, never the
  *  one who turned phone on. */
-const ACCOUNT_COLS = `a.*, COALESCE((SELECT c.user_id FROM "company" c WHERE c.id = a.company_id), a.user_id) AS user_id`;
+const ACCOUNT_COLS = `a.*, a.user_id AS paid_by, COALESCE((SELECT c.user_id FROM "company" c WHERE c.id = a.company_id), a.user_id) AS user_id`;
 
 export async function phoneAccount(db: D1Database, companyId: string): Promise<PhoneAccountRow | null> {
   return db.prepare(`SELECT ${ACCOUNT_COLS} FROM phone_account a WHERE a.company_id = ?`).bind(companyId).first<PhoneAccountRow>();
@@ -544,7 +546,10 @@ async function endCalls(creds: TwilioCreds, accountSid: string, only?: (c: any) 
     let n = 0;
     for (const c of calls) {
       if (!c?.sid || (only && !only(c))) continue;
-      await twilio(who, "POST", `${acct(accountSid)}/Calls/${c.sid}.json`, { Status: "completed" }).then(() => n++, () => {});
+      const end = (k: TwilioCreds) => twilio(k, "POST", `${acct(accountSid)}/Calls/${c.sid}.json`, { Status: "completed" });
+      await end(who)
+        .catch((e) => (main && who !== main ? end(main) : Promise.reject(e)))
+        .then(() => n++, () => {});
     }
     return n;
   }
@@ -985,30 +990,40 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     return;
   }
   // The owner who pays, kept here too (a deleted company's last charge)
-  if (row.user_id !== el.company.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ?`).bind(el.company.user_id, row.company_id).run();
+  if (row.paid_by !== el.company.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ?`).bind(el.company.user_id, row.company_id).run();
   const available = await availableUsd(env.DB, row.user_id);
   const creds = await subCreds(env, row);
   const monthCap = await companyCap(env.DB, row.company_id);
   if (row.status === "active") {
     if (!creds) return;
-    // Calls the apps placed that are still running aren't in the usage
-    // yet: counted by their minutes so far. Too long ones are ended, and
-    // beyond the concurrent limit the newest are ended. Calls from outside
-    // (and their forwarded legs) count only once rated: a stranger can't
-    // stop the line by calling it
+    // Outbound legs still running (placed by apps, or dialled by TwiML:
+    // forwarded calls too) aren't in the usage until they end: each counts
+    // by its minutes so far. Too long ones are ended; so are the newest
+    // legs past the concurrent limit, and the newest legs whose estimate
+    // would pass today's cap. Estimates never stop the line (a stranger
+    // calling in can't); only rated spend does
     const running = await runningCalls(creds, row.account_sid!).catch(() => [] as any[]);
     const minutes = (c: any) => {
       const t = Date.parse(String(c?.start_time || c?.date_created || ""));
       return Number.isFinite(t) ? Math.max(0, (now - t) / 60_000) : 0;
     };
-    const placed = running.filter((c) => c?.direction === "outbound-api" && !c?.parent_call_sid).sort((a, b) => minutes(b) - minutes(a));
-    const tooMany = new Set(placed.slice(PHONE.maxConcurrentCalls).map((c) => c.sid));
-    if (tooMany.size || running.some((c) => minutes(c) > PHONE.maxCallMinutes)) {
-      await endCalls(creds, row.account_sid!, (c) => tooMany.has(c.sid) || minutes(c) > PHONE.maxCallMinutes, mainCreds(env));
+    const rated = await todaySpend(creds);
+    const legs = running.filter((c) => String(c?.direction || "").startsWith("outbound")).sort((a, b) => minutes(b) - minutes(a));
+    const end = new Set(running.filter((c) => minutes(c) > PHONE.maxCallMinutes).map((c) => c.sid));
+    let inFlight = 0;
+    let kept = 0;
+    for (const c of legs) {
+      if (end.has(c.sid)) continue;
+      const cost = Math.ceil(minutes(c)) * PHONE.inFlightUsdPerMinute;
+      if (kept >= PHONE.maxConcurrentCalls || (rated + inFlight + cost) * 100 >= row.daily_cap_cents) end.add(c.sid);
+      else {
+        kept++;
+        inFlight += cost;
+      }
     }
-    const inFlight = placed.filter((c) => !tooMany.has(c.sid)).reduce((sum, c) => sum + Math.ceil(minutes(c)) * PHONE.inFlightUsdPerMinute, 0);
-    const spent = (await todaySpend(creds)) + inFlight;
-    if (spent * 100 >= row.daily_cap_cents) {
+    if (end.size) await endCalls(creds, row.account_sid!, (c) => end.has(c.sid), mainCreds(env));
+    const spent = rated + inFlight;
+    if (rated * 100 >= row.daily_cap_cents) {
       await suspendPhone(env, row.company_id, "cap", now);
       return;
     }
