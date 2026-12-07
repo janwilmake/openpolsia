@@ -750,7 +750,7 @@ await test("a founder's email: stored in the inbox, no chat turn (no /inbound/fo
 await test("the MCP instructions and sendMessage don't point the founder at the company chat (there is none)", () => {
   const mcpSrc = readFileSync(join(ROOT, "src/mcp/mcp.ts"), "utf8");
   assert.ok(!/shows as a line in the company|company chat, so the founder/.test(mcpSrc));
-  assert.match(mcpSrc, /recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed/);
+  assert.match(mcpSrc, /recorded, with who made it, in the company's activity \(members activity\), which the founder doesn't read on their own: tell the founder yourself what you changed/);
   const op = readFileSync(join(ROOT, "src/mcp/tools/company.ts"), "utf8");
   assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
 });

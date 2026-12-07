@@ -1,6 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, googleSignInRedirect, pruneSessions } from "./platform/auth";
+import { createAuth, googleSignInRedirect, pruneSessions, type Auth } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
 import { movedPageHTML, movedNotice } from "./platform/pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -55,6 +55,7 @@ import { renderPricePage } from "./platform/pages/price-pages";
 import { feeOverRateAlert } from "./capabilities/payments/fee";
 import { reconcileUsage } from "./platform/usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
+import { pruneAudit, recordAudit } from "./platform/audit";
 import { rollupFounderActivity } from "./platform/retention";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
@@ -67,7 +68,7 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from "./mcp/mcp-members";
-import { companyWithRole } from "./platform/members";
+import { companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
@@ -289,6 +290,8 @@ export default {
           .then(() => pruneMcpCalls(env.DB))
           .catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120)))
       );
+      // The companies' activity older than a year (audit.ts)
+      ctx.waitUntil(pruneAudit(env.DB).catch((e) => console.log("audit prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
@@ -542,15 +545,15 @@ export default {
     // --- Domains bought here: the page, the purchase form, renewal, transfer
     // out, DNS (domain-sales-routes.ts; nothing without CF_REGISTRAR_TOKEN) ---
     const salesRes = await handleDomainSalesRoutes(request, env, url, auth);
-    if (salesRes) return salesRes;
+    if (salesRes) return auditPage(request, env, url, auth, ctx, salesRes);
 
     // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
     const domainRes = await handleDomainRoutes(request, env, url, auth);
-    if (domainRes) return domainRes;
+    if (domainRes) return auditPage(request, env, url, auth, ctx, domainRes);
 
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
-    if (mailRes) return mailRes;
+    if (mailRes) return auditPage(request, env, url, auth, ctx, mailRes);
 
     // --- Unsubscribe from a company's app email: the List-Unsubscribe link
     // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
@@ -761,3 +764,29 @@ export default {
     }
   }
 };
+
+/** A change on a company's page (/api/company/<id>/..., not a GET): in the
+ *  company's activity (audit.ts) with the signed-in person, when they are in
+ *  the company and the route didn't turn them away. The response as it is. */
+async function auditPage(request: Request, env: Env, url: URL, auth: Auth, ctx: ExecutionContext, res: Response): Promise<Response> {
+  if (request.method === "GET" || request.method === "HEAD" || res.status === 401 || res.status === 403 || res.status === 404) return res;
+  const m = url.pathname.match(/^\/api\/company\/([^/]+)\/(.{1,120})$/);
+  if (!m) return res;
+  ctx.waitUntil(
+    (async () => {
+      const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+      if (!session || !(await roleOf(env.DB, m[1], session.user.id))) return;
+      await recordAudit(env.DB, {
+        companyId: m[1],
+        kind: "user",
+        actorId: session.user.id,
+        label: session.user.email || null,
+        via: "page",
+        action: `page ${request.method}`,
+        detail: `/${m[2]}`,
+        ok: res.ok || (res.status >= 300 && res.status < 400)
+      });
+    })().catch((e) => console.log("page audit failed", String(e).slice(0, 120)))
+  );
+  return res;
+}

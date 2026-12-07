@@ -5,6 +5,7 @@ import { forgetMeet } from "../capabilities/meet/meet-events";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { forgetMembers } from "./members";
+import { forgetAudit } from "./audit";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -144,6 +145,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
 
   // ... and its team: members, invites, a transfer waiting (members.ts)
   await forgetMembers(env.DB, companyId).catch((e) => console.log("members forget on company delete failed", String(e).slice(0, 120)));
+  // ... and its activity (audit.ts)
+  await forgetAudit(env.DB, companyId).catch((e) => console.log("audit forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   await clearIdentity(env.DB, companyId);
   await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).run();

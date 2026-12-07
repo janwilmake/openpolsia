@@ -3,6 +3,7 @@
 // decision only the founder can make); the founder approves, edits or
 // rejects it on the dashboard, in chat or by email.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
 import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
@@ -18,8 +19,41 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   origin TEXT NOT NULL DEFAULT 'operator',
   created_at TEXT NOT NULL,
   decided_at TEXT,
-  result TEXT
+  result TEXT,
+  proposed_by TEXT,
+  decided_by TEXT,
+  decided_via TEXT
 )`;
+
+/** Who proposed and who decided a card (multiplayer v1, step 2): columns a
+ *  company DO made before them gets (company-do.ts ensureInit). proposed_by:
+ *  the email of the person whose agent made it (NULL: an app, a scheduled
+ *  run, a call or OpenPolsia itself: origin says which); decided_by: the
+ *  email of who approved or rejected it (a colleague's link: their name),
+ *  decided_via: mcp, link or colleague link. */
+export const CARD_PEOPLE_COLUMNS: [string, string, string][] = [
+  ["card", "proposed_by", "TEXT"],
+  ["card", "decided_by", "TEXT"],
+  ["card", "decided_via", "TEXT"]
+];
+
+// The person a tool call runs for (the company DO's mcpCall): every card
+// made during that call names them as its proposer. AsyncLocalStorage, so
+// two calls at once in one DO (each awaiting the network) never mix up.
+const proposer = new AsyncLocalStorage<string>();
+/** Run fn with who (an email) as the proposer of the cards it makes. */
+export function withProposer<T>(who: string | null | undefined, fn: () => T): T {
+  return who ? proposer.run(String(who).slice(0, 320), fn) : fn();
+}
+/** The proposer of a card made now, or null. */
+export const cardProposer = (): string | null => proposer.getStore() ?? null;
+
+/** Record who decided a card, once it has left pending (approved,
+ *  scheduled, sending, rejected, done). */
+export function markDecidedBy(sql: any, id: string, who: string | null | undefined, via: string): void {
+  if (!who) return;
+  sql.exec("UPDATE card SET decided_by = ?, decided_via = ? WHERE id = ? AND status != 'pending'", String(who).slice(0, 320), via.slice(0, 32), id);
+}
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 /** newsletter: only sendToList makes one (newsletter.ts), never proposeCard */
@@ -584,6 +618,8 @@ export function formatCard(row: any, slug: SiteRef) {
     created_at: row.created_at as string,
     decided_at: (row.decided_at as string) || null,
     result: (row.result as string) || null,
+    proposed_by: (row.proposed_by as string) || null,
+    decided_by: (row.decided_by as string) || null,
     ...(row.kind === "post" ? { links: postLinks(payload, slug) } : {})
   };
 }
@@ -652,14 +688,15 @@ export function createCard(
   }
   const id = crypto.randomUUID();
   sql.exec(
-    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, proposed_by) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
     id,
     kind,
     title,
     str(input.body, 2000),
     JSON.stringify(p),
     origin,
-    new Date().toISOString()
+    new Date().toISOString(),
+    cardProposer()
   );
   if (origin === "customer_email") sql.exec("UPDATE email SET needs_reply = 0 WHERE id = ?", p.inReplyToEmailId);
   return { card: formatCard(getCard(sql, id), slug) };

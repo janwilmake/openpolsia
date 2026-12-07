@@ -66,12 +66,13 @@ import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, 
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { noteSkillUse, type SkillUse } from "./mcp-skill-use";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
-import { withToolMeta } from "./mcp-tool-meta";
+import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { planPriceText } from "../capabilities/payments/stripe";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
+import { emailOf, recordAudit } from "../platform/audit";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -177,8 +178,8 @@ export function mcpInstructions(
     // A company an agent trial started and the founder kept (mcp-trial.ts)
     ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt
-      ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, stripeEvents). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`
-      : `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). Posts wait too: a post card (proposeCard kind post) goes out on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page only when the founder approves it (or, with scheduledAt, at the time they approved), from the accounts they connected (connectSocial; a colleague's own account, inviteSocial: also when that colleague approves it from their email); listPosts shows what went out, with its numbers; TikTok also needs the founder's own choices for the post (listSocialAccounts shows them: ask, never assume). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
+      ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, stripeEvents). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded, with who made it, in the company's activity (members activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`
+      : `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). Posts wait too: a post card (proposeCard kind post) goes out on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page only when the founder approves it (or, with scheduledAt, at the time they approved), from the accounts they connected (connectSocial; a colleague's own account, inviteSocial: also when that colleague approves it from their email); listPosts shows what went out, with its numbers; TikTok also needs the founder's own choices for the post (listSocialAccounts shows them: ask, never assume). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded, with who made it, in the company's activity (members activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`,
     chatgpt
       ? `The founder's account: activateCompany (which companies the paid plan covers; the plans: ${pricingUrl(origin)}), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks). members: the company's team (invite people by email as member or admin, remove them, hand the company over to one of them; seats are free).`
       : "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), the usage wallet (wallet: prepaid credit that pays apps' use above the usage each paid company's plan includes (whoami appBudget.includedUsd); topUpLink, setWalletCap and autoRecharge, where adding money and raising limits are links the founder opens), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks). members: the company's team (invite people by email as member or admin, remove them, hand the company over to one of them; seats are free). Building it for a client: put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.",
@@ -520,8 +521,13 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       }
       // A company tool's company argument: this call's company (else the request's)
       let named: McpCompany | null = null;
+      // For the company's activity (audit.ts): a company tool, and a company
+      // argument that named none of the caller's companies
+      let companyTool = false;
+      let badRef = false;
+      let acting: Awaited<ReturnType<typeof actingAs>> | null = null;
       try {
-        const companyTool = APP_TOOL_NAMES.includes(name) || (await mcpToolListWithoutCompany()).some((t) => t.name === name);
+        companyTool = APP_TOOL_NAMES.includes(name) || (await mcpToolListWithoutCompany()).some((t) => t.name === name);
         let callArgs: Record<string, unknown> = args;
         let refused: McpCallAnswer | null = null;
         if (companyTool && Object.prototype.hasOwnProperty.call(args, COMPANY_ARG)) {
@@ -531,7 +537,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
             named = await findCompany(env.DB, grant.user_id, ref);
             // An eval run's grant: only its own eval company (isEvalGrant)
             if (named && isEvalGrant(grant) && named.id !== grant.company_id) named = null;
-            if (!named) refused = notFound(ref);
+            if (!named) (refused = notFound(ref)), (badRef = true);
           }
         }
         const target = named ?? state.company;
@@ -560,11 +566,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         const own = refused ?? (await runAccountTool(env, (p) => ctx.waitUntil(p), named ? { ...state, company: named } : state, name, callArgs));
         // Who acts (members.ts): for anyone but the owner, their email for
         // the company's log (attribution)
-        const acting = !own && target ? await actingAs(env.DB, grant.user_id, target) : null;
+        acting = !own && target ? await actingAs(env.DB, grant.user_id, target) : null;
         const actor = acting?.actor;
         const app =
           !own && target
-            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor }, name, callArgs)
+            ? await runAppTool({ env, waitUntil: (p) => ctx.waitUntil(p), userId: grant.user_id, grantId: grant.id, origin: issuer, company: target, stub: stubOf(target.id) as unknown as McpAppStub, actor, who: acting?.who }, name, callArgs)
             : null;
         if (own) answer = own;
         else if (app) answer = app;
@@ -618,6 +624,25 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           ...(companyId && ok && !ACCOUNT_TOOL_NAMES.includes(name) ? [companyUsedStatement(env.DB, companyId, 60_000)] : [])
         ]).catch((e) => console.error("mcp call log failed", String(e).slice(0, 200)))
       );
+      // The company's activity (audit.ts): each change, also a refused one,
+      // with the person whose connection made it (the owner's too)
+      if (companyId && !badRef && (companyTool || name === "members") && isAuditedCall(name, args)) {
+        const who = acting?.who;
+        ctx.waitUntil(
+          (async () =>
+            recordAudit(env.DB, {
+              companyId,
+              kind: "mcp",
+              actorId: grant.user_id,
+              label: who ?? (await emailOf(env.DB, grant.user_id)),
+              via: grant.client_name,
+              action: asked.slice(0, 64),
+              detail: argsSummary(askedArgs, asked),
+              ok,
+              at: new Date(started).toISOString()
+            }))()
+        );
+      }
       if ("unknownTool" in answer) return reply(rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}`));
       return done(answer);
     }
