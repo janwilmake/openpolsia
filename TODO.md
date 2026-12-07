@@ -116,6 +116,7 @@ The rule: ads must scale programmatically to thousands of founders on our accoun
 
 ## In progress (Claude)
 
+- [ ] **Phone assistants** (`research/phone-assistants.md`, 7 Dec): guide pages `/phone`, `/pally` (text "Connect the MCP server …"), `/poke` (prefilled add link), phone sections on `/claude` and `/gemini`; advertise `offline_access`; a long-lived revocable token for header-only clients; forgiving refresh tokens (needs review); tool replies within ~25 s for voice. Jan: publish a Poke Kitchen recipe (needs a Poke account); ask Pally's founders to recognise Firmkit by name.
 - [ ] **Business types** (`research/business-types.md`, order agreed by Jan 7 Dec): recipe batch D in review (the client-work skill, #231; after merge run its five `skill-client-work-*` evals), then multiplayer v1 with ownership transfer (agency handover), Google login for apps, VAT, newsletter sequences. No agency plan or volume price for now (pricing stays simple until there are paying customers). Fit check (companion MCPs per gap): in progress.
 - [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205)): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; its previews are only on firmkit.dev; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
   - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
