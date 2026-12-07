@@ -1453,7 +1453,7 @@ export class CompanyDO extends DurableObject<Env> {
     const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
     // Counted with Cloudflare's own numbers, which were higher than ours
     // (only while it counts: RECONCILE_ENFORCE)
-    const cloud = s.cloudCost !== null && s.cost > s.ourCost
+    const cloud = s.cloudCost !== null && s.cost - s.markup > s.ourCost
       ? ` This uses Cloudflare's own measurement of your app databases (through ${new Date(s.cloudThrough + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}), which came out higher than OpenPolsia's count (${usd(s.ourCost)}).`
       : "";
     const w = s.wallet;

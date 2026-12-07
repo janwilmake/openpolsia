@@ -508,6 +508,7 @@ await test("usage mark-up in the budget: unset or before the date, identical pri
   near(s.ratio, (16.5 + want) / 30, "of $10 included + $20 held");
   near(u.costOf("2027-01", false, jan, 10), 16.5 + want, "booking: the same cost");
   near(u.costOf("2027-01", false, jan), 16.5, "without an included amount: the cost itself (reports)");
+  assert.equal(u.status("free", jan).markup, 0, "a free company stops at its included amount: no mark-up shown");
   // The month before the start keeps its price, also when booked later
   u.add("shop", { rows_written: 20e6 }, dec);
   near(u.costOf("2026-12", false, jan, 10), 20, "December: at cost");

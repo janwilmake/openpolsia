@@ -3483,7 +3483,8 @@ export class CompanyApps {
     // Looked at again when this report may cross 80% or 100% (or a second
     // after the last look)
     const c = this.usageCache?.status;
-    const next = c ? c.cost + extra : 0;
+    // (with the mark-up, cost + 10% above the included amount)
+    const next = c ? c.cost + (c.markup > 0 || c.cost + extra > c.included ? extra * (1 + USAGE_MARKUP_BPS / 10_000) : extra) : 0;
     // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
     const crosses =
       !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));

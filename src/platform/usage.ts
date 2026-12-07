@@ -183,7 +183,10 @@ const OWN_MARKUP: ReadonlySet<string> = new Set(Object.keys(MEET_LIST_PRICES));
  *  after USAGE_MARKUP_FROM (an ISO time, UTC). Usage is counted per month,
  *  so a time inside a month starts it with the next month: never before
  *  the time the founders were told. Unset, empty or not a time: never
- *  (Infinity), and prices stay at cost. */
+ *  (Infinity), and prices stay at cost. Set it before that month starts:
+ *  a month that started already would be marked up as a whole.
+ *  Calls are exempt in proportion to the month's whole cost (markupOf):
+ *  the included amount isn't tied to any metric. */
 export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string }): number {
   const raw = String(env.USAGE_MARKUP_FROM || "").trim();
   const t = raw ? Date.parse(raw) : NaN;
@@ -821,7 +824,8 @@ export class CompanyUsage {
     const cost = useCloud ? cloudCost! : ours;
     const included = this.capOf(tier, raise);
     // Above the included amount, from USAGE_MARKUP_FROM on: cost + 10%
-    const markup = markupOf(cost, included, monthMarkedUp(month, this.markupFrom));
+    // (paid companies: a free one stops at its included amount, no wallet)
+    const markup = markupOf(cost, included, tier === "paid" && monthMarkedUp(month, this.markupFrom));
     const billed = cost.total + markup;
     // The wallet (paid companies): what it granted, never above the cap;
     // frozen (balance below zero), only what was used already
