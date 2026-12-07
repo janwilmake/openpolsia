@@ -37,6 +37,7 @@
 // lists saved and notSaved ({path, reason}) as justBash
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
+import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
@@ -324,6 +325,22 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
       .run()
       .catch((e) => console.error("mcp upload log failed", String(e).slice(0, 200)))
   );
+  // The company's activity (audit.ts): who uploaded what
+  if (saved || trashed) {
+    ctx.waitUntil(
+      (async () =>
+        recordAudit(env.DB, {
+          companyId: owned.id,
+          kind: "mcp",
+          actorId: grant.user_id,
+          label: await emailOf(env.DB, grant.user_id),
+          via: grant.client_name,
+          action: "upload",
+          detail: argsSummary({ folder: u.folder, path: u.path ?? undefined, replace: u.replace, saved, trashed }),
+          ok: out.status < 400
+        }))()
+    );
+  }
   return answer(out.body, out.status);
 }
 

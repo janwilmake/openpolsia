@@ -30,6 +30,7 @@
 // Overwritten documents keep their earlier version in the trash as an
 // edit's (keepEditVersion); the company's log (chat-note.ts) gets one
 // running note per drop zone.
+import { recordAudit } from "../platform/audit";
 import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, relPath, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
 import { newTitleError } from "../platform/doc-store";
@@ -184,13 +185,18 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
   const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadFilesStub;
   const started = Date.now();
-  const log = (args: Record<string, unknown>, ok: boolean) =>
+  const log = (args: Record<string, unknown>, ok: boolean) => {
     ctx.waitUntil(
       env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
         .bind(new Date(started).toISOString(), owned.id, grant.id, grant.client_name, "upload-files", argsSummary({ folder: row.folder, ...args }), ok ? 1 : 0, Date.now() - started)
         .run()
         .catch((e) => console.error("upload-files log failed", String(e).slice(0, 200)))
     );
+    // The company's activity (audit.ts): who uploaded what
+    ctx.waitUntil(
+      recordAudit(env.DB, { companyId: owned.id, kind: "mcp", actorId: grant.user_id, label: caller.who ?? null, via: grant.client_name, action: "upload-files", detail: argsSummary({ folder: row.folder, ...args }), ok })
+    );
+  };
   const ourFault = (e: unknown): UploadAnswer => {
     console.error("upload-files failed", String((e as Error)?.message || e).slice(0, 200));
     return { status: 500, body: { error: "Something went wrong on our side. Try again in a minute." } };

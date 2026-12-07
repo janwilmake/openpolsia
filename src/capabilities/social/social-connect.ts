@@ -85,6 +85,7 @@
 //                                     on to it (303); the account is stored
 //                                     as the colleague's, each network once
 //   /connect/approve/<t>, /leave/<t>  their signed approval and leave links
+import { recordAudit, recordGrantAudit } from "../../platform/audit";
 import { googleSignInRedirect, type Auth } from "../../platform/auth";
 import { argsSummary } from "../../mcp/mcp";
 import { liveGrant } from "../../mcp/mcp-oauth";
@@ -603,6 +604,12 @@ async function store(
       .bind(new Date(now).toISOString(), link.company_id, link.grant_id, still.clientName, "socialConnect", argsSummary({ network }), 1, Date.now() - now)
       .run()
       .catch((e) => console.error("social connect log failed", String(e).slice(0, 200)))
+  );
+  // The company's activity (audit.ts): a colleague by their name, else the connection's person
+  ctx.waitUntil(
+    as.kind === "colleague"
+      ? recordAudit(env.DB, { companyId: link.company_id, kind: "colleague", label: String(as.label || "").slice(0, 60) || null, via: "link", action: "socialConnect", detail: argsSummary({ network }) })
+      : recordGrantAudit(env.DB, link.grant_id, { companyId: link.company_id, via: "link", action: "socialConnect", detail: argsSummary({ network }) })
   );
   if (as.kind === "colleague") {
     return page(

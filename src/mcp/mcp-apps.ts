@@ -41,6 +41,7 @@
 // grant and that the user owns the company; the company DO's side is two
 // RPC methods (mcpFounderCard, mcpAppData in company-do.ts) that call the
 // functions here and in founder-cards.ts.
+import { emailOf } from "../platform/audit";
 import {
   listCards,
   wrapUntrusted,
@@ -192,6 +193,7 @@ const CARD_SCHEMA = obj(
     title: STR,
     body: STR,
     from: { type: "string", description: "Who made it: customer email (a reply drafted from one), connected agent, or the platform itself" },
+    proposedBy: { type: "string", description: "The email of the person whose agent proposed it (absent: an app, a scheduled run or the platform)" },
     status: { type: "string", description: "pending, or sending (being sent now)" },
     approve: CHOICE,
     reject: CHOICE,
@@ -398,11 +400,11 @@ export type McpAppCompany = Pick<McpCompany, "id" | "slug" | "name">;
 
 /** The company DO's RPC methods these tools use (company-do.ts). */
 export interface McpAppStub {
-  mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer>;
+  mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput, by?: string): Promise<FounderCardAnswer>;
   mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
   mcpAccountNote(what: string, actor?: string): Promise<void>;
-  mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }): Promise<{ cardId: string; existing: boolean } | { error: string }>;
+  mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }, by?: string): Promise<{ cardId: string; existing: boolean } | { error: string }>;
 }
 
 /** The headers the dashboard's requests carry (the worker sets them after
@@ -507,6 +509,8 @@ export interface CardView {
   title: string;
   body: string;
   from: "OpenPolsia" | "customer email" | "connected agent" | "a call";
+  /** The email of the person whose agent proposed it (cards.ts proposed_by) */
+  proposedBy?: string;
   /** sending: being sent or run now (no buttons) */
   status: string;
   approve: { label: string; does: string };
@@ -612,6 +616,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     title: w("title", c.title),
     body: w("body", c.body || ""),
     from: (c.origin === "meeting" ? "a call" : untrusted ? "customer email" : c.origin === "mcp" ? "connected agent" : "OpenPolsia") as CardView["from"],
+    ...(c.proposed_by ? { proposedBy: c.proposed_by } : {}),
     status: c.status,
     text: null,
     answer: false,
@@ -832,7 +837,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
 
 /** One card as text. */
 function cardText(v: CardView, n?: number): string {
-  const lines = [`${n ? `${n}. ` : ""}[${v.tag}] ${v.title} (id ${v.id})${v.from !== "OpenPolsia" ? ` from ${v.from}` : ""}${v.status === "sending" ? ", being sent now" : ""}`];
+  const lines = [`${n ? `${n}. ` : ""}[${v.tag}] ${v.title} (id ${v.id})${v.from !== "OpenPolsia" ? ` from ${v.from}` : ""}${v.proposedBy ? `, proposed by ${v.proposedBy}` : ""}${v.status === "sending" ? ", being sent now" : ""}`];
   if (v.body) lines.push(v.body);
   for (const [k, val] of v.details) lines.push(`${k}: ${val}`);
   if (v.text && v.kind !== "decision" && v.kind !== "other") lines.push(`${v.text.label} (editable, decideCard text):\n${v.text.value}`);
@@ -908,9 +913,16 @@ export interface AppToolContext {
   stub: McpAppStub;
   /** Who acts, when not the owner (their email, for the company's log) */
   actor?: string;
+  /** The caller's email when they aren't the owner (byOf: the owner's too) */
+  who?: string;
 }
 
 /** tools/call of an app tool; null: not one of them. */
+/** The caller's email, the owner's too: who decided or proposed a card. */
+async function byOf(x: AppToolContext): Promise<string | undefined> {
+  return x.who ?? (await emailOf(x.env.DB, x.userId)) ?? undefined;
+}
+
 export async function runAppTool(x: AppToolContext, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   if (!APP_TOOL_NAMES.includes(name)) return null;
   const bad = checkArgs(name, a);
@@ -1035,7 +1047,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     decision === "edit"
       ? { edits }
       : { action: decision === "approve" ? (card.kind === "post" && !posts ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}) };
-  const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input);
+  const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input, await byOf(x));
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
@@ -1077,7 +1089,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
   // Allowing lets an app move live money: only the founder's click on a
   // confirm link does it (stripe-approval-link.ts), as for the app's own card
   if (act === "allow") {
-    const card = await x.stub.mcpAppRuleCard(company, { app: rule.app, kind: rule.kind, allows: rule.allows });
+    const card = await x.stub.mcpAppRuleCard(company, { app: rule.app, kind: rule.kind, allows: rule.allows }, await byOf(x));
     if ("error" in card) return fail(`No card can be added now: ${card.error}`);
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: card.cardId });
     if ("error" in link) return fail(link.error);

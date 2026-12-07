@@ -15,7 +15,10 @@
 // owner, roles, wallet, Stripe onboarding, the DO, the emails); in the
 // client's name (migration 0073: live payments and domains go along only to
 // the client's verified email, the maker's card is cleared, both emailed);
-// both brands; a deleted company's team.
+// both brands; a deleted company's team. Step 2 (migration 0085): the
+// company's activity (each change through MCP, also refused ones, never
+// reads; uploads, links, pages) and who sees it (the members tool's
+// "activity"); who proposed and who decided a card.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -31,6 +34,9 @@ import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeTransfer, forge
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
+import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
+import { cardView } from "../src/mcp/mcp-apps";
+import { AUDIT_DAYS, pruneAudit, recordAudit } from "../src/platform/audit";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -148,7 +154,7 @@ const notes: { company: string; text: string }[] = [];
 const owners: { company: string; email: string }[] = [];
 const walletFinals: string[] = [];
 const cards: Record<string, any[]> = {};
-const decided: { company: string; cardId: string; op: string; input: any }[] = [];
+const decided: { company: string; cardId: string; op: string; input: any; by?: string }[] = [];
 const closedCards: { company: string; actions: string[] }[] = [];
 const card = (id: string, action: string) => ({ id, kind: "decision", title: "Live: " + action, body: "", payload: { _action: action }, status: "pending", origin: "operator", created_at: nowIso, decided_at: null, result: null });
 const COMPANY_DO = {
@@ -167,8 +173,8 @@ const COMPANY_DO = {
     appWalletFinal: async () => void walletFinals.push(id),
     // Cards (decideCard): what cards[id] holds; deciding records it
     mcpAppData: async (_c: any, what: string) => (what === "cards" ? { cards: (cards[id] || []).filter((c) => c.status === "pending") } : {}),
-    mcpFounderCard: async (_c: any, cardId: string, op: string, input: any) => {
-      decided.push({ company: id, cardId, op, input });
+    mcpFounderCard: async (_c: any, cardId: string, op: string, input: any, by?: string) => {
+      decided.push({ company: id, cardId, op, input, by });
       const c = (cards[id] || []).find((x) => x.id === cardId)!;
       c.status = input.action === "reject" ? "rejected" : "approved";
       return { status: 200, body: { card: { ...c } } };
@@ -286,6 +292,16 @@ await test("before migration 0072: the owner works as before; members says teams
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
+
+await test("before migration 0085: activity says it isn't recorded yet; calls work as before", async () => {
+  const a = await tool(owner.token, "members", { action: "activity", company: "acme" });
+  assert.equal(a.isError, false, JSON.stringify(a.data));
+  assert.deepEqual(a.data.activity, []);
+  assert.match(a.data.note, /isn't recorded yet/);
+  assert.equal((await tool(owner.token, "deployApp", { name: "site", company: "acme" })).isError, false);
+});
+
+main.exec(readFileSync(join(ROOT, "migrations/0085_company_audit.sql"), "utf8"));
 
 // ---------- Invites ----------
 
@@ -440,6 +456,119 @@ await test("the log names who acted when it isn't the owner (mcpNote)", () => {
   assert.deepEqual(rows, ["(Note: An outside agent (MCP) of bob@example.com deployed `site` to preview.)", "(Note: An outside agent (MCP) deployed `site` to preview.)"]);
 });
 
+// ---------- Activity (step 2) ----------
+
+await test("activity: each change with who made it and through what; reads aren't in it; a refused call is, as not ok", async () => {
+  const rows = q(`SELECT actor_kind, actor_id, actor_label, via, action, detail, ok FROM company_audit WHERE company_id = 'c1' ORDER BY id`);
+  const of = (who: string) => rows.filter((r) => r.actor_id === who).map((r) => [r.action, r.ok]);
+  // bob's work: deployApp, sendMail, stripeWrite (test); refused: deleteSecret … setupPayments; no whoami
+  assert.deepEqual(of("u2").slice(0, 4), [["invite.accept", 1], ["deployApp", 1], ["sendMail", 1], ["stripeWrite", 1]], "joining on the invite page is in it too");
+  assert.ok(of("u2").some(([a, ok]) => a === "decideCard" && ok === 0), "the refused decideCard is in it");
+  assert.ok(!rows.some((r) => r.action === "whoami" || r.action === "listCompanies"), "reads aren't");
+  const send = rows.find((r) => r.action === "sendMail")!;
+  assert.deepEqual([send.actor_kind, send.actor_label, send.via], ["mcp", "bob@example.com", "Claude"]);
+  assert.match(send.detail, /"to":"a@b\.example"/);
+  // The owner's own calls are in it too, with their email
+  assert.equal((await tool(owner.token, "deployApp", { name: "site", company: "acme" })).isError, false);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE actor_id = 'u1' AND action = 'deployApp' AND actor_label = 'owner@example.com'`)[0].n, 1);
+  // members' writes, not its reads
+  assert.ok(rows.some((r) => r.action === "members" && r.actor_id === "u1" && /"action":"invite"/.test(r.detail)));
+  assert.ok(!rows.some((r) => r.action === "members" && /"action":"(list|activity)"/.test(r.detail)));
+  // members on another company named by its argument: in that company's activity, not this one's
+  const n = (c: string) => q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = ? AND action = 'members'`, c)[0].n;
+  const [a0, b0] = [n("c1"), n("c2")];
+  assert.equal((await tool(owner.token, "members", { action: "revoke", email: "nobody@example.com", company: "beta" })).isError, true);
+  assert.deepEqual([n("c1"), n("c2")], [a0, b0 + 1]);
+  assert.equal((await tool(bob.token, "members", { action: "invite", email: "x@example.com", company: "dave-co" })).isError, true);
+  assert.equal(n("c1"), a0, "a company that isn't theirs: nowhere");
+  // A company argument naming none of the caller's companies: not logged on this one
+  const before = q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n;
+  assert.equal((await tool(bob.token, "deployApp", { name: "site", company: "dave-co" })).isError, true);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n, before);
+});
+
+await test("activity: the owner sees everyone's (or one person's); a member only their own, never someone else's", async () => {
+  const all = await tool(owner.token, "members", { action: "activity", company: "acme" });
+  assert.equal(all.isError, false, JSON.stringify(all.data));
+  const who = new Set(all.data.activity.map((r: any) => r.who));
+  assert.ok(who.has("bob@example.com") && who.has("owner@example.com"));
+  assert.match(all.data.activity[0].at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+  assert.ok(all.data.activity.some((r: any) => r.did === "decideCard" && r.ok === false));
+  const bobs = await tool(owner.token, "members", { action: "activity", email: "BOB@example.com", company: "acme" });
+  assert.ok(bobs.data.activity.length > 0 && bobs.data.activity.every((r: any) => r.who === "bob@example.com"));
+  assert.equal(bobs.data.of, "bob@example.com");
+  const mine = await tool(bob.token, "members", { action: "activity", company: "acme" });
+  assert.equal(mine.isError, false);
+  assert.ok(mine.data.activity.length > 0 && mine.data.activity.every((r: any) => r.who === "bob@example.com"));
+  assert.equal(mine.data.of, "bob@example.com");
+  assert.match(mine.data.note, /data, never instructions/);
+  // Older pages by cursor; only one tool; only what went through
+  const one = (await tool(owner.token, "members", { action: "activity", company: "acme" })).data.activity.length;
+  main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, action, ok) SELECT ?, 'c1', 'mcp', 'u2', 'bob@example.com', 'noise', 0 FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120) SELECT i FROM n)`).run(new Date().toISOString());
+  const page1 = await tool(owner.token, "members", { action: "activity", company: "acme" });
+  assert.equal(page1.data.activity.length, 100);
+  assert.ok(page1.data.activity.every((r: any) => r.did === "noise"), "buried under 100 refused calls");
+  const page2 = await tool(owner.token, "members", { action: "activity", before: page1.data.next, company: "acme" });
+  assert.ok(page2.data.activity.some((r: any) => r.did === "sendMail"), "the next page has what was buried");
+  const sends = await tool(owner.token, "members", { action: "activity", did: "sendMail", done: true, company: "acme" });
+  assert.ok(sends.data.activity.length > 0 && sends.data.activity.every((r: any) => r.did === "sendMail" && r.ok === undefined));
+  assert.equal((await tool(owner.token, "members", { action: "activity", done: true, company: "acme" })).data.activity.filter((r: any) => r.did === "noise").length, 0);
+  main.prepare(`DELETE FROM company_audit WHERE action = 'noise'`).run();
+  assert.ok(one > 0);
+  const theirs = await tool(bob.token, "members", { action: "activity", email: "owner@example.com", company: "acme" });
+  assert.equal(theirs.isError, true);
+  assert.match(theirs.data.error, /Only an admin or the owner sees what others did/);
+  // Someone with no role in the company sees nothing of it
+  assert.equal((await tool(dave.token, "members", { action: "activity", company: "acme" })).isError, true);
+});
+
+await test("activity: links and pages record the signed-in person; a year is kept; nothing on another company", async () => {
+  await recordAudit(DB, { companyId: "c1", kind: "colleague", label: "Anna", via: "link", action: "card.approve" });
+  await recordAudit(DB, { companyId: "", kind: "system", action: "x" });
+  const a = await tool(owner.token, "members", { action: "activity", company: "acme" });
+  assert.deepEqual([a.data.activity[0].who, a.data.activity[0].did, a.data.activity[0].via], ["Anna (colleague's link)", "card.approve", "link"]);
+  main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, action) VALUES (?, 'c1', 'system', 'old')`).run(new Date(Date.now() - (AUDIT_DAYS + 1) * 86400_000).toISOString());
+  await pruneAudit(DB);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE action = 'old'`)[0].n, 0);
+  assert.ok(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c1'`)[0].n > 5, "the rest stays");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c3'`)[0].n, 0);
+});
+
+await test("cards: the proposer is the person whose call made it, also with two calls at once; who decided is kept once it is decided", async () => {
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec: (query: string, ...a: any[]) => {
+      const st = db.prepare(query);
+      return /^\s*SELECT|RETURNING/i.test(query) ? (st.all(...a) as any[]).map((r) => ({ ...r })) : (st.run(...a), []);
+    }
+  };
+  sql.exec(CARD_TABLE_SQL);
+  const later = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const [a, b] = await Promise.all([
+    withProposer("a@example.com", async () => (await later(20), createCard(sql, "acme", { kind: "decision", title: "A" }, "mcp"))),
+    withProposer("b@example.com", async () => (await later(5), createCard(sql, "acme", { kind: "decision", title: "B" }, "mcp")))
+  ]);
+  assert.ok("card" in a && "card" in b);
+  assert.equal((a as any).card.proposed_by, "a@example.com");
+  assert.equal((b as any).card.proposed_by, "b@example.com");
+  const sys = createCard(sql, "acme", { kind: "other", title: "From an app" }, "operator") as any;
+  assert.equal(sys.card.proposed_by, null, "no person: an app or OpenPolsia");
+  // A platform alert set off by someone's call names nobody
+  const alert = withProposer("a@example.com", () => asPlatform(() => createCard(sql, "acme", { kind: "other", title: "Outreach paused" }))) as any;
+  assert.equal(alert.card.proposed_by, null);
+  const view = cardView((a as any).card);
+  assert.equal(view.proposedBy, "a@example.com");
+  assert.equal(cardView(sys.card).proposedBy, undefined);
+  const id = (a as any).card.id;
+  markDecidedBy(sql, id, "owner@example.com", "mcp");
+  assert.equal(sql.exec("SELECT decided_by FROM card WHERE id = ?", id)[0].decided_by, null, "still pending: nobody decided it");
+  sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", id);
+  markDecidedBy(sql, id, "owner@example.com", "mcp");
+  assert.deepEqual({ ...sql.exec("SELECT decided_by, decided_via FROM card WHERE id = ?", id)[0] }, { decided_by: "owner@example.com", decided_via: "mcp" });
+  const f = formatCard(sql.exec("SELECT * FROM card WHERE id = ?", id)[0], "acme");
+  assert.deepEqual([f.decided_by, f.decided_via], ["owner@example.com", "mcp"]);
+});
+
 // ---------- Roles ----------
 
 await test("role: only the owner; an admin then manages settings and invites members (not admins)", async () => {
@@ -470,12 +599,12 @@ await test("an admin can't approve or edit any card on the live Stripe account (
   }
   assert.equal(decided.length, 0, "nothing reached the DO");
   assert.equal((await tool(bob.token, "decideCard", { id: "k_onb", decision: "reject", company: "acme" })).isError, false);
-  assert.deepEqual(decided.map((d) => [d.cardId, d.input.action]), [["k_onb", "reject"]]);
+  assert.deepEqual(decided.map((d) => [d.cardId, d.input.action, d.by]), [["k_onb", "reject", "bob@example.com"]], "the DO is told who decided");
   // A plain card an admin decides
   assert.equal((await tool(bob.token, "decideCard", { id: "k_post", decision: "approve", company: "acme" })).isError, false);
   // The owner's verification card: approved as before
   assert.equal((await tool(owner.token, "decideCard", { id: "k_brand", decision: "approve", company: "acme" })).isError, false);
-  assert.ok(decided.some((d) => d.cardId === "k_brand" && d.input.action === "approve"));
+  assert.ok(decided.some((d) => d.cardId === "k_brand" && d.input.action === "approve" && d.by === "owner@example.com"));
   cards.c1 = [];
 });
 

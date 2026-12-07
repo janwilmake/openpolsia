@@ -28,6 +28,7 @@
 // sent once (the card's own idempotency key and stripe_sent_request record
 // it), or the rule is stored, and the result is stored on the card. The agent can't use the link:
 // it needs the founder's browser session.
+import { recordAudit } from "../../platform/audit";
 import { googleSignInRedirect, type Auth } from "../../platform/auth";
 import { reserveDailyLimit } from "../../platform/caps";
 import { b64url, sha256Hex } from "../../platform/encode";
@@ -95,7 +96,7 @@ export async function pruneApprovalLinks(db: D1Database): Promise<void> {
 /** The company DO's methods the link uses (company-do.ts). */
 export interface ApprovalLinkStub {
   mcpAppData(company: { id: string; slug: string; name: string }, what: "cards"): Promise<{ cards: Card[] }>;
-  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject"): Promise<FounderCardAnswer>;
+  mcpLinkCardDecision(company: { id: string; slug: string; name: string }, cardId: string, decision: "approve" | "reject", by?: string): Promise<FounderCardAnswer>;
 }
 
 const STRIPE_ID = /\b(?:cus|ch|py|pi|re|in|ii|sub|si|price|prod|plink|cs|promo|seti|pm|src|dp|txn|cn|bps)_[A-Za-z0-9]+\b/g;
@@ -219,7 +220,18 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     const rec = await recordApproval(env.DB, adsApproval);
     if (!rec.ok) return pageOf("Nothing done", rec.error, 400);
   }
-  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision);
+  const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision, session.user.email || undefined);
+  // The company's activity (audit.ts): the owner's click, done or not
+  await recordAudit(env.DB, {
+    companyId: company.id,
+    kind: "user",
+    actorId: userId,
+    label: session.user.email || null,
+    via: "link",
+    action: `card.${decision}`,
+    detail: JSON.stringify({ card: link.card_id, title: String(card.title).slice(0, 120), kind: action }),
+    ok: out.status === 200 && !!out.body.card
+  });
   if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
   if (ads) {
     if (decision === "reject") return pageOf("Rejected", "Nothing was reserved or made. Your agent sees it as rejected and can change the campaign.");

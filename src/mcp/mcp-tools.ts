@@ -47,6 +47,9 @@ export interface McpCaller {
   role?: Role;
   ownerId?: string;
   actor?: string;
+  /** The caller's email when they aren't the owner (the owner's: the DO's
+   *  own): the proposer of the cards the call makes (cards.ts withProposer) */
+  who?: string;
 }
 
 export interface McpToolDef {

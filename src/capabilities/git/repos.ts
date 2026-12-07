@@ -31,7 +31,7 @@ import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
 import { isImageTitle } from "../files/images";
 import { companyAddress } from "../../platform/hosts";
-import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
+import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
 import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
 import { reserveDailyCap } from "../../platform/caps";
@@ -487,13 +487,14 @@ export async function repoHistory(ctx: RepoCtx, input: { repo: string; limit?: n
 function insertCard(ctx: RepoCtx, kind: string, title: string, body: string, payload: Record<string, unknown>): Card {
   const id = crypto.randomUUID();
   ctx.sql.exec(
-    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 'operator', ?)",
+    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, proposed_by) VALUES (?, ?, ?, ?, ?, 'pending', 'operator', ?, ?)",
     id,
     kind,
     title.slice(0, 120),
     body.slice(0, 2000),
     JSON.stringify(payload),
-    new Date().toISOString()
+    new Date().toISOString(),
+    cardProposer()
   );
   return formatCard([...ctx.sql.exec("SELECT * FROM card WHERE id = ?", id)][0], ctx.companySlug);
 }

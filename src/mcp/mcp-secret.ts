@@ -31,6 +31,7 @@
 // and its name is the routine's trig_ id. The page asks for the token, the
 // save checks it as a routine token and makes the triggers in D1
 // (saveRoutineTrigger) instead of a secret in the company DO.
+import { recordGrantAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
@@ -342,6 +343,16 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
       )
       .run()
       .catch((e) => console.error("mcp secret link log failed", String(e).slice(0, 200)))
+  );
+  // The company's activity (audit.ts): the name only, never the value
+  ctx.waitUntil(
+    recordGrantAudit(env.DB, grant.id, {
+      companyId: link.company_id,
+      via: "link",
+      action: routineEvents ? "routineLink" : "secretLink",
+      detail: argsSummary(routineEvents ? { routine: link.name, events: routineEvents } : { name: link.name }),
+      ok: out.ok
+    })
   );
   if (!out.ok) {
     const status = threw ? 500 : 400;

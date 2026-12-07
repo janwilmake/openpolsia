@@ -213,3 +213,13 @@ export function withToolMeta(tool: McpToolDef): McpToolDef {
   const annotations = { ...meta?.annotations, ...tool.annotations };
   return title ? { ...tool, title, annotations: { ...annotations, title } } : { ...tool, annotations };
 }
+
+/** Whether a call changes something, for the company's activity (audit.ts:
+ *  reads stay in the call log only). A tool without meta here (decideCard,
+ *  stripeRule: mcp-apps.ts sets theirs) counts as a change; members only
+ *  for its writes. */
+export function isAuditedCall(name: string, args: Record<string, unknown> = {}): boolean {
+  if (name === "members") return args.action !== "list" && args.action !== "activity";
+  const meta = Object.prototype.hasOwnProperty.call(TOOL_META, name) ? TOOL_META[name] : null;
+  return !meta?.annotations.readOnlyHint;
+}

@@ -35,6 +35,7 @@
 // - Limits: invites per connection and day, open invites per company,
 //   connect links per invite and day, emails per company and day (and the
 //   platform's social_email cap); posts: social.ts reservePost.
+import { recordAudit } from "../../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
@@ -550,6 +551,8 @@ export async function handleTeamLink(request: Request, env: Env, ctx: Pick<Execu
   if ("error" in out) return shown(after, { error: out.error }, out.changed ? 409 : 400);
   const what = action === "reject" ? "turned down" : out.status === "scheduled" ? "approved (scheduled)" : "approved";
   note(`${who} ${what} the post ${JSON.stringify(view.title.slice(0, 60))} for their ${view.open.map((ch) => NETWORK_LABEL[channelNetwork(ch) as SocialNetwork] || ch).join(", ")}`);
+  // The company's activity (audit.ts): the colleague, by name
+  await recordAudit(env.DB, { companyId: co.id, kind: "colleague", label: who, via: "link", action: `card.${action}`, detail: JSON.stringify({ card: f.k, title: view.title.slice(0, 120), channels: view.open }) });
   return shown(after, action === "reject" ? { state: "Rejected: it won't go out on your account." } : {});
 }
 
