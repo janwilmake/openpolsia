@@ -70,6 +70,7 @@
         "CF_REALTIME_ACCOUNT_ID": "080fd9e0587416d2fa30ed1f527e2323",
         "CF_REALTIME_APP_ID": "4e162714-585a-4883-afb2-52d6c30c3378",
         "PHONE": "1",
+        "ADS": "firmkit",
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"
       },
       "triggers": {

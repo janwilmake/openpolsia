@@ -36,6 +36,7 @@ import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
 import { readSkillTool } from "./skill";
 import { phoneTools } from "../../capabilities/phone/phone-tools";
+import { adsTools } from "../../capabilities/ads/ads-tools";
 
 export { companyTrash, type ToolContext } from "./context";
 
@@ -115,7 +116,9 @@ export const MCP_TOOL_NAMES = [
   "sendToList",
   "phone",
   "phoneNumber",
-  "phoneCompliance"
+  "phoneCompliance",
+  "ads",
+  "adCampaign"
 ] as const;
 
 /** Every company tool, in the order tools/list shows them. */
@@ -199,7 +202,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)
     ...newsletterTools(ctx),
     // Phone on Twilio: the account, numbers and paperwork, billed to the wallet (phone.ts)
-    ...phoneTools(ctx)
+    ...phoneTools(ctx),
+    // Paid ads on our ad accounts, paid from the wallet; each campaign approved by the founder's click (ads.ts)
+    ...adsTools(ctx)
   };
   // A customer's clone link gives code to someone else: only the
   // founder's here

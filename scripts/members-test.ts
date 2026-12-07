@@ -29,6 +29,7 @@ import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
 import { INVITE_PATH, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
 import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeTransfer, forgetMembers, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
+import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -641,7 +642,8 @@ await test("transfer: with a free slot, the click moves it: owner, plan slot, ro
   assert.equal(mails[0].subject, "Acme is bob@example.com's now");
   assert.ok(notes.some((n) => n.text === "owner@example.com handed the company over to bob@example.com; they are an admin now."));
   // The old owner's open live Stripe cards are closed
-  assert.deepEqual(closedCards, [{ company: "c1", actions: STRIPE_OWNER_ACTIONS }]);
+  // The old owner's live Stripe cards and ad campaigns (paid from their wallet)
+  assert.deepEqual(closedCards, [{ company: "c1", actions: [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION] }]);
   // Used: the link is gone
   assert.equal((await call(ORIGIN + path, { headers: { cookie } })).status, 404);
   // The admin invite the old owner made stopped with their ownership

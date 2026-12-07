@@ -77,6 +77,8 @@ import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars"
 import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
+import { adsTick } from "./capabilities/ads/ads";
+import { handleSnapCallback, SNAP_CALLBACK_PATH } from "./capabilities/ads/ads-admin";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -337,6 +339,8 @@ export default {
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
+      // Ads (ads.ts): campaigns' numbers from the networks, caps and end dates, the kill switch, closes
+      ctx.waitUntil(adsTick(env).then((r) => r.failed && console.log("ads tick", r.checked, "checked", r.failed, "failed")).catch((e) => console.log("ads tick failed", String(e).slice(0, 120))));
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
@@ -514,6 +518,9 @@ export default {
     if (url.pathname.startsWith("/api/auth")) {
       return auth.handler(request);
     }
+
+    // --- Snap's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
+    if (url.pathname === SNAP_CALLBACK_PATH) return handleSnapCallback(request, env, url, auth);
 
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
     const adminRes = await handleAdmin(request, env, auth, url);

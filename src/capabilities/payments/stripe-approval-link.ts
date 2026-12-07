@@ -34,7 +34,8 @@ import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import type { Card } from "../../platform/cards";
 import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
-import { CONSENT_HEADERS, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
+import { CONSENT_HEADERS, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, adsApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
+import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
 import type { Env } from "../../platform/types";
@@ -44,7 +45,7 @@ export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
 /** Confirm links per connection and day */
 export const APPROVAL_LINKS_PER_DAY = 50;
 /** Card actions only a confirm link approves, never decideCard over MCP */
-export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION];
+export const LINK_ONLY_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, ADS_CAMPAIGN_ACTION];
 const TOKEN = /^opap_[A-Za-z0-9_-]{43}$/;
 const MINUTES = APPROVAL_LINK_TTL_MS / 60_000;
 const hashOf = (token: string) => sha256Hex("stripe-approval:" + token);
@@ -134,6 +135,14 @@ export function appRuleView(companyName: string, card: Card): AppRuleApprovalVie
   };
 }
 
+/** The ad card's lines (ads.ts cardLines, stored on the card when it was made). */
+function adsRows(card: Card): [string, string][] {
+  const p = (card.payload || {}) as Record<string, unknown>;
+  return Object.entries(p)
+    .filter(([k]) => !k.startsWith("_"))
+    .map(([k, v]) => [oneLine(k.replace(/_/g, " ")).replace(/^./, (c) => c.toUpperCase()), oneLine(String(v ?? ""))]);
+}
+
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
 /** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
@@ -178,9 +187,15 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     return pageOf("Already handled", "This request isn't waiting any more: it was approved, rejected or sent already. Nothing was done now.", 410);
   }
   const rule = action === STRIPE_APP_RULE_ACTION;
+  // An ad campaign (ads-tools.ts): its card's lines, exactly what is approved
+  const ads = action === ADS_CAMPAIGN_ACTION;
 
   if (request.method === "GET") {
-    const html = rule ? appRuleApprovalPageHTML(appRuleView(company.name, card), url.pathname) : liveApprovalPageHTML(approvalView(company.name, card), url.pathname);
+    const html = ads
+      ? adsApprovalPageHTML({ companyName: company.name, title: card.title, rows: adsRows(card) }, url.pathname)
+      : rule
+        ? appRuleApprovalPageHTML(appRuleView(company.name, card), url.pathname)
+        : liveApprovalPageHTML(approvalView(company.name, card), url.pathname);
     return new Response(html, { headers: CONSENT_HEADERS });
   }
 
@@ -197,6 +212,10 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   if (!used) return why();
   const out = await stub.mcpLinkCardDecision(ref, link.card_id, decision);
   if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
+  if (ads) {
+    if (decision === "reject") return pageOf("Rejected", "Nothing was reserved or made. Your agent sees it as rejected and can change the campaign.");
+    return pageOf("Approved", `${out.body.card.result || "Done."} Your agent sees the result on the card.`);
+  }
   if (rule) {
     if (decision === "reject") return pageOf("Refused", "The app can't send this kind of live request, and it isn't asked about again for 7 days.");
     return pageOf("Allowed", `${out.body.card.result || "Done."} Your agent can revoke it with stripeRule.`);

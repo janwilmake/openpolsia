@@ -1,0 +1,79 @@
+# Ads: what is built
+
+The build of first-party ads, 8 December 2026. The research, the legal points and the reasons: [ads.md](ads.md). Code: `src/capabilities/ads/`; skill `run-ads`; migration `0081_ads.sql`; checks `node scripts/check.mjs ads`.
+
+## In one paragraph
+
+The founder's AI drafts a campaign, and the founder confirms it by a link. On confirmation we reserve the total cap from the founder's usage wallet and make the campaign at the network, in our own ad account. Every 15 minutes we read the network's numbers. The campaign stops at its cap or end date. After it stops, the part of the reservation it didn't use goes back to the wallet. The founder never signs up at a network.
+
+## Flow
+
+1. `adCampaign` draft: network, countries, landing page, texts, keywords (Google), image (Meta, Snapchat), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.
+2. `adCampaign` propose: a card and a confirm link (one use, 15 minutes).
+   - Only the founder's click approves it, never a tool call. The link is in `LINK_ONLY_ACTIONS`, and the card is owner-only.
+   - The click approves exactly what the card said (the spec hash).
+3. The click launches the campaign:
+   - It reserves the total cap from the wallet, as one ledger row (`ads`, `ads:hold:<id>`), only when the available balance covers it.
+   - It makes the account and the campaign at the network, every object PAUSED.
+   - With `ADS_LIVE` on, the campaign is switched on. Otherwise it stays paused (reason "waiting") until we enable ads and the founder resumes it.
+4. The 15-minute tick (`adsTick`):
+   - It reads lifetime cost, impressions, clicks and conversions.
+   - It records what the campaign used of the reservation: network cost + 10%, never more than reserved. What the network spends past that is ours (`overage_micros`).
+   - It stops a campaign at its cap (6 hours of budget early, because networks report late) or at its end date.
+   - It pauses campaigns when the kill switch is on, when `ADS_LIVE` is off, or when the wallet goes below zero (after a refund or dispute).
+5. Stop: the campaign is switched off at the network. Three days later it is closed: the unused reservation goes back (`ads:release:<id>`) and the campaign is removed at the network. A campaign that never ran closes at once.
+6. `ads` report: network cost and fee shown apart, the results, and the network's account id.
+
+## Switches and numbers
+
+- `ADS`: who may launch (`1`, or company ids or slugs). Prod: `firmkit` only.
+- `ADS_LIVE`: real spend. Off by default.
+- `ADS_KILL`: the kill switch.
+- `ADS_FEE_BPS` = 1000: network spend + 10% (`ads-const.ts`). Each campaign keeps the fee it was approved with.
+- `ADS` in `ads-const.ts` holds the limits:
+  - per campaign: $1 to $200 a day, a total cap of $10 to $2,000;
+  - per company: $2,000 reserved at once, 5 open campaigns, 10 launches a day;
+  - platform-wide: $25,000 reserved at once, 10 new ad accounts a day;
+  - before an ad goes live, the wallet's first credit must be 3 days old (cleared funds).
+
+## Legal (from ads.md)
+
+- **DSA Art. 26:**
+  - Meta: the ad set gets `dsa_beneficiary` = the company identity's legal name and `dsa_payor` = Wilmake B.V.
+  - Snapchat: the creative's `brand_name` is the business.
+  - Google: shows the advertiser's verified name; advertiser verification has no API.
+  - Who counts as the payor: ask a lawyer.
+- **Banned categories:** a prompt rule and an attestation (`notRestricted`), not a detector.
+- **The confirm page** says:
+  - the founder is the advertiser;
+  - the cap is never exceeded;
+  - the right of withdrawal ends once the service starts.
+- **Google's third-party policy:** the report gives the network's account id, and the network cost apart from our fee.
+
+## Networks
+
+| Network | Account | Status |
+|---|---|---|
+| Google Ads (`ads-google.ts`, API v26) | A client account per company under manager 634-655-5786 (`CreateCustomerClient`). While the Cloud project has Explorer access, Google refuses that, and the shared client account `GOOGLE_ADS_CUSTOMER_ID` is used, with campaigns named `fk:<slug>`. | A service account (`GOOGLE_ADS_SA_JSON`); no developer token (retired Sep 2026). Search campaign, keywords, a responsive search ad. A new client account has no billing until it is set up. |
+| Meta (`ads-meta.ts`, v27.0) | Our ad account `act_377489783302502` (EUR), campaigns named `fk:<slug>`. | A system user token. Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
+| Snapchat (`ads-snap.ts`) | An ad account per company in our organization, as an agency for its client, in USD. | Our OAuth app; the refresh token comes from an admin's one-time sign-in (below). Without our Public Profile (`SNAP_ADS_PROFILE_ID`, allowlist pending), only the campaign and ad squad are made. |
+| Microsoft, TikTok (`ads-stubs.ts`) | — | **Not available yet**: stubs that refuse. Microsoft needs an Azure directory and the Aggregator role; TikTok's developer review is pending. |
+
+An account in another currency (Meta's EUR) gets budgets sent in its currency and spend read back in dollars, at the ECB's rate of the day (`ads-fx.ts`, no margin on the rate).
+
+## Meta 2-tier (later)
+
+The Marketing API makes at most 5 ad accounts per business, so for now every company runs in our one account. With 2-tier access, the adapter's `account()` would make a child business per company: with the founder's own Facebook login and Page, and paid from our credit line. Then it would make that child business's ad account, and campaigns would move there. Nothing else in the core changes.
+
+## Admin
+
+- `GET /admin/api/ads`: everything at a glance.
+- `POST /admin/api/ads/tick`: run the tick now.
+- `POST /admin/api/ads/campaign`: tests on our own companies only. Actions: draft, approve (only for a company an admin owns), launch, pause, resume, stop, sync, close (without the 3-day wait), purge (a closed test row).
+- Snap's sign-in, once: open `/admin/api/ads/snapchat/connect` on openpolsia.com, signed in as the admin with the passkey; with a bearer token, it answers the link. It goes to Snap and comes back at `/api/ads/snapchat/callback`. The refresh token is stored sealed in `ad_network_token` and never shown.
+
+## Open
+
+- The fee (10%): Jan.
+- The lawyer and the accountant questions in ads.md: who is the payor, VAT on ad resale.
+- Billing for Google client accounts (each needs billing before it serves), our Facebook Page, Snap's Public Profile allowlist.
