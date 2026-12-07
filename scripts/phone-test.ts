@@ -784,6 +784,14 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   const m = await meterPhoneUsage(senv, Date.now(), { companyId: "c1", today: true });
   assert.equal(m.micros, 250_000);
   assert.ok(callsTo(/Usage\/Records\/Daily\.json/).some((c) => c.user === MAIN.sid), "read with the main account's token");
+  // Closing a suspended account: made active for the last charge, then closed
+  s.db.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'wallet'`);
+  tw.dayUsage[new Date().toISOString().slice(0, 10)] = { total: 0.75, numbers: 0 };
+  const { closePhone: close2 } = await import("../src/capabilities/phone/phone");
+  assert.ok(await close2(senv, "c1", "test"));
+  const statuses = callsTo(/2010-04-01\/Accounts\/AC\w+\.json$/, "POST").map((c) => c.form.get("Status"));
+  assert.deepEqual(statuses.slice(-2), ["active", "closed"]);
+  assert.equal(Number(q(s.db, `SELECT charged_micros FROM phone_usage_day`)[0].charged_micros), 750_000, "today charged before the close");
   // A buy whose answer timed out, though Twilio bought it: kept and charged
   resetTwilio();
   const h = freshDb(30);

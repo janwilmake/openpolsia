@@ -53,7 +53,7 @@ A bundle, profile or SHAKEN/STIR can be made as a draft (`draft: true`): checked
 
 Three tools, the same on both brands:
 
-- `phone`: status, on, cap, rotate (a new key for the apps), close (the last days are charged first).
+- `phone`: status, on, cap, rotate (a new key for the apps), close (the last days are charged first; a paused account is made active for that moment, since Twilio shows no usage of a closed subaccount).
 - `phoneNumber`: search, buy, assign, release.
 - `phoneCompliance`.
 

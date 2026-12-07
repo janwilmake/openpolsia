@@ -627,8 +627,16 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
   if (!main || !row || row.status === "closed") return false;
   if (row.account_sid?.startsWith("AC")) {
     // No call left running, then its usage charged (today and the last
-    // days); the daily run goes on metering it for a few days after (late
-    // records), with our main key
+    // days). Twilio shows a subaccount's usage only while it isn't closed
+    // (a closed one answers 404, seen live), and a suspended one refuses its
+    // own credentials: a suspended account is made active for these
+    // seconds first. Usage Twilio records after the close is not charged
+    // (at most part of a day, within the daily cap)
+    if (row.status === "suspended") {
+      await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "active" }).catch((e) =>
+        console.error("phone: not made active to close", companyId, String((e as Error)?.message || e).slice(0, 200))
+      );
+    }
     const creds = await subCreds(env, row);
     if (creds) {
       await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
