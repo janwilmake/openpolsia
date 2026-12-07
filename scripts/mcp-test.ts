@@ -148,7 +148,7 @@ import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
-import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp/mcp-oauth";
+import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS, TRIAL_LINK_CHECKOUTS_PER_DAY } from "../src/mcp/mcp-account";
 import { syncActiveCompanies } from "../src/platform/plan";
 import { movedPageHTML } from "../src/platform/pages/moved";
@@ -261,6 +261,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 // migration's backfill INSERT reads revenue_event, not made here)
 for (const st of readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) main.exec(st);
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0075_mcp_refresh_grace.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
 // The same public client registered again (mcp-oauth.ts sameClient), and
 // the owner alert when a registration limit is reached
@@ -868,6 +869,17 @@ await test("an expired access token is refused; the refresh token rotates; a ref
   assert.equal((await rpc(t2.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200);
   const wrongResource = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id, resource: "https://evil.example/mcp" }) });
   assert.equal(((await wrongResource.json()) as any).error, "invalid_target");
+  // A retry within the grace window (a phone assistant's lost answer): the same tokens, the grant stays
+  const retried = await refresh(refresh_token);
+  assert.equal(retried.status, 200);
+  const t2b = (await retried.json()) as any;
+  assert.deepEqual([t2b.access_token, t2b.refresh_token], [t2.access_token, t2.refresh_token], "the same answer, no new chain");
+  assert.equal((await rpc(t2.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200, "still connected");
+  const box = q(`SELECT grace_box FROM mcp_token WHERE kind = 'refresh' AND grace_box IS NOT NULL`)[0]?.grace_box as string;
+  assert.ok(box && !box.includes(t2.refresh_token.slice(5, 20)), "the answer is stored sealed, not readable");
+  assert.ok(t2b.expires_in <= t2.expires_in && t2b.expires_in > t2.expires_in - 60, "expires_in counts from the first answer");
+  // Past the window: reuse revokes, as before
+  main.prepare(`UPDATE mcp_token SET used_at = used_at - 61000 WHERE kind = 'refresh' AND used_at IS NOT NULL`).run();
   const reused = await refresh(refresh_token);
   assert.equal(reused.status, 400);
   assert.equal(((await reused.json()) as any).error, "invalid_grant");
@@ -875,6 +887,21 @@ await test("an expired access token is refused; the refresh token rotates; a ref
   assert.equal((await refresh(t2.refresh_token)).status, 400);
   assert.ok(q(`SELECT revoked_at FROM mcp_grant`)[0].revoked_at);
   assert.equal((await listCompanyGrants(DB, "c1")).length, 0);
+});
+
+await test("refresh grace: a retry after the new refresh token was used is real reuse (revokes); refresh tokens live 90 days idle", async () => {
+  assert.equal(REFRESH_TTL_MS, 90 * 86400_000);
+  assert.equal(REFRESH_GRACE_MS, 60_000);
+  const c = await rawConnect(founder);
+  const refresh = (rt: string) => call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: rt, client_id: c.clientId, resource: MCP_URL }) });
+  const t2 = (await (await refresh(c.refresh_token)).json()) as any;
+  const t3 = (await (await refresh(t2.refresh_token)).json()) as any;
+  assert.ok(t3.refresh_token, "the chain moved on");
+  const stale = q(`SELECT COUNT(*) AS n FROM mcp_token WHERE grace_box IS NOT NULL AND used_at < ?`, Date.now() - 61000)[0].n;
+  assert.equal(stale, 0, "no sealed answer outlives its window by more than one rotation");
+  const late = await refresh(c.refresh_token);
+  assert.equal(late.status, 400, "the first token's answer is no longer fresh: reuse");
+  assert.equal((await rpc(t3.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401, "the grant stopped");
 });
 
 await test("a code works once (used again, its grant is revoked); PKCE verifier must match", async () => {
@@ -2880,7 +2907,7 @@ await test("migration 0042 revokes every grant made before it (consented for one
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
   db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT, active INTEGER);`);
-  for (const m of ["0038_mcp.sql", "0039_mcp_upload.sql", "0041_mcp_secret_link.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
+  for (const m of ["0038_mcp.sql", "0075_mcp_refresh_grace.sql", "0039_mcp_upload.sql", "0041_mcp_secret_link.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
   const grant = (id: string, revoked: string | null) =>
     db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, revoked_at) VALUES (?, 'u1', 'c1', 'full', 'x', 'x', ?, ?)`).run(id, now, revoked);
   grant("live", null);
