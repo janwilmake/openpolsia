@@ -520,7 +520,7 @@ export default {
     }
 
     // --- Snap's and Microsoft's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
-    if (ADS_OAUTH_PATHS.includes(url.pathname)) return (await handleAdsOAuthCallback(request, env, url, auth))!;
+    if (ADS_OAUTH_PATHS.includes(url.pathname)) return (await handleAdsOAuthCallback(request, env, url, auth)) || new Response("Not found", { status: 404 });
 
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
     const adminRes = await handleAdmin(request, env, auth, url);

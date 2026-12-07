@@ -38,20 +38,33 @@ const customer = (env: AdsEnv) => String(env.MSADS_CUSTOMER_ID || MSADS_DEFAULT_
 const account = (env: AdsEnv) => String(env.MSADS_ACCOUNT_ID || MSADS_DEFAULT_ACCOUNT).trim();
 const ID = /^\d{1,20}$/;
 
-let access: { value: string; exp: number } | null = null;
+/** The access token, for the stored refresh token it came from (its row's updated_at) */
+let access: { version: string; value: string; exp: number } | null = null;
 
-async function storedRefresh(env: AdsEnv): Promise<string | null> {
-  const row = await env.DB.prepare(`SELECT sealed FROM ad_network_token WHERE network = 'microsoft'`).first<{ sealed: string }>();
-  if (row) return open(env.BETTER_AUTH_SECRET, SEAL_SCOPE, SEAL_NAME, row.sealed);
-  return env.MSADS_REFRESH_TOKEN || null;
+/** The stored refresh token and its version (the row's updated_at; "env" for the secret). */
+async function storedRefresh(env: AdsEnv): Promise<{ token: string; version: string } | null> {
+  const row = await env.DB.prepare(`SELECT sealed, updated_at FROM ad_network_token WHERE network = 'microsoft'`).first<{ sealed: string; updated_at: string }>();
+  if (row) {
+    const token = await open(env.BETTER_AUTH_SECRET, SEAL_SCOPE, SEAL_NAME, row.sealed);
+    return token ? { token, version: row.updated_at } : null;
+  }
+  return env.MSADS_REFRESH_TOKEN ? { token: env.MSADS_REFRESH_TOKEN, version: "env" } : null;
 }
 
-/** Store a refresh token (the admin's sign-in, or the one a refresh rolled to), sealed. */
-export async function storeMsRefreshToken(env: AdsEnv, token: string, now = Date.now()): Promise<void> {
+/** Store a refresh token, sealed. ifVersion: only when the stored one is
+ *  still that version (a rolled token never overwrites a newer sign-in).
+ *  The new version, or null when it lost. */
+export async function storeMsRefreshToken(env: AdsEnv, token: string, now = Date.now(), ifVersion?: string): Promise<string | null> {
   const sealed = await seal(env.BETTER_AUTH_SECRET, SEAL_SCOPE, SEAL_NAME, token);
-  await env.DB.prepare(`INSERT INTO ad_network_token (network, sealed, updated_at) VALUES ('microsoft', ?1, ?2) ON CONFLICT(network) DO UPDATE SET sealed = ?1, updated_at = ?2`)
-    .bind(sealed, new Date(now).toISOString())
-    .run();
+  // Unique per write, so two writes in one millisecond are told apart
+  const version = `${new Date(now).toISOString()}#${crypto.randomUUID().slice(0, 8)}`;
+  const r =
+    ifVersion === undefined
+      ? await env.DB.prepare(`INSERT INTO ad_network_token (network, sealed, updated_at) VALUES ('microsoft', ?1, ?2) ON CONFLICT(network) DO UPDATE SET sealed = ?1, updated_at = ?2`).bind(sealed, version).run()
+      : ifVersion === "env"
+        ? await env.DB.prepare(`INSERT OR IGNORE INTO ad_network_token (network, sealed, updated_at) VALUES ('microsoft', ?, ?)`).bind(sealed, version).run()
+        : await env.DB.prepare(`UPDATE ad_network_token SET sealed = ?, updated_at = ? WHERE network = 'microsoft' AND updated_at = ?`).bind(sealed, version, ifVersion).run();
+  return r.meta?.changes ? version : null;
 }
 
 /** Microsoft's sign-in page for the admin (state: one use, ads-admin.ts). */
@@ -68,25 +81,40 @@ export async function msExchangeCode(env: AdsEnv, code: string, redirectUri: str
     body: new URLSearchParams({ client_id: String(env.MSADS_CLIENT_ID || ""), client_secret: String(env.MSADS_CLIENT_SECRET || ""), code, redirect_uri: redirectUri, grant_type: "authorization_code", scope: MS_SCOPE }).toString()
   });
   if (!j?.refresh_token) throw new Error("Microsoft auth: no refresh token came back");
-  await storeMsRefreshToken(env, String(j.refresh_token));
-  access = j.access_token ? { value: String(j.access_token), exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 } : null;
+  const version = await storeMsRefreshToken(env, String(j.refresh_token));
+  access = j.access_token && version ? { version, value: String(j.access_token), exp: Date.now() + (Number(j.expires_in) || 3600) * 1000 } : null;
 }
 
 async function token(env: AdsEnv, now = Date.now()): Promise<string> {
-  if (access && access.exp > now + 60_000) return access.value;
-  const refresh = await storedRefresh(env);
-  if (!refresh) throw new Error("Microsoft Advertising: not signed in yet (an admin connects it once)");
+  const stored = await storedRefresh(env);
+  if (!stored) throw new Error("Microsoft Advertising: not signed in yet (an admin connects it once)");
+  // Only an access token of the stored sign-in (another isolate's reconnect makes it stale)
+  if (access && access.version === stored.version && access.exp > now + 60_000) return access.value;
   const j = await adFetch("Microsoft auth", MS_TOKEN_URL, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: String(env.MSADS_CLIENT_ID || ""), client_secret: String(env.MSADS_CLIENT_SECRET || ""), grant_type: "refresh_token", refresh_token: refresh, scope: MS_SCOPE }).toString()
+    body: new URLSearchParams({ client_id: String(env.MSADS_CLIENT_ID || ""), client_secret: String(env.MSADS_CLIENT_SECRET || ""), grant_type: "refresh_token", refresh_token: stored.token, scope: MS_SCOPE }).toString()
   });
   if (!j?.access_token) throw new Error("Microsoft auth: no access token");
-  // Rolled: the new refresh token replaces the old one
-  if (j.refresh_token && j.refresh_token !== refresh) await storeMsRefreshToken(env, String(j.refresh_token), now);
-  access = { value: String(j.access_token), exp: now + (Number(j.expires_in) || 3600) * 1000 };
+  // Rolled: the new refresh token replaces the one it came from, unless a newer sign-in landed meanwhile
+  let version = stored.version;
+  if (j.refresh_token && j.refresh_token !== stored.token) version = (await storeMsRefreshToken(env, String(j.refresh_token), now, stored.version)) || stored.version;
+  access = { version, value: String(j.access_token), exp: now + (Number(j.expires_in) || 3600) * 1000 };
   return access.value;
 }
+
+/** A download from Microsoft (the geo file, a report): https on Microsoft's own hosts only. */
+function microsoftUrl(raw: unknown): string {
+  let u: URL | null = null;
+  try {
+    u = new URL(String(raw || ""));
+  } catch {}
+  if (!u || u.protocol !== "https:" || !/(^|\.)(microsoft\.com|bingads\.microsoft\.com|blob\.core\.windows\.net)$/.test(u.hostname)) throw new Error("Microsoft Advertising: a download address that isn't Microsoft's");
+  return u.toString();
+}
+const MAX_DOWNLOAD = 5 * 1024 * 1024;
+const MAX_REPORT_TEXT = 20 * 1024 * 1024;
+const MAX_GEO_LINE = 64 * 1024;
 
 async function ms(env: AdsEnv, base: string, method: string, path: string, body?: unknown): Promise<any> {
   const j = await adFetch("Microsoft Advertising", `${base}${path}`, {
@@ -123,9 +151,7 @@ export function setMsCountriesForTests(map: Record<string, string> | null): void
 async function countryIds(env: AdsEnv): Promise<Record<string, string>> {
   if (countries) return countries;
   const r = await ms(env, CAMPAIGN_API, "POST", "/GeoLocationsFileUrl/Query", { Version: "2.0", LanguageLocale: "en" });
-  const url = String(r?.FileUrl || "");
-  if (!/^https:\/\//.test(url)) throw new Error("Microsoft Advertising: no geo locations file");
-  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  const res = await fetch(microsoftUrl(r?.FileUrl), { signal: AbortSignal.timeout(60_000) });
   if (!res.ok || !res.body) throw new Error(`Microsoft Advertising: geo locations file ${res.status}`);
   const out: Record<string, string> = {};
   const byGoogleId = Object.fromEntries(Object.entries(GOOGLE_COUNTRY_IDS).map(([cc, id]) => [String(id), cc]));
@@ -136,6 +162,7 @@ async function countryIds(env: AdsEnv): Promise<Record<string, string>> {
     const { value, done } = await reader.read();
     const lines = (rest + (value || "")).split(/\r?\n/);
     rest = done ? "" : lines.pop() || "";
+    if (rest.length > MAX_GEO_LINE) throw new Error("Microsoft Advertising: the geo locations file isn't CSV");
     for (const l of lines) {
       const cells = csvLine(l);
       if (!header) {
@@ -200,8 +227,24 @@ export async function unzipOne(bytes: Uint8Array): Promise<string> {
   const data = bytes.subarray(start, start + size);
   if (method === 0) return new TextDecoder().decode(data);
   if (method !== 8) throw new Error("Microsoft Advertising: the report's zip method isn't known");
-  const out = new Response(new Blob([data.slice()]).stream().pipeThrough(new DecompressionStream("deflate-raw")));
-  return out.text();
+  // Inflated in pieces, never past MAX_REPORT_TEXT (a zip bomb can't fill the isolate)
+  const reader = new Blob([data.slice()]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_REPORT_TEXT) {
+      await reader.cancel().catch(() => {});
+      throw new Error("Microsoft Advertising: the report is too large");
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) all.set(p, at), (at += p.byteLength);
+  return new TextDecoder().decode(all);
 }
 
 export const microsoftAds: AdNetwork = {
@@ -314,8 +357,9 @@ export const microsoftAds: AdNetwork = {
       if (st.Status === "Success") {
         const zeros = { spendMicros: 0, impressions: 0, clicks: 0, conversions: 0 };
         if (!st.ReportDownloadUrl) return zeros;
-        const res = await fetch(String(st.ReportDownloadUrl), { signal: AbortSignal.timeout(30_000) });
+        const res = await fetch(microsoftUrl(st.ReportDownloadUrl), { signal: AbortSignal.timeout(30_000) });
         if (!res.ok) throw new Error(`Microsoft Advertising: report download ${res.status}`);
+        if (Number(res.headers.get("content-length") || 0) > MAX_DOWNLOAD) throw new Error("Microsoft Advertising: the report is too large");
         const text = (await unzipOne(new Uint8Array(await res.arrayBuffer()))).replace(/^﻿/, "");
         const rows = text.split(/\r?\n/).filter(Boolean).map(csvLine);
         const head = (rows[0] || []).map((h) => h.trim());

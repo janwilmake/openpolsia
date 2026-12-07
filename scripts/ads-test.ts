@@ -17,7 +17,7 @@ import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 import { snapExchangeCode } from "../src/capabilities/ads/ads-snap";
-import { msExchangeCode, unzipOne, csvLine } from "../src/capabilities/ads/ads-microsoft";
+import { msExchangeCode, storeMsRefreshToken, unzipOne, csvLine } from "../src/capabilities/ads/ads-microsoft";
 import { deflateRawSync } from "node:zlib";
 import { googleCountryId } from "../src/capabilities/ads/ads-google";
 import { CARD_REJECTED } from "../src/platform/cards";
@@ -253,7 +253,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const p = url.pathname;
     ms.calls.push({ method: req.method, path: p, body: j });
     if (p.endsWith("/Account/Query")) return Response.json({ Account: { Id: "189418403", CurrencyCode: "EUR" } });
-    if (p.endsWith("/GeoLocationsFileUrl/Query")) return Response.json({ FileUrl: "https://geo.example/locations.csv" });
+    if (p.endsWith("/GeoLocationsFileUrl/Query")) return Response.json({ FileUrl: "https://geofiles.bingads.microsoft.com/geo/locations.csv" });
     if (p.endsWith("/Campaigns") && req.method === "POST") return Response.json({ CampaignIds: ["5551"], PartialErrors: [] });
     if (p.endsWith("/CampaignCriterions")) return Response.json({ CampaignCriterionIds: ["1"], PartialErrors: [] });
     if (p.endsWith("/AdGroups")) return Response.json({ AdGroupIds: ["5552"], PartialErrors: [] });
@@ -261,13 +261,13 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p.endsWith("/Ads")) return Response.json({ AdIds: ["5553"], PartialErrors: [] });
     if (p.endsWith("/Campaigns") && (req.method === "PUT" || req.method === "DELETE")) return Response.json({ PartialErrors: [] });
     if (p.endsWith("/GenerateReport/Submit")) return Response.json({ ReportRequestId: "r1" });
-    if (p.endsWith("/GenerateReport/Poll")) return Response.json({ ReportRequestStatus: { Status: "Success", ReportDownloadUrl: "https://report.example/r1.zip" } });
+    if (p.endsWith("/GenerateReport/Poll")) return Response.json({ ReportRequestStatus: { Status: "Success", ReportDownloadUrl: "https://bingadsreports.blob.core.windows.net/r1.zip" } });
     return Response.json({ PartialErrors: [{ Message: "unknown " + p }] }, { status: 400 });
   }
-  if (url.hostname === "geo.example") {
+  if (url.hostname === "geofiles.bingads.microsoft.com") {
     return new Response('Location Id,Bing Display Name,Location Type,Replaces,Status,AdWords Location Id\n190,United States,Country,,Active,2840\n160,Netherlands,Country,,Active,2528\n9999,"Amsterdam|Noord-Holland|Netherlands",City,,Active,1010543\n');
   }
-  if (url.hostname === "report.example") return new Response(zipOf("report.csv", `\uFEFF"CampaignId","Spend","Impressions","Clicks","Conversions"\n"5551","12.50","300","9","1"\n`));
+  if (url.hostname === "bingadsreports.blob.core.windows.net") return new Response(zipOf("report.csv", `\uFEFF"CampaignId","Spend","Impressions","Clicks","Conversions"\n"5551","12.50","300","9","1"\n`));
   if (url.hostname === "api.resend.com") return Response.json({ id: "em_1" });
   throw new Error("no internet in tests: " + url.hostname);
 }) as typeof fetch;
@@ -871,6 +871,8 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   assert.ok(ms.calls.some((x) => x.method === "DELETE" && x.body.CampaignIds[0] === "5551"));
   // The rolled refresh token is the one kept
   assert.notEqual((d.db.prepare(`SELECT sealed FROM ad_network_token WHERE network = 'microsoft'`).get() as any).sealed, sealed);
+  // A rolled token never overwrites a newer sign-in (compare-and-set on the version)
+  assert.equal(await storeMsRefreshToken(e, "stale-roll", Date.now(), "an-old-version"), null);
   assert.deepEqual(csvLine('"a,b","c""d",e'), ["a,b", 'c"d', "e"]);
   assert.equal(await unzipOne(zipOf("x.csv", "hello")), "hello");
   setRatesForTests(null);

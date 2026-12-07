@@ -46,7 +46,7 @@ const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: 
   microsoft: { label: "Microsoft Advertising", origins: ["https://openpolsia.com"], callback: "/api/ads/microsoft/callback", ready: (e) => !!e.MSADS_CLIENT_ID && !!e.MSADS_CLIENT_SECRET, authorize: msAuthorizeUrl, exchange: msExchangeCode }
 };
 /** The callbacks' paths (worker.ts) */
-export const ADS_OAUTH_PATHS = ["/api/ads/snapchat/callback", "/api/ads/microsoft/callback"];
+export const ADS_OAUTH_PATHS = Object.values(OAUTH).map((o) => o.callback);
 const STATE_MS = 10 * 60_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
