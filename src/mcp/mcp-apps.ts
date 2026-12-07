@@ -399,7 +399,7 @@ export interface McpAppStub {
   mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer>;
   mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
-  mcpAccountNote(what: string): Promise<void>;
+  mcpAccountNote(what: string, actor?: string): Promise<void>;
   mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }): Promise<{ cardId: string; existing: boolean } | { error: string }>;
 }
 
@@ -895,6 +895,8 @@ export interface AppToolContext {
   origin: string;
   company: McpCompany;
   stub: McpAppStub;
+  /** Who acts, when not the owner (their email, for the company's log) */
+  actor?: string;
 }
 
 /** tools/call of an app tool; null: not one of them. */
@@ -968,6 +970,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // call can't tell the founder's tap in the view from the model's own
   // call, so approving here gives a link
   if (decision === "approve" && LINK_ONLY_ACTIONS.includes(action)) {
+    // Live money: only the owner's click (their confirm link; members.ts)
+    if (x.company.role && x.company.role !== "owner") return fail("Live money waits for the owner: only they can approve this card (their own agent's decideCard gives them the confirm link). You can reject it.");
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
     if ("error" in link) return fail(link.error);
     const view = cardView(card, x.origin);
@@ -1014,7 +1018,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
-  x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`).catch(() => {}));
+  x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`, x.actor).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
   const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;
   // A decision card: what follows is for this agent (founder-cards.ts)
@@ -1052,7 +1056,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
     if ("error" in card) return fail(`No card can be added now: ${card.error}`);
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: card.cardId });
     if ("error" in link) return fail(link.error);
-    x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`).catch(() => {}));
+    x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`, x.actor).catch(() => {}));
     return answer(
       `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. The card waits in pendingApprovals (id ${card.cardId}).`,
       { kind: id, action: act, app: rule.app, allows: rule.allows, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
@@ -1060,7 +1064,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
   }
   const done = await changeAppRule(x.env.DB, company.id, act, id);
   if (!done) return fail(`It changed in the meantime. ${listed()}`);
-  x.waitUntil(x.stub.mcpAccountNote(`revoked a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)}`).catch(() => {}));
+  x.waitUntil(x.stub.mcpAccountNote(`revoked a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)}`, x.actor).catch(() => {}));
   return answer(`Revoked: ${rule.app} may no longer ${rule.allows}; the next such request asks the founder again (a card).`, { kind: id, action: act, app: rule.app, allows: rule.allows });
 }
 
@@ -1076,10 +1080,11 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     x.env.STRIPE_TEST_SECRET_KEY
       ? paymentsSummary(x.env, company.id, { fromStripe: true, waitMs: 1_500, waitUntil: x.waitUntil, since: monthStart() }).catch(() => null)
       : Promise.resolve(null),
-    getPlan(x.env, x.userId)
+    // The company's plan is its owner's (members.ts)
+    getPlan(x.env, x.company.owner_id || x.userId)
   ]);
   // The trial's end, while trialing (paywall.ts)
-  const trialEndsAt = plan.subscribed ? await trialEndsAtOf(x.env.DB, x.userId) : null;
+  const trialEndsAt = plan.subscribed ? await trialEndsAtOf(x.env.DB, x.company.owner_id || x.userId) : null;
   const revenue = (lines: RevenueLine[]) => lines.map((r) => ({ currency: r.currency, payments: r.payments, gross: r.gross, refunds: r.refunds + r.disputes, fee: r.fee, net: r.net }));
   const data = {
     company: { name: company.name, slug: company.slug },

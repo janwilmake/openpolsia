@@ -83,8 +83,8 @@ Could a business run entirely through Firmkit? Per type, the gaps and a companio
 | 1 | Customer login (Google login and email links) and a client portal | R + P | 14 | S | Portal: batch D (#231); Google login and email links: #230, in review |
 | 2 | CMS: content edited without AI | R | 7 | S | Batch D (#231) |
 | 3 | Proposals and simple e-signatures | R | 8 | S | Batch D (#231) |
-| 4 | Agency pack: handover, white label (agency pricing later) | P | 7 | M | Handover in multiplayer v1 |
-| 5 | Team seats and roles | P | 10 | M | Multiplayer v1 |
+| 4 | Agency pack: handover, white label (agency pricing later) | P | 7 | M | Handover built (multiplayer step 1, in review) |
+| 5 | Team seats and roles | P | 10 | M | Built (multiplayer step 1, in review); attribution and approval limits next |
 | 6 | VAT (Stripe Tax, OSS) | P | 6 | S | Queued |
 | 7 | Paid ads, first-party | P | 8 | L | Top priority |
 | 8 | Instagram, Facebook, TikTok, YouTube, Pinterest | P | 9 | Approvals | Waiting on reviews |
@@ -169,7 +169,7 @@ Principles: one product (you can start alone; multiplayer is there from day one)
 
 | # | Step | Effort | Impact |
 |---|---|---|---|
-| 1 | **Members, roles, invitations** (Better Auth organization plugin; one permission check replacing the ~20 owner checks; ownership transfer) | M | 5 |
+| 1 | **Members, roles, invitations** (built 7 Dec 2026, in review: owner, admin, member in our own tables, not the organization plugin; one permission check, `members.ts`; invites by email; ownership transfer; free seats, up to 10. Rules: [research/multiplayer-and-team.md](research/multiplayer-and-team.md) §2) | M | 5 |
 | 2 | **Attribution and audit** (authors on chat, assignees on tasks, who may decide each card, an Activity log; prompts say who is talking) | S–M | 5 |
 | 3 | **Approval permissions** (money cards for owners and admins with limits; email from any member, with that member's rights; untrusted text lowers a run's rights) | S | 4 |
 | 4 | **Team chat** (Slack-like channels, threads, DMs on Durable Objects with WebSockets; the AI as a member; cards in chat; search; files; email digest) | M | 5 |

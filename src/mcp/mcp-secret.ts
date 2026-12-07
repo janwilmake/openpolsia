@@ -36,6 +36,7 @@ import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { brandOfHost } from "../platform/brand";
+import { companyWithRole } from "../platform/members";
 import { chatNote } from "../platform/chat-note";
 import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "../platform/secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
@@ -182,16 +183,15 @@ interface LinkOwner {
 }
 
 /** The grant behind a link, if it may still be used: live, and its user
- *  still owns the link's company. With the company's name and owner. */
+ *  still in the link's company (any role: members.ts). With the company's
+ *  name, and the person the link is for (ownerId: the grant's user, who
+ *  must be signed in for the page). */
 async function linkOwner(db: D1Database, link: LinkRow): Promise<LinkOwner | null> {
   const grant = await liveGrant(db, link.grant_id);
   if (!grant) return null;
-  const co = await db
-    .prepare(`SELECT c.user_id, c.name, u.email FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
-    .bind(link.company_id)
-    .first<{ user_id: string; name: string; email: string | null }>();
-  if (!co || co.user_id !== grant.user_id) return null;
-  return { grant, ownerId: co.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
+  const co = await companyWithRole<{ name: string; email: string | null }>(db, link.company_id, grant.user_id, "member", `c.name, (SELECT email FROM "user" WHERE id = ?2) AS email`);
+  if (!co) return null;
+  return { grant, ownerId: grant.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
 }
 
 /** /mcp/secret/<token> on the platform host: GET the page, POST its form,

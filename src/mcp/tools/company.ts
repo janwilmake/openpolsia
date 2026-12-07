@@ -22,6 +22,7 @@ import { sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
+import { ROLE_NOTE } from "../../platform/members";
 import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
@@ -424,7 +425,8 @@ export function whoamiTool(ctx: ToolContext) {
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
         getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
         weeklyReviewState(ctx.db, ctx.companyId),
-        ctx.mcp?.userId ? planState(ctx.db, ctx.mcp.userId, ctx.companyId).catch(() => null) : null
+        // The company's plan is its owner's (members.ts)
+        ctx.mcp?.ownerId || ctx.mcp?.userId ? planState(ctx.db, (ctx.mcp.ownerId || ctx.mcp.userId)!, ctx.companyId).catch(() => null) : null
       ]);
       let forms = 0;
       try {
@@ -434,10 +436,16 @@ export function whoamiTool(ctx: ToolContext) {
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
       const trial = await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
-      const identityNow = await getIdentity(ctx.db, ctx.companyId).catch(() => null);
+      const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
+      // The company's details are often a person's (the owner's name, phone,
+      // address): only the owner sees them (members.ts)
+      const identityNow = notOwner ? null : await getIdentity(ctx.db, ctx.companyId).catch(() => null);
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
+        // Someone in the team who isn't the owner (members.ts): who, and what
+        // their role allows
+        ...(notOwner ? { you: { email: ctx.mcp?.actor ?? null, role: ctx.mcp!.role, can: ROLE_NOTE[ctx.mcp!.role!] } } : {}),
         // The company's saved details (company-identity.ts; updateCompany identity sets them)
         ...(identityNow ? { companyIdentity: { ...identityNow, missing: missingFields(identityNow) } } : {}),
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
@@ -457,10 +465,11 @@ export function whoamiTool(ctx: ToolContext) {
             }
           : {}),
         plan: tier === "paid" ? (planNow ? (planNow.trialEndsAt ? "trial" : "paid") : "trial or paid") : tier === "free" ? "free" : "unknown",
-        // The trial: its end and day-1 steps, or the offer (paywall.ts)
-        ...(trial ? { trial } : {}),
+        // The trial: its end and day-1 steps, or the offer (paywall.ts); the
+        // plan is the owner's, so only for them
+        ...(trial && !notOwner ? { trial } : {}),
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
-        ...(ctx.mcp && !ctx.mcp.chatgpt ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
+        ...(ctx.mcp && !ctx.mcp.chatgpt && !notOwner ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
           email: ctx.mailFrom || companyAddress(ctx.companySlug)

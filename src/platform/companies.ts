@@ -2,6 +2,7 @@
 // and deleteCompany's confirm link); the admin API deletes eval companies.
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
+import { forgetMembers } from "./members";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -134,6 +135,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its payment keys, test account and Stripe rows
   await removeCompanyStripe(env, companyId).catch((e) => console.log("stripe cleanup on company delete failed", String(e).slice(0, 120)));
 
+  // ... and its team: members, invites, a transfer waiting (members.ts)
+  await forgetMembers(env.DB, companyId).catch((e) => console.log("members forget on company delete failed", String(e).slice(0, 120)));
   // ... and its saved identity (company-identity.ts)
   await clearIdentity(env.DB, companyId);
   await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).run();

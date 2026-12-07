@@ -61,6 +61,8 @@ import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
+import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from "./mcp/mcp-members";
+import { companyWithRole } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
@@ -117,14 +119,16 @@ export type { Env } from "./platform/types";
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
  * button of the billing page (/billing, mcp-account.ts); and the Keep
- * button of an agent trial's claim link (/claim/, mcp-trial.ts);
+ * button of an agent trial's claim link (/claim/, mcp-trial.ts); and the
+ * Join and Take over buttons of an invite and a transfer (/invite/,
+ * /transfer/, mcp-members.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // Meta's deauthorize and data deletion callbacks: server to server, the
   // signed_request is their proof (social-meta.ts)
@@ -450,6 +454,11 @@ export default {
     // ... and an agent trial's claim link (the signed-in founder keeps the
     // company; works while the switch is off too: mcp-trial.ts)
     if (url.pathname.startsWith(CLAIM_PATH)) return handleClaim(request, env, url, auth);
+    // ... and the team's links: an invite (the invited person joins,
+    // signed in) and an ownership transfer (the new owner accepts;
+    // mcp-members.ts)
+    if (url.pathname.startsWith(INVITE_PATH)) return handleInviteLink(request, env, ctx, url, auth);
+    if (url.pathname.startsWith(TRANSFER_PATH)) return handleTransferLink(request, env, ctx, url, auth);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
@@ -607,7 +616,8 @@ export default {
         return withFirstTouch(request, url, (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302));
       }
       if (dashboardMatch[2] === "domain") {
-        const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(dashboardMatch[1], session.user.id).first<Company>();
+        // Domains are the company's settings: its admins too (members.ts)
+        const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, dashboardMatch[1] || "", session.user.id, "admin");
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         return domainPage(env, url, session.user, company);
       }

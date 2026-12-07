@@ -51,6 +51,7 @@ import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { stripeCardActions, askApproval, appRuleCard } from "../capabilities/payments/stripe-tools";
 import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "../mcp/mcp-tools";
+import { chatNote } from "./chat-note";
 import { beginDropZone, receiveUpload, type UploadAnswer, type UploadRequest } from "../mcp/mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "../mcp/mcp-secret";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
@@ -714,9 +715,23 @@ export class CompanyDO extends DurableObject<Env> {
     return d ? { contentType: d.contentType, base64: d.base64 } : null;
   }
 
-  async mcpAccountNote(what: string): Promise<void> {
+  async mcpAccountNote(what: string, actor?: string): Promise<void> {
     await this.ensureInit();
-    mcpNote({ sql: this.ctx.storage.sql, onDataChange: (type) => this.onTaskData(type) }, String(what).slice(0, 300));
+    mcpNote({ sql: this.ctx.storage.sql, onDataChange: (type) => this.onTaskData(type), mcp: { actor: typeof actor === "string" ? actor.slice(0, 320) : undefined } }, String(what).slice(0, 300));
+  }
+
+  /** A note about the team (mcp-members.ts: someone joined, a transfer),
+   *  said as it is: a person did it on a page, not an agent. */
+  async teamNote(text: string): Promise<void> {
+    await this.ensureInit();
+    if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
+  }
+
+  /** A new owner (an ownership transfer, mcp-members.ts): the founder's
+   *  address the company's own emails go to (weekly review, alerts). */
+  async teamOwner(email: string, name: string): Promise<void> {
+    await this.ensureInit();
+    await this.ctx.storage.put({ userEmail: String(email || "").slice(0, 320), userName: String(name || "").slice(0, 200) });
   }
 
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link

@@ -71,6 +71,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
 import { liveGrant } from "./mcp-oauth";
+import { atLeast, roleOf } from "../platform/members";
 import { open, seal } from "../platform/secrets";
 import { createSecretLink, SECRET_LINK_TTL_MS, SECRET_LINKS_PER_DAY } from "./mcp-secret";
 import type { ToolContext } from "./tools/context";
@@ -330,11 +331,12 @@ async function claimAndFire(deps: RoutineDeps, companyId: string, event: Routine
     }>();
   if (!claimed) return;
 
-  // The connection that set it must still be live, and its user the owner:
-  // otherwise the trigger (and its token) goes, unfired
+  // The connection that set it must still be live, and its user the owner
+  // or an admin (members.ts: removed or made a member, it stops): otherwise
+  // the trigger (and its token) goes, unfired
   const company = await companyOf(db, companyId);
   const grant = claimed.grant_id ? await liveGrant(db, claimed.grant_id) : null;
-  if (!grant || !company.userId || grant.user_id !== company.userId) {
+  if (!grant || !company.userId || !atLeast(await roleOf(db, companyId, grant.user_id), "admin")) {
     await db.prepare(`DELETE FROM routine_trigger WHERE company_id = ? AND event = ?`).bind(companyId, event).run();
     return;
   }
