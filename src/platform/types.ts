@@ -122,6 +122,10 @@ export interface Env {
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_API_KEY_SID?: string;
   TWILIO_API_KEY_SECRET?: string;
+  /** Secret: the main account's Auth Token, used only for the Accounts
+   *  resource (twilio.ts accountsCreds): Twilio returns a subaccount's auth
+   *  token to it, never to an API key. */
+  TWILIO_AUTH_TOKEN?: string;
   /** "1": companies may turn phone on; a comma-separated list of company
    *  ids or slugs: only those (a test in prod); unset: no new phone
    *  accounts (existing ones keep being metered and charged). */

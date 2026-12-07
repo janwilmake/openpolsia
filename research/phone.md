@@ -70,6 +70,7 @@ Recording is off by default. When it is on, callers hear a notice. An AI recepti
 ## One-time setup (ours, not per company)
 
 - A Main API key on the main account. These are worker secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`.
+- The main account's Auth Token as the secret `TWILIO_AUTH_TOKEN`. It is used only for the Accounts resource (create, suspend, resume, close): Twilio blanks a subaccount's auth token in every answer to an API key.
 - SMS geo permissions on the main account.
 - The primary customer profile (ISV) in Trust Hub. Its SID goes in `TWILIO_PRIMARY_PROFILE_SID`.
 - `PHONE` = "1", or a list of company ids or slugs for a test.
