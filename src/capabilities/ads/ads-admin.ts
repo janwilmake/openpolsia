@@ -4,7 +4,8 @@
 //   GET  /admin/api/ads                     networks, switches, every open campaign, accounts
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
-//        launch, pause, resume, stop, sync, close, purge {id}; forget-account {company, network}
+//        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
+//        purge {id}; forget-account {company, network}
 //   GET  /admin/api/ads/snapchat/connect    Snap's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/snapchat/callback         back from Snap: the refresh token stored sealed
 //
@@ -17,6 +18,7 @@ import { sha256Hex, b64url } from "../../platform/encode";
 import { ADS } from "./ads-const";
 import type { AdsEnv } from "./ad-network";
 import {
+  NETWORKS,
   adsTick,
   campaignView,
   checkCampaign,
@@ -97,6 +99,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       if (action === "pause" || action === "resume" || action === "stop") {
         const out = action === "pause" ? await pauseCampaign(e, row, "admin") : action === "resume" ? await resumeCampaign(e, row) : await stopCampaign(e, row, "admin");
         if (!out.ok) return json({ error: out.error }, 400);
+      } else if (action === "read") {
+        // The network's own lifetime numbers now, read only (nothing saved)
+        const account = await env.DB.prepare(`SELECT * FROM ad_account WHERE company_id = ? AND network = ?`).bind(row.company_id, row.network).first<any>();
+        if (!account) return json({ error: "No account at the network" }, 400);
+        return json({ network: row.network, account: account.external_id, currency: account.currency, ext: JSON.parse(row.ext || "{}"), stats: await NETWORKS[row.network].stats(e, account, JSON.parse(row.ext || "{}")) });
       } else if (action === "sync") {
         await checkCampaign(e, row);
       } else if (action === "close") {
@@ -106,7 +113,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         if (row.status !== "closed") return json({ error: "Only a closed campaign is purged" }, 400);
         const r = await env.DB.prepare(`DELETE FROM ad_campaign WHERE id = ? AND status = 'closed'`).bind(row.id).run();
         return json({ purged: r.meta?.changes || 0 });
-      } else return json({ error: "action: draft, approve, launch, pause, resume, stop, sync, close, purge, forget-account" }, 400);
+      } else return json({ error: "action: draft, approve, launch, pause, resume, stop, read, sync, close, purge, forget-account" }, 400);
     } catch (err) {
       return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
     }
