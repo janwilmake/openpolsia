@@ -15,6 +15,19 @@ Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balan
 - **Monthly invoice**: on the BV's Stripe, media and fee lines (`txcd_10701000`), VAT by Stripe Tax with `ADS_STRIPE_TAX`, paid out of band.
 - **Refunds** only within 14 days of a top-up, when the ads service ends (`adBalance end`), when we stop it or after our error (admin `end-service`); always to the card; none while frozen. A dispute freezes the balance and pauses the campaigns.
 
+## The confirm page and the founder's declarations (since PR B)
+
+`ads-approval.ts`, migration `0084_ads_approval.sql`, texts from [ads-terms-draft.md](ads-terms-draft.md) §4–5:
+- **The page:**
+  - names the seller (the BV, KvK), the price (network charge + 10% + VAT where it applies, at most the cap), "for [advertiser] · paid for by [BV]" and the ad-library notice;
+  - has the declarations box, always required: own business, true, rights, not political (TTPA art. 7), not banned, job/housing/credit 18+, not sanctioned, not in Russia or Belarus;
+  - has the consumer's "start now" box, required when the business has no registration number;
+  - has the button "Confirm and pay up to $X".
+- **The POST:** checks the boxes and stores them with the approval (`ad_approval`: what was shown, when, IP). The card's action refuses an approval without that record, for exactly that version.
+- **The confirmation email:** sent at approval, with the lines, the declarations, the withdrawal information and the model form.
+- **UK and Swiss consumers:** no ads (business customers only), enforced on the page, at the click and at top-up.
+- **The banned list** is extended. A job, housing or credit ad (`category`) reaches all adults (18+).
+
 ## Flow
 
 1. `adCampaign` draft: network, countries, landing page (only the company's own pages: its live addresses here or its own domains), texts, keywords (Google), image (Meta, Snapchat; its SHA-256 is kept, and a file changed later isn't launched), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.

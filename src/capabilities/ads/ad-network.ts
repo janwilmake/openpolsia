@@ -71,6 +71,8 @@ export interface AdSpec {
   advertiser: string;
   /** Lowest age to show to (18 or more) */
   ageMin: number;
+  /** A job, housing or credit ad (all adults, 18+) */
+  category?: "job" | "housing" | "credit";
 }
 
 export interface AdAccountRow {

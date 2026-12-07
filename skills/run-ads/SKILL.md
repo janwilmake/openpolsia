@@ -11,7 +11,9 @@ Rules:
 
 - Nothing runs without the founder's click. `adCampaign` "propose" gives a confirm link. The founder opens it signed in, checks the campaign and clicks Confirm. Never say a campaign is live before `ads` says "active".
 - Money: the total cap (fee and VAT included) is reserved from the ad balance at launch, and the campaign never costs more. What it doesn't use goes back after it stops. Say the daily budget and the total cap in the same message as the link.
-- Never for gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads. Not sure: ask the founder. If it is one of these, don't make the ad.
+- Never for gambling, political or social-issue ads (anywhere), medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Political means anything about elections, referendums, laws, parties, candidates or a social issue (EU Regulation 2024/900): the founder also declares it isn't, on the confirm page. Not sure: ask the founder. If it is one of these, don't make the ad.
+- Job, housing and credit ads reach all adults: `category` "job", "housing" or "credit" (18+, no other age limit).
+- No competitors' brands unless the founder owns, licenses or lawfully compares them. No real, identifiable people without their consent and no look-alikes; say so in the ad when a realistic person or scene is AI-made.
 - Only true claims, from the company's site and documents. No prices, discounts, results or reviews the business doesn't have. The founder is the advertiser: the ad says it is for their business.
 - No targeting by health, religion, politics, sexuality or other sensitive traits, and nobody under 18.
 

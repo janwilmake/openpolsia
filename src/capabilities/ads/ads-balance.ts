@@ -225,6 +225,9 @@ export async function createTopUp(env: BalanceEnv, o: { companyId: string; userI
   if (!company || company.user_id !== o.userId) return { ok: false, error: "Only the company's owner adds money to its ad balance." };
   const p = await adProfile(env.DB, o.companyId);
   if (p?.frozen_at) return { ok: false, error: "The ad balance is frozen while a check runs." };
+  // The UK and Switzerland: businesses only
+  const i = await getIdentity(env.DB, o.companyId);
+  if (!p?.registration_number && ["GB", "CH"].includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "In the United Kingdom and Switzerland we sell ads to businesses only: add the business's registration number first (adBalance business)." };
   if (p?.ended_at) return { ok: false, error: "The ads service of this company has ended." };
   // The cap per founder account (held now, open top-ups, this one): the
   // top-up is claimed in the statement that checks it, so two at once can't both pass

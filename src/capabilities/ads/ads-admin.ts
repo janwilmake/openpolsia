@@ -7,7 +7,7 @@
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
-//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}
+//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason}
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -91,6 +91,17 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       if (!company) return json({ error: "No such company" }, 404);
       return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin }));
     }
+    if (action === "balance-adjust") {
+      // An admin's correction of a company's ad balance (our error, a test): booked once per call, with its reason; never refunded to a card
+      const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
+      const cents = Math.round(Number(b.usd) * 100);
+      const reason = String(b.reason || "").trim().slice(0, 200);
+      if (!company || !Number.isFinite(cents) || !cents || Math.abs(cents) > 100000 || !reason) return json({ error: "company, usd (not 0, at most 1000 either way) and reason" }, 400);
+      await env.DB.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at) VALUES (?, ?, 'adjustment', ?, ?, ?, ?)`)
+        .bind(company.id, company.user_id, cents * 10_000, `adjust:${crypto.randomUUID()}`, `${reason} (${actor.label})`, new Date().toISOString())
+        .run();
+      return json({ adjusted: cents / 100 });
+    }
     if (action === "invoice") {
       // A company's invoice for a month now (the cron does it in the first days of the next month)
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
@@ -132,6 +143,9 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         // Our own companies only: the owner is an admin
         const owner = await env.DB.prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(row.company_id).first<{ email: string | null }>();
         if (!owner?.email || !adminEmails(env).includes(owner.email.toLowerCase())) return json({ error: "Only for a company an admin owns: a founder approves their own campaigns." }, 403);
+        await env.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)`)
+          .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString())
+          .run();
         const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = (SELECT user_id FROM "company" WHERE id = ?3), updated_at = ?1 WHERE id = ?2 AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), row.id, row.company_id).run();
         if (!moved.meta?.changes) return json({ error: `It is ${row.status}` }, 400);
         const out = await launchCampaign(e, row.company_id, row.id);

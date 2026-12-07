@@ -75,7 +75,7 @@ export function adsTools(ctx: ToolContext) {
 
     adCampaign: tool({
       description:
-        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), image from the company's files (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), image from the company's files (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
         campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
@@ -92,6 +92,7 @@ export function adsTools(ctx: ToolContext) {
         startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),
         endDate: z.string().optional().describe("draft: YYYY-MM-DD (default: until the cap)"),
         ageMin: z.number().optional().describe("draft: youngest age to show to, 18 or more (default 18)"),
+        category: z.enum(["job", "housing", "credit"]).optional().describe("draft: a job, housing or credit ad (it then reaches all adults, 18+, no other age limit)"),
         notRestricted: z.boolean().optional().describe("draft: true once you checked it isn't for anything in the list above")
       }),
       execute: async (a) => {

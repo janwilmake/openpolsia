@@ -34,7 +34,8 @@ import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import type { Card } from "../../platform/cards";
 import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
-import { CONSENT_HEADERS, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, adsApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
+import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
+import { adsApprovalPageHTML, adsApprovalView, recordApproval } from "../ads/ads-approval";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
@@ -135,14 +136,6 @@ export function appRuleView(companyName: string, card: Card): AppRuleApprovalVie
   };
 }
 
-/** The ad card's lines (ads.ts cardLines, stored on the card when it was made). */
-function adsRows(card: Card): [string, string][] {
-  const p = (card.payload || {}) as Record<string, unknown>;
-  return Object.entries(p)
-    .filter(([k]) => !k.startsWith("_"))
-    .map(([k, v]) => [oneLine(k.replace(/_/g, " ")).replace(/^./, (c) => c.toUpperCase()), oneLine(String(v ?? ""))]);
-}
-
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
 /** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
@@ -191,17 +184,26 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const ads = action === ADS_CAMPAIGN_ACTION;
 
   if (request.method === "GET") {
-    const html = ads
-      ? adsApprovalPageHTML({ companyName: company.name, title: card.title, rows: adsRows(card) }, url.pathname)
-      : rule
+    if (ads) {
+      const v = await adsApprovalView(env.DB, company, card);
+      if (!v) return pageOf("Already handled", "This campaign isn't waiting any more. Nothing was done now.", 410);
+      return new Response(adsApprovalPageHTML(consentPage, v, url.pathname), { headers: CONSENT_HEADERS });
+    }
+    const html = rule
         ? appRuleApprovalPageHTML(appRuleView(company.name, card), url.pathname)
         : liveApprovalPageHTML(approvalView(company.name, card), url.pathname);
     return new Response(html, { headers: CONSENT_HEADERS });
   }
 
   const body = await request.text().catch(() => "");
-  const decision = body.length <= 2000 ? new URLSearchParams(body).get("decision") : null;
+  const form = new URLSearchParams(body.length <= 2000 ? body : "");
+  const decision = form.get("decision");
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
+  // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
+  if (ads && decision === "approve") {
+    const rec = await recordApproval(env.DB, { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), userId, form, ip: request.headers.get("cf-connecting-ip"), userAgent: request.headers.get("user-agent") });
+    if (!rec.ok) return pageOf("Nothing done", rec.error, 400);
+  }
   // Used at once (one use), only by the founder it was made for: a second
   // click finds it used
   const used = await env.DB.prepare(
@@ -214,7 +216,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   if (out.status !== 200 || !out.body.card) return pageOf("Not done", String(out.body.error || "That didn't work. Ask your agent for a new link."), 400);
   if (ads) {
     if (decision === "reject") return pageOf("Rejected", "Nothing was reserved or made. Your agent sees it as rejected and can change the campaign.");
-    return pageOf("Approved", `${out.body.card.result || "Done."} Your agent sees the result on the card.`);
+    return pageOf("Approved", `${out.body.card.result || "Done."} We've emailed you a copy of this approval.`);
   }
   if (rule) {
     if (decision === "reject") return pageOf("Refused", "The app can't send this kind of live request, and it isn't asked about again for 7 days.");
