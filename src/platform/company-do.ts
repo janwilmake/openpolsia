@@ -697,7 +697,7 @@ export class CompanyDO extends DurableObject<Env> {
         // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
         ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe }),
         // Ads: the founder's confirmed campaign is approved and launched (ads.ts)
-        ...adsCardActions({ env: this.env, companyId })
+        ...adsCardActions({ env: this.env, sql, companyId })
       })
     };
   }

@@ -786,15 +786,31 @@ async function tell(env: AdsEnv, row: CampaignRow, subject: string, body: string
 // ---------- Images from the company's files ----------
 
 const MAX_IMAGE = 8 * 1024 * 1024;
+/** An image for an ad: a company file (R2), else an image document (an
+ *  uploaded .jpg or .png becomes a document: read in the company's DO). */
 export async function loadImage(env: AdsEnv, companyId: string, path: string): Promise<AdImage | { error: string }> {
-  if (!env.FILES) return { error: "Files aren't available here." };
-  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: "paid", scope: { kind: "company" } });
-  const got = await files.get(String(path)).catch(() => null);
-  if (!got) return { error: `No file ${path} in the company's files (listFiles).` };
+  const name = String(path).split("/").pop() || "image";
+  const files = env.FILES ? new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: "paid", scope: { kind: "company" } }) : null;
+  const got = files ? await files.get(String(path)).catch(() => null) : null;
+  if (!got) {
+    let doc: { contentType: string; base64: string } | null = null;
+    try {
+      doc = env.adsDocs
+        ? env.adsDocs(String(path))
+        : env.COMPANY_DO
+          ? await (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { socialMedia(p: string): Promise<{ contentType: string; base64: string } | null> }).socialMedia(String(path))
+          : null;
+    } catch {}
+    if (!doc) return { error: `No image ${path} in the company's files or documents (listFiles; uploadLink adds one).` };
+    if (!/^image\/(jpeg|png)/.test(doc.contentType)) return { error: "a JPEG or PNG." };
+    const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
+    if (bytes.byteLength > MAX_IMAGE) return { error: "larger than 8 MB." };
+    return { bytes, contentType: doc.contentType, name };
+  }
   if (got.size > MAX_IMAGE) return { error: "larger than 8 MB." };
   if (!/^image\/(jpeg|png)/.test(got.contentType)) return { error: "a JPEG or PNG." };
   const bytes = new Uint8Array(await new Response(got.body).arrayBuffer());
-  return { bytes, contentType: got.contentType, name: String(path).split("/").pop() || "image" };
+  return { bytes, contentType: got.contentType, name };
 }
 
 /** For the founder's statement: one campaign's or every open campaign's money and results. */

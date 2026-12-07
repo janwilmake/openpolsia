@@ -268,7 +268,13 @@ await test("draft: the restricted list attested, the company's identity, each ne
   await no({ ...googleDraft, totalCapUsd: 5000 }, /totalCapUsd/);
   await no({ ...googleDraft, startDate: "2020-01-01" }, /startDate and endDate/);
   await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"] }, /image: a JPEG or PNG/);
-  await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], image: "ads/none.jpg" }, /No file ads\/none.jpg/);
+  await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], image: "ads/none.jpg" }, /No image ads\/none.jpg in the company.s files or documents/);
+  // An uploaded .jpg is a document: read in the company's DO
+  const docs = { ...e, adsDocs: (p: string) => (p === "brand/hero.jpg" ? { contentType: "image/jpeg", base64: Buffer.from([0xff, 0xd8, 0xff, 1]).toString("base64") } : null) };
+  const fromDoc = await draftCampaign(docs, company, { ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], keywords: undefined, image: "brand/hero.jpg" });
+  assert.ok(fromDoc.ok, (fromDoc as any).error);
+  assert.match(JSON.parse((fromDoc as any).row.spec).imageSha256, /^[0-9a-f]{64}$/);
+  e.DB.prepare(`DELETE FROM ad_campaign`).bind().runNow();
   // No identity: no ads (DSA: whose ad it is)
   d.db.exec(`DELETE FROM company_identity`);
   await no(googleDraft, /identity first/);

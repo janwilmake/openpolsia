@@ -8,6 +8,7 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { siteOf, ownDomainsOf } from "../../mcp/tools/context";
 import { createCard, CARD_REJECTED, type CardActions } from "../../platform/cards";
 import { makeApprovalLink } from "../payments/stripe-approval-link";
+import { docImage } from "../social/social-meta";
 import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
 import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS } from "./ads-const";
@@ -32,7 +33,8 @@ import {
 const noEnv = { error: "Ads aren't available here." };
 
 export function adsTools(ctx: ToolContext) {
-  const env = () => (ctx.env?.DB ? (ctx.env as unknown as AdsEnv) : null);
+  // The company's image documents are read here, in its DO (loadImage)
+  const env = () => (ctx.env?.DB ? ({ ...(ctx.env as unknown as AdsEnv), adsDocs: (p: string) => docImage(ctx.sql, p) } as AdsEnv) : null);
   const company = () => ({ id: ctx.companyId, slug: ctx.companySlug });
   const row = async (id: unknown) => (env() ? getCampaign(env()!.DB, ctx.companyId, String(id || "")) : null);
   /** Close the open card of a campaign (a new proposal or a discard). */
@@ -82,7 +84,7 @@ export function adsTools(ctx: ToolContext) {
         headlines: z.array(z.string()).optional().describe("draft: Google 3 to 15 of up to 30 characters; Meta 1 to 5 of up to 40 (the first shows); Snapchat 1 of up to 34"),
         descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters; Meta the ad's text (the first shows, up to 500); Snapchat none or 1"),
         keywords: z.array(z.string()).optional().describe("draft, Google: 1 to 50 phrases people search for"),
-        image: z.string().optional().describe("draft, Meta and Snapchat: a JPEG or PNG in the company's files (listFiles); Snapchat 1080x1920"),
+        image: z.string().optional().describe("draft, Meta and Snapchat: a JPEG or PNG, a company file (listFiles) or an uploaded image (uploadLink); Snapchat 1080x1920"),
         dailyBudgetUsd: z.number().optional().describe("draft: what the network may spend a day (USD); the wallet pays network spend + ${ADS_FEE_BPS / 100}%"),
         totalCapUsd: z.number().optional().describe("draft: the most the wallet pays for the campaign, fee included (USD); reserved at launch, the unused part goes back"),
         startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),
@@ -157,7 +159,8 @@ export function adsTools(ctx: ToolContext) {
 
 /** The founder-only card action (the company DO's founder path, only by
  *  the confirm link): approve exactly what the card said, then launch. */
-export function adsCardActions(o: { env: AdsEnv; companyId: () => Promise<string | null> }): CardActions {
+export function adsCardActions(o: { env: AdsEnv; sql?: any; companyId: () => Promise<string | null> }): CardActions {
+  if (o.sql) o = { ...o, env: { ...o.env, adsDocs: (p: string) => docImage(o.sql, p) } };
   return {
     [ADS_CAMPAIGN_ACTION]: async (p) => {
       const companyId = await o.companyId();
