@@ -85,7 +85,7 @@ export async function publishVersion(
   if (!Number.isFinite(eff)) return { error: "effectiveAt: an ISO time, e.g. 2027-02-01T00:00:00Z", status: 400 };
   const note = typeof v.note === "string" ? v.note.trim().slice(0, 500) : null;
   const url = typeof v.url === "string" && v.url.trim() ? v.url.trim() : null;
-  if (url && !(/^\/[A-Za-z0-9/_.#-]{0,200}$/.test(url) || /^https:\/\/[^\s"'<>]{1,300}$/.test(url))) return { error: "url: a path on the site (/terms) or an https link", status: 400 };
+  if (url && !(/^\/(?!\/)[A-Za-z0-9/_.#-]{0,200}$/.test(url) || /^https:\/\/[^\s"'<>]{1,300}$/.test(url))) return { error: "url: a path on the site (/terms) or an https link", status: 400 };
   let hashes: { terms: string; privacy: string };
   if (v.texts !== undefined) {
     const t = v.texts as { terms?: unknown; privacy?: unknown } | null;

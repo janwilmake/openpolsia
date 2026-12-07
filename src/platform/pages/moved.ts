@@ -55,7 +55,7 @@ function agentRows(grants: GrantListItem[]): string {
 export function termsLine(t: { id: string; effectiveAt: string; url: string | null }): string {
   const d = new Date(t.effectiveAt);
   const date = Number.isFinite(d.getTime()) ? `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}` : "";
-  const href = t.url && (/^\/[A-Za-z0-9/_.#-]*$/.test(t.url) || /^https:\/\/[^\s"'<>]+$/.test(t.url)) ? t.url : "/terms";
+  const href = t.url && (/^\/(?!\/)[A-Za-z0-9/_.#-]*$/.test(t.url) || /^https:\/\/[^\s"'<>]+$/.test(t.url)) ? t.url : "/terms";
   return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> <button type="button" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button></p>`;
 }
 

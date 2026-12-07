@@ -58,7 +58,7 @@ main.exec(`
   CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (company_id, user_id));
   ALTER TABLE "user" ADD COLUMN brand TEXT;
 `);
-for (const m of ["0013_daily_caps", "0010_alert_log", "0053_app_mail", "0066_outreach", "0052_weekly_review", "0085_notices"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0010_alert_log", "0053_app_mail", "0066_outreach", "0052_weekly_review", "0087_notices"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 main.exec(`CREATE TABLE IF NOT EXISTS mail_inbound_seen (email_id TEXT PRIMARY KEY, created_at TEXT NOT NULL)`);
 const DB = d1(main);
 const env = { DB, RESEND_API_KEY: "re_test", ADMIN_EMAILS: "owner@example.com", OUTREACH_HASH_KEY: "hash-key", BETTER_AUTH_SECRET: "s" } as any;
@@ -95,7 +95,7 @@ user("bad", "not an address", "Bad");
 main.prepare(`INSERT INTO "company" (id, user_id, name) VALUES ('c1', 'u1', 'A1'), ('c2', 'u1', 'A2'), ('c4', 'u4', 'D'), ('ce', 'u2', 'Eval co')`).run();
 main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('ce', 'free', ?)`).run(iso(NOW));
 main.prepare(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u6', 'member')`).run();
-main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count, plan_unit_cents) VALUES ('u1', 'active', 1, NULL), ('u4', 'active', 3, 5000), ('u2', 'cancelled', 0, NULL)`).run();
+main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count, plan_unit_cents) VALUES ('u1', 'past_due', 1, NULL), ('u4', 'active', 3, 5000), ('u2', 'cancelled', 0, NULL)`).run();
 main.prepare(`INSERT INTO weekly_review_stop (user_id, at) VALUES ('u5', ?)`).run(iso(NOW));
 
 const SUBJECT = "{{brand}}: changes to our terms";
@@ -161,6 +161,7 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   const b = renderNotice({ subject: "x", body: "From [move date] on, [a link](https://x.example) stays." }, rec());
   assert.ok(!("error" in b) && b.unfilled.join() === "[move date]");
   assert.equal(markdownToMail("a <script>\n\n- b & c").html.includes("<script>"), false);
+  assert.match(markdownToMail("[see https://a.example](https://b.example)").html, /<a href="https:\/\/b\.example">see https:\/\/a\.example<\/a>/, "no link inside a link");
 });
 
 await test("the draft in research/notice-mailer.md renders for every variant; its open dates are reported as unfilled", () => {
@@ -186,7 +187,7 @@ await test("recipients: every account of both brands, marketing opt-outs and mem
   assert.deepEqual(suppressed.map((r) => r.userId), ["u7"]);
   assert.deepEqual(excluded, { invalid: 1, suppressed: 1 }, "the trial is never counted; 'not an address' is invalid");
   const by = Object.fromEntries(recipients.map((r) => [r.userId, r]));
-  assert.equal(by.u1.plan, "paid_one");
+  assert.equal(by.u1.plan, "paid_one", "past due still pays: the paid text");
   assert.equal(by.u1.companies, 2);
   assert.equal(by.u4.plan, "paid_many");
   assert.equal(by.u2.plan, "free", "a cancelled subscription is free");
@@ -203,6 +204,8 @@ await test("terms versions: published with given texts (hash), refused twice or 
   assert.ok("error" in noDate);
   const badUrl = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", url: "javascript:alert(1)", texts: { terms: "t", privacy: "p" } }, "test", NOW);
   assert.ok("error" in badUrl);
+  const otherSite = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", url: "//evil.example/terms", texts: { terms: "t", privacy: "p" } }, "test", NOW);
+  assert.ok("error" in otherSite, "a protocol-relative link is another site");
   const a = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "old terms", privacy: "old privacy" } }, "test", NOW);
   assert.ok("version" in a && a.version.terms_hash.length === 64);
   const again = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-02T00:00:00Z", texts: { terms: "x", privacy: "y" } }, "test", NOW);
@@ -264,6 +267,11 @@ await test("send: refused without the dry run's hash, with brackets left, or whi
   assert.equal(r2.status, 409);
   assert.match(String(r2.body.error), /circuit breaker/);
   main.prepare(`DELETE FROM app_mail_breaker`).run();
+  const noKey = await sendNotice({ ...env, OUTREACH_HASH_KEY: undefined }, "terms-2027-02", { confirm: hash });
+  assert.equal(noKey.status, 409, "the suppression list can't be compared: nothing goes out");
+  assert.match(String(noKey.body.error), /suppression list/);
+  const dNoKey: any = await dryRun({ ...env, OUTREACH_HASH_KEY: undefined }, { subject: "x", body: "y", reply_to: null, terms_version: null });
+  assert.match(dNoKey.warning, /couldn't be checked/);
   await saveNotice(DB, { id: "brackets", subject: "x", body: "On [move date]." }, "test", NOW);
   const bh = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'brackets'`).first<any>())!);
   const r3 = await sendNotice(env, "brackets", { confirm: bh });
@@ -293,7 +301,7 @@ await test("send in batches: from the user's brand, reply to a person, tags, one
   assert.deepEqual(resend.map((r) => r.body.to[0]), ["ann@example.com", "bob@example.com", "cy@example.com", "dee@example.com", "stop@example.com", "member@example.com"]);
   assert.ok(resend.some((r) => r.body.to[0] === "stop@example.com"), "a marketing opt-out still gets the notice");
   assert.equal(count(`SELECT COUNT(*) AS n FROM weekly_review_stop WHERE user_id = 'u5'`), 1, "and their opt-out stays");
-  assert.equal(main.prepare(`SELECT status FROM notice_send WHERE user_id = 'u7'`).get()!.status, "skipped");
+  assert.deepEqual({ ...(main.prepare(`SELECT status, email FROM notice_send WHERE user_id = 'u7'`).get() as any) }, { status: "skipped", email: "" }, "no plain address for a suppressed one");
   assert.equal(main.prepare(`SELECT status FROM notice WHERE id = 'terms-2027-02'`).get()!.status, "done");
   assert.equal(count(`SELECT COUNT(*) AS n FROM user_terms WHERE version_id = '2027-02-01' AND status = 'notified'`), 6);
   const c = await sendNotice(env, "terms-2027-02", { confirm: hash }, () => NOW);
@@ -330,13 +338,22 @@ await test("failures: a 5xx is tried again within a day with the same key, a 4xx
   assert.equal(last.body.remaining, 0);
   assert.equal(resend.filter((r) => r.body.to[0] === "bob@example.com").length, 3);
   assert.ok(resend.filter((r) => r.body.to[0] === "bob@example.com").every((r) => r.key === "notice:retry-test:u2"), "the same key every time");
+  assert.deepEqual(last.body.needsCheck, ["u2", "u3"], "given up: listed, not done");
+  assert.equal(last.body.done, false);
   const none = await sendNotice(env, "retry-test", { confirm: h }, () => NOW + 180_000);
   assert.equal(none.body.failed, 0);
+  assert.equal(main.prepare(`SELECT status FROM notice WHERE id = 'retry-test'`).get()!.status, "sending");
   // A 5xx a day later: not again by itself (Resend's key has expired)
   main.prepare(`UPDATE notice_send SET attempts = 1 WHERE notice_id = 'retry-test' AND user_id = 'u2'`).run();
   const late = await sendNotice(env, "retry-test", { confirm: h }, () => NOW + 25 * 3600_000);
   assert.equal(late.body.failed, 0);
   assert.equal(late.body.sent, 0);
+  assert.ok((late.body.needsCheck as string[]).includes("u2"));
+  // A person checked Resend: u3 wasn't sent; tried again with a new window
+  answer = () => Response.json({ id: "re_u3" });
+  const forced = await sendNotice(env, "retry-test", { confirm: h, retryUsers: ["u3", "nobody"] }, () => NOW + 25 * 3600_000);
+  assert.equal(forced.body.sent, 1);
+  assert.equal(resend.at(-1)!.body.to[0], "cy@example.com");
   // A claim left by a crashed call: tried again after 10 minutes, within the day
   main.prepare(`UPDATE notice_send SET status = 'claimed', attempts = 1, at = ?, updated_at = ? WHERE notice_id = 'retry-test' AND user_id = 'u2'`).run(iso(NOW), iso(NOW));
   answer = () => Response.json({ id: "re_ok2" });
@@ -345,6 +362,15 @@ await test("failures: a 5xx is tried again within a day with the same key, a 4xx
   const stale = await sendNotice(env, "retry-test", { confirm: h }, () => NOW + 20 * 60_000);
   assert.equal(stale.body.sent, 1);
   assert.equal(resend.at(-1)!.key, "notice:retry-test:u2");
+  assert.equal(stale.body.done, true);
+  // Resend's rate limit twice: not a try of the email
+  await saveNotice(DB, { id: "rate-test", subject: "x", body: "y" }, "test", NOW);
+  const rh = await noticeHash((await DB.prepare(`SELECT * FROM notice WHERE id = 'rate-test'`).first<any>())!);
+  answer = () => new Response(JSON.stringify({ message: "slow down" }), { status: 429, headers: { "retry-after": "1" } });
+  const rl = await sendNotice(env, "rate-test", { confirm: rh }, () => NOW);
+  assert.match(String(rl.body.stopped), /rate limit/);
+  assert.deepEqual({ ...(main.prepare(`SELECT status, attempts, retry_safe FROM notice_send WHERE notice_id = 'rate-test'`).get() as any) }, { status: "failed", attempts: 0, retry_safe: 1 });
+  answer = () => Response.json({ id: "re_ok3" });
 });
 
 const event = (type: string, resendId: string, extra: Record<string, unknown> = {}, id = crypto.randomUUID()) =>
@@ -430,6 +456,7 @@ await test("the dashboard's line: date, Read and OK; the version and link escape
   const line = termsLine({ id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00.000Z", url: "/terms" });
   assert.match(line, /New terms from 1 Feb 2027\. <a href="\/terms"[^>]*>Read<\/a> <button[^>]*data-version="2027-02-01"[^>]*>OK<\/button>/);
   assert.match(termsLine({ id: "x", effectiveAt: "2027-02-01", url: "javascript:alert(1)" }), /href="\/terms"/);
+  assert.match(termsLine({ id: "x", effectiveAt: "2027-02-01", url: "//evil.example" }), /href="\/terms"/);
   const page = movedPageHTML({ user: "Ann", grants: [], terms: { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00.000Z", url: null } });
   assert.match(page, /id="terms"/);
   assert.match(page, /function acceptTerms/);

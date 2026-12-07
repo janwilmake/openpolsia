@@ -87,6 +87,9 @@ export const NOTICE_LIMITS = {
  *  closes an account above 4% bounces or 0.08% complaints. */
 export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, complaintRate: 0.001 };
 
+/** stripe.ts LIVE_SUBSCRIPTION_STATES (not imported: that module brings Stripe's SDK) */
+const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
+
 export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new"] as const;
 export const FLAGS = ["free", "paid", "paid_one", "paid_many", "firmkit", "openpolsia"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
@@ -185,9 +188,11 @@ const SENTINEL = (i: number) => `\u0000${i}\u0000`;
 function inlineHtml(line: string): string {
   let s = escapeHtml(line);
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => `<a href="${u}">${t}</a>`);
-  s = s.replace(/(^|[\s(])(https:\/\/[^\s<)]+[^\s<).,;:!?])/g, (_m, pre: string, u: string) => `${pre}<a href="${u}">${u}</a>`);
-  return s;
+  // Markdown links aside first, so a URL in a link's text isn't linked again
+  const links: string[] = [];
+  s = s.replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => `\u0001${links.push(`<a href="${u}">${t}</a>`) - 1}\u0001`);
+  s = s.replace(/(^|[\s(])(https:\/\/[^\s<)\u0001]+[^\s<).,;:!?\u0001])/g, (_m, pre: string, u: string) => `${pre}<a href="${u}">${u}</a>`);
+  return s.replace(/\u0001(\d+)\u0001/g, (_m, i: string) => links[Number(i)]);
 }
 
 function inlineText(line: string): string {
@@ -268,7 +273,9 @@ export interface Excluded {
 /** Every account that gets the notice, and how many were left out (eval
  *  and trial users aren't counted). Suppressed ones are listed apart: the
  *  send logs them as skipped. */
-export async function noticeRecipients(env: Pick<Env, "DB" | "OUTREACH_HASH_KEY">): Promise<{ recipients: Recipient[]; suppressed: Recipient[]; excluded: Excluded }> {
+export async function noticeRecipients(
+  env: Pick<Env, "DB" | "OUTREACH_HASH_KEY">
+): Promise<{ recipients: Recipient[]; suppressed: Recipient[]; excluded: Excluded; suppressionChecked: boolean }> {
   const rows = ((
     await env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.brand,
@@ -282,17 +289,30 @@ export async function noticeRecipients(env: Pick<Env, "DB" | "OUTREACH_HASH_KEY"
   const recipients: Recipient[] = [];
   const suppressed: Recipient[] = [];
   const excluded: Excluded = { invalid: 0, suppressed: 0 };
-  // The platform's suppression list, all of it (it is small: hashed addresses)
+  // The platform's suppression list, all of it (it is small: hashed
+  // addresses). Not readable, or entries without the key to compare them:
+  // not checked, and the send refuses (fail closed)
+  let checked = true;
   const listed = new Set(
-    (((await env.DB.prepare(`SELECT address_hash FROM mail_suppression`).all<{ address_hash: string }>().catch(() => ({ results: [] }))).results ?? []) as { address_hash: string }[]).map((r) => r.address_hash)
+    (
+      ((await env.DB.prepare(`SELECT address_hash FROM mail_suppression`)
+        .all<{ address_hash: string }>()
+        .catch(() => {
+          checked = false;
+          return { results: [] };
+        })).results ?? []) as { address_hash: string }[]
+    ).map((r) => r.address_hash)
   );
+  if (listed.size && !env.OUTREACH_HASH_KEY) checked = false;
   for (const u of rows) {
     const email = singleAddress(String(u.email || ""));
     if (!email || undeliverable(email)) {
       excluded.invalid++;
       continue;
     }
-    const active = u.subscription_status === "active";
+    // A live subscription (stripe.ts LIVE_SUBSCRIPTION_STATES): past due
+    // and unpaid ones still pay, so they get the paid text
+    const active = LIVE_STATES.includes(String(u.subscription_status || ""));
     const n = active ? Math.max(1, Number(u.subscribed_company_count) || 0) : 0;
     const r: Recipient = {
       userId: String(u.id),
@@ -310,7 +330,7 @@ export async function noticeRecipients(env: Pick<Env, "DB" | "OUTREACH_HASH_KEY"
       suppressed.push(r);
     } else recipients.push(r);
   }
-  return { recipients, suppressed, excluded };
+  return { recipients, suppressed, excluded, suppressionChecked: checked };
 }
 
 // ---------- Notices ----------
@@ -345,7 +365,8 @@ export async function saveNotice(db: D1Database, b: Record<string, any>, by: str
   await db
     .prepare(
       `INSERT INTO notice (id, subject, body, reply_to, terms_version, status, created_at, created_by, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, body = excluded.body, reply_to = excluded.reply_to, terms_version = excluded.terms_version, updated_at = excluded.updated_at`
+       ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, body = excluded.body, reply_to = excluded.reply_to, terms_version = excluded.terms_version, updated_at = excluded.updated_at
+         WHERE NOT EXISTS (SELECT 1 FROM notice_send WHERE notice_id = excluded.id)`
     )
     .bind(id, d.subject, d.body, d.reply_to, d.terms_version, iso, by, iso)
     .run();
@@ -361,7 +382,7 @@ export async function dryRun(
   n: Draft & { id?: string },
   opts: { list?: boolean; sampleUser?: string } = {}
 ): Promise<Record<string, unknown>> {
-  const { recipients, suppressed, excluded } = await noticeRecipients(env);
+  const { recipients, suppressed, excluded, suppressionChecked } = await noticeRecipients(env);
   const done = new Map<string, string>();
   if (n.id) {
     const rows = ((await env.DB.prepare(`SELECT user_id, status FROM notice_send WHERE notice_id = ?`).bind(n.id).all<{ user_id: string; status: string }>()).results ?? []) as { user_id: string; status: string }[];
@@ -393,6 +414,7 @@ export async function dryRun(
     recipients: recipients.length,
     perBrand,
     perVariant,
+    ...(suppressionChecked ? {} : { warning: "The platform's suppression list couldn't be checked (unreadable, or OUTREACH_HASH_KEY missing): the send refuses until it can" }),
     excluded: { ...excluded, note: "invalid: no valid address or a .invalid one; suppressed: on the platform's bounce/complaint list (logged as skipped). Eval and trial users are never counted." },
     ...(n.id ? { pending, log: status } : {}),
     ...(Object.keys(errors).length ? { errors } : {}),
@@ -438,7 +460,7 @@ async function pauseNotice(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KE
 export async function sendNotice(
   env: Env,
   id: string,
-  opts: { confirm?: unknown; limit?: unknown; allowBrackets?: unknown },
+  opts: { confirm?: unknown; limit?: unknown; allowBrackets?: unknown; retryUsers?: unknown },
   now = Date.now
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const n = await getNotice(env.DB, id);
@@ -454,7 +476,8 @@ export async function sendNotice(
     return { status: 409, body: { error: `Paused: ${reason}` } };
   }
   const limit = Math.min(NOTICE_LIMITS.perCall, Math.max(1, Math.floor(Number(opts.limit) || NOTICE_LIMITS.perCallDefault)));
-  const { recipients, suppressed } = await noticeRecipients(env);
+  const { recipients, suppressed, suppressionChecked } = await noticeRecipients(env);
+  if (!suppressionChecked) return { status: 409, body: { error: "The platform's suppression list can't be checked (unreadable, or OUTREACH_HASH_KEY missing): nothing goes to addresses that bounced or complained, so nothing goes out" } };
 
   // Every variant must render, and nothing left in brackets
   const renders = new Map<string, Rendered>();
@@ -467,27 +490,49 @@ export async function sendNotice(
   const iso = () => new Date(now()).toISOString();
   await env.DB.prepare(`UPDATE notice SET status = 'sending', updated_at = ? WHERE id = ? AND status IN ('draft', 'done')`).bind(iso(), id).run();
 
-  // Suppressed addresses: logged as skipped, once
+  // A person checked Resend's log: these weren't sent, try them again (a
+  // fresh first time: the old idempotency key is spent or expired)
+  if (Array.isArray(opts.retryUsers)) {
+    for (const u of opts.retryUsers.slice(0, 200)) {
+      if (typeof u !== "string" || u.length > 200) continue;
+      await env.DB.prepare(`UPDATE notice_send SET status = 'failed', retry_safe = 1, attempts = 0, error = 'checked, not sent: retry', at = ?, updated_at = ? WHERE notice_id = ? AND user_id = ? AND status IN ('failed', 'claimed')`)
+        .bind(iso(), iso(), id, u)
+        .run();
+    }
+  }
+
+  // Suppressed addresses: logged as skipped, once, without the address
+  // (the privacy page: bounced or complained addresses are kept hashed only)
   for (const r of suppressed) {
     await env.DB.prepare(
-      `INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, error, at, updated_at) VALUES (?, ?, ?, ?, ?, 'skipped', 'on the platform suppression list', ?, ?) ON CONFLICT(notice_id, user_id) DO NOTHING`
+      `INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, error, at, updated_at) VALUES (?, ?, '', ?, ?, 'skipped', 'on the platform suppression list', ?, ?) ON CONFLICT(notice_id, user_id) DO NOTHING`
     )
-      .bind(id, r.userId, r.email, r.brand.id, valuesFor(r).variant, iso(), iso())
+      .bind(id, r.userId, r.brand.id, valuesFor(r).variant, iso(), iso())
       .run();
   }
 
-  const log = new Map(
-    (((await env.DB.prepare(`SELECT user_id, status, retry_safe, attempts, at, updated_at FROM notice_send WHERE notice_id = ?`).bind(id).all<any>()).results ?? []) as any[]).map((r) => [String(r.user_id), r])
-  );
+  const readLog = async () =>
+    new Map(
+      (((await env.DB.prepare(`SELECT user_id, status, retry_safe, attempts, at, updated_at FROM notice_send WHERE notice_id = ?`).bind(id).all<any>()).results ?? []) as any[]).map((r) => [String(r.user_id), r])
+    );
+  let log = await readLog();
   const t = now();
+  const fresh = (row: any) => t - Date.parse(row.at) < NOTICE_LIMITS.idempotencyMs;
+  /** To send now: no row, a failed one with tries left (a 5xx only within
+   *  Resend's idempotency window), or a claim a crashed call left. */
   const due = (r: Recipient) => {
     const row = log.get(r.userId);
     if (!row) return true;
-    const first = Date.parse(row.at);
-    const fresh = t - first < NOTICE_LIMITS.idempotencyMs;
-    if (row.status === "failed") return Number(row.attempts) < NOTICE_LIMITS.attempts && (row.retry_safe === 1 || fresh);
-    if (row.status === "claimed") return fresh && t - Date.parse(row.updated_at) > NOTICE_LIMITS.staleClaimMs;
+    if (row.status === "failed") return Number(row.attempts) < NOTICE_LIMITS.attempts && (row.retry_safe === 1 || fresh(row));
+    if (row.status === "claimed") return fresh(row) && t - Date.parse(row.updated_at) > NOTICE_LIMITS.staleClaimMs;
     return false;
+  };
+  /** Not sent and not tried again by itself: a person checks Resend's log
+   *  (then retryUsers). Until none are left the notice isn't done. */
+  const stuck = (r: Recipient) => {
+    const row = log.get(r.userId);
+    if (!row || due(r)) return false;
+    return row.status === "failed" || (row.status === "claimed" && !fresh(row));
   };
   const todo = recipients.filter(due);
 
@@ -510,8 +555,14 @@ export async function sendNotice(
         break;
       }
     }
+    // The day's cap and the second's slot before the claim: a claim is a
+    // try, and only a real send attempt may use one
     if (!(await reserveDailyCap(env.DB, "notice_email"))) {
       stopped = "today's cap of notice emails is reached (caps.ts notice_email)";
+      break;
+    }
+    if (!(await sendSlot(env.DB))) {
+      stopped = "Resend's rate is taken by other email right now; try again in a minute";
       break;
     }
     const mail = renders.get(r.userId)!;
@@ -527,17 +578,6 @@ export async function sendNotice(
       .bind(id, r.userId, r.email, r.brand.id, mail.variant, iso(), new Date(t - NOTICE_LIMITS.idempotencyMs).toISOString(), new Date(t - NOTICE_LIMITS.staleClaimMs).toISOString(), NOTICE_LIMITS.attempts)
       .first();
     if (!claimed) continue;
-    const fail = async (error: string, retrySafe: boolean) => {
-      failed++;
-      await env.DB.prepare(`UPDATE notice_send SET status = 'failed', error = ?, retry_safe = ?, updated_at = ? WHERE notice_id = ? AND user_id = ?`)
-        .bind(error.slice(0, 300), retrySafe ? 1 : 0, iso(), id, r.userId)
-        .run();
-    };
-    if (!(await sendSlot(env.DB))) {
-      await fail("no send slot (busy)", true);
-      stopped = "Resend's rate is taken by other email right now; try again in a minute";
-      break;
-    }
     const payload = {
       from: `${r.brand.name} <noreply@openpolsia.com>`,
       to: [r.email],
@@ -558,10 +598,14 @@ export async function sendNotice(
       res = await resendSend(env.RESEND_API_KEY, payload, key);
     }
     if (!res.ok) {
+      failed++;
       // A 4xx (not 409, an idempotency clash) means Resend didn't take it;
-      // a network error or a 5xx may have been sent
+      // a network error or a 5xx may have been sent. Resend's rate limit
+      // isn't a try of this email
       const surelyNot = res.status >= 400 && res.status < 500 && res.status !== 409;
-      await fail(`${res.status}: ${res.message}`, surelyNot);
+      await env.DB.prepare(`UPDATE notice_send SET status = 'failed', error = ?, retry_safe = ?, attempts = attempts - ?, updated_at = ? WHERE notice_id = ? AND user_id = ?`)
+        .bind(`${res.status}: ${res.message}`.slice(0, 300), surelyNot ? 1 : 0, res.status === 429 ? 1 : 0, iso(), id, r.userId)
+        .run();
       if (res.status === 429) {
         stopped = "Resend's rate limit; try again in a minute";
         break;
@@ -569,15 +613,29 @@ export async function sendNotice(
       continue;
     }
     sent++;
-    await env.DB.prepare(`UPDATE notice_send SET status = 'sent', resend_id = ?, updated_at = ? WHERE notice_id = ? AND user_id = ?`).bind(res.id || null, iso(), id, r.userId).run();
-    await env.DB.prepare(`UPDATE notice SET sent = sent + 1, updated_at = ? WHERE id = ?`).bind(iso(), id).run();
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE notice_send SET status = 'sent', resend_id = ?, updated_at = ? WHERE notice_id = ? AND user_id = ?`).bind(res.id || null, iso(), id, r.userId),
+      env.DB.prepare(`UPDATE notice SET sent = sent + 1, updated_at = ? WHERE id = ?`).bind(iso(), id)
+    ]);
     if (n.terms_version) await recordNotified(env.DB, r.userId, n.terms_version, id, now());
   }
-  log.clear();
-  for (const row of ((await env.DB.prepare(`SELECT user_id, status, retry_safe, attempts, at, updated_at FROM notice_send WHERE notice_id = ?`).bind(id).all<any>()).results ?? []) as any[]) log.set(String(row.user_id), row);
+  log = await readLog();
   const remaining = recipients.filter(due).length;
-  if (!remaining && !stopped) await env.DB.prepare(`UPDATE notice SET status = 'done', updated_at = ? WHERE id = ? AND status = 'sending'`).bind(iso(), id).run();
-  return { status: 200, body: { id, sent, failed, remaining, ...(stopped ? { stopped } : {}), done: !remaining && !stopped } };
+  const needsCheck = recipients.filter(stuck).map((r) => r.userId);
+  const done = !remaining && !needsCheck.length && !stopped;
+  if (done) await env.DB.prepare(`UPDATE notice SET status = 'done', updated_at = ? WHERE id = ? AND status = 'sending'`).bind(iso(), id).run();
+  return {
+    status: 200,
+    body: {
+      id,
+      sent,
+      failed,
+      remaining,
+      ...(needsCheck.length ? { needsCheck: needsCheck.slice(0, 200), needsCheckNote: "Not sent and not tried again by itself (3 tries, or a possible send older than a day): check Resend's log, then send with retryUsers" } : {}),
+      ...(stopped ? { stopped } : {}),
+      done
+    }
+  };
 }
 
 /** Resume a paused notice: its stop counts again from now. */
@@ -612,19 +670,28 @@ export async function noticeEvent(
 ): Promise<void> {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(ev.resendId)) return;
   const at = new Date(ev.at).toISOString();
-  const set = async (status: string, where: string) =>
-    !!(await env.DB.prepare(`UPDATE notice_send SET status = ?, event_at = ?, error = COALESCE(?, error) WHERE notice_id = ? AND resend_id = ? AND ${where} RETURNING user_id`)
-      .bind(status, at, ev.message ? ev.message.slice(0, 300) : null, noticeId, ev.resendId)
-      .first());
+  // The row and the notice's count in one batch (a retried event finds the
+  // row marked and the count taken, or neither)
+  const set = async (status: string, where: string, counter?: "bounced" | "complained") => {
+    const row = env.DB.prepare(`UPDATE notice_send SET status = ?, event_at = ?, error = COALESCE(?, error) WHERE notice_id = ? AND resend_id = ? AND ${where}`).bind(
+      status,
+      at,
+      ev.message ? ev.message.slice(0, 300) : null,
+      noticeId,
+      ev.resendId
+    );
+    if (!counter) return void (await row.run());
+    // The count first, while the row still says it wasn't counted
+    const count = env.DB.prepare(`UPDATE notice SET ${counter} = ${counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM notice_send WHERE notice_id = ? AND resend_id = ? AND ${where})`).bind(noticeId, noticeId, ev.resendId);
+    await env.DB.batch([count, row]);
+  };
   const terminal = `status NOT IN ('bounced', 'complained')`;
   if (ev.type === "email.delivered") await set("delivered", `status = 'sent'`);
   else if (ev.type === "email.suppressed") await set("suppressed", `status IN ('sent', 'delivered')`);
   else if (ev.type === "email.failed") await set("dropped", `status IN ('sent', 'delivered')`);
-  else if (ev.type === "email.complained") {
-    if (await set("complained", `status <> 'complained'`)) await env.DB.prepare(`UPDATE notice SET complained = complained + 1 WHERE id = ?`).bind(noticeId).run();
-  } else if (ev.type === "email.bounced" && ev.hardBounce) {
-    if ((await set(ev.countedBounce ? "bounced" : "suppressed", terminal)) && ev.countedBounce) await env.DB.prepare(`UPDATE notice SET bounced = bounced + 1 WHERE id = ?`).bind(noticeId).run();
-  } else return;
+  else if (ev.type === "email.complained") await set("complained", `status <> 'complained'`, "complained");
+  else if (ev.type === "email.bounced" && ev.hardBounce) await set(ev.countedBounce ? "bounced" : "suppressed", terminal, ev.countedBounce ? "bounced" : undefined);
+  else return;
   const n = await getNotice(env.DB, noticeId);
   const why = n && n.status === "sending" ? stopReason(n) : null;
   if (why) await pauseNotice(env, noticeId, why, ev.at);
@@ -636,7 +703,8 @@ export async function noticeEvent(
 //   POST /admin/api/notices                 {id, subject, body, replyTo?, termsVersion?}: create or change a draft
 //   POST /admin/api/notices/preview         {subject, body, replyTo?, termsVersion?, list?}: a dry run of a text, nothing stored
 //   POST /admin/api/notices/<id>/dry-run    {list?, sampleUser?}: the dry run of the stored notice (its hash to confirm)
-//   POST /admin/api/notices/<id>/send       {confirm, limit?, allowBrackets?}: one batch (at most 50)
+//   POST /admin/api/notices/<id>/send       {confirm, limit?, allowBrackets?, retryUsers?}: one batch (at most 50);
+//        retryUsers: ids from needsCheck that a person checked weren't sent (Resend's log): tried again
 //   POST /admin/api/notices/<id>/pause      {reason?}
 //   POST /admin/api/notices/<id>/resume     {}
 //   GET  /admin/api/notices/<id>/log        ?status=&limit= the send log
@@ -688,7 +756,7 @@ export async function handleNoticesAdmin(request: Request, env: Env, url: URL, a
   }
   if (action === "send") {
     const b = await body();
-    const out = await sendNotice(env, id, { confirm: b.confirm, limit: b.limit, allowBrackets: b.allowBrackets });
+    const out = await sendNotice(env, id, { confirm: b.confirm, limit: b.limit, allowBrackets: b.allowBrackets, retryUsers: b.retryUsers });
     return json(out.body, out.status);
   }
   if (action === "pause") {

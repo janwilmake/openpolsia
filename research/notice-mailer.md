@@ -1,6 +1,6 @@
 # Notice mailer and terms versions
 
-8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0085_notices.sql`, checks `node scripts/check.mjs notices`.
+8 Dec 2026. /terms §16 and the privacy page promise an email at least 30 days before a change that matters. This is how it goes out, and how we record which terms version each user accepted. Code: `src/platform/notices.ts`, `src/platform/terms-versions.ts`, migration `0087_notices.sql`, checks `node scripts/check.mjs notices`.
 
 **Nothing has been sent.** The first notice is the combined one below (pricing, ads terms, the move to the BV), due by **22 December 2026**. It waits for Jan's OK.
 
@@ -20,7 +20,7 @@
 
 **Contractual, not marketing.** It goes to every user with an account, paying or not, including those who stopped our reminders (`weekly_review_stop`). It has no unsubscribe link and no List-Unsubscribe header. That stop is a separate flag; the notice never reads or changes it, so a marketing opt-out stays as it was. Legal basis: the contract (GDPR art. 6(1)(b)) and the terms' own notice clause.
 
-**Who gets it:** every row in `user`, except eval users and agent-trial placeholders, addresses that aren't valid or are on a `.invalid` domain, and addresses on the platform's suppression list (hard bounces, complaints, Resend's suppressions): those are logged as `skipped` and not notified (they would only bounce or complain again). A deleted account has no row. Accounts made after a send get it on the next run (each run sends to whoever doesn't have it yet).
+**Who gets it:** every row in `user`, except eval users and agent-trial placeholders, addresses that aren't valid or are on a `.invalid` domain, and addresses on the platform's suppression list (hard bounces, complaints, Resend's suppressions): those are logged as `skipped`, without the address (the privacy page keeps such addresses hashed only), and not notified (they would only bounce or complain again). If the list can't be checked (unreadable, or `OUTREACH_HASH_KEY` missing), the send refuses. A deleted account has no row. Accounts made after a send get it on the next run (each run sends to whoever doesn't have it yet).
 
 **From** the brand the user signed up on (`user.brand`): `Firmkit <noreply@openpolsia.com>` or `OpenPolsia <…>`, the brand's site in the links. Replies go to `jan@firmkit.cc` (or `replyTo`).
 
@@ -46,11 +46,11 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 **Safety:**
 - One `notice_send` row per notice and user, claimed before the send: a retry or a second call never sends twice. Resend's `Idempotency-Key: notice:<id>:<user>` covers a crash between the send and the row's update (24 hours; an older unanswered claim is left for a person to check).
-- A failed send is tried again on the next call, at most 3 times (a 5xx only within the idempotency window).
+- A failed send is tried again on the next call, at most 3 times (a 5xx or network error only within the idempotency window; Resend's rate limit isn't a try). What is left after that comes back as `needsCheck` and the notice isn't `done`: check Resend's log, then send with `"retryUsers":["<user id>", …]` for the ones that didn't go out.
 - One email a second, in the same slot as app email, so sign-in and alert mail keep the rest of Resend's rate; 50 per call; 3,000 a day (`caps.ts notice_email`).
 - Nothing goes out while the shared circuit breaker is tripped.
 - **The stop:** Resend's webhook marks each row delivered, bounced, complained, suppressed or dropped. At 5 hard bounces (and 2% of the sends) or 2 complaints (and 0.1%) since the last resume, the notice pauses and the owner gets an alert. `post /admin/api/notices/<id>/resume '{}'` starts the count again; `/pause` stops it by hand.
-- The send log keeps the address, brand, variant, Resend id and outcome: the proof that the notice went out. It and `user_terms` stay with the account and go when the account is deleted (account deletion: TODO.md).
+- The send log keeps the address, brand, variant, Resend id and outcome: the proof that the notice went out. It and `user_terms` stay with the account and go when the account is deleted (account deletion: TODO.md). The privacy page should say so: proposed line in [promises-check.md](promises-check.md).
 
 ## Draft: the combined notice (not approved)
 
@@ -74,7 +74,7 @@ Three changes to {{brand}}, all from 1 February 2027 unless a date says otherwis
 
 - Your AI can run ads for your company on Google, Meta, Snapchat, Microsoft and TikTok. Wilmake B.V. sells them: you pay what the network charges plus 10%, from your company's ad balance, and every campaign waits for your approval. The new "Ads" section of the terms applies from your first approved campaign.
 - Other changes to the terms: consumers keep the courts and the protection of the country they live in; liability is set out apart for businesses and consumers; a form to report illegal content on sites we host; usage credit doesn't pay for ads.
-- The privacy page adds what we keep for ads (the identity check, campaigns, sanctions checks), names Twilio (phone) and Cloudflare's calls and bot checks, and says sign-in sessions are deleted a week after they end.
+- The privacy page adds what we keep for ads (the identity check, campaigns, sanctions checks), names Twilio (phone) and Cloudflare's calls and bot checks, says sign-in sessions are deleted a week after they end, and that we keep a log of notices like this one.
 
 **3. Wilmake B.V. runs {{brand}} from 1 February 2027**
 
