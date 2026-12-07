@@ -97,6 +97,7 @@ const UI = {
   kimi: { kind: "terminal", bg: "#0d0f14", panel: "#151922", ink: "#e6e9ef", muted: "#8a91a0", accent: "#5b93ff", me: "#1b2030" },
   // Texting assistants: a message thread
   pally: { kind: "chat", bg: "#f7f7f5", panel: "#ffffff", ink: "#111111", muted: "#6e6e6a", accent: "#2f6df6", me: "#e7efff" },
+  instinct: { kind: "chat", bg: "#faf8f4", panel: "#ffffff", ink: "#161514", muted: "#76726b", accent: "#d4572a", me: "#f6e6dc" },
   poke: { kind: "chat", bg: "#0f0f10", panel: "#1b1b1d", ink: "#f2f2f2", muted: "#8e8e93", accent: "#34c759", me: "#262628" }
 } satisfies Record<string, ClientUi>;
 
@@ -1061,6 +1062,56 @@ export const CLIENTS: ClientGuide[] = [
       ["Do I need a computer?", "No. Connect, sign in and run it all from your phone."],
       ["Does it cost anything?", "OpenPolsia is free to start. Pally has its own plans."],
       ["How do I disconnect?", "Ask Pally to disconnect OpenPolsia, or revoke the connection on your OpenPolsia account page."]
+    ]
+  },
+  // -------------------------------------- Instinct (texting, checked 7 Dec 2026)
+  // Read AI's guide (read.ai/resources/read-ai-to-instinct, seen 7 Dec 2026):
+  // "In Instinct, open your connected apps and add a new connection or MCP
+  // server", enter the URL, sign in. Instinct's own docs say nothing public;
+  // not yet tried with OpenPolsia. Invite-only.
+  {
+    path: "/instinct",
+    ref: "instinct",
+    name: "Instinct",
+    maker: "Instinct",
+    logo: { mono: ["In", "#d4572a"] },
+    colors: ["#f6c3a8", "#d4572a", "#3d1407"],
+    ui: UI.instinct,
+    title: "OpenPolsia for Instinct: run your company from your assistant",
+    description: "Add OpenPolsia to Instinct under Connected apps, then run your company by text or call: website, email, payments and your own domain.",
+    h1: "Run your company with Instinct",
+    bullets: ["Add it once under Connected apps", "By text, iMessage, WhatsApp or a call", "Website, email, domain and Stripe"],
+    hint: "Free to start. Instinct is invite-only.",
+    hero: { ask: "Start a company for my idea: weekend surf lessons. Put a landing page live.", slug: "swellday", domain: "swellday.com" },
+    line: "Connected apps → add an MCP server, paste the URL, sign in.",
+    connects: "Connected apps → MCP server",
+    auth: "OAuth sign-in",
+    apps: "no",
+    connect: { text: "In Instinct, open <strong>Connected apps</strong> and add a new connection or <strong>MCP server</strong>. Paste this URL:", label: "Server URL", box: urlFor("instinct") },
+    ask: { prompt: "Start a company for my idea: weekend surf lessons. Put a landing page live.", reply: "Swellday is set up with a booking form; the preview passed its tests. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>In Instinct, open <strong>Connected apps</strong>.</li>
+        <li>Add a new connection or MCP server and paste the URL from step 1.</li>
+        <li>Complete the sign-in. ${signIn}</li>
+        <li>Text Instinct what you want, for example: <em>${FIRST_PROMPT}</em></li>
+      </ol>`,
+    more: `<p class="note">These steps follow <a href="https://www.read.ai/resources/read-ai-to-instinct">Read AI's guide for Instinct</a>; Instinct's own help isn't public. Other ways on your phone: <a href="/phone">your phone</a>.</p>`,
+    works: [
+      ["Tools", "Every tool, by text", "yes"],
+      ["Views (MCP Apps)", "Not in a text thread: the overview and approvals come as text and links", "no"],
+      ["Skills", "As the readSkill tool", "yes"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: weekend surf lessons. Put a landing page live." },
+      { id: "booking", prompt: "Let people book a Saturday lesson." },
+      { id: "checkout", prompt: "Take €45 per lesson when they book." },
+      { id: "inbox", prompt: "Any questions from customers? Draft the replies." }
+    ],
+    usesSub: "Ask it like you ask Instinct anything else.",
+    faq: [
+      ["Do I need a computer?", "No. Add it under Connected apps and run it all from your phone."],
+      ["Does it cost anything?", "OpenPolsia is free to start. Instinct is invite-only for now."],
+      ["How do I disconnect?", "Remove it under Connected apps in Instinct, or revoke the connection on your OpenPolsia account."]
     ]
   },
   // -------------------------------------------- Poke (texting, checked 7 Dec 2026)

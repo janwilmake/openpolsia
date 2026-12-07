@@ -303,7 +303,7 @@ function featuresPage(): string {
 function phonePage(): string {
   const faq: [string, string][] = [
     ["Do I need a computer?", "No. Connect it, sign in with Google and run it all from your phone."],
-    ["Which is easiest?", "Texting Pally or Poke: one message or one tap, then you text what you want."],
+    ["Which is easiest?", "Texting Pally, Poke or Instinct: one message, one tap or one URL, then you text what you want."],
     ["Is it the same company everywhere?", "Yes. One sign-in reaches all your companies, from your phone or a computer."]
   ];
   const pick = (...paths: string[]) => paths.map((p) => CLIENTS.find((c) => c.path === p)).filter((c): c is ClientGuide => !!c);
@@ -312,8 +312,8 @@ function phonePage(): string {
     <h1>Run your company from your phone</h1>
     <p class="sec-sub">No computer needed. Pick how you like to talk to it.</p>
     <h2>Text it</h2>
-    <p>Pally or Poke: iMessage, WhatsApp, SMS or Telegram.</p>
-    ${clientCards(pick("/pally", "/poke"))}
+    <p>Pally, Poke or Instinct: iMessage, WhatsApp, SMS or Telegram.</p>
+    ${clientCards(pick("/pally", "/poke", "/instinct"))}
     <h2>Talk to it</h2>
     <p>The Claude app: add the connector once at claude.ai, then it's in the iOS and Android app, voice mode too. The Free plan has one custom connector.</p>
     ${clientCards(pick("/claude"))}
