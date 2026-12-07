@@ -44,12 +44,12 @@ import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
 import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
 import { b64url, sha256Hex } from "../platform/encode";
-import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } from "./mcp-oauth";
+import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
-import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
+import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
 import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../capabilities/payments/pages/billing";
@@ -73,6 +73,11 @@ const DELETE_LINKS_PER_DAY = 20;
 export const TRIAL_LINK_CHECKOUTS_PER_DAY = 20;
 const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
 const DELETE_TOKEN = /^opdl_[A-Za-z0-9_-]{43}$/;
+/** connectionToken: the one-use link to make a connection token */
+export const TOKEN_LINK_PATH = "/mcp/token/";
+const TOKEN_LINK_TTL_MS = 15 * 60_000;
+const TOKEN_LINKS_PER_DAY = 5;
+const TOKEN_LINK = /^opcl_[A-Za-z0-9_-]{43}$/;
 const hashOf = (kind: string, s: string) => sha256Hex(`mcp-${kind}:` + s);
 const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
 
@@ -273,6 +278,11 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
     name: "deleteCompany",
     description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go.`,
     inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
+  },
+  {
+    name: "connectionToken",
+    description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until revokeConnection. Only when the founder asks for it; never ask for the token in the chat.`,
+    inputSchema: { type: "object", properties: { label: { type: "string", description: "The app it is for, e.g. Genspark (1-40 characters)" } }, required: ["label"], additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
   ...WALLET_TOOLS,
@@ -602,6 +612,26 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       });
     }
 
+    case "connectionToken": {
+      const label = typeof a.label === "string" ? a.label.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>"]/g, "").trim().slice(0, 40) : "";
+      if (!label) return fail("label: the app the token is for, e.g. Genspark.");
+      if (!(await reserveDailyLimit(db, `mcp_token_link:${state.grant.id}`, TOKEN_LINKS_PER_DAY))) {
+        return fail(`Limit: ${TOKEN_LINKS_PER_DAY} token links a day. Try again tomorrow (UTC).`);
+      }
+      const token = randomToken("opcl_");
+      const now = Date.now();
+      await db
+        .prepare(`INSERT INTO mcp_token_link (token_hash, grant_id, user_id, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(await hashOf("token", token), state.grant.id, userId, label, new Date(now).toISOString(), now + TOKEN_LINK_TTL_MS)
+        .run();
+      return answer({
+        url: state.origin + TOKEN_LINK_PATH + token,
+        label,
+        expiresInMinutes: TOKEN_LINK_TTL_MS / 60_000,
+        note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until revokeConnection.`
+      });
+    }
+
     case "deleteCompany": {
       const c = await ownedOrRefusal(db, userId, a.company, "delete it");
       if (isAnswer(c)) return c;
@@ -685,6 +715,50 @@ export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<Exe
   if (!used) return why();
   await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, userId);
   return pageOf(`Deleted ${company.name}`, "The company and everything of it are gone.");
+}
+
+// ---------- The connection-token link ----------
+
+/** GET /mcp/token/<link>: the page for the signed-in founder it was made
+ *  for. POST (same origin, worker.ts): Create; the link is used then and
+ *  the token shown once. The connection that made the link must still be
+ *  live. */
+export async function handleTokenLink(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
+  const link = url.pathname.slice(TOKEN_LINK_PATH.length);
+  if (!TOKEN_LINK.test(link)) return pageOf("Unknown link", "This link doesn't exist. Ask your agent for a new one.", 404);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
+    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+  }
+  const userId = session.user.id;
+  const hash = await hashOf("token", link);
+  const now = Date.now();
+  const row = await env.DB.prepare(`SELECT grant_id, user_id, label, expires_at, used_at FROM mcp_token_link WHERE token_hash = ?`)
+    .bind(hash)
+    .first<{ grant_id: string; user_id: string; label: string; expires_at: number; used_at: number | null }>();
+  if (!row || row.user_id !== userId) return pageOf("Unknown link", "This link doesn't exist, or it is for another account.", 404);
+  if (row.used_at) return pageOf("Link used", "This link was used already: each works once. Ask your agent for a new one.", 410);
+  if (Number(row.expires_at) <= now) return pageOf("Link expired", `Token links work ${TOKEN_LINK_TTL_MS / 60_000} minutes. Ask your agent for a new one.`, 410);
+  const grant = await liveGrant(env.DB, row.grant_id);
+  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  const brand = brandOfHost(url.hostname);
+  if (request.method === "GET") return new Response(tokenConfirmPageHTML(row.label, url.pathname, brand), { headers: CONSENT_HEADERS });
+  // The click: used at once (one use), only by the founder it was made for
+  const used = await env.DB.prepare(`UPDATE mcp_token_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING label`)
+    .bind(now, hash, userId)
+    .first<{ label: string }>();
+  if (!used) return pageOf("Link used", "This link was used already: each works once.", 410);
+  // The same issuer as /mcp on this host (the token is for that resource)
+  const issuer = issuerOf(env, url);
+  const made = await createConnectionToken(env.DB, userId, used.label, issuer);
+  if (!made) {
+    // Not used up: the founder revokes one and opens the same link again
+    await env.DB.prepare(`UPDATE mcp_token_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(hash, userId).run();
+    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, revokeConnection), then open this link again.", 409);
+  }
+  return new Response(tokenShownPageHTML(used.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }
 
 // ---------- The billing page ----------

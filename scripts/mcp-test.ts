@@ -269,6 +269,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0048_mcp_client_dedupe.sql"), "utf
 main.exec(readFileSync(join(ROOT, "migrations/0010_alert_log.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0076_mcp_token_link.sql"), "utf8"));
 // The store a connection came from (?ref= on the MCP address)
 main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"));
 // Which clients load the skills (mcp-skill-use.ts)
@@ -593,7 +594,7 @@ const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
 const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
 const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
@@ -3612,6 +3613,49 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     for (const g of grants) await revokeGrant(DB, g.grant);
     cimdDocs.delete(CHATGPT_CLIENT_ID);
   }
+});
+
+await test("connectionToken: a one-use link; the founder clicks Create (same-origin POST) and sees the token once; it works on /mcp, shows in listConnections, stops on revoke", async () => {
+  const g = await rawConnect(four, stepClient);
+  const s = (await initSession(g.access_token)).sid;
+  const r = await sessionTool(g.access_token, s, "connectionToken", { label: "Genspark" });
+  assert.equal(r.isError, false, JSON.stringify(r.json));
+  const link: string = r.json.url;
+  assert.match(link, /^https:\/\/openpolsia\.com\/mcp\/token\/opcl_[A-Za-z0-9_-]{43}$/);
+  assert.ok(!JSON.stringify(r.json).includes("opct_"), "the agent never sees a token");
+  assert.equal((await sessionTool(g.access_token, s, "connectionToken", { label: "" })).isError, true);
+  // Signed out: to Google; another account: refused; the agent can't click
+  assert.equal((await call(link)).status, 302);
+  assert.equal((await call(link, { headers: { cookie: three } })).status, 404);
+  assert.equal((await call(link, { method: "POST", headers: { authorization: `Bearer ${g.access_token}` } })).status, 401);
+  assert.equal((await call(link, { method: "POST", headers: { cookie: four, "sec-fetch-site": "cross-site" } })).status, 403);
+  const page = await call(link, { headers: { cookie: four } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /A connection token for Genspark\?[\s\S]*Create token/);
+  const before = q(`SELECT COUNT(*) AS n FROM mcp_grant WHERE user_id = 'u4' AND revoked_at IS NULL`)[0].n;
+  const made = await call(link, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: "" });
+  assert.equal(made.status, 200);
+  const html = await made.text();
+  const token = html.match(/Bearer (opct_[A-Za-z0-9_-]{43})/)?.[1] || "";
+  assert.ok(token, "shown once");
+  assert.match(html, /https:\/\/openpolsia\.com\/mcp/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_grant WHERE user_id = 'u4' AND revoked_at IS NULL`)[0].n, before + 1);
+  assert.equal((await call(link, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: "" })).status, 410, "one use");
+  assert.ok(!q(`SELECT token_hash FROM mcp_token WHERE kind = 'access'`).some((t: any) => t.token_hash === token), "stored as a hash");
+  const exp = q(`SELECT t.expires_at FROM mcp_token t JOIN mcp_grant g ON g.id = t.grant_id WHERE g.client_name = 'Genspark (token)'`)[0].expires_at;
+  assert.ok(exp > Date.now() + 360 * 86400_000, "a year");
+  // It works on /mcp as a bearer token
+  const ping = await rpc(token, { jsonrpc: "2.0", id: 1, method: "ping" });
+  assert.equal(ping.status, 200);
+  const list = (await sessionTool(g.access_token, s, "listConnections")).json.connections as any[];
+  const mine = list.find((c) => c.client === "Genspark (token)");
+  assert.ok(mine, JSON.stringify(list));
+  // The daily cron keeps it (an unused, live token)
+  await pruneMcpAuth(DB);
+  assert.equal((await rpc(token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200, "kept by the cron");
+  assert.equal((await sessionTool(g.access_token, s, "revokeConnection", { id: mine.id })).isError, false);
+  assert.equal((await rpc(token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401, "revoked: stops");
+  await revokeGrant(DB, g.grant);
 });
 
 await test("deleteCompany: only a confirm link; the signed-in founder it was made for clicks it (same-origin POST), once, within 15 minutes", async () => {
