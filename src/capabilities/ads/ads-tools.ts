@@ -12,7 +12,7 @@ import { docImage } from "../social/social-meta";
 import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
 import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
-import { balanceView, createTopUp, markEnded, refundTopUps, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
+import { balanceView, createTopUp, refundTopUps, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
 import type { AdsEnv } from "./ad-network";
 import {
   adsReport,
@@ -29,7 +29,7 @@ import {
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
-  type CampaignRow
+  endCompanyAds
 } from "./ads";
 
 const noEnv = { error: "Ads aren't available here." };
@@ -188,12 +188,9 @@ export function adsTools(ctx: ToolContext) {
         }
         if (action === "end") {
           if (a.confirm !== true) return { error: "Ending stops every campaign of the company and refunds the rest of the ad balance; it can't run ads afterwards. Ask the founder; with their yes, confirm: true." };
-          await markEnded(e.DB, ctx.companyId, "ended by the founder");
-          const { results } = await e.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved', 'active', 'paused')`).bind(ctx.companyId).all<CampaignRow>();
-          for (const row of results ?? []) {
-            await stopCampaign(e, row, "founder").catch(() => {});
-            closeCard(row.card_id, "Closed: the ads service ended.");
-          }
+          const { results } = await e.DB.prepare(`SELECT card_id FROM ad_campaign WHERE company_id = ? AND status = 'proposed'`).bind(ctx.companyId).all<{ card_id: string | null }>();
+          await endCompanyAds(e, ctx.companyId, "ended by the founder");
+          for (const row of results ?? []) closeCard(row.card_id, "Closed: the ads service ended.");
           ctx.onDataChange?.("ads");
           return { ended: true, note: "Every campaign stops; what isn't used is refunded to the cards it came from once they are closed (a few days)." };
         }

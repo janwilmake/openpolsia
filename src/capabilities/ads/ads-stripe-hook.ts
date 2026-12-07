@@ -5,7 +5,7 @@
 // "Fraud rules"); a person decides after.
 import type { Env } from "../../platform/types";
 import { verifyStripeSignature } from "../payments/stripe-connect";
-import { bookDispute, bookRefunds, creditTopUp, type BalanceEnv } from "./ads-balance";
+import { bookDispute, bookRefunds, creditTopUp, refundUpdated, type BalanceEnv } from "./ads-balance";
 import { pauseCampaign, type CampaignRow } from "./ads";
 
 export const ADS_STRIPE_HOOK_PATH = "/api/webhooks/ads-stripe";
@@ -33,6 +33,9 @@ export async function handleAdsStripeWebhook(request: Request, env: Env): Promis
         break;
       case "charge.refunded":
         await bookRefunds(e, o);
+        break;
+      case "charge.refund.updated":
+        await refundUpdated(e, o);
         break;
       case "charge.dispute.created": {
         const d = await bookDispute(e, o, false);

@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
+import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
@@ -129,7 +130,7 @@ interface Call {
   body: string;
 }
 let calls: Call[] = [];
-const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[] } = { calls: [], refunds: [] };
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
   const payload = JSON.stringify(event);
@@ -289,14 +290,17 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p.startsWith("/v1/customers/") && p.endsWith("/tax_ids")) return Response.json({ id: "txi_1" });
     if (p === "/v1/checkout/sessions") return Response.json({ id: `cs_${stripe.calls.length}`, url: "https://checkout.stripe.com/c/pay/x" });
     if (p === "/v1/refunds" && req.method === "POST") {
-      const r = { id: `re_${stripe.refunds.length + 1}`, amount: Number(f.get("amount")), payment_intent: f.get("payment_intent"), status: "succeeded" };
+      const r = { id: `re_${stripe.refunds.length + 1}`, amount: Number(f.get("amount")), payment_intent: f.get("payment_intent"), status: "succeeded", metadata: { ads_pending: f.get("metadata[ads_pending]") } };
       stripe.refunds.push(r);
+      // A worker cut off after Stripe took the refund (the answer never arrives)
+      if (stripe.cutOff) throw new Error("network lost");
       return Response.json(r);
     }
     if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds });
-    if (p === "/v1/invoices") return Response.json({ id: "in_1" });
+    if (p === "/v1/invoices/search") return Response.json({ data: [] });
+    if (p === "/v1/invoices") return Response.json({ id: "in_1", status: "draft" });
     if (p === "/v1/invoiceitems") return Response.json({ id: `ii_${stripe.calls.length}` });
-    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", total: 1210, tax: 210 });
+    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, tax: 210 });
     if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid" });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
@@ -993,6 +997,42 @@ await test("the ad balance: a top-up by the BV's Checkout (a deposit, no VAT), c
   assert.equal(balance(d2.db), 0);
 });
 
+await test("the review's cases: two top-ups at once can't pass the cap; a refund cut off after Stripe took it is booked once (webhook or sweep); a failed refund goes back on the balance; a dispute before its top-up is retried; a deleted company's ads stop and its balance is refunded", async () => {
+  reset();
+  stripe.calls = [];
+  stripe.refunds = [];
+  const d = fresh(0);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv" });
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 3000000000, 'topup:cs_big', '2026-01-01')`);
+  const both = await Promise.all([createTopUp(e, { companyId: "c1", userId: "u1", usd: 1500, returnOrigin: "x" }), createTopUp(e, { companyId: "c1", userId: "u1", usd: 1500, returnOrigin: "x" })]);
+  assert.equal(both.filter((x) => x.ok).length, 1, "only one fits under $5,000");
+  // A refund cut off after Stripe took it: the pending debit stays, the webhook renames it (one debit)
+  d.db.exec(`DELETE FROM ad_balance_ledger; DELETE FROM ad_topup;
+    INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_a', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_a', '${new Date().toISOString()}', '${new Date().toISOString()}');
+    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 100000000, 'topup:cs_a', '${new Date().toISOString()}')`);
+  stripe.cutOff = true;
+  await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true }));
+  stripe.cutOff = false;
+  assert.equal(balance(d.db), 0, "the pending debit stays (Stripe may have refunded)");
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_a", payment_intent: "pi_a" } } }), e);
+  assert.equal(balance(d.db), 0, "booked once, not twice");
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_balance_ledger WHERE kind = 'refund'`).get() as any).n, 1);
+  // It failed at the bank later: back on the balance, once
+  const failed = { type: "charge.refund.updated", data: { object: { ...stripe.refunds[0], status: "failed" } } };
+  await handleAdsStripeWebhook(await stripeHook(failed), e);
+  await handleAdsStripeWebhook(await stripeHook(failed), e);
+  assert.equal(balance(d.db), 100);
+  // A dispute that comes before its top-up was credited: Stripe sends it again (not a 200)
+  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_x", payment_intent: "pi_unknown", amount: 100 } } }), e)).status, 500);
+  // The company is deleted: its ads end, the balance goes back to its card
+  await endCompanyAds(e, "c1", "company deleted");
+  d.db.exec(`DELETE FROM "company" WHERE id = 'c1'`);
+  const before = stripe.refunds.length;
+  await adsTick(e);
+  assert.deepEqual(stripe.refunds.slice(before).map((x) => [x.payment_intent, x.amount]), [["pi_a", 10000]]);
+  assert.equal(balance(d.db), 0);
+});
+
 await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with a VAT number 0, outside the EU 0), charged with it; the monthly invoice has media and fee lines with the ads tax code, Stripe Tax on, paid out of band, once", async () => {
   reset();
   stripe.calls = [];
@@ -1015,7 +1055,16 @@ await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with 
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.vat_bps, 2100);
   assert.equal(c.charged_micros, Math.round(10_000_000 * 1.1 * 1.21));
-  const inv = await invoiceCompany(e, "c1", "2026-12");
+  // Nothing to invoice until the month is over; the first reading in January keeps December's
+  assert.equal(await invoiceCompany(e, "c1", "2026-11"), null);
+  d.db.exec(`DELETE FROM ad_invoice`);
+  const jan = Date.parse("2027-01-01T01:00:00Z");
+  net.googleSpend = 12_000_000;
+  await adsTick(e, jan);
+  const snap = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(snap.period, "2026-12");
+  assert.equal(snap.period_spent_micros, 10_000_000, "December's, not January's");
+  const inv = await invoiceCompany(e, "c1", "2026-12", jan);
   assert.deepEqual(inv, { invoice: "in_1", mediaUsd: 10, feeUsd: 1 });
   const create = stripe.calls.find((x) => x.path === "/v1/invoices")!.form;
   assert.equal(create.get("automatic_tax[enabled]"), "true");
@@ -1024,7 +1073,9 @@ await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with 
   assert.deepEqual(items.map((f) => f.get("amount")), ["1000", "100"]);
   assert.ok(items.every((f) => f.get("tax_code") === "txcd_10701000" && f.get("tax_behavior") === "exclusive"));
   assert.equal(stripe.calls.find((x) => x.path === "/v1/invoices/in_1/pay")!.form.get("paid_out_of_band"), "true");
-  assert.equal(await invoiceCompany(e, "c1", "2026-12"), null, "invoiced once");
+  assert.equal(await invoiceCompany(e, "c1", "2026-12", jan), null, "invoiced once");
+  // The VAT reserved (21% of $11 = $2.31) above what Stripe Tax charged ($2.10) went back
+  assert.equal(Number((d.db.prepare(`SELECT amount_micros FROM ad_balance_ledger WHERE kind = 'vat_back'`).get() as any).amount_micros), 210_000);
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.invoiced_micros, 10_000_000);
 });
 

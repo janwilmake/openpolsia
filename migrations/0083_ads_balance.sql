@@ -55,22 +55,24 @@ CREATE TABLE IF NOT EXISTS ad_profile (
   ended_reason TEXT,
   frozen_at TEXT,
   frozen_reason TEXT,
+  refund_tried_at TEXT,              -- the last try to refund an ended balance (back off)
   updated_at TEXT NOT NULL
 );
 
--- The monthly invoices (the BV's Stripe, paid out of band from the balance).
+-- The monthly invoices (the BV's Stripe, paid out of band from the
+-- balance): one per company and month, claimed before it is made.
 CREATE TABLE IF NOT EXISTS ad_invoice (
-  id TEXT PRIMARY KEY,               -- in_...
   company_id TEXT NOT NULL,
   period TEXT NOT NULL,              -- YYYY-MM
-  media_micros INTEGER NOT NULL,
-  fee_micros INTEGER NOT NULL,
+  stripe_id TEXT,                    -- in_...
+  media_micros INTEGER NOT NULL DEFAULT 0,
+  fee_micros INTEGER NOT NULL DEFAULT 0,
   total_cents INTEGER,
   tax_cents INTEGER,
-  status TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  status TEXT NOT NULL,              -- pending | paid | nothing
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (company_id, period)
 );
-CREATE INDEX IF NOT EXISTS ad_invoice_company ON ad_invoice (company_id, period);
 
 -- Campaigns: where their reservation came from (wallet: the first test
 -- campaigns, released back to W's usage wallet), the VAT rate it was
@@ -78,3 +80,8 @@ CREATE INDEX IF NOT EXISTS ad_invoice_company ON ad_invoice (company_id, period)
 ALTER TABLE ad_campaign ADD COLUMN funding TEXT NOT NULL DEFAULT 'wallet';
 ALTER TABLE ad_campaign ADD COLUMN vat_bps INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ad_campaign ADD COLUMN invoiced_micros INTEGER NOT NULL DEFAULT 0;
+-- What it may be invoiced for up to the end of a month (the network cost
+-- its charge covers, never the overage that is ours), kept at the first
+-- reading of the next month and at its close.
+ALTER TABLE ad_campaign ADD COLUMN period TEXT;
+ALTER TABLE ad_campaign ADD COLUMN period_spent_micros INTEGER NOT NULL DEFAULT 0;

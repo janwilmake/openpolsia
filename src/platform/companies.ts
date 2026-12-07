@@ -1,5 +1,6 @@
 // Making and deleting a company over MCP (mcp-account.ts: createCompany,
 // and deleteCompany's confirm link); the admin API deletes eval companies.
+import { endCompanyAds } from "../capabilities/ads/ads";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
@@ -118,6 +119,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its calls end, its own call presets and call rows go (its call
   // files go with its files below; meet-events.ts)
   await forgetMeet(env, companyId).catch((e) => console.log("meet forget on company delete failed", String(e).slice(0, 120)));
+  // ... and its ads stop; the rest of its ad balance is refunded to the owner's cards once they closed (ads-balance.ts)
+  await endCompanyAds(env as any, companyId, "company deleted").catch((e) => console.log("ads end on company delete failed", String(e).slice(0, 120)));
 
   // Destroy the Durable Object's data: first what its apps used of the
   // founder's wallet is booked (wallet.ts), then whatever it still holds

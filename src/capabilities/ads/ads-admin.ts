@@ -30,6 +30,7 @@ import {
   launchCampaign,
   networksView,
   recordSuspension,
+  endCompanyAds,
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
@@ -39,7 +40,6 @@ import {
 } from "./ads";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
-import { markEnded } from "./ads-balance";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -89,11 +89,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
       if (!company) return json({ error: "No such company" }, 404);
       const why = b.reason === "error" ? "error" : "stopped";
-      await markEnded(env.DB, company.id, why);
-      const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved', 'active', 'paused')`).bind(company.id).all<CampaignRow>();
-      let stopped = 0;
-      for (const row of results ?? []) if ((await stopCampaign(e, row, "admin").catch(() => ({ ok: false }))).ok) stopped++;
-      return json({ ended: why, stopped });
+      return json({ ended: why, stopped: await endCompanyAds(e, company.id, why) });
     }
     if (action === "suspended") {
       // A network suspended this company's account: recorded, no new account there for it or its owner

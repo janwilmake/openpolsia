@@ -41,7 +41,7 @@ import { SITES_DOMAINS } from "../../platform/hosts";
 import { sendPlatformEmail } from "../email/mail";
 import { ScopedFiles } from "../files/files";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
-import { balanceCleared, balanceOf, adProfile, refundEnded, reserveFromBalance, releaseToBalance, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
+import { balanceCleared, balanceOf, adProfile, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, AD_NETWORKS, AD_NETWORK_LABEL, type AdNetworkId } from "./ads-const";
 import type { AdAccountRow, AdExt, AdImage, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
 import { googleAds } from "./ads-google";
@@ -101,6 +101,8 @@ export interface CampaignRow {
   funding: "wallet" | "balance";
   vat_bps: number;
   invoiced_micros: number;
+  period: string | null;
+  period_spent_micros: number;
   synced_at: string | null;
   approved_at: string | null;
   approved_by: string | null;
@@ -197,6 +199,7 @@ const PAUSE_TEXT: Record<string, string> = {
   admin: "stopped by support",
   plan: "the company isn't on the Company plan",
   stale: "its numbers couldn't be read from the network for a while, so it was switched off; resume it",
+  ended: "the ads service of the company ended",
   transfer: "the company changed owner"
 };
 
@@ -498,6 +501,9 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   const row = await recoverHold(db, read);
   if (row.status !== "approved") return { ok: false, error: row.status === "draft" || row.status === "proposed" ? "The founder hasn't approved it yet (adCampaign propose gives them the confirm link)." : `It is ${row.status} already.` };
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now (nothing launches); try again later." };
+  // Ended or frozen: nothing launches, also a launch that already holds its reservation
+  const prof = await adProfile(db, companyId);
+  if (prof?.ended_at || prof?.frozen_at) return { ok: false, error: "The ads service of this company has ended or its ad balance is frozen: nothing launches." };
   const net = NETWORKS[row.network];
   const why = net.unavailable(env) || net.unavailableFor?.(env, companyId);
   if (why) return { ok: false, error: `${net.label} isn't available: ${why}` };
@@ -680,13 +686,25 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
       err = `Not removed at the network: ${String((e as Error)?.message || e).slice(0, 300)}`;
     }
   }
-  await setRow(env.DB, fresh.id, { status: "closed", closed_at: nowIso(now), last_error: err }, ["stopped"], now);
+  // Its last numbers are what the next invoice bills (for this month)
+  const final = (await getCampaign(env.DB, fresh.company_id, fresh.id))!;
+  await setRow(env.DB, fresh.id, { status: "closed", closed_at: nowIso(now), last_error: err, period: monthOfIso(nowIso(now)), period_spent_micros: Math.max(final.period_spent_micros || 0, billable(final)) }, ["stopped"], now);
 }
 
 // ---------- The numbers (cron) ----------
 
+/** The network cost a campaign's charge covers (what may be invoiced): never the overage, which is ours. */
+export const billable = (row: { spent_micros: number; charged_micros: number; fee_bps: number; vat_bps?: number }) =>
+  Math.min(row.spent_micros, Math.floor(row.charged_micros / ((1 + row.fee_bps / 10_000) * (1 + (row.vat_bps || 0) / 10_000))));
+const monthOfIso = (iso: string | null) => (iso ? iso.slice(0, 7) : null);
+
 /** Read a campaign's lifetime numbers and settle what it used of its reservation. */
 async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow, now: number): Promise<AdStats> {
+  // A new month: what it may be invoiced for up to the last one, as last read in it
+  const last = monthOfIso(row.synced_at);
+  if (last && last < monthOfIso(nowIso(now))! && row.funding === "balance") {
+    await env.DB.prepare(`UPDATE ad_campaign SET period = ?, period_spent_micros = MAX(period_spent_micros, ?) WHERE id = ?`).bind(last, billable(row), row.id).run();
+  }
   const raw = await NETWORKS[row.network].stats(env, account, extOf(row));
   // The account's currency in dollars (ads-fx.ts)
   const s = { ...raw, spendMicros: Math.round(raw.spendMicros * (await usdPerUnit(account.currency))) };
@@ -770,6 +788,24 @@ export async function recordSuspension(env: AdsEnv, companyId: string, network: 
   return { stopped };
 }
 
+/** The ads service of a company ends (the founder, us, the company deleted):
+ *  every campaign stops, the rest of the balance is refunded once they
+ *  closed (refundEnded). Returns how many stopped. */
+export async function endCompanyAds(env: AdsEnv, companyId: string, reason: string, now = Date.now()): Promise<number> {
+  await markEnded(env.DB, companyId, reason, now);
+  const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved', 'active', 'paused')`).bind(companyId).all<CampaignRow>();
+  let n = 0;
+  for (const row of results ?? []) {
+    try {
+      if ((await stopCampaign(env, row, "ended", now)).ok) n++;
+    } catch (e) {
+      await setRow(env.DB, row.id, { status: "stopped", pause_reason: "ended", stopped_at: nowIso(now), last_error: String((e as Error)?.message || e).slice(0, 300) }, ["active", "paused"], now);
+      n++;
+    }
+  }
+  return n;
+}
+
 /** An ownership transfer (mcp-members.ts): every campaign the old owner
  *  confirmed or paid for stops (the rest of its reservation back to them),
  *  and approvals not launched are drafts again. */
@@ -801,7 +837,10 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     .run();
   // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
   const { results: orphaned } = await env.DB.prepare(
-    `SELECT a.* FROM ad_campaign a JOIN "company" c ON c.id = a.company_id WHERE a.status = 'approved' AND a.reserved_micros > 0 AND a.user_id IS NOT NULL AND a.user_id != c.user_id LIMIT 50`
+    `SELECT a.* FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id
+      WHERE (a.status = 'approved' AND a.reserved_micros > 0 AND a.user_id IS NOT NULL AND (c.user_id IS NULL OR a.user_id != c.user_id))
+         OR (p.ended_at IS NOT NULL AND a.status IN ('approved', 'active', 'paused'))
+      LIMIT 50`
   ).all<CampaignRow>();
   for (const row of orphaned ?? []) await stopCampaign(env, row, "transfer", now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped') ORDER BY COALESCE(synced_at, '') LIMIT ?`).bind(ADS.perTick).all<CampaignRow>();
@@ -824,6 +863,7 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     }
   }
   // Ended ads services (and former owners' balances): the rest refunded once their campaigns closed
+  await sweepPendingRefunds(env as BalanceEnv, now).catch((e) => console.error("ads: pending refund sweep failed", String((e as Error)?.message || e).slice(0, 200)));
   await refundEnded(env as BalanceEnv, now).catch((e) => console.error("ads: ended refunds failed", String((e as Error)?.message || e).slice(0, 200)));
   return { checked, failed };
 }
