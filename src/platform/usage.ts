@@ -166,6 +166,52 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes)
 };
 
+/** Our mark-up on apps' usage above the included amount, in basis points:
+ *  1000 = cost + 10% (Jan, 7 Dec 2026: every resold service carries 10%,
+ *  like our share on Stripe payments). Only from USAGE_MARKUP_FROM on
+ *  (usageMarkupStart: existing customers get the pricing email first);
+ *  before, and while it is unset, usage above the included amount is at
+ *  cost, as always. Not on the meet_* metrics: their prices carry
+ *  MEET_MARKUP_BPS already. Phone (phone.ts PHONE_MARKUP_BPS) and ads are
+ *  billed outside these metrics. Change it here only. */
+export const USAGE_MARKUP_BPS = 1000;
+
+/** Metrics whose price already holds a mark-up of its own (no second one). */
+const OWN_MARKUP: ReadonlySet<string> = new Set(Object.keys(MEET_LIST_PRICES));
+
+/** When the usage mark-up starts (ms): the first month that starts at or
+ *  after USAGE_MARKUP_FROM (an ISO time, UTC). Usage is counted per month,
+ *  so a time inside a month starts it with the next month: never before
+ *  the time the founders were told. Unset, empty or not a time: never
+ *  (Infinity), and prices stay at cost. */
+export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string }): number {
+  const raw = String(env.USAGE_MARKUP_FROM || "").trim();
+  const t = raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(t)) return Infinity;
+  return t === monthStart(t) ? t : nextMonthStart(t);
+}
+
+/** The usage mark-up has started (the texts that state usage prices say so
+ *  from then on). */
+export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
+
+/** A month ("2027-01") whose usage carries the mark-up, by its start. */
+export const monthMarkedUp = (month: string, from: number): boolean => Date.parse(`${month}-01T00:00:00Z`) >= from;
+
+/** The mark-up on a month's cost (USD, rounded to the micro-dollar, the
+ *  wallet's unit): USAGE_MARKUP_BPS of the part above the included amount,
+ *  in proportion to the metrics without a mark-up of their own (calls carry
+ *  theirs in their price). 0 when `on` is false or the cost is within the
+ *  included amount. */
+export function markupOf(cost: { total: number; byMetric: Record<string, number> }, included: number, on: boolean): number {
+  if (!on || !(cost.total > 0)) return 0;
+  const over = cost.total - Math.max(0, Number(included) || 0);
+  if (!(over > 0)) return 0;
+  let own = 0;
+  for (const [k, v] of Object.entries(cost.byMetric)) if (!OWN_MARKUP.has(k)) own += v;
+  return Math.round(((over * Math.min(1, own / cost.total) * USAGE_MARKUP_BPS) / 10_000) * 1e6) / 1e6;
+}
+
 /** What the plan includes each month (USD), and when the owner hears about
  *  it (warnAt: of the included amount). A paid company's included $10 (Jan,
  *  6 Dec 2026: was $50) is spent first; above it the founder's wallet pays (wallet.ts), up to the
@@ -311,9 +357,11 @@ export function usd(n: number): string {
 
 export interface UsageStatus {
   month: string;
-  /** USD this month so far: the higher of ourCost and cloudCost (what the
-   *  budget counts) */
+  /** USD this month so far: the higher of ourCost and cloudCost, plus the
+   *  mark-up above the included amount (markup; what the budget counts) */
   cost: number;
+  /** The mark-up in `cost` (USD; 0 before USAGE_MARKUP_FROM) */
+  markup: number;
   /** USD by OpenPolsia's own count */
   ourCost: number;
   /** USD with Cloudflare's numbers for the days it has complete (null:
@@ -380,6 +428,9 @@ export class CompanyUsage {
   private daySince = "";
   /** A paid company's included amount (USD): by its plan's price (includedForPrice), set by CompanyApps */
   paidIncluded: number = USAGE_CAPS.paid;
+  /** When the usage mark-up starts (ms, usageMarkupStart; Infinity: never),
+   *  set by CompanyApps from USAGE_MARKUP_FROM */
+  markupFrom = Infinity;
   constructor(private sql: any) {}
   /** The plan's included amount for this company (USD) */
   defaultOf(tier: Tier): number {
@@ -730,15 +781,18 @@ export class CompanyUsage {
   /** A month's cost (USD) as the budget counts it: with `enforce`
    *  (RECONCILE_ENFORCE) the higher of OpenPolsia's count and the month with
    *  Cloudflare's numbers for the days it has complete (cloudOf); without,
-   *  ours. Storage is integrated up to `now` first. */
-  costOf(month: string, enforce = false, now = Date.now()): number {
+   *  ours. With `included` (the month's included amount), plus the mark-up
+   *  above it (markupOf) for a month from markupFrom on. Storage is
+   *  integrated up to `now` first. */
+  costOf(month: string, enforce = false, now = Date.now(), included?: number): number {
     this.integrate(now);
     const total: UsageAmounts = {};
     for (const r of this.rows(month)) total[r.metric] = (total[r.metric] || 0) + Number(r.amount);
-    const ours = usageCost(total).total;
+    const ours = usageCost(total);
     const cloud = this.cloudOf(month, total);
-    const cloudCost = cloud ? usageCost(cloud.amounts).total : null;
-    return enforce && cloudCost !== null && cloudCost > ours ? cloudCost : ours;
+    const cloudCost = cloud ? usageCost(cloud.amounts) : null;
+    const cost = enforce && cloudCost !== null && cloudCost.total > ours.total ? cloudCost : ours;
+    return cost.total + (included === undefined ? 0 : markupOf(cost, included, monthMarkedUp(month, this.markupFrom)));
   }
 
   /** This month: cost, budget, the metrics and apps that cost most. With
@@ -766,17 +820,20 @@ export class CompanyUsage {
     const amounts = useCloud ? cloud!.amounts : total;
     const cost = useCloud ? cloudCost! : ours;
     const included = this.capOf(tier, raise);
+    // Above the included amount, from USAGE_MARKUP_FROM on: cost + 10%
+    const markup = markupOf(cost, included, monthMarkedUp(month, this.markupFrom));
+    const billed = cost.total + markup;
     // The wallet (paid companies): what it granted, never above the cap;
     // frozen (balance below zero), only what was used already
     const w = tier === "paid" && wallet ? wallet : null;
-    const over = Math.max(0, cost.total - included);
+    const over = Math.max(0, billed - included);
     const usable = w && w.allowed ? Math.max(0, Math.min(w.held, w.cap)) : 0;
     const limit = w && w.frozen ? Math.min(usable, over) : usable;
     const cap = included + limit;
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
-    const ratio = cap > 0 ? cost.total / cap : 1;
+    const ratio = cap > 0 ? billed / cap : 1;
     const reached = ratio >= 1;
     const stop: BudgetStop | null = !reached
       ? null
@@ -789,7 +846,8 @@ export class CompanyUsage {
             : "empty";
     return {
       month,
-      cost: cost.total,
+      cost: billed,
+      markup,
       ourCost: ours.total,
       cloudCost: cloudCost ? cloudCost.total : null,
       cloudThrough: cloud ? cloud.through : null,
@@ -798,7 +856,7 @@ export class CompanyUsage {
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
       ratio,
-      warn: cost.total >= USAGE_CAPS.warnAt * included,
+      warn: billed >= USAGE_CAPS.warnAt * included,
       reached,
       stop,
       wallet: w

@@ -113,6 +113,9 @@ import {
   CompanyUsage,
   USAGE_CAPS,
   USAGE_PRICES,
+  USAGE_MARKUP_BPS,
+  usageMarkupStart,
+  monthMarkedUp,
   meetPriceText,
   EDGE_CPU_MS,
   budgetReachedPage,
@@ -1301,6 +1304,8 @@ export class CompanyApps {
   constructor(private o: AppsHostOptions) {
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
     this.usage = new CompanyUsage(o.sql);
+    // Usage above the included amount at cost + 10% from USAGE_MARKUP_FROM on
+    this.usage.markupFrom = usageMarkupStart(o.env);
     this.wallet = new CompanyWallet({
       usage: this.usage,
       db: () => this.o.env.DB as D1Database | undefined,
@@ -1425,6 +1430,7 @@ export class CompanyApps {
     // companies send many)
     const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
+    this.usage.markupFrom = usageMarkupStart(this.o.env);
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
     await this.refreshPlanIncluded(tier);
@@ -1486,7 +1492,8 @@ export class CompanyApps {
    *  fails (the caller releases the holds anyway). */
   async walletFinal(): Promise<void> {
     const now = Date.now();
-    await this.wallet.book(now, (m) => this.usage.costOf(m, cloudEnforced(this.o.env), now), 0, true);
+    this.usage.markupFrom = usageMarkupStart(this.o.env);
+    await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), 0, true);
   }
 
   /** The admin's override: a month's Cloudflare numbers set aside (they no
@@ -1683,7 +1690,7 @@ export class CompanyApps {
         ...(st.wallet ? { wallet_usd: st.wallet.used } : {})
       });
       // What the wallet paid, to its ledger (once a day; wallet.ts)
-      await this.wallet.book(now, (m) => this.usage.costOf(m, cloudEnforced(this.o.env), now), st.included);
+      await this.wallet.book(now, (m, included) => this.usage.costOf(m, cloudEnforced(this.o.env), now, included), st.included);
     } catch (e) {
       console.error("apps: usage not mirrored", String(e).slice(0, 200));
     }
@@ -1919,9 +1926,12 @@ export class CompanyApps {
     };
     const amount = (m: string, n: number) =>
       m === "storage_byte_ms" || m === "r2_byte_ms" ? `${(n / 1e9 / (30 * 86400_000)).toFixed(4)} GB-months` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
+    // From USAGE_MARKUP_FROM on: above the included amount, cost + 10%
+    const markupOn = monthMarkedUp(s.month, this.usage.markupFrom);
     return {
       month: s.month,
       cost: usd(s.cost),
+      ...(s.markup > 0 ? { markup: usd(s.markup) } : {}),
       budget: usd(s.cap),
       included: usd(s.included),
       ...(s.wallet ? { wallet: { used: usd(s.wallet.used), cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) } } : {}),
@@ -1934,6 +1944,7 @@ export class CompanyApps {
       ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
+        (markupOn ? `Above the included amount, usage costs these prices + ${USAGE_MARKUP_BPS / 100}% (markup; calls already include theirs). ` : "") +
         "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
         (s.wallet
           ? `The plan includes ${usd(s.included)} a month; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +

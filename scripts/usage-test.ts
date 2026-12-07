@@ -24,7 +24,11 @@ import {
   monthOf,
   usageBuffer,
   usageCost,
-  usd
+  usd,
+  USAGE_MARKUP_BPS,
+  usageMarkupStart,
+  usageMarkupOn,
+  markupOf
 } from "../src/platform/usage";
 import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/capabilities/hosting/app-serve";
 import { cpuOfTraces } from "../src/capabilities/hosting/app-tail";
@@ -422,6 +426,141 @@ await test("busy objects: at most busyObjectsMax of a company's objects at once 
     const refused = c.apps.objectLease("a", "production", "Room", "r3", t0 + 1000);
     assert.match(String((refused as any).error), /2 Durable Objects busy at once/);
     assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r3", t0 + 5500), "r2's place ran out");
+  } finally {
+    c.cleanup();
+  }
+});
+
+// ---------- The usage mark-up (USAGE_MARKUP_FROM): cost + 10% above the included amount ----------
+
+await test("usage mark-up: USAGE_MARKUP_FROM unset, empty or not a time = never; a time inside a month starts it with the next month", () => {
+  assert.equal(USAGE_MARKUP_BPS, 1000, "cost + 10%, as every resold service");
+  assert.equal(usageMarkupStart({}), Infinity);
+  assert.equal(usageMarkupStart({ USAGE_MARKUP_FROM: "" }), Infinity);
+  assert.equal(usageMarkupStart({ USAGE_MARKUP_FROM: "  " }), Infinity);
+  assert.equal(usageMarkupStart({ USAGE_MARKUP_FROM: "next month" }), Infinity);
+  assert.equal(usageMarkupStart({ USAGE_MARKUP_FROM: "2027-01-01T00:00:00Z" }), at("2027-01-01T00:00:00Z"));
+  assert.equal(usageMarkupStart({ USAGE_MARKUP_FROM: "2026-12-15T10:00:00Z" }), at("2027-01-01T00:00:00Z"), "never before the time founders were told");
+  assert.equal(usageMarkupOn({ USAGE_MARKUP_FROM: "2027-01-01T00:00:00Z" }, at("2026-12-31T23:59:59Z")), false);
+  assert.equal(usageMarkupOn({ USAGE_MARKUP_FROM: "2027-01-01T00:00:00Z" }, at("2027-01-01T00:00:00Z")), true);
+  assert.equal(usageMarkupOn({}, at("2099-01-01T00:00:00Z")), false);
+});
+
+await test("usage mark-up: 10% of the part above the included amount, rounded to the micro-dollar; nothing within it; calls (their own 10%) never twice", () => {
+  const c = (m: Record<string, number>) => usageCost(m);
+  assert.equal(markupOf(c({ rows_written: 16e6 }), 10, false), 0, "off");
+  assert.equal(markupOf(c({ rows_written: 9e6 }), 10, true), 0, "within the included amount");
+  assert.equal(markupOf(c({ rows_written: 10e6 }), 10, true), 0, "exactly the included amount");
+  assert.equal(markupOf(c({ rows_written: 16e6 }), 10, true), 0.6, "$6 above: $0.60");
+  // Rounded to the micro-dollar (the wallet's unit): $0.0000123 above
+  assert.equal(markupOf(c({ requests: (10 + 0.0000123) / USAGE_PRICES.requests }), 10, true), 0.000001);
+  assert.equal(markupOf(c({ rows_written: 10e6 + 7 }), 10, true), 0.000001, "$0.000007 above: 0.0000007 rounds to $0.000001");
+  assert.equal(markupOf(c({ rows_written: 10e6 + 4 }), 10, true), 0, "$0.000004 above: 0.0000004 rounds to 0");
+  // Calls only: their prices carry MEET_MARKUP_BPS, no second mark-up
+  const calls = c({ meet_minutes: 10_000 }); // $22
+  near(calls.total, 22, "10,000 minutes at $0.0022");
+  assert.equal(markupOf(calls, 10, true), 0, "calls: no double mark-up");
+  // Half calls, half the rest: the part above is marked up in proportion
+  const mixed = c({ meet_minutes: 10_000, rows_written: 22e6 }); // $22 + $22
+  assert.equal(markupOf(mixed, 10, true), 1.7, "$34 above, half of it without its own mark-up: 10% of $17");
+  assert.equal(USAGE_PRICES.meet_minutes, 0.0022, "the call price itself unchanged");
+});
+
+await test("usage mark-up in the budget: unset or before the date, identical prices; from the month it starts, cost + 10% above the included amount (wallet, ratio, booking)", () => {
+  const w = { held: 20, cap: 50, allowed: true, frozen: false, empty: false };
+  const fill = (u: CompanyUsage, now: number) => {
+    u.add("shop", { rows_written: 14e6 }, now); // $14
+    u.add("blog", { requests: 1e6 }, now); // $0.30
+    u.add("call", { meet_minutes: 1000 }, now); // $2.20
+  };
+  // Unset: as today
+  const dec = at("2026-12-20T10:00:00Z");
+  const jan = at("2027-01-20T10:00:00Z");
+  for (const [name, from, now] of [
+    ["unset", Infinity, jan],
+    ["before the date", at("2027-01-01T00:00:00Z"), dec]
+  ] as const) {
+    const plain = usage();
+    fill(plain, now);
+    const u = usage();
+    u.markupFrom = from;
+    fill(u, now);
+    const a = plain.status("paid", now, true, false, w);
+    const b = u.status("paid", now, true, false, w);
+    assert.equal(b.markup, 0, name);
+    assert.equal(b.cost, a.cost, name);
+    near(b.cost, 16.5, name);
+    assert.deepEqual(b.wallet, a.wallet, name);
+    assert.equal(b.ratio, a.ratio, name);
+    assert.equal(u.costOf(monthOf(now), false, now, 10), plain.costOf(monthOf(now), false, now), name + ": booking");
+  }
+  // From the month it starts: $16.50 of which $2.20 calls; $6.50 above the
+  // included $10, of it 14.30/16.50 without a mark-up of its own
+  const u = usage();
+  u.markupFrom = at("2027-01-01T00:00:00Z");
+  fill(u, jan);
+  const s = u.status("paid", jan, true, false, w);
+  const want = Math.round(6.5 * (14.3 / 16.5) * 0.1 * 1e6) / 1e6;
+  assert.equal(s.markup, want);
+  near(s.markup, 0.563333, "about $0.56");
+  near(s.cost, 16.5 + want, "the budget counts the mark-up");
+  near(s.wallet!.used, 6.5 + want, "the wallet pays the part above the included amount, marked up");
+  near(s.ratio, (16.5 + want) / 30, "of $10 included + $20 held");
+  near(u.costOf("2027-01", false, jan, 10), 16.5 + want, "booking: the same cost");
+  near(u.costOf("2027-01", false, jan), 16.5, "without an included amount: the cost itself (reports)");
+  // The month before the start keeps its price, also when booked later
+  u.add("shop", { rows_written: 20e6 }, dec);
+  near(u.costOf("2026-12", false, jan, 10), 20, "December: at cost");
+  // Within the included amount nothing changes
+  const small = usage();
+  small.markupFrom = 0;
+  small.add("shop", { rows_written: 9e6 }, jan);
+  const t = small.status("paid", jan, true, false, w);
+  assert.equal(t.markup, 0);
+  near(t.cost, 9, "$9 of $10 included");
+  assert.equal(t.warn, true);
+  // The stop comes 10% sooner above the included amount: $10 + $5 held
+  // allows $14.545... at cost
+  const stop = usage();
+  stop.markupFrom = 0;
+  stop.add("shop", { rows_written: 14.5e6 }, jan);
+  assert.equal(stop.status("paid", jan, true, false, { ...w, held: 5 }).reached, false, "$10 + $4.95 of $15");
+  stop.add("shop", { rows_written: 0.1e6 }, jan);
+  assert.equal(stop.status("paid", jan, true, false, { ...w, held: 5 }).reached, true, "$10 + $5.06 of $15");
+});
+
+await test("usage mark-up in the texts: /pricing, /terms and /docs say + 10% only once the month USAGE_MARKUP_FROM starts has come; appUsage says it and shows the mark-up", async () => {
+  const { renderPricePage } = await import("../src/platform/pages/price-pages");
+  const page = (f: string) => readFileSync(join(process.cwd(), "public", f), "utf8");
+  const text = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  for (const [env, on] of [
+    [{}, false],
+    [{ USAGE_MARKUP_FROM: "" }, false],
+    [{ USAGE_MARKUP_FROM: "2099-01-01T00:00:00Z" }, false],
+    [{ USAGE_MARKUP_FROM: "2020-01-01T00:00:00Z" }, true]
+  ] as const) {
+    const pricing = text(await renderPricePage("/pricing", page("pricing.html"), env as any));
+    const terms = text(await renderPricePage("/terms", page("terms.html"), env as any));
+    const docs = text(await renderPricePage("/docs", page("docs.html"), env as any));
+    const what = JSON.stringify(env);
+    assert.equal(pricing.includes("with nothing added"), !on, what);
+    assert.equal(pricing.includes("use costs those prices plus 10% (calls already include theirs)"), on, what);
+    assert.equal(terms.includes("charged at those prices plus 10%"), on, what);
+    assert.ok(terms.includes("paid from prepaid credit you add to your account's wallet, up to the monthly cap you set per company"), what);
+    assert.equal(docs.includes("(at Cloudflare's prices + 10%)"), on, what);
+    for (const h of [pricing, terms, docs]) assert.ok(!/if:(markup|atcost)/.test(h), what + ": no markers left");
+  }
+  // appUsage: the mark-up and the sentence only from the month it starts
+  const c = fakeCompany({ paid: true });
+  try {
+    c.apps.usage.add("shop", { rows_written: 4e6 });
+    let r = await c.apps.usageReport();
+    assert.equal(r.markup, undefined);
+    assert.doesNotMatch(String(r.note), /\+ 10%/);
+    (c.workerEnv as any).USAGE_MARKUP_FROM = "2020-01-01T00:00:00Z";
+    r = await c.apps.usageReport();
+    assert.match(String(r.note), /Above the included amount, usage costs these prices \+ 10% \(markup; calls already include theirs\)/);
+    assert.equal(r.markup, undefined, "$4 is within the included amount: no mark-up yet");
   } finally {
     c.cleanup();
   }

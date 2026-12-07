@@ -1,7 +1,8 @@
 // The usage wallet: one prepaid USD balance per user account, for what
 // their companies' apps use above the plan's included amount (usage.ts
 // USAGE_CAPS: $10 a month per paid company, at Cloudflare's list prices,
-// 1:1). Decisions of 6 December 2026 (Jan):
+// 1:1; above it cost + 10% from USAGE_MARKUP_FROM on, usage.ts markupOf).
+// Decisions of 6 December 2026 (Jan):
 // - Per company and month the included amount is spent first, then the
 //   wallet, up to the company's wallet cap (default $50, 0 to $1,000; the
 //   founder lowers it at once, raises it with a confirm link). The cap
@@ -694,13 +695,14 @@ export class CompanyWallet {
 
   /**
    * Book what the wallet paid (once a UTC day): for every open month of
-   * this company in D1, its cost (`costOf`: as the budget counts it) above
-   * the included amount the budget used then, never more than its hold.
+   * this company in D1, its cost (`costOf`: as the budget counts it, with
+   * the mark-up above the included amount it is given) above the included
+   * amount the budget used then, never more than its hold.
    * A month that ended more than WALLET.closeDays ago is booked a last time
    * and closed. `final` (the company is deleted): every open month is booked
    * now and closed, whatever the day.
    */
-  async book(now: number, costOf: (month: string) => number, includedNow: number, final = false): Promise<void> {
+  async book(now: number, costOf: (month: string, included: number) => number, includedNow: number, final = false): Promise<void> {
     const u = this.d.usage;
     const today = dayOf(now);
     if (!final && u.walletValue("booked_day") === today) return;
@@ -724,7 +726,7 @@ export class CompanyWallet {
         const ended = month < current;
         const end = nextMonthStart(Date.parse(month + "-01T00:00:00Z"));
         const day = ended ? dayOf(end - 1) : dayOf(now - 86400_000) < `${month}-01` ? `${month}-01` : dayOf(now - 86400_000);
-        await bookSpend(db, { companyId, month, day, used: microsOf(Math.max(0, costOf(month) - included)), now });
+        await bookSpend(db, { companyId, month, day, used: microsOf(Math.max(0, costOf(month, included) - included)), now });
         if (final || (ended && now >= end + WALLET.closeDays * 86400_000)) {
           await closeMonth(db, companyId, month);
           u.setWalletValue(`included:${month}`, null);

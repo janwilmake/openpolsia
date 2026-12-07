@@ -324,6 +324,40 @@ await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the 
   }
 });
 
+await test("CompanyApps with USAGE_MARKUP_FROM: the wallet pays and books the part above the included $10 at cost + 10% (calls not twice); unset, at cost", async () => {
+  for (const markup of [false, true]) {
+    const { db, d1 } = freshDb();
+    const c = fakeCompany({ companyId: "c1" });
+    try {
+      c.workerEnv.DB = d1;
+      c.workerEnv.RECONCILE_OK = "true";
+      if (markup) (c.workerEnv as any).USAGE_MARKUP_FROM = "2020-01-01T00:00:00Z";
+      reconciledNow(db);
+      c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+      assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+      await credit(d1, 20);
+      await c.apps.walletChanged();
+      c.apps.usage.add("shop", { rows_written: 9.5e6 }); // $9.50
+      await c.apps.usageStatus(true);
+      c.apps.usage.add("shop", { rows_written: 2.5e6 }); // $12
+      c.apps.usage.add("call", { meet_minutes: 500 }); // $1.10, its own 10% in the price
+      const s = await c.apps.usageStatus(true);
+      const want = markup ? Math.round(3.1 * (12 / 13.1) * 0.1 * M) / M : 0;
+      assert.equal(s.markup, want);
+      assert.ok(Math.abs(s.cost - (13.1 + want)) < 1e-9, `${s.cost}`);
+      assert.equal(s.reached, false, JSON.stringify(s.wallet));
+      assert.ok(s.wallet!.held >= 3.1 + want, String(s.wallet!.held));
+      await c.apps.mirrorUsageNow(true);
+      const spend = q(db, "SELECT amount_micros FROM wallet_ledger WHERE kind = 'spend'");
+      assert.deepEqual(spend.map((r) => r.amount_micros), [-Math.round((3.1 + want) * M)], markup ? "$3.10 above $10, + 10% of its $2.84 without a mark-up of its own" : "at cost");
+      const r = await c.apps.usageReport();
+      assert.equal(r.markup, markup ? "$0.28" : undefined);
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
 await test("CompanyApps: a debit that leaves the available credit below zero (a refund, a dispute) stops the apps at what they used, also of what they hold", async () => {
   const { db, d1 } = freshDb();
   const c = fakeCompany({ companyId: "c1" });

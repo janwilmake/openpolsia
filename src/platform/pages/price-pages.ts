@@ -9,6 +9,10 @@
 //   is set (fee.ts flatStartOf), the brackets before. In the HTML,
 //   <!--if:flat-->...<!--/if:flat--> and <!--if:brackets-->...<!--/if:brackets-->
 //   keep one of the two; {{FEE_SALES}} is the fee in one line;
+// - apps' usage above the included amount at cost + 10% only once the
+//   month USAGE_MARKUP_FROM starts has come (usage.ts usageMarkupOn), at
+//   cost before: <!--if:markup-->...<!--/if:markup--> and
+//   <!--if:atcost-->...<!--/if:atcost--> keep one of the two;
 // - VAT only once we collect it (STRIPE_TAX on): "excl. VAT" and reverse
 //   charge then, "no VAT yet" before;
 // - the flat fee's start and the last bracket month (fee-tiers.ts
@@ -17,7 +21,7 @@ import type { Env } from "../types";
 import { planPriceCheck, stripeTaxOn, usdText } from "../../capabilities/payments/stripe";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
-import { includedForPrice } from "../usage";
+import { includedForPrice, usageMarkupOn } from "../usage";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";
@@ -55,14 +59,21 @@ export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: b
 
 export const fillMarkers = (html: string, texts: Record<string, string>) => Object.entries(texts).reduce((h, [k, v]) => h.replaceAll(k, v), html);
 
-/** Keep the flat fee's blocks or the brackets' (the other one goes). */
-export function feeBlocks(html: string, flat: boolean): string {
-  const drop = flat ? "brackets" : "flat";
-  const keep = flat ? "flat" : "brackets";
+/** Keep the blocks marked `on` when `cond`, else those marked `off` (the
+ *  other ones go). */
+export function pickBlocks(html: string, cond: boolean, on: string, off: string): string {
+  const drop = cond ? off : on;
+  const keep = cond ? on : off;
   return html
     .replace(new RegExp(`<!--if:${drop}-->[\\s\\S]*?<!--/if:${drop}-->`, "g"), "")
     .replace(new RegExp(`<!--/?if:${keep}-->`, "g"), "");
 }
+
+/** Keep the flat fee's blocks or the brackets' (the other one goes). */
+export const feeBlocks = (html: string, flat: boolean): string => pickBlocks(html, flat, "flat", "brackets");
+
+/** Keep the usage mark-up's blocks or the at-cost ones. */
+export const markupBlocks = (html: string, markup: boolean): string => pickBlocks(html, markup, "markup", "atcost");
 
 /** The page with its markers filled in and the fee's blocks chosen. */
 export async function renderPricePage(path: string, html: string, env: Env): Promise<string> {
@@ -70,6 +81,6 @@ export async function renderPricePage(path: string, html: string, env: Env): Pro
   const flat = flatFeeOn(env);
   const check = /\{\{(PLAN_PRICE_|INCLUDED)/.test(html) ? await planPriceCheck(env).catch(() => null) : null;
   const planCents = check?.monthlyUsdCents ?? null;
-  const out = fillMarkers(feeBlocks(html, flat), priceTexts({ planCents, tax: stripeTaxOn(env), flat }));
+  const out = fillMarkers(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), priceTexts({ planCents, tax: stripeTaxOn(env), flat }));
   return path === "/terms" ? withFeeDates(out, env) : out;
 }
