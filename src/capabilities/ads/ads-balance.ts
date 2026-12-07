@@ -57,7 +57,7 @@ export function stripeForm(obj: Record<string, unknown>, prefix = "", out = new 
 export const BV_STRIPE_VERSION = "2025-03-31.basil";
 
 /** One call to the BV's Stripe account. A refusal throws with Stripe's message (never the key). */
-export async function bvStripe(env: BalanceEnv, method: "GET" | "POST", path: string, params: Record<string, unknown> = {}, idempotencyKey?: string): Promise<any> {
+export async function bvStripe(env: BalanceEnv, method: "GET" | "POST" | "DELETE", path: string, params: Record<string, unknown> = {}, idempotencyKey?: string): Promise<any> {
   if (!env.ADS_STRIPE_SECRET_KEY) throw new Error("The ad balance isn't set up yet.");
   const form = stripeForm(params).toString();
   const res = await fetch(`https://api.stripe.com${path}${method === "GET" && form ? `?${form}` : ""}`, {
@@ -532,6 +532,11 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
     const found = await bvStripe(env, "GET", "/v1/invoices/search", { query: `metadata['ads_key']:'${key}'` });
     inv = found?.data?.[0] || null;
   }
+  // A draft in another currency (made before the invoice's currency was set): deleted, made again in USD
+  if (inv && inv.status === "draft" && inv.currency && inv.currency !== "usd") {
+    await bvStripe(env, "DELETE", `/v1/invoices/${inv.id}`);
+    inv = null;
+  }
   if (!inv) {
     const p = await adProfile(db, companyId);
     const company = await db.prepare(`SELECT c.id, c.name, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ id: string; name: string; email: string | null }>();
@@ -546,6 +551,8 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
       "/v1/invoices",
       {
         customer,
+        // The balance and its lines are in dollars (the BV's account defaults to euros)
+        currency: "usd",
         collection_method: "send_invoice",
         days_until_due: 0,
         auto_advance: false,
@@ -555,7 +562,7 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
         footer: `Paid from your ad balance. ${ADS_SELLER.name}, ${ADS_SELLER.address}, KvK ${ADS_SELLER.kvk}${ADS_SELLER.vat ? `, VAT ${ADS_SELLER.vat}` : ""}.`,
         metadata: { company_id: companyId, period, ads_key: key }
       },
-      key
+      `${key}-usd`
     );
   }
   await db.prepare(`UPDATE ad_invoice SET stripe_id = ? WHERE company_id = ? AND period = ?`).bind(String(inv.id), companyId, period).run();

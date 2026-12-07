@@ -1091,6 +1091,7 @@ await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with 
   assert.deepEqual(inv, { invoice: "in_1", mediaUsd: 10, feeUsd: 1 });
   const create = stripe.calls.find((x) => x.path === "/v1/invoices")!.form;
   assert.equal(create.get("automatic_tax[enabled]"), "true");
+  assert.equal(create.get("currency"), "usd", "the balance is in dollars (the BV account defaults to euros)");
   assert.equal(create.get("collection_method"), "send_invoice");
   const items = stripe.calls.filter((x) => x.path === "/v1/invoiceitems" && x.method === "POST").map((x) => x.form);
   assert.deepEqual(items.map((f) => f.get("amount")), ["1000", "100"]);

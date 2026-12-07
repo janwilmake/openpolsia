@@ -110,7 +110,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
       const period = String(b.period || "");
       if (!company || !/^\d{4}-\d{2}$/.test(period)) return json({ error: "company and period (YYYY-MM)" }, 400);
-      return json({ invoice: await invoiceCompany(e as any, company.id, period) });
+      try {
+        return json({ invoice: await invoiceCompany(e as any, company.id, period) });
+      } catch (err) {
+        return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
+      }
     }
     if (action === "end-service") {
       // We stop the ads service of a company (reason "stopped") or after our error ("error"): campaigns stop, the rest is refunded
