@@ -86,11 +86,13 @@ export const PHONE_DIAL_COUNTRIES = ["US", "CA", "GB", "IE", "NL", "BE", "LU", "
  * releases numbers), outgoing caller IDs beyond reading, SIP and trunks,
  * messaging services and A2P, accounts, API keys, webhooks settings,
  * dialing permissions and Trust Hub (no permission names exist for these).
+ * Twilio refused calls.notifications, intelligence.operators-results and
+ * intelligence.operators.prebuilt live (7 Dec 2026), so they aren't here;
+ * createAppKey keeps every group Twilio takes should another one go.
  */
 export const PHONE_KEY_POLICY: string[] = [
   ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/calls/${v}`),
   ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/calls.recordings/${v}`),
-  ...["read", "list", "delete"].map((v) => `/twilio/voice/calls.notifications/${v}`),
   "/twilio/voice/request-inspector/read",
   ...["read", "list", "update"].map((v) => `/twilio/voice/conferences/${v}`),
   ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/conferences.participants/${v}`),
@@ -104,10 +106,8 @@ export const PHONE_KEY_POLICY: string[] = [
   ...["create", "read", "list", "delete"].map((v) => `/twilio/voice/intelligence.transcripts/${v}`),
   "/twilio/voice/intelligence.transcript-sentences/read",
   "/twilio/voice/intelligence.transcript-media/read",
-  "/twilio/voice/intelligence.operators-results/read",
   ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/intelligence.services/${v}`),
   ...["read", "list"].map((v) => `/twilio/voice/intelligence.operators/${v}`),
-  ...["read", "list"].map((v) => `/twilio/voice/intelligence.operators.prebuilt/${v}`),
   ...["read", "list"].map((v) => `/twilio/voice/insights.call.summaries/${v}`),
   "/twilio/voice/insights.call.events/list",
   "/twilio/voice/insights.call.metrics/list",
