@@ -2002,6 +2002,12 @@ await test("registrant: the page asks whose name; 'the client' keeps their email
     assert.equal(r2!.status, 400, email);
     assert.match(await r2!.text(), /use an address the client reads outside OpenPolsia \(e\.g\. their personal or existing work email\)/, email);
   }
+  // An address at the very name being bought (its mail would run here): refused on the first try too
+  for (const email of ["kim@klant2.nl", "kim@mail.klant2.nl"]) {
+    const r3 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.nl", registrant: "client", email });
+    assert.equal(r3!.status, 400, email);
+    assert.match(await r3!.text(), /is at klant2\.nl itself, whose mail would run here: use an address the client reads outside OpenPolsia/, email);
+  }
   assert.equal(reg(db, "klant2.nl"), undefined, "nothing bought");
   // In the founder's own name: no registrant email
   cf.prices.set("mine.com", { registrable: true, reg: "10.00", ren: "10.00" });

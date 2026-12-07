@@ -752,6 +752,11 @@ export async function startPurchase(
     // saved as the founder's), and not a mailbox whose mail comes into
     // OpenPolsia (the registrar's confirmation must reach the client)
     if (sameMailbox(registrantEmail, o.userEmail)) return { ok: false, error: `${registrantEmail} is your own address: for the client as registrant, use their details and their own email (or choose "Yours").` };
+    // An address at the very name being bought: its DNS (and so its mail)
+    // would be run here, by whoever runs this company (the purchase row
+    // doesn't exist yet, so inboundMailboxRefusal can't see it)
+    const at = registrantEmail.slice(registrantEmail.lastIndexOf("@") + 1);
+    if (at === c.domain || at.endsWith("." + c.domain)) return { ok: false, error: `${registrantEmail} is at ${c.domain} itself, whose mail would run here: use an address the client reads outside OpenPolsia (their personal or existing work email).` };
     const inbound = await inboundMailboxRefusal(env.DB, registrantEmail, o.companyId);
     if (inbound) return { ok: false, error: inbound };
   }
