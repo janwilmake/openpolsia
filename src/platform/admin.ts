@@ -4,7 +4,9 @@
 // kept in a signed cookie). API clients (e.g. a Claude Code session) use a
 // device login: the client asks for a code, the owner approves it on
 // /admin/access with the passkey, and the client gets a bearer token that
-// expires after 12 hours. Every admin call is written to admin_audit.
+// expires after 30 days. It stops working at once when its user's email
+// leaves ADMIN_EMAILS, and DELETE /admin/api/token revokes it (opadmin.sh
+// logout). Every admin call is written to admin_audit.
 
 import {
   generateRegistrationOptions,
@@ -46,7 +48,7 @@ import { lastReconciledAt, raiseAllowed } from "./usage";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
-const TOKEN_MS = 12 * HOURS;
+const TOKEN_MS = 30 * 24 * HOURS;
 const DEVICE_MS = 10 * 60 * 1000;
 const COOKIE = "op_admin";
 
@@ -71,6 +73,12 @@ async function googleAdmin(request: Request, env: Env, auth: Auth) {
   return adminEmails(env).includes(email) ? { userId: session.user.id, email } : null;
 }
 
+/** The bearer token of a device login: derived from the device code and our
+ *  secret, so the database never holds a usable token (only its hash). */
+async function deviceToken(env: Env, deviceCode: string) {
+  return "opa_" + (await hmac(env.BETTER_AUTH_SECRET, `admin-device-token|${deviceCode}`));
+}
+
 async function stepupCookie(env: Env, userId: string) {
   const exp = Date.now() + STEPUP_MS;
   const sig = await hmac(env.BETTER_AUTH_SECRET, `admin-stepup|${userId}|${exp}`);
@@ -89,10 +97,14 @@ async function hasStepup(request: Request, env: Env, userId: string) {
 async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor | "needs-passkey" | null> {
   const bearer = (request.headers.get("authorization") || "").match(/^Bearer\s+(opa_[A-Za-z0-9_-]+)$/);
   if (bearer) {
-    const row = await env.DB.prepare(`SELECT id, user_id FROM admin_token WHERE token_hash = ? AND expires_at > ?`)
+    const row = await env.DB.prepare(
+      `SELECT t.id, t.user_id, u.email FROM admin_token t JOIN "user" u ON u.id = t.user_id WHERE t.token_hash = ? AND t.expires_at > ?`
+    )
       .bind(await sha256Hex(bearer[1]), nowIso())
-      .first<{ id: string; user_id: string }>();
-    return row ? { userId: row.user_id, label: `token:${row.id}` } : null;
+      .first<{ id: string; user_id: string; email: string | null }>();
+    // A token lives 30 days: it ends at once when its user is no longer an admin.
+    if (!row || !adminEmails(env).includes((row.email || "").toLowerCase())) return null;
+    return { userId: row.user_id, label: `token:${row.id}` };
   }
   const g = await googleAdmin(request, env, auth);
   if (!g) return null;
@@ -203,9 +215,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       .first<any>();
     if (!row) return json({ error: "expired_or_unknown" }, 400);
     if (row.status === "pending") return json({ status: "pending" }, 202);
-    if (row.status !== "approved" || !row.token) return json({ error: "already_used" }, 400);
-    await env.DB.prepare(`UPDATE admin_device SET status = 'used', token = NULL WHERE device_code = ?`).bind(row.device_code).run();
-    return json({ token: row.token, expires_at: row.token_expires_at });
+    if (row.status !== "approved") return json({ error: "already_used" }, 400);
+    const took = await env.DB.prepare(`UPDATE admin_device SET status = 'used', token = NULL WHERE device_code = ? AND status = 'approved'`)
+      .bind(row.device_code)
+      .run();
+    if (!took.meta.changes) return json({ error: "already_used" }, 400);
+    return json({ token: await deviceToken(env, row.device_code), expires_at: row.token_expires_at });
   }
 
   // ---------- Passkey pages and ceremonies (Google admin required) ----------
@@ -310,13 +325,18 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
 
       // Approving an API login?
       let approved = false;
-      if (b.userCode) {
-        const token = "opa_" + randomToken(32);
+      const device = b.userCode
+        ? await env.DB.prepare(`SELECT device_code FROM admin_device WHERE user_code = ? AND status = 'pending' AND expires_at > ?`)
+            .bind(String(b.userCode), nowIso())
+            .first<{ device_code: string }>()
+        : null;
+      if (device) {
+        const token = await deviceToken(env, device.device_code);
         const expires = new Date(Date.now() + TOKEN_MS).toISOString();
         const res = await env.DB.prepare(
-          `UPDATE admin_device SET status = 'approved', token = ?, token_expires_at = ? WHERE user_code = ? AND status = 'pending' AND expires_at > ?`
+          `UPDATE admin_device SET status = 'approved', token_expires_at = ? WHERE device_code = ? AND status = 'pending' AND expires_at > ?`
         )
-          .bind(token, expires, String(b.userCode), nowIso())
+          .bind(expires, device.device_code, nowIso())
           .run();
         if (res.meta.changes) {
           await env.DB.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
@@ -342,6 +362,14 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ error: "Verify with your passkey at /admin/access" }, 401);
   }
   if (!actor) return path.startsWith("/admin/api/") ? json({ error: "Unauthorized" }, 401) : notFound();
+
+  // Log out: revoke the bearer token this call carries (opadmin.sh logout)
+  if (path === "/admin/api/token" && method === "DELETE") {
+    if (!actor.label.startsWith("token:")) return json({ error: "Only for a bearer token" }, 400);
+    await audit(env, actor, request);
+    await env.DB.prepare(`DELETE FROM admin_token WHERE id = ?`).bind(actor.label.slice("token:".length)).run();
+    return json({ ok: true });
+  }
 
   // Pages and reports
   if (path === "/admin/metrics" && method === "GET") {
@@ -809,7 +837,7 @@ function accessPage(p: {
   const esc = escapeHtml;
   const body = p.code
     ? `<h2>Approve API login</h2>
-       <p>A client asks for admin access to all companies for 12 hours.</p>
+       <p>A client asks for admin access to all companies for 30 days.</p>
        <table><tr><td>Code</td><td><b style="font-size:20px;letter-spacing:2px">${esc(p.code)}</b></td></tr>
        <tr><td>Client</td><td>${esc(p.client)}</td></tr><tr><td>Requested</td><td>${esc(p.requestedAt.slice(0, 19).replace("T", " "))} UTC</td></tr></table>
        <p>Only approve if you started this login yourself and the code matches.</p>
@@ -846,7 +874,7 @@ const c=await navigator.credentials.create({publicKey:pk});await post('/admin/pa
 async function unlock(code){try{const {options,challengeId}=await post('/admin/passkey/auth/options');
 const pk=PublicKeyCredential.parseRequestOptionsFromJSON?PublicKeyCredential.parseRequestOptionsFromJSON(options):{...options,challenge:u2b(options.challenge),allowCredentials:(options.allowCredentials||[]).map(c=>({...c,id:u2b(c.id)}))};
 const c=await navigator.credentials.get({publicKey:pk});const r=await post('/admin/passkey/auth/verify',{challengeId,response:credJSON(c),userCode:code||undefined});
-if(code){msg(r.approved?'Approved. The client now has access for 12 hours.':'Code expired; start the login again.',r.approved);document.querySelector('button').remove()}else{msg('Unlocked.',true);setTimeout(()=>location.href=${JSON.stringify(p.next || "/admin/access")},600)}}catch(e){msg('Failed: '+e.message)}}
+if(code){msg(r.approved?'Approved. The client now has access for 30 days.':'Code expired; start the login again.',r.approved);document.querySelector('button').remove()}else{msg('Unlocked.',true);setTimeout(()=>location.href=${JSON.stringify(p.next || "/admin/access")},600)}}catch(e){msg('Failed: '+e.message)}}
 </script></body></html>`;
   return new Response(html, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } });
 }
