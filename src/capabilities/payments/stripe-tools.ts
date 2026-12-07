@@ -56,7 +56,8 @@ import { filePathError } from "../files/files";
 import { moneyText as money } from "./stripe-connect";
 import type { CompanyApps } from "../hosting/apps";
 import type { CompanyStripe } from "./stripe-apps";
-import { linkSite } from "../../platform/brand";
+import { DEFAULT_BRAND, companyBrand, linkSite } from "../../platform/brand";
+import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
@@ -351,11 +352,33 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       const companyId = await company();
       const origin = webhookOrigin(o.env) || "https://openpolsia.com";
       const back = `${origin}/api/company/${companyId}/stripe/onboard`;
-      const email = await o.env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`)
+      const owner = await o.env.DB.prepare(`SELECT u.id AS id, u.email AS email, u.name AS name FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`)
         .bind(companyId)
-        .first<{ email: string }>()
+        .first<{ id: string; email: string | null; name: string | null }>()
         .catch(() => null);
-      const r = await startLiveOnboarding(o.env, companyId, { country: String(p.country || ""), email: email?.email || undefined, returnUrl: back, refreshUrl: back });
+      // In the client's name (setupPayments for): their link by email, never to the founder
+      if (typeof p._for_email === "string" && p._for_email) {
+        if (!owner?.email) return { error: "The company's owner isn't known here.", close: true };
+        const brand = await companyBrand(o.env.DB, companyId);
+        // The client's link on the company's own brand (openpolsia.com or firmkit.cc), this deployment otherwise
+        const site = new URL(origin).host === DEFAULT_BRAND.siteDomain ? `https://${brand.siteDomain}` : origin;
+        const r = await startClientSetup(o.env, companyId, {
+          country: String(p.country || ""),
+          email: p._for_email,
+          name: typeof p._for_name === "string" ? p._for_name : null,
+          invitedBy: { id: owner.id, email: owner.email, name: owner.name },
+          origin: site
+        });
+        if ("error" in r) return { error: r.error, close: r.status === 409 };
+        return {
+          result: `${r.emailed ? `We emailed ${r.to} the link to Stripe's verification` : `The email to ${r.to} didn't go out: setupPayments for them again in a while`} (it works until ${r.expiresAt.slice(0, 10)}). The payments are in their name, on a Stripe account made for them${r.replaced ? " (the earlier one, never finished, is closed)" : ""}; you don't see their details. stripeStatus shows when Stripe has them.`
+        };
+      }
+      // In the founder's own name: read fresh; not over a client's form they
+      // opened or Stripe verified; an account made for a client is replaced
+      const own = await prepareOwnName(o.env, companyId);
+      if ("error" in own) return { error: own.error, close: own.status === 409 };
+      const r = await startLiveOnboarding(o.env, companyId, { country: String(p.country || ""), email: owner?.email || undefined, returnUrl: back, refreshUrl: back, replaces: own.replaces });
       if ("error" in r) return { error: r.error, close: r.status === 403 };
       // The link goes to the founder's browser only (it opens it), never stored
       return { result: "Opened Stripe's verification. The Payments section shows when it's done.", reply: { url: r.url } };
@@ -659,9 +682,18 @@ export function stripeTools(c: StripeToolsContext) {
         const note = await bracketNote(env);
         // Before the switch (no FEE_FLAT_FROM): the brackets are the fee
         const flat = flatFeeOn(env);
+        // Live payments in a client's name (setupPayments for): theirs, and Stripe's form goes to them
+        const client = clientOf(await getAccount(env.DB, c.companyId, "live").catch(() => null));
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: liveModeText(s),
+          ...(client
+            ? {
+                liveInNameOf: client.verified
+                  ? `${client.email} (they verified with Stripe through the link we emailed them; we can't check who filled it in beyond that address). Stripe's form for more details goes to them: setupPayments with for {"email": "${client.email}"}. A transfer to the owner with this verified email keeps them (members transfer).`
+                  : `${client.email}: we emailed them the link to Stripe's verification; not done yet. setupPayments with for {"email": "${client.email}"} sends it again.`
+              }
+            : {}),
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
@@ -687,16 +719,57 @@ export function stripeTools(c: StripeToolsContext) {
     }),
 
     setupPayments: tool({
-      description: `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in pendingApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell).`,
+      description:
+        `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in pendingApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell). ` +
+        `Building the business for a client (an agency, a friend)? Pass for {email, name} of the business's owner: once the founder approves the card, we email them the link to Stripe's verification (${SETUP_LINK_DAYS} days, a fresh Stripe link on every click), the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over to them (members transfer) with live payments on. Without for, the payments are the founder's own and stay with them.`,
       inputSchema: z.object({
-        country: z.string().describe("Two-letter country of the founder's business (e.g. NL, DE, US); it can't change later. Ask the founder when you don't know it.")
+        country: z.string().describe("Two-letter country of the business (e.g. NL, DE, US): the founder's, or with for the client's; it can't change later. Ask when you don't know it."),
+        for: z
+          .object({
+            email: z
+              .string()
+              .describe(
+                "The client's email: the business's owner, invited to the team first (members invite). Exactly the address of the Google account they will take the company over with (Gmail: with its dots), at a mailbox outside OpenPolsia (their personal or existing work email)"
+              ),
+            name: z.string().optional().describe("The client's name, for the email")
+          })
+          .optional()
+          .describe("Payments in the client's name: we email them Stripe's verification")
       }),
-      execute: async ({ country }) => {
+      execute: async ({ country, for: client }) => {
         if (!ready()) return off;
         const env = c.env!;
         const cc = String(country || "").trim().toUpperCase();
         if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
+        const who = client === undefined ? null : cleanClient(client);
+        if (who && "error" in who) return { error: who.error };
         const row = await getAccount(env.DB, c.companyId, "live");
+        const refusal = setupRefusal(row, who?.email ?? null);
+        if (refusal) return { error: refusal };
+        if (who) {
+          // Someone in the team or invited, at a mailbox outside OpenPolsia, not the founder's own
+          const owner = await env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`).bind(c.companyId).first<{ email: string | null }>().catch(() => null);
+          const bad = await clientEmailRefusal(env.DB, c.companyId, who.email, owner?.email ?? null);
+          if (bad) return { error: bad };
+          const open = [...c.sql.exec(`SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_ONBOARD_ACTION)][0] as any;
+          if (open) return { error: `A payments card is already waiting for the founder (${open.id}): decide or reject it first.` };
+          const name = who.name || who.email;
+          const out = createCard(
+            c.sql,
+            c.slug(),
+            {
+              kind: "decision",
+              title: `Take payments in ${name}'s name: we email them Stripe's verification`,
+              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (members transfer) with payments on. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}.`,
+              payload: { country: cc, for: who.email, _for_email: who.email, ...(who.name ? { _for_name: who.name } : {}), _action: STRIPE_ONBOARD_ACTION }
+            },
+            "operator",
+            { allowAction: true }
+          );
+          if ("error" in out) return out;
+          c.onDataChange?.("card");
+          return { cardId: out.card.id, note: `Once the founder approves the card, we email ${who.email} the link (never shown here: it is theirs). stripeStatus shows when Stripe has their details.` };
+        }
         if (row?.charges_enabled) {
           // Taking payments, but Stripe may still need details: no new card, the founder continues in the Payments section
           const live = liveModeText({ live: accountView(row) });

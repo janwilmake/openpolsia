@@ -780,6 +780,12 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       case STRIPE_BRANDING_ACTION:
         return a("Stripe branding", "Approve", "Applies this branding to the live Stripe pages and receipts.");
       case STRIPE_ONBOARD_ACTION:
+        // In the client's name (setupPayments for): the link goes to them by email
+        if (typeof p._for_email === "string" && p._for_email) {
+          return a("Stripe verification", "Email it to them", `Emails ${p._for_email} the link to Stripe's verification for live payments in their name (about 5 minutes for them; you don't see their details).`, {
+            reject: { label: "Not now", does: "Closes the card." }
+          });
+        }
         return a("Stripe verification", "Verify with Stripe", "Gives a link to Stripe's verification for live payments (about 5 minutes).", {
           reject: { label: "Not now", does: "Closes the card." }
         });

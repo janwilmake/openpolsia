@@ -6,16 +6,16 @@ The founder (here: the maker) starts a business for another person: a client, a 
 
 1. `createCompany` (method "idea") with the other person's idea, in their words. Then step 2 of SKILL.md as usual: name, slug, description, the live page with its sign-up form.
 2. Give the live address on the spot (slug.openpolsia.app): it works for anyone, no account needed. A change they ask for: `deployApp`, show the preview address, `promoteApp` after their yes.
-3. Skip the trial offer of step 2: payments and a domain are the new owner's (below).
+3. Skip the trial offer of step 2 unless the maker wants payments or a domain now: then in the other person's name (below).
 
 ## Not in the maker's name
 
-What is set up in the maker's name stays theirs, and it blocks the handover. Leave it for the new owner:
+What is set up in the maker's name stays theirs, and it blocks the handover. Live payments and a domain go in the other person's name, or wait for them:
 
-- No live payments (`setupPayments`): Stripe verifies the maker in person. Test mode is fine: a test checkout shows how it will work.
-- No domain bought here (the buy link of `checkDomain`): the maker would be its registrant and pay its renewals. Use the free address.
+- Live payments: never `setupPayments` without `for` (Stripe would verify the maker in person). With the maker's yes: first `members` action "invite" with the other person's email (exactly their Google account's, Gmail with its dots, an address they read outside OpenPolsia: not a company address here). Then `setupPayments` with `for` {email, name}: after the maker approves the card, we email them Stripe's verification; the account and payouts are theirs, the maker never sees their details, and they move with the handover. Until then the maker runs the shop (prices, refunds, checkout). Test mode is fine meanwhile.
+- A domain bought here (the buy link of `checkDomain`): on the page, under "Whose name is the domain in?", choose "The client's" and fill in their details and their own email (the registrar emails them to confirm). It moves with the handover; their card pays the renewals from then on. In the maker's name it blocks. Or use the free address.
 - Social accounts stay with whoever connected them: the new owner connects their own (`connectSocial`) after the handover.
-- Never make an account, sign in or accept terms or a consent screen for them, and don't fill in their personal details: each person does that themselves.
+- Never make an account, sign in or accept terms or a consent screen for them, and never fill in Stripe's form for them: each person does that themselves. A domain's registrant details: only the ones they gave for it.
 
 ## The handover
 
@@ -28,17 +28,16 @@ When the maker says so:
 
 ## After the handover
 
-The new owner opens openpolsia.com, clicks Add to Claude, and asks their AI to switch to the company (`listCompanies`, `switchCompany`). Then, in their own name: live payments (`setupPayments`), their own domain (`setupDomain`, or `checkDomain` to buy one), their social accounts (`connectSocial`).
+The new owner opens openpolsia.com, clicks Add to Claude, and asks their AI to switch to the company (`listCompanies`, `switchCompany`). A domain that came along: they add a card for its renewals on the domains page. Not set up yet, in their own name: live payments (`setupPayments`), their own domain (`setupDomain`, or `checkDomain` to buy one), their social accounts (`connectSocial`).
 
 ## The message to send
 
 Fill it in and show the maker; they send it themselves:
 
-> Hi [name], here is the page for [the idea]: [live address]. It already collects sign-ups. When you want it, I'll hand it over: you'll get an email from OpenPolsia, sign in with Google and accept. Then it's yours, and you add payments and your own domain in your own name.
+> Hi [name], here is the page for [the idea]: [live address]. It already collects sign-ups. When you want it, I'll hand it over: you'll get an email from OpenPolsia, sign in with Google and accept. Then it's yours. Payments and the domain are (or will be) in your own name.
 
 ## Limits
 
-- The transfer waits while live payments are set up or a domain was bought here in the maker's name; then only support can disconnect or move them. Hand over first.
-- Coming: set up payments and buy the domain in the client's name, so they move with the handover.
+- The transfer waits while live payments are set up or a domain was bought here in the maker's name; then only support can disconnect or move them. In the other person's name they move, but only to the Google account of exactly that email.
 - Each step needs the other person's own Google account of that email.
 - What the company's apps used until the handover is paid from the maker's wallet; from the next month, the new owner's.

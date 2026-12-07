@@ -8,8 +8,10 @@
 // registration fails or the price went up, the connect step (zone, CNAMEs,
 // custom hostnames), renewals 35 days before expiry (once; a failed charge
 // turns auto-renew off with an email and an owner alert), transfer out
-// (60-day lock, owner alert, gone = transferred out), DNS records, and the
-// sandbox (registrar-sandbox paths, no Stripe).
+// (60-day lock, owner alert, gone = transferred out), DNS records, the
+// sandbox (registrar-sandbox paths, no Stripe), and the client as registrant
+// and a domain handed over (never the maker's card; the new owner's card in
+// setup mode; the renewal-failure path without one).
 // Nothing live: Cloudflare's API, Stripe (domainStripe replaced; webhook
 // signatures made with the real stripe package), Resend and DNS are faked;
 // any other request fails the test. Node's SQLite stands in for D1, with
@@ -42,6 +44,9 @@ import {
   runDomainRenewals,
   savedCard,
   settleRenewal,
+  regView,
+  domainsHandedOver,
+  emailDomainHandover,
   type RegRow,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
@@ -1930,6 +1935,218 @@ await test("updateCompany: a taken slug saves no company details either", async 
   const r = await tools.updateCompany.execute({ slug: "free", identity: { ...FORM, postalCode: "1011AA" } });
   assert.match(r.error, /taken/);
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM company_identity`)[0].n, 0);
+});
+
+// ---------- In the client's name, and handed over (the agency model) ----------
+
+// Checkout in setup mode (a card for renewals), faked like the rest
+const setupIntents = new Map<string, { status: string; paymentMethod: string | null; customer: string | null; metadata: Record<string, string> }>();
+domainStripe.cardCheckout = async (_env, o) => {
+  stripeCalls.push({ op: "cardCheckout", args: o });
+  const id = `cs_setup_${crypto.randomUUID().slice(0, 8)}`;
+  return { id, url: `https://checkout.stripe.com/c/setup/${id}` };
+};
+domainStripe.setupCard = async (_env, id) => {
+  const si = setupIntents.get(id);
+  if (!si) throw new Error("no such setup intent " + id);
+  return si;
+};
+/** A company handed over by a members transfer, as completeTransfer leaves it: the
+ *  new owner (u2) owns the company and its domains, the old owner's card is gone */
+function handOver(db: DatabaseSync, domain: string) {
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
+  db.prepare(
+    `UPDATE domain_registration SET handed_over_from = user_id, handed_over_at = ?, user_id = 'u2', stripe_customer_id = NULL, payment_method_id = NULL, card_label = NULL WHERE domain = ?`
+  ).run(now, domain);
+}
+
+await test("registrant: the page asks whose name; 'the client' keeps their email on the registration (any case); a value that isn't a choice is refused", async () => {
+  resetCf();
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  cf.prices.set("klantbakkerij.nl", { registrable: true, reg: "10.00", ren: "10.00" });
+  const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=klantbakkerij.nl"))!.text();
+  assert.match(page, /Whose name is the domain in\?/);
+  assert.match(page, /<input type="radio" name="registrant" value="self" checked>Yours/);
+  assert.match(page, /value="client">The client&#39;s: the business&#39;s owner|value="client">The client's: the business's owner/);
+  assert.match(page, /the registrar emails them to confirm their address/);
+  const bad = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "agency" });
+  assert.equal(bad!.status, 400);
+  assert.match(await bad!.text(), /Choose whose name the domain is in/);
+  const r = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "client", name: "Kim Klant", email: "Kim@Klant.example" });
+  assert.equal(r!.status, 303);
+  const row = reg(db, "klantbakkerij.nl")!;
+  assert.equal(row.registrant_email, "kim@klant.example");
+  assert.equal(JSON.parse(row.contact).name, "Kim Klant", "the client's details go to the registrar");
+  assert.equal(row.user_id, "u1", "the maker pays this purchase");
+  // A failed form shows the choice as it was
+  const again = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "client", agree: "0" });
+  assert.match(await again!.text(), /value="client" checked>/);
+  // The client's own address only: not the founder's (Gmail dots and all, also from details saved as theirs),
+  // not a mailbox whose mail comes into OpenPolsia (the registrar's confirmation must reach the client)
+  cf.prices.set("klant2.nl", { registrable: true, reg: "10.00", ren: "10.00" });
+  db.prepare(`UPDATE "user" SET email = 'ada.lovelace@gmail.com' WHERE id = 'u1'`).run();
+  const ownGmail = await handleDomainSalesRoutes(
+    new Request(ORIGIN + "/api/company/c1/registrations/checkout", { method: "POST", body: new URLSearchParams({ ...FORM, domain: "klant2.nl", registrant: "client", email: "AdaLovelace+x@gmail.com" }).toString(), headers: { "content-type": "application/x-www-form-urlencoded" } }),
+    env,
+    new URL(ORIGIN + "/api/company/c1/registrations/checkout"),
+    authAs("u1", "ada.lovelace@gmail.com")
+  );
+  assert.match(await ownGmail!.text(), /is your own address: for the client as registrant, use their details and their own email/);
+  db.prepare(`UPDATE "user" SET email = 'ada@acme.example' WHERE id = 'u1'`).run();
+  db.prepare(`INSERT INTO mail_domain (domain, company_id, created_at) VALUES ('freeshop.com', 'c2', ?)`).run(new Date().toISOString());
+  for (const email of ["acme@openpolsia.app", "kim@freeshop.com", "kim@klantbakkerij.nl"]) {
+    const r2 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.nl", registrant: "client", email });
+    assert.equal(r2!.status, 400, email);
+    assert.match(await r2!.text(), /use an address the client reads outside OpenPolsia \(e\.g\. their personal or existing work email\)/, email);
+  }
+  // An address at the very name being bought (its mail would run here): refused on the first try too
+  for (const email of ["kim@klant2.nl", "kim@mail.klant2.nl"]) {
+    const r3 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.nl", registrant: "client", email });
+    assert.equal(r3!.status, 400, email);
+    assert.match(await r3!.text(), /is at klant2\.nl itself, whose mail would run here: use an address the client reads outside OpenPolsia/, email);
+  }
+  assert.equal(reg(db, "klant2.nl"), undefined, "nothing bought");
+  // In the founder's own name: no registrant email
+  cf.prices.set("mine.com", { registrable: true, reg: "10.00", ren: "10.00" });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "mine.com", registrant: "self" });
+  assert.equal(reg(db, "mine.com")!.registrant_email, null);
+  // Paid and registered: the domain page and checkDomain name the registrant
+  await pay(env, db, "klantbakkerij.nl");
+  assert.equal(regView(reg(db, "klantbakkerij.nl")!).registrant, "kim@klant.example (the business's owner)");
+  const ai = (await checkNameForAi(env, { companyId: "c1", name: "klantbakkerij.nl", origin: ORIGIN })) as any;
+  assert.equal(ai.boughtHere.registrant, "kim@klant.example (the business's owner)");
+  cf.prices.set("other.com", { registrable: true, reg: "10.00", ren: "10.00" });
+  const offer = (await checkNameForAi(env, { companyId: "c1", name: "other.com", origin: ORIGIN })) as any;
+  assert.match(offer.registrantChoice, /the founder's, or the client's .*comes along when the company is handed over to them/);
+});
+
+await test("handed over: the renewal never charges the maker's card; without the new owner's card, the usual failure path (auto-renew off, the new owner emailed)", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const row = await registered(db, env, "mybakery.com", 34);
+  assert.equal(row.payment_method_id, "pm_card", "the maker's card from the purchase");
+  handOver(db, "mybakery.com");
+  emails.length = 0;
+  // Due, but no card yet: the new owner still has until 33 days before
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
+  const v = regView(reg(db, "mybakery.com")!);
+  assert.equal(v.needsCard, true);
+  assert.match(String(v.renewal), /^no card saved: add one on the domains page before \d{4}-\d{2}-\d{2}/);
+  const ai = (await checkNameForAi(env, { companyId: "c1", name: "mybakery.com", origin: ORIGIN })) as any;
+  assert.match(ai.note, /No card is saved for its renewal .*"Add a card for renewals"/);
+  const page = await (await route(env, "GET", "/dashboard/c1/domains", undefined, "u2"))!.text();
+  assert.match(page, /<form method="POST" action="\/api\/company\/c1\/registrations\/mybakery\.com\/card"><button type="submit">Add a card for renewals<\/button><\/form>/);
+  // 32 days left and still none: auto-renew off, the new owner told; the maker never charged
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 32 * DAY).toISOString());
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 1 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "never the maker's card");
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 0);
+  const mail = emails.find((m) => /wasn't renewed/.test(m.subject))!;
+  assert.equal(mail.to, "bob@free.example", "the new owner");
+  assert.match(mail.text, /No card is saved to renew mybakery\.com \(\$14\.00 a year\), so we couldn't charge it\./);
+  assert.ok(!emails.some((m) => m.to === "ada@acme.example"), "nothing to the maker");
+});
+
+await test("handed over while the renewal run is under way (after it listed the domain): the row is read again before charging, the maker's card isn't charged", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  await registered(db, envOf(d1), "mybakery.com", 34);
+  // The transfer lands right after the run's list query
+  const racing = {
+    ...d1,
+    prepare: (sql: string) => {
+      const st = d1.prepare(sql);
+      if (!/company_alive/.test(sql)) return st;
+      return {
+        bind: (...a: unknown[]) => {
+          const b = st.bind(...a);
+          return { ...b, all: async () => { const r = await b.all(); handOver(db, "mybakery.com"); return r; } };
+        }
+      } as any;
+    }
+  } as any;
+  assert.deepEqual(await runDomainRenewals(envOf(racing)), { charged: 0, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "never the maker's card");
+  assert.equal(reg(db, "mybakery.com")!.renewal_failed_for, null, "not failed either: the next run sees the new owner");
+});
+
+await test("handed over: the new owner adds a card (setup mode, nothing charged); renewals use it; the maker's late payment counts but never saves the maker's card", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 50);
+  handOver(db, "mybakery.com");
+  // The old owner no longer owns the company: the page isn't theirs
+  assert.equal((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/card", {}, "u1"))!.status, 404);
+  const r = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/card", {}, "u2");
+  assert.equal(r!.status, 303);
+  assert.match(r!.headers.get("location")!, /^https:\/\/checkout\.stripe\.com\/c\/setup\//);
+  const co = stripeCalls.find((c) => c.op === "cardCheckout")!.args;
+  assert.deepEqual([co.metadata.op_kind, co.metadata.user_id, co.metadata.company_id], ["domain_renewal_card", "u2", "c1"]);
+  assert.equal(co.successUrl, `${ORIGIN}/dashboard/c1/domains?done=card`);
+  // Someone else's setup (the old owner's id in it) saves nothing
+  setupIntents.set("seti_maker", { status: "succeeded", paymentMethod: "pm_maker2", customer: "cus_ada", metadata: { ...co.metadata, user_id: "u1" } });
+  await webhook(env, "checkout.session.completed", { id: "cs_s0", object: "checkout.session", mode: "setup", status: "complete", setup_intent: "seti_maker", metadata: { ...co.metadata, user_id: "u1" } });
+  assert.equal(reg(db, "mybakery.com")!.payment_method_id, null);
+  // The new owner's: saved with their customer
+  setupIntents.set("seti_bob", { status: "succeeded", paymentMethod: "pm_bob", customer: "cus_bob", metadata: co.metadata });
+  const res = await webhook(env, "checkout.session.completed", { id: "cs_s1", object: "checkout.session", mode: "setup", status: "complete", setup_intent: "seti_bob", metadata: co.metadata });
+  assert.equal(res.status, 200);
+  assert.deepEqual([reg(db, "mybakery.com")!.payment_method_id, reg(db, "mybakery.com")!.stripe_customer_id], ["pm_bob", "cus_bob"]);
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "nothing charged by adding it");
+  // Due: charged to the new owner's card
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 34 * DAY).toISOString());
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  const charge = stripeCalls.filter((c) => c.op === "charge")[0].args;
+  assert.deepEqual([charge.customer, charge.paymentMethod, charge.metadata.user_id], ["cus_bob", "pm_bob", "u2"]);
+  // Next year: a renewal page the old owner opened before the handover, paid late: it counts, but their card isn't saved
+  const exp = new Date(Date.now() + 30 * DAY).toISOString();
+  db.prepare(`UPDATE domain_registration SET expires_at = ?, renewal_paid_for = NULL, renewal_paid_pi = NULL, renewal_failed_for = ? WHERE domain = 'mybakery.com'`).run(exp, exp);
+  const row = reg(db, "mybakery.com")!;
+  payments.set("pi_maker_late", { id: "pi_maker_late", status: "succeeded", amount_received: 1400, currency: "usd", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp, user_id: "u1" }, customer: "cus_ada", payment_method: "pm_card" });
+  await webhook(env, "checkout.session.completed", { id: "cs_late", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_maker_late", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp } });
+  const after = reg(db, "mybakery.com")!;
+  assert.equal(after.renewal_paid_for, exp);
+  assert.deepEqual([after.payment_method_id, after.stripe_customer_id], ["pm_bob", "cus_bob"], "the new owner's card stays");
+  // The new owner's own renewal by hand saves their card with its customer
+  const exp2 = new Date(Date.now() + 31 * DAY).toISOString();
+  db.prepare(`UPDATE domain_registration SET expires_at = ?, payment_method_id = NULL, stripe_customer_id = NULL WHERE domain = 'mybakery.com'`).run(exp2);
+  payments.set("pi_bob_hand", { id: "pi_bob_hand", status: "succeeded", amount_received: 1400, currency: "usd", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp2, user_id: "u2" }, customer: "cus_bob2", payment_method: "pm_bob2" });
+  await webhook(env, "checkout.session.completed", { id: "cs_bob", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_bob_hand", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp2 } });
+  assert.deepEqual([reg(db, "mybakery.com")!.payment_method_id, reg(db, "mybakery.com")!.stripe_customer_id], ["pm_bob2", "cus_bob2"]);
+  // The old owner's one-click card no longer comes from this domain
+  assert.equal(await savedCard(env, "u1").then((c) => c?.paymentMethod ?? null), null);
+});
+
+await test("handed over: the new owner hears which domains renew on their card, and by when to add one", async () => {
+  resetCf();
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 100);
+  handOver(db, "mybakery.com");
+  const regs = await domainsHandedOver(env, "c1", "u1", "u2");
+  assert.deepEqual(regs.map((r) => r.domain), ["mybakery.com"]);
+  await emailDomainHandover(env, regs, "Acme");
+  const mail = emails.find((m) => m.to === "bob@free.example")!;
+  assert.equal(mail.subject, "Acme: add a card for your domain renewals");
+  assert.match(mail.text, /- mybakery\.com: ends \d{4}-\d{2}-\d{2}; \$14\.00 charged on \d{4}-\d{2}-\d{2}/);
+  assert.match(mail.text, /Without a card, we turn auto-renew off then and email you/);
+  assert.deepEqual(await domainsHandedOver(env, "c1", "u2", "u1"), []);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
