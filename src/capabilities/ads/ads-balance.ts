@@ -310,6 +310,8 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   const db = env.DB;
   const p = await adProfile(db, companyId);
   if (p?.frozen_at) throw new Error("The ad balance is frozen: no refund.");
+  const hit = await db.prepare(`SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed') LIMIT 1`).bind(userId).first();
+  if (hit) throw new Error("A sanctions check is open or confirmed: no refund.");
   // Credit we gave (admin corrections) is never paid out to a card: only what came from top-ups
   const given = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind = 'adjustment'`).bind(companyId, userId).first<{ n: number }>();
   const bal = await balanceOf(db, companyId, userId);

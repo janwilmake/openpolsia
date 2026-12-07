@@ -74,11 +74,12 @@ export async function startKyc(env: BalanceEnv, userId: string, returnUrl: strin
 }
 
 /** Stripe Identity's result (the BV's verified webhook): the session read back with its verified data. */
-export async function kycEvent(env: BalanceEnv, session: { id: string; status?: string; metadata?: Record<string, string> }, now = Date.now()): Promise<void> {
+export async function kycEvent(env: BalanceEnv & Partial<Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">>, session: { id: string; status?: string; metadata?: Record<string, string> }, now = Date.now()): Promise<void> {
   if (session.metadata?.ads_kyc !== "1") return;
   const userId = String(session.metadata?.user_id || "");
   const row = await env.DB.prepare(`SELECT * FROM ad_kyc WHERE user_id = ? AND session_id = ?`).bind(userId, session.id).first<KycRow>();
-  if (!row) return;
+  // Once decided (a redelivered event, or a person's decision): nothing changes
+  if (!row || row.status !== "pending") return;
   if (session.status !== "verified") {
     if (session.status === "canceled") await setKyc(env.DB, userId, { status: "pending", session_id: null, reason: "canceled" }, now);
     return;
@@ -105,8 +106,19 @@ export async function kycEvent(env: BalanceEnv, session: { id: string; status?: 
     { status: failed ? "failed" : review ? "review" : "verified", name, birth_year: Number(dob?.year) || null, country: docCountry || addrCountry, reason: failed || review, verified_at: failed || review ? null : nowIso(now) },
     now
   );
-  // What Stripe keeps of the check (the document and selfie images): redacted now that it is read
-  await bvStripe(env, "POST", `/v1/identity/verification_sessions/${session.id}/redact`, {}).catch((e) => console.error("ads: identity redact failed", String((e as Error)?.message || e).slice(0, 200)));
+  if (review) {
+    // A person looks at the document and selfie at Stripe (kept until they decide: admin kyc-decide redacts then)
+    if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
+      await sendOwnerEmail(env as any, "Ads: an identity check to review", `<p>An identity check for ads needs a person: ${escape(review)} (user ${escape(userId)}, Stripe Identity session ${escape(session.id)}). Decide in the admin (kyc-decide).</p>`).catch(() => {});
+    return;
+  }
+  await redactKyc(env, session.id);
+}
+
+/** What Stripe keeps of a check (the document and selfie images), once it is decided: redacted. */
+export async function redactKyc(env: BalanceEnv, sessionId: string | null): Promise<void> {
+  if (!sessionId) return;
+  await bvStripe(env, "POST", `/v1/identity/verification_sessions/${sessionId}/redact`, {}).catch((e) => console.error("ads: identity redact failed", String((e as Error)?.message || e).slice(0, 200)));
 }
 
 /** Full years on `now` (UTC) for a date of birth. */
@@ -136,9 +148,12 @@ export function nameKey(raw: string): string {
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .split(" ")
-    .filter((w) => w.length >= 2);
+    .filter((w) => w.length >= 2 && !FILLER.has(w));
   return [...new Set(words)].sort().join(" ");
 }
+
+/** Legal forms and filler words: not distinctive in a name, left out of every key (the lists' and the screened) */
+const FILLER = new Set(["ltd", "llc", "llp", "inc", "bv", "nv", "gmbh", "ag", "sa", "sas", "sarl", "srl", "spa", "co", "corp", "company", "limited", "plc", "oy", "ab", "as", "the", "and", "of", "de", "van", "der", "ooo", "ao", "pao", "zao", "oao", "jsc", "pjsc", "cjsc", "ojsc", "fze", "fzco", "fzc", "fzllc", "tov", "joint", "stock"]);
 
 /** One CSV line (quotes, doubled quotes), with a separator. */
 export function splitCsv(l: string, sep = ","): string[] {
@@ -302,15 +317,11 @@ export async function listsReady(db: D1Database, now = Date.now()): Promise<bool
   return (Number(r?.n) || 0) >= Object.keys(SANCTION_SOURCES).length;
 }
 
-/** Legal forms and filler words: not distinctive in a business name */
-const FILLER = new Set(["ltd", "llc", "inc", "bv", "nv", "gmbh", "ag", "sa", "sas", "sarl", "srl", "spa", "co", "corp", "company", "limited", "plc", "oy", "ab", "as", "the", "and", "of", "de", "van", "der"]);
-
 /** List names that contain every word of this name, or whose own words are
  *  all in it (two distinctive words at least), or that equal it. Legal forms
  *  left out; at most 6 words (the rest ignored). */
 export async function screenName(db: D1Database, name: string): Promise<{ source: string; name: string }[]> {
-  const all = nameKey(name).split(" ").filter(Boolean);
-  const words = all.filter((w) => !FILLER.has(w)).slice(0, 6);
+  const words = nameKey(name).split(" ").filter(Boolean).slice(0, 6);
   const key = words.join(" ");
   if (!words.length) return [];
   const live = `EXISTS (SELECT 1 FROM ad_sanction_source s WHERE s.source = n.source AND s.version = n.version)`;
@@ -327,7 +338,8 @@ export async function screenName(db: D1Database, name: string): Promise<{ source
   const subsets: string[] = [];
   for (let m = 1; m < 1 << words.length; m++) {
     const pick = words.filter((_, i) => m & (1 << i));
-    if (pick.length >= 2 && pick.length < words.length) subsets.push([...pick].sort().join(" "));
+    // Listed names of two words or more inside this one, and one distinctive word (4 letters or more: Rosneft, Hamas)
+    if (pick.length < words.length && (pick.length >= 2 || pick[0].length >= 4)) subsets.push([...pick].sort().join(" "));
   }
   if (!subsets.length) return [];
   const { results: inner } = await db

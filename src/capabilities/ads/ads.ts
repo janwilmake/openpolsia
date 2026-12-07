@@ -529,7 +529,16 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   }
   // Who the founder is (KYC), and the sanctions lists, at every launch
   const kyc = await kycOf(db, company.user_id, now);
-  if (kyc?.status !== "verified") return { ok: false, error: kyc?.status === "failed" ? `The identity check failed (${kyc.reason || "see support"}): ads aren't possible for this account.` : "The founder verifies who they are first (once): adBalance verify gives the link." };
+  if (kyc?.status !== "verified")
+    return {
+      ok: false,
+      error:
+        kyc?.status === "failed"
+          ? `The identity check failed (${kyc.reason || "see support"}): ads aren't possible for this account.`
+          : kyc?.status === "review"
+            ? "The identity check waits for a person's review; campaigns launch once it is done."
+            : "The founder verifies who they are first (once): adBalance verify gives the link."
+    };
   const screen = await screenFounder(env as any, company.user_id, companyId, [specOf(row).advertiser], now);
   if (!screen.ok) return { ok: false, error: screen.why };
   if (!row.reserved_micros) {

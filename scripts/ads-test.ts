@@ -1212,6 +1212,10 @@ await test("KYC before the first campaign (a verified live Stripe Connect accoun
   await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
   assert.deepEqual({ ...(d.db.prepare(`SELECT status, name, birth_year FROM ad_kyc`).get() as any) }, { status: "verified", name: "Ada Lovelace", birth_year: 1990 });
   assert.ok(stripe.calls.some((x) => x.path === "/v1/identity/verification_sessions/vs_1/redact"), "the images go at Stripe");
+  // A redelivered event (the session now redacted) changes nothing
+  stripe.identity = { first_name: "", last_name: "" };
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
+  assert.equal((d.db.prepare(`SELECT status FROM ad_kyc`).get() as any).status, "verified");
   assert.ok((await launchCampaign(e, "c1", row.id)).ok);
   assert.equal(ageOn(2008, 12, 9, Date.parse("2026-12-08T12:00:00Z")), 17, "the day before the 18th birthday");
   assert.equal(ageOn(2008, 12, 8, Date.parse("2026-12-08T12:00:00Z")), 18);
@@ -1231,6 +1235,8 @@ await test("KYC before the first campaign (a verified live Stripe Connect accoun
   assert.equal((await screenName(e.DB, "Ada Lovelace")).length, 0);
   // A business with a legal form, a listed group inside its name
   assert.equal((await screenName(e.DB, "Wagner Group7x Trading LLC"))[0].source, "ofac_alt");
+  // Legal forms out of both sides; a listed name inside a longer business name
+  assert.equal((await screenName(e.DB, "Evil 7x Trading BV"))[0].source, "eu");
   // A founder on a list: frozen, paused by the tick, no refund, until a person clears it
   d.db.exec(`UPDATE "user" SET name = 'John Smith3' WHERE id = 'u1'`);
   const r2 = await approved(e);

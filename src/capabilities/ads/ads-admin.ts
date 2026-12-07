@@ -43,7 +43,7 @@ import {
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
 import { bvStripe, createTopUp, invoiceCompany } from "./ads-balance";
-import { loadSanctionLists } from "./ads-kyc";
+import { loadSanctionLists, redactKyc } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -97,11 +97,14 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       // A person's decision on an identity check in review (or a reset to try again)
       const user = String(b.user || "");
       if (!["verified", "failed", "reset"].includes(String(b.decision)) || !user) return json({ error: "user and decision: verified | failed | reset" }, 400);
+      const before = await env.DB.prepare(`SELECT session_id FROM ad_kyc WHERE user_id = ?`).bind(user).first<{ session_id: string | null }>();
       const r = await env.DB.prepare(
         b.decision === "reset" ? `DELETE FROM ad_kyc WHERE user_id = ?1` : `UPDATE ad_kyc SET status = ?2, reason = ?3, verified_at = CASE WHEN ?2 = 'verified' THEN ?4 ELSE NULL END, updated_at = ?4 WHERE user_id = ?1`
       )
         .bind(user, ...(b.decision === "reset" ? [] : [b.decision, `${b.decision} by ${actor.label}`, new Date().toISOString()]))
         .run();
+      // Decided: the document and selfie go at Stripe
+      if (b.decision !== "reset") await redactKyc(e as any, before?.session_id ?? null);
       return json({ changed: r.meta?.changes || 0 });
     }
     if (action === "sanctions-decide") {
