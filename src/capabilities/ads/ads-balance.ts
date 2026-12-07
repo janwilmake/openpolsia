@@ -28,6 +28,8 @@ export type BalanceEnv = AdsEnv & {
 };
 
 const MICROS = 1_000_000;
+/** The UK and Switzerland: ads for businesses only (ads-approval.ts BUSINESS_ONLY_COUNTRIES) */
+const BUSINESS_ONLY = ["GB", "CH"];
 const CENT = 10_000;
 const DAY_MS = 86_400_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -225,6 +227,9 @@ export async function createTopUp(env: BalanceEnv, o: { companyId: string; userI
   if (!company || company.user_id !== o.userId) return { ok: false, error: "Only the company's owner adds money to its ad balance." };
   const p = await adProfile(env.DB, o.companyId);
   if (p?.frozen_at) return { ok: false, error: "The ad balance is frozen while a check runs." };
+  // The UK and Switzerland: businesses only
+  const i = await getIdentity(env.DB, o.companyId);
+  if (!p?.registration_number && BUSINESS_ONLY.includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "In the United Kingdom and Switzerland we sell ads to businesses only: add the business's registration number first (adBalance business)." };
   if (p?.ended_at) return { ok: false, error: "The ads service of this company has ended." };
   // The cap per founder account (held now, open top-ups, this one): the
   // top-up is claimed in the statement that checks it, so two at once can't both pass
@@ -304,7 +309,10 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   const db = env.DB;
   const p = await adProfile(db, companyId);
   if (p?.frozen_at) throw new Error("The ad balance is frozen: no refund.");
-  let available = Math.min(await balanceOf(db, companyId, userId), o.maxMicros ?? Infinity);
+  // Credit we gave (admin corrections) is never paid out to a card: only what came from top-ups
+  const given = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind = 'adjustment'`).bind(companyId, userId).first<{ n: number }>();
+  const bal = await balanceOf(db, companyId, userId);
+  let available = Math.min(bal - Math.min(Math.max(0, Number(given?.n) || 0), Math.max(0, bal)), o.maxMicros ?? Infinity);
   const { results } = await db
     .prepare(`SELECT * FROM ad_topup WHERE company_id = ? AND user_id = ? AND status = 'paid' AND payment_intent IS NOT NULL ${o.recentOnly ? "AND paid_at > ?" : ""} ORDER BY paid_at DESC`)
     .bind(companyId, userId, ...(o.recentOnly ? [nowIso(now - AD_BALANCE.refundDays * DAY_MS)] : []))

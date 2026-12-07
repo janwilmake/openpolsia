@@ -22,7 +22,6 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 
 ## Jan
 
-- [ ] **Move W to the BV** by 1 Feb 2027 ([move-to-bv.md](research/move-to-bv.md)): this week, say whether W has other activity, book a tax adviser, send Stripe the entity-change question (Claude drafts); voorovereenkomst signed before 31 Dec.
 - [ ] **Meta block**: your Facebook account can't link the Firmkit app to the business portfolio. Confirm your ID in Accounts Center, request review in Business Support Home → Account Quality, or add a second admin with an older account. Blocks Instagram/Facebook posting ([#181](https://github.com/janwilmake/openpolsia/pull/181)) and Meta app review.
 - [ ] **Pricing switch** ([#221](https://github.com/janwilmake/openpolsia/pull/221), merged, inert until these steps; email: [pricing-change-email.md](research/pricing-change-email.md)), in order:
   - [ ] Stripe restricted live key: add **Prices: Read**.

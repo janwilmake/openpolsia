@@ -7,7 +7,7 @@
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
-//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}
+//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason}
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -91,6 +91,20 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       if (!company) return json({ error: "No such company" }, 404);
       return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin }));
     }
+    if (action === "balance-adjust") {
+      // An admin's correction of a company's ad balance (our error, a test): booked once per call, with its reason; never refunded to a card
+      const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
+      const cents = Math.round(Number(b.usd) * 100);
+      const reason = String(b.reason || "").trim().slice(0, 200);
+      const key = String(b.ref || "");
+      if (!company || !Number.isFinite(cents) || !cents || Math.abs(cents) > 100000 || !reason || !/^[A-Za-z0-9_-]{6,64}$/.test(key)) return json({ error: "company, usd (not 0, at most 1000 either way), reason and ref (your own id for this correction: a retry books it once)" }, 400);
+      const prof = await env.DB.prepare(`SELECT frozen_at, ended_at FROM ad_profile WHERE company_id = ?`).bind(company.id).first<{ frozen_at: string | null; ended_at: string | null }>();
+      if (prof?.frozen_at || prof?.ended_at) return json({ error: "The ad balance is frozen or the service ended" }, 400);
+      const r = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at) VALUES (?, ?, 'adjustment', ?, ?, ?, ?)`)
+        .bind(company.id, company.user_id, cents * 10_000, `adjust:${company.id}:${key}`, `${reason} (${actor.label})`, new Date().toISOString())
+        .run();
+      return json({ adjusted: r.meta?.changes ? cents / 100 : 0, ...(r.meta?.changes ? {} : { note: "booked before with this ref" }) });
+    }
     if (action === "invoice") {
       // A company's invoice for a month now (the cron does it in the first days of the next month)
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
@@ -134,6 +148,9 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         if (!owner?.email || !adminEmails(env).includes(owner.email.toLowerCase())) return json({ error: "Only for a company an admin owns: a founder approves their own campaigns." }, 403);
         const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = (SELECT user_id FROM "company" WHERE id = ?3), updated_at = ?1 WHERE id = ?2 AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), row.id, row.company_id).run();
         if (!moved.meta?.changes) return json({ error: `It is ${row.status}` }, 400);
+        await env.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at, emailed_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`)
+          .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString(), new Date().toISOString())
+          .run();
         const out = await launchCampaign(e, row.company_id, row.id);
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }

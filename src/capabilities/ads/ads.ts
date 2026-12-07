@@ -48,6 +48,7 @@ import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
 import { tiktokAds } from "./ads-stubs";
+import { approvalFor, sendApprovalEmail } from "./ads-approval";
 import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
 
@@ -250,6 +251,7 @@ export interface DraftInput {
   startDate?: unknown;
   endDate?: unknown;
   ageMin?: unknown;
+  category?: unknown;
   notRestricted?: unknown;
 }
 
@@ -302,7 +304,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     return {
       ok: false,
       error:
-        "notRestricted: true, once you checked that the ad isn't for anything we don't run: gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads (anywhere). Not sure: ask the founder; if it is, don't make the ad."
+        "notRestricted: true, once you checked that the ad isn't for anything we don't run: political or social-issue ads (anywhere), gambling, medicines and medical devices, health or weight-loss claims, financial products, credit and crypto, tobacco, e-cigarettes, alcohol, weapons, adult content, dating and escort. Not sure: ask the founder; if it is, don't make the ad."
     };
   }
   const name = line(pick(input.name, before?.name), 80);
@@ -342,13 +344,16 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   const startDate = line(pick(input.startDate, before?.start_date), 10) || null;
   const endDate = line(pick(input.endDate, before?.end_date), 10) || null;
   if ((startDate && (!DATE.test(startDate) || startDate < today)) || (endDate && (!DATE.test(endDate) || endDate < (startDate || today)))) return { ok: false, error: "startDate and endDate: YYYY-MM-DD, from today on, the end after the start (leave out: from launch until the cap)." };
-  const ageMin = Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
+  // A job, housing or credit ad reaches all adults: 18+, no other age limit (research/ads-legal.md)
+  const cat = String(pick(input.category, prev?.category) || "");
+  const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
+  const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
   const identity = await getIdentity(db, company.id);
   const advertiser = line(identity?.organization || identity?.name || "", 100);
   if (!advertiser || !identity?.country) {
     return { ok: false, error: "The company's identity first (updateCompany identity: the business's legal name as organization, and its country): every ad says whose it is (EU Digital Services Act)." };
   }
-  const spec: AdSpec = { objective: "traffic", countries, landingUrl, headlines, descriptions, keywords, ...(image ? { image, imageSha256 } : {}), advertiser, ageMin };
+  const spec: AdSpec = { objective: "traffic", countries, landingUrl, headlines, descriptions, keywords, ...(image ? { image, imageSha256 } : {}), advertiser, ageMin, ...(category ? { category } : {}) };
   const hash = await sha256Hex(JSON.stringify({ network, name, spec, daily, total, startDate, endDate, fee: ADS_FEE_BPS }));
   if (before) {
     // A changed proposal is a draft again: its card no longer matches
@@ -412,7 +417,7 @@ export function cardLines(row: CampaignRow): [string, string][] {
   if (s.descriptions.length) out.push(["Text", s.descriptions.join(" | ")]);
   if (s.keywords.length) out.push(["Keywords", s.keywords.join(", ")]);
   if (s.image) out.push(["Image", `${s.image} (sha256 ${String(s.imageSha256 || "").slice(0, 16)})`]);
-  out.push(["Advertiser", `${s.advertiser} (shown as who the ad is for); paid by ${ADS_PAYOR}`]);
+  out.push(["Advertiser", `${s.advertiser} (shown as who the ad is for); paid for by ${ADS_PAYOR}`]);
   return out;
 }
 
@@ -442,9 +447,16 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
   const row = await getCampaign(env.DB, companyId, id);
   if (!row) return { error: "This campaign doesn't exist any more.", close: true };
   if (row.status !== "proposed" || row.spec_hash !== hash) return { error: "The campaign changed after this card was made (or was handled): nothing was approved. Your agent proposes it again.", close: true };
+  // The founder's declarations (and consumer request) on the confirm page, for exactly this version
+  const approval = await approvalFor(env.DB, id, hash, now, companyId);
+  if (!approval) return { error: "Approve it on its confirm page, with the declarations ticked: nothing was approved." };
   const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
   if (!owner) return { error: "No such company.", close: true };
   if (!(await setRow(env.DB, id, { status: "approved", approved_at: nowIso(now), approved_by: owner.user_id, last_error: null }, ["proposed"], now))) return { error: "It was just handled.", close: true };
+  // The confirmation on a durable medium before it starts: the card's lines, the declarations, withdrawal information.
+  // Not sent: it doesn't start; the tick sends it and launches then
+  const sent = await sendApprovalEmail(env as any, { approvalId: approval.id, companyId, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
+  if (!sent) return { result: "Approved. It starts once we could email you the confirmation of this approval (in a few minutes)." };
   const out = await launchCampaign(env, companyId, id, now);
   if (!out.ok) return { result: `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
   return { result: launchText(out.row) };
@@ -515,6 +527,12 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     return { ok: false, error: row.reserved_micros ? "The company changed owner since it was approved: stop it (ads action stop)." : `The approval is more than ${ADS.approvalHours} hours old or from another owner: it is a draft again; propose it again.` };
   }
   if (!row.reserved_micros) {
+    // Never before the founder has the confirmation of their approval (a durable medium, before it starts)
+    const conf = await db
+      .prepare(`SELECT p.emailed_at FROM ad_approval p JOIN "company" c ON c.id = p.company_id WHERE p.campaign_id = ? AND p.spec_hash = ? AND p.user_id = c.user_id ORDER BY p.id DESC LIMIT 1`)
+      .bind(id, row.spec_hash)
+      .first<{ emailed_at: string | null }>();
+    if (!conf?.emailed_at) return { ok: false, error: "It starts once the founder has the confirmation email of their approval (we try again every 15 minutes)." };
     if (!(await reserveDailyLimit(db, `ads_launch:${companyId}`, ADS.launchesPerDay))) return { ok: false, error: `${ADS.launchesPerDay} launches today, the most a day for one company.` };
     const open = await db.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE company_id = ? AND status IN ${OPEN}`).bind(companyId).first<{ n: number }>();
     if ((Number(open?.n) || 0) >= ADS.maxOpen) return { ok: false, error: `${ADS.maxOpen} campaigns are open already; stop one first.` };
@@ -842,6 +860,18 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
+  // Approved, its confirmation email not sent yet: sent, then launched (within the approval's 24 hours)
+  const { results: unconfirmed } = await env.DB.prepare(
+    `SELECT a.*, p.id AS approval_id FROM ad_campaign a JOIN ad_approval p ON p.campaign_id = a.id AND p.spec_hash = a.spec_hash
+      WHERE a.status = 'approved' AND a.reserved_micros = 0 AND p.emailed_at IS NULL AND a.approved_at > ?
+        AND p.id = (SELECT MAX(id) FROM ad_approval q WHERE q.campaign_id = a.id AND q.spec_hash = a.spec_hash) LIMIT 20`
+  )
+    .bind(nowIso(now - ADS.approvalHours * 3600_000))
+    .all<CampaignRow & { approval_id: number }>();
+  for (const row of unconfirmed ?? []) {
+    const sent = await sendApprovalEmail(env as any, { approvalId: row.approval_id, companyId: row.company_id, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
+    if (sent) await launchCampaign(env, row.company_id, row.id, now).catch(() => {});
+  }
   // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
   const { results: orphaned } = await env.DB.prepare(
     `SELECT a.*, CASE WHEN p.ended_at IS NOT NULL THEN 'ended' ELSE 'transfer' END AS why FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id

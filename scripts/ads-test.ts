@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
+import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
@@ -130,6 +131,7 @@ interface Call {
   body: string;
 }
 let calls: Call[] = [];
+const emails: any[] = [];
 const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
@@ -309,7 +311,10 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, total_excluding_tax: 1100 });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
-  if (url.hostname === "api.resend.com") return Response.json({ id: "em_1" });
+  if (url.hostname === "api.resend.com") {
+    emails.push(JSON.parse(body));
+    return Response.json({ id: "em_1" });
+  }
   throw new Error("no internet in tests: " + url.hostname);
 }) as typeof fetch;
 
@@ -327,11 +332,14 @@ const googleDraft = {
 };
 const company = { id: "c1", slug: "acme" };
 
-async function approved(e: any, input: Record<string, unknown> = googleDraft) {
-  const d = await draftCampaign(e, company, input);
+async function approved(e: any, input: Record<string, unknown> = googleDraft, opts: { click?: boolean; company?: { id: string; slug: string } } = {}) {
+  const d = await draftCampaign(e, opts.company || company, input);
   assert.ok(d.ok, (d as any).error);
   const row = (d as any).row;
   e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed', card_id = 'card1' WHERE id = ?`).bind(row.id).runNow();
+  // The founder's click on the confirm page with the declarations ticked (ads-approval.ts)
+  if (opts.click !== false) e.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at) VALUES (?, ?, ?, (SELECT user_id FROM "company" WHERE id = ?), '[]', 0, ?)`).bind(row.id, row.spec_hash, row.company_id, row.company_id, new Date().toISOString()).runNow();
+    e.DB.prepare(`UPDATE ad_approval SET emailed_at = created_at WHERE campaign_id = ?`).bind(row.id).runNow();
   return row;
 }
 
@@ -346,7 +354,7 @@ await test("draft: the restricted list attested, the company's identity, each ne
     assert.equal(r.ok, false);
     assert.match((r as any).error, re);
   };
-  await no({ ...googleDraft, notRestricted: undefined }, /notRestricted: true.*gambling.*political/);
+  await no({ ...googleDraft, notRestricted: undefined }, /notRestricted: true.*political.*gambling.*dating and escort/);
   await no({ ...googleDraft, network: "x" }, /network: one of/);
   await no({ ...googleDraft, network: "tiktok" }, /TikTok isn't available: not available yet/);
   await no({ ...googleDraft, network: "microsoft" }, /Microsoft Advertising isn't available/);
@@ -841,6 +849,7 @@ await test("our shared accounts carry only our own company's ads: another compan
   const g = await draftCampaign(e, beta, googleDraft);
   assert.ok(g.ok);
   e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed' WHERE id = ?`).bind((g as any).row.id).runNow();
+  e.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at, emailed_at) VALUES (?, ?, 'c3', 'u1', '[]', 0, ?, ?)`).bind((g as any).row.id, (g as any).row.spec_hash, new Date().toISOString(), new Date().toISOString()).runNow();
   const out = await approveCampaign(e, "c3", (g as any).row.id, (g as any).row.spec_hash);
   assert.match((out as any).result, /isn't available for this company yet: Google allows one advertiser per ad account/);
   assert.ok(!calls.some((x) => x.url.pathname.includes("6154542647")), "never our shared account");
@@ -1093,6 +1102,70 @@ await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with 
   // The lines carry what a retry needs (metadata), and a retry of a claimed invoice books nothing new
   assert.ok(items.every((f) => f.get("metadata[ads_campaign]") === row.id));
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.invoiced_micros, 10_000_000);
+});
+
+// ---------- The confirm page, the declarations, the email (PR B) ----------
+
+await test("the confirm page: seller, price with VAT, the ad-library notice, the declarations (required), the consumer's start-now box when there is no registration number, \"Confirm and pay up to $X\"; the click stores them; the card's action needs that record; the confirmation email with the withdrawal form; UK and Swiss consumers refused", async () => {
+  reset();
+  emails.length = 0;
+  const d = fresh(500);
+  const e = env(d, { RESEND_API_KEY: "re_test" });
+  const row = await approved(e, googleDraft, { click: false });
+  const card = { title: "Ad campaign: Invoices NL on Google Ads", payload: { network: "Google Ads", total_cap: "$110.00", _action: ADS_CAMPAIGN_ACTION, _campaign: row.id, _hash: row.spec_hash } };
+  const v = (await adsApprovalView(e.DB, { id: "c1", name: "Acme" }, card))!;
+  assert.equal(v.consumer, true, "no registration number: a consumer");
+  const html = adsApprovalPageHTML((t, b) => `<title>${t}</title>${b}`, v, "/mcp/approve/x");
+  assert.match(html, /Confirm and pay up to \$110\.00/);
+  assert.match(html, /KvK 42216559/);
+  assert.match(html, /paid for by <strong>Wilmake B\.V\.<\/strong>/);
+  assert.match(html, /public ad library/);
+  assert.match(html, /name="declare" value="yes" required/);
+  assert.match(html, /not political advertising \(EU Regulation 2024\/900\)/);
+  assert.match(html, /name="start_now" value="yes" required/);
+  assert.match(html, /formnovalidate/);
+  assert.doesNotMatch(html, /right of withdrawal ends once it starts/);
+  // The card's action without the click's record: nothing approved
+  assert.match(((await approveCampaign(e, "c1", row.id, row.spec_hash)) as any).error, /confirm page, with the declarations/);
+  // The click: both boxes needed for a consumer
+  const click = (f: string) => recordApproval(e.DB, { companyId: "c1", campaignId: row.id, hash: row.spec_hash, userId: "u1", form: new URLSearchParams(f + "&status=" + encodeURIComponent(statusKey(v))), ip: "203.0.113.9", userAgent: "test" });
+  assert.match(((await click("decision=approve")) as any).error, /Tick the declarations/);
+  assert.match(((await click("decision=approve&declare=yes")) as any).error, /Start now/);
+  assert.ok((await click("decision=approve&declare=yes&start_now=yes")).ok);
+  const rec = d.db.prepare(`SELECT * FROM ad_approval WHERE campaign_id = ?`).get(row.id) as any;
+  assert.equal(rec.consumer, 1);
+  assert.match(rec.consumer_text, /Start now/);
+  assert.match(rec.declarations, /sanctions list/);
+  assert.equal(rec.ip, "203.0.113.9");
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /reserved/);
+  assert.equal(emails.length, 1);
+  assert.match(emails[0].subject, /Your ad campaign "Invoices NL": approved/);
+  assert.match(emails[0].text, /Model withdrawal form/);
+  assert.match(emails[0].text, /Start now/);
+  assert.match(emails[0].text, /KvK 42216559/);
+  assert.ok((d.db.prepare(`SELECT emailed_at FROM ad_approval WHERE campaign_id = ?`).get(row.id) as any).emailed_at);
+  // A business: no consumer box, the Google guide line
+  d.db.exec(`INSERT INTO ad_profile (company_id, registration_number, updated_at) VALUES ('c1', '12345678', 'x')`);
+  const v2 = (await adsApprovalView(e.DB, { id: "c1", name: "Acme" }, card))!;
+  assert.equal(v2.consumer, false);
+  assert.doesNotMatch(adsApprovalPageHTML((t, b) => b, v2, "/x"), /start_now/);
+  // UK consumers: no ads (the page, the click, the top-up)
+  d.db.exec(`DELETE FROM ad_profile; UPDATE company_identity SET country = 'GB' WHERE company_id = 'c1'`);
+  const v3 = (await adsApprovalView(e.DB, { id: "c1", name: "Acme" }, card))!;
+  assert.match(adsApprovalPageHTML((t, b) => b, v3, "/x"), /businesses only/);
+  assert.match(((await click("decision=approve&declare=yes&start_now=yes")) as any).error, /businesses only/);
+  assert.match(((await createTopUp(env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv" }), { companyId: "c1", userId: "u1", usd: 100, returnOrigin: "x" })) as any).error, /businesses only/);
+  // A job ad reaches all adults
+  d.db.exec(`UPDATE company_identity SET country = 'NL' WHERE company_id = 'c1'`);
+  const job = await draftCampaign(e, company, { ...googleDraft, category: "job", ageMin: 30 });
+  assert.equal(JSON.parse((job as any).row.spec).ageMin, 18);
+  // No email could be sent: approved, but nothing starts (not even by the AI's launch) until it is
+  const r2 = await approved(e, googleDraft);
+  d.db.prepare(`UPDATE ad_approval SET emailed_at = NULL WHERE campaign_id = ?`).run(r2.id);
+  assert.match(((await approveCampaign(env(d), "c1", r2.id, r2.spec_hash)) as any).result, /starts once we could email you/);
+  assert.match(((await launchCampaign(env(d), "c1", r2.id)) as any).error, /confirmation email/);
+  assert.equal((await getCampaign(e.DB, "c1", r2.id))!.reserved_micros, 0);
 });
 
 // ---------- Status and the stubs ----------

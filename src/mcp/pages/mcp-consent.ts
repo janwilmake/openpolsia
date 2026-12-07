@@ -264,21 +264,8 @@ export function liveApprovalPageHTML(v: LiveApprovalView, action: string): strin
   );
 }
 
-/** The confirm page of an ad campaign (ads-tools.ts): every line of what
- *  is approved, the money, and what confirming starts. */
-export function adsApprovalPageHTML(v: { companyName: string; title: string; rows: [string, string][] }, action: string): string {
-  const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
-  return page(
-    "Approve an ad campaign",
-    `<h1>${escapeHtml(v.title)}</h1>
-<p class="muted">Your agent made it for ${escapeHtml(v.companyName)}. Wilmake B.V. runs it on its own ad account and pays the network; your company's ad balance pays network spend + our fee + VAT where it applies, never more than the total cap.</p>
-<ul class="gone">${v.rows.map(([k, val]) => row(k, val)).join("")}</ul>
-<div class="box">Confirm reserves the total cap from your company's ad balance and starts the campaign. It never costs more than that cap; you can pause or stop it any time, and what it doesn't use goes back to the ad balance. You are the advertiser: the ad is yours and must be true. By confirming you ask us to start the service now, so the right of withdrawal ends once it starts.</div>
-<form method="post" action="${escapeHtml(action)}">
-<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
-</form>`
-  );
-}
+/** The page frame, for confirm pages built elsewhere (ads-approval.ts). */
+export const consentPage = (title: string, body: string) => page(title, body);
 
 /** What an app rule's confirm page shows (stripe-approval-link.ts). */
 export interface AppRuleApprovalView {
