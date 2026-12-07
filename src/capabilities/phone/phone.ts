@@ -462,13 +462,14 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
 /** The daily usage trigger at the cap: Twilio calls us when today's spend
  *  reaches it (phone-hook.ts suspends after checking). Twilio counts its
  *  own prices, the cap ours (with the mark-up): the trigger at the cap less
- *  the mark-up, rounded down to the cent. */
+ *  the mark-up, rounded up to the cent, so a trigger that fires always
+ *  finds our spend at the cap (at most about a cent past it). */
 async function createCapTrigger(env: PhoneEnv, creds: TwilioCreds, companyId: string, capCents: number): Promise<string> {
   const origin = await phoneOrigin(env, companyId);
   const t = await twilio(creds, "POST", `${acct(creds.user)}/Usage/Triggers.json`, {
     UsageCategory: "totalprice",
     TriggerBy: "price",
-    TriggerValue: (Math.floor((capCents * 10_000) / (10_000 + PHONE_MARKUP_BPS)) / 100).toFixed(2),
+    TriggerValue: (Math.ceil((capCents * 10_000) / (10_000 + PHONE_MARKUP_BPS)) / 100).toFixed(2),
     Recurring: "daily",
     CallbackUrl: `${origin}/api/phone/${encodeURIComponent(companyId)}/_trigger`,
     CallbackMethod: "POST",

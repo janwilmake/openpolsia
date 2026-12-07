@@ -381,7 +381,7 @@ await test("phone on: paid plan and wallet needed; the subaccount (main key), di
   const trig = callsTo(/Usage\/Triggers\.json/)[0];
   assert.equal(trig.form.get("UsageCategory"), "totalprice");
   assert.equal(trig.form.get("Recurring"), "daily");
-  assert.equal(trig.form.get("TriggerValue"), "9.09", "the $10 cap less the mark-up, at Twilio's price, rounded down");
+  assert.equal(trig.form.get("TriggerValue"), "9.10", "the $10 cap less the mark-up, at Twilio's price, rounded up");
   assert.equal(trig.form.get("CallbackUrl"), "https://openpolsia.com/api/phone/c1/_trigger");
   assert.ok(doCalls.some((c) => c.path === "/phone/changed"));
   // The apps' env, decrypted only for the company DO
@@ -614,7 +614,7 @@ await test("the plan: a company that left it is stopped (grace), back when activ
   assert.ok(!(await setDailyCap(env, "c1", 50_000)).ok);
   assert.ok((await setDailyCap(env, "c1", 2500)).ok);
   assert.equal(callsTo(/Usage\/Triggers\/UT/, "DELETE").length, 1);
-  assert.equal(callsTo(/Usage\/Triggers\.json/, "POST").at(-1)!.form.get("TriggerValue"), "22.72");
+  assert.equal(callsTo(/Usage\/Triggers\.json/, "POST").at(-1)!.form.get("TriggerValue"), "22.73");
   assert.equal((await phoneAccount(d1, "c1"))!.daily_cap_cents, 2500);
   // The month: at the company's monthly wallet cap ($50), stopped until next month (not tomorrow)
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'phone', -50000000, 'c1', 'phone:test-month', 'test', ?)`).run(new Date().toISOString());

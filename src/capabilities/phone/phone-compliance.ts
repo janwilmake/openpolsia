@@ -14,7 +14,7 @@
 // the last status (phone_compliance), and "status" reads them again. The
 // facts stay at Twilio. Fees (the brand, the campaign) show in the
 // subaccount's usage and are charged with it (phone.ts).
-import { phoneAccount, subCreds, liveNumbers, PHONE, type PhoneEnv, type PhoneAccountRow } from "./phone";
+import { phoneAccount, subCreds, liveNumbers, PHONE, PHONE_MARKUP_BPS, type PhoneEnv, type PhoneAccountRow } from "./phone";
 import { twilio, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { walletNumbers, MICROS, money } from "../payments/wallet";
 import { ScopedFiles } from "../files/files";
@@ -396,7 +396,7 @@ async function shaken(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, d
 
 async function walletFor(env: PhoneEnv, row: PhoneAccountRow): Promise<string | null> {
   const have = (await walletNumbers(env.DB, row.user_id)).available / MICROS;
-  return have < PHONE.minWalletA2pUsd ? `Registering for US texting costs Twilio's fees + 10% (charged with the usage); the wallet needs ${money(PHONE.minWalletA2pUsd)} available, it has ${money(Math.max(0, have))}. topUpLink, then again.` : null;
+  return have < PHONE.minWalletA2pUsd ? `Registering for US texting costs Twilio's fees + ${PHONE_MARKUP_BPS / 100}% (charged with the usage); the wallet needs ${money(PHONE.minWalletA2pUsd)} available, it has ${money(Math.max(0, have))}. topUpLink, then again.` : null;
 }
 
 async function a2p(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>) {
