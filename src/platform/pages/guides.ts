@@ -297,6 +297,35 @@ function featuresPage(): string {
   return page({ path: "/features", title: "What OpenPolsia gives your AI: website, email, domain, Stripe, social", description, body, footer: FOOTER, ld: [appLd("/features", description)] });
 }
 
+/** /phone: run it from a phone. Text it (Pally, Poke), talk to it (the
+ *  Claude app, voice mode), or use an app (Gemini). Facts and sources:
+ *  research/phone-assistants.md (7 Dec 2026). */
+function phonePage(): string {
+  const faq: [string, string][] = [
+    ["Do I need a computer?", "No. Connect it, sign in with Google and run it all from your phone."],
+    ["Which is easiest?", "Texting Pally or Poke: one message or one tap, then you text what you want."],
+    ["Is it the same company everywhere?", "Yes. One sign-in reaches all your companies, from your phone or a computer."]
+  ];
+  const pick = (...paths: string[]) => paths.map((p) => CLIENTS.find((c) => c.path === p)).filter((c): c is ClientGuide => !!c);
+  const body = `
+  <section class="sec"><div class="wrap">
+    <h1>Run your company from your phone</h1>
+    <p class="sec-sub">No computer needed. Pick how you like to talk to it.</p>
+    <h2>Text it</h2>
+    <p>Pally or Poke: iMessage, WhatsApp, SMS or Telegram.</p>
+    ${clientCards(pick("/pally", "/poke"))}
+    <h2>Talk to it</h2>
+    <p>The Claude app: add the connector once at claude.ai, then it's in the iOS and Android app, voice mode too. The Free plan has one custom connector.</p>
+    ${clientCards(pick("/claude"))}
+    <h2>In another app</h2>
+    <p>The Gemini app: add it at gemini.google.com in your phone's browser (Settings → Connected Apps → add a custom app, paste the connector URL). US only, for now.</p>
+    <p class="note">Every other AI: <a href="/agents">all clients</a>.</p>
+  </div></section>
+${section({ h2: "Questions", body: faqBlock(faq) })}`;
+  const description = "Run your company from your phone: text it through Pally or Poke, talk to it in the Claude app, or use Gemini. Website, email, payments and your own domain.";
+  return page({ path: "/phone", title: "OpenPolsia on your phone: run your company by text or voice", description, body, footer: FOOTER, ld: [appLd("/phone", description), faqLd(faq)] });
+}
+
 /** A comparison page: a small hero and the text */
 function comparePage(o: { path: string; title: string; description: string; h1: string; bullets: [string, string, string]; body: string }): string {
   const body = `
@@ -390,6 +419,7 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...Object.fromEntries(CLIENTS.map((c) => [c.path, clientPage(c)])),
   ...Object.fromEntries(CAPABILITIES.map((k) => [k.path, capabilityPage(k)])),
   "/features": featuresPage(),
+  "/phone": phonePage(),
   "/vs/polsia": vsPolsia,
   "/vs/diy": vsDiy,
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)

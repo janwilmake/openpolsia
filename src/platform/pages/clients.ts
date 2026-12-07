@@ -94,7 +94,10 @@ const UI = {
   perplexity: { kind: "chat", bg: "#191a1a", panel: "#202222", ink: "#e8e8e6", muted: "#8d9191", accent: "#20b8cd", me: "#262828" },
   grok: { kind: "chat", bg: "#0f0f10", panel: "#1a1a1c", ink: "#ededed", muted: "#8a8a8f", accent: "#d6d6d6", me: "#232326" },
   lechat: { kind: "chat", bg: "#fffaf5", panel: "#fbefe6", ink: "#1c1b1a", muted: "#7a726b", accent: "#e8500f", me: "#f5e4d6" },
-  kimi: { kind: "terminal", bg: "#0d0f14", panel: "#151922", ink: "#e6e9ef", muted: "#8a91a0", accent: "#5b93ff", me: "#1b2030" }
+  kimi: { kind: "terminal", bg: "#0d0f14", panel: "#151922", ink: "#e6e9ef", muted: "#8a91a0", accent: "#5b93ff", me: "#1b2030" },
+  // Texting assistants: a message thread
+  pally: { kind: "chat", bg: "#f7f7f5", panel: "#ffffff", ink: "#111111", muted: "#6e6e6a", accent: "#2f6df6", me: "#e7efff" },
+  poke: { kind: "chat", bg: "#0f0f10", panel: "#1b1b1d", ink: "#f2f2f2", muted: "#8e8e93", accent: "#34c759", me: "#262628" }
 } satisfies Record<string, ClientUi>;
 
 const code = (s: string) => `<code>${s}</code>`;
@@ -130,7 +133,8 @@ export const CLIENTS: ClientGuide[] = [
         <li>In a chat: <strong>+ → Connectors</strong>, turn OpenPolsia on.</li>
       </ol>`,
     more: `<p>Team and Enterprise: an Owner adds it under <strong>Organization settings → Connectors</strong>; members then <strong>Connect</strong> it under Customize → Connectors.</p>
-      <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>`,
+      <p class="note">The Free plan allows one custom connector. Claude Cowork uses the same connector: <a href="/claude-cowork">Cowork guide</a>.</p>
+      <p><strong>On your phone</strong>: add it once at claude.ai (in the phone's browser is fine). It then shows in the Claude app on iOS and Android, voice mode too. More: <a href="/phone">your phone</a>.</p>`,
     works: [
       ["Tools", "Every tool, in chats and in the Claude app's Code tab", "yes"],
       ["Views (MCP Apps)", "The company overview, the approvals waiting for you, a drop zone to upload files and folders", "yes"],
@@ -1008,6 +1012,107 @@ export const CLIENTS: ClientGuide[] = [
       ["Does kimi.com's chat work?", "We found no official docs for custom MCP servers in the kimi.com chat; this guide is for Kimi Code, CLI and desktop."],
       ["How do I sign in?", "<code>/mcp-config login OpenPolsia</code> opens the browser."],
       ["I changed mcp.json and nothing happened", "Changes apply to new sessions: start one."]
+    ]
+  },
+  // ------------------------------------------- Pally (texting, checked 7 Dec 2026)
+  // pally.com/changelog.md, 27 Oct 2026: "Connect a custom MCP server by its
+  // address in chat". It signs in as a CIMD client (OAuth, PKCE, refresh).
+  {
+    path: "/pally",
+    ref: "pally",
+    name: "Pally",
+    maker: "Pally",
+    logo: { mono: ["Pa", "#2f6df6"] },
+    colors: ["#bcd2ff", "#2f6df6", "#0a1f52"],
+    ui: UI.pally,
+    title: "OpenPolsia for Pally: run your company by text",
+    description: "Text Pally one line to connect OpenPolsia, then run your company from iMessage, WhatsApp or Telegram: website, email, payments and your own domain.",
+    h1: "Run your company by text, with Pally",
+    bullets: ["Text one line to connect", "iMessage, WhatsApp and Telegram", "Website, email, domain and Stripe"],
+    hint: "Free to start. Pally asks before it sends, books or buys anything.",
+    hero: { ask: "Start a company for my idea: sourdough bread delivery. Put a landing page live.", slug: "crumb", domain: "crumb.bakery" },
+    line: "Text Pally the address; tap the sign-in link it sends.",
+    connects: "A text to Pally with the address",
+    auth: "OAuth sign-in (link by text)",
+    apps: "no",
+    connect: { text: "Text this to Pally:", label: "Message", box: `Connect the MCP server ${urlFor("pally")}` },
+    ask: { prompt: "Start a company for my idea: sourdough bread delivery. Put a landing page live.", reply: "Done: Crumb has a landing page with an order form. Here's the preview. Put it live?", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>Open your chat with Pally.</li>
+        <li>Send the message from step 1.</li>
+        <li>Tap the sign-in link Pally sends. ${signIn}</li>
+        <li>Text what you want, for example: <em>${FIRST_PROMPT}</em></li>
+      </ol>`,
+    more: `<p>Pally keeps API keys on a secure page, never in the chat.</p>
+      <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
+    works: [
+      ["Tools", "Every tool, by text", "yes"],
+      ["Views (MCP Apps)", "Not in a text thread: the overview and approvals come as text and links", "no"],
+      ["Skills", "As the readSkill tool", "yes"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: sourdough bread delivery. Put a landing page live." },
+      { id: "signup", prompt: "Add a form so people can pre-order for Saturday." },
+      { id: "checkout", prompt: "Take payments for a €12 loaf box." },
+      { id: "inbox", prompt: "Any customer email? Draft the replies and text them to me." }
+    ],
+    usesSub: "Text it like you'd text a friend who runs your company.",
+    faq: [
+      ["Do I need a computer?", "No. Connect, sign in and run it all from your phone."],
+      ["Does it cost anything?", "OpenPolsia is free to start. Pally has its own plans."],
+      ["How do I disconnect?", "Ask Pally to disconnect OpenPolsia, or revoke the connection on your OpenPolsia account page."]
+    ]
+  },
+  // -------------------------------------------- Poke (texting, checked 7 Dec 2026)
+  // poke.com/docs/mcp-servers: the prefilled form /integrations/new?name&url,
+  // OAuth with dynamic client registration; tried 7 Dec 2026. The recipe:
+  // Poke Kitchen, "Start a Business" (poke.com/r/JrxyMR-AX-t, in review).
+  {
+    path: "/poke",
+    ref: "poke",
+    name: "Poke",
+    maker: "The Interaction Company",
+    logo: { mono: ["Po", "#1b1b1d"] },
+    colors: ["#9be7b0", "#1f8f45", "#06240f"],
+    ui: UI.poke,
+    title: "OpenPolsia for Poke: run your company by text",
+    description: "Add OpenPolsia to Poke in one tap, then run your company by iMessage, SMS or Telegram: website, email, payments and your own domain.",
+    h1: "Run your company by text, with Poke",
+    bullets: ["One tap: Add to Poke", "iMessage, SMS and Telegram", "Website, email, domain and Stripe"],
+    add: { label: "Add to Poke", href: `https://poke.com/integrations/new?name=OpenPolsia&amp;url=${encUrl("poke")}` },
+    hint: "Free to start. The link fills in Poke's form; you tap Create there.",
+    hero: { ask: "Start a company for my idea: plant care visits. Put a landing page live.", slug: "leafy", domain: "leafy.house" },
+    line: "Add to Poke (a prefilled form), or the Start a Business recipe.",
+    connects: "poke.com/integrations/new",
+    auth: "OAuth sign-in",
+    apps: "no",
+    connect: { text: "Tap <strong>Add to Poke</strong> above, or paste the URL at <strong>poke.com/integrations/new</strong>.", label: "Server URL", box: urlFor("poke") },
+    ask: { prompt: "Start a company for my idea: plant care visits. Put a landing page live.", reply: "Leafy is set up with a booking form. Preview tested; say yes and it goes live.", tools: ["createCompany", "deployApp", "testApp"] },
+    steps: `<ol>
+        <li>Tap <strong>Add to Poke</strong> (or fill in the URL at poke.com/integrations/new).</li>
+        <li>Tap <strong>Create Integration</strong>. ${signIn}</li>
+        <li>Text Poke what you want, for example: <em>${FIRST_PROMPT}</em></li>
+      </ol>`,
+    more: `<p><strong>The recipe</strong>: <a href="https://poke.com/r/JrxyMR-AX-t">Start a Business</a> adds OpenPolsia and walks you through your first company.</p>
+      <p><strong>From a terminal</strong>:</p>
+      ${copyBox("Terminal", "npx poke@latest mcp add " + urlFor("poke") + " -n OpenPolsia")}
+      <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
+    works: [
+      ["Tools", "Every tool, by text", "yes"],
+      ["Views (MCP Apps)", "Not in a text thread: the overview and approvals come as text and links", "no"],
+      ["Skills", "As the readSkill tool", "yes"]
+    ],
+    uses: [
+      { id: "landing", prompt: "Start a company for my idea: plant care visits. Put a landing page live." },
+      { id: "booking", prompt: "Let people book a visit on Saturdays." },
+      { id: "checkout", prompt: "Take €25 per visit when they book." },
+      { id: "social", prompt: "Write an Instagram post about the launch; I'll approve it." }
+    ],
+    usesSub: "Text it; it texts back when something needs you.",
+    faq: [
+      ["Do I need a computer?", "No. Add it, sign in and run it all from your phone."],
+      ["What does it cost?", "OpenPolsia is free to start. Poke has its own plans."],
+      ["What is the recipe?", "A ready-made setup in Poke: it adds OpenPolsia and starts with your idea."]
     ]
   }
 ];
