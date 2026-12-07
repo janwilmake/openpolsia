@@ -164,6 +164,33 @@ ${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was delet
   );
 }
 
+/** The connection-token link (mcp-account.ts): what it makes, and the
+ *  Create button (a POST to the same address). */
+export function tokenConfirmPageHTML(label: string, action: string, brand: Brand = DEFAULT_BRAND): string {
+  const name = escapeHtml(label);
+  return page(
+    `Connection token for ${label}`,
+    `<h1>A connection token for ${name}?</h1>
+<p class="muted">Your agent asked for a token that apps without sign-in (a fixed header) use to reach your ${escapeHtml(brand.name)} account.</p>
+<ul class="gone"><li>It can do everything a connected AI can, for all your companies</li><li>It works one year, or until you revoke it (listConnections, revokeConnection)</li><li>It is shown once: copy it into the app right away</li></ul>
+<form method="post" action="${escapeHtml(action)}"><div class="actions"><button type="submit" class="primary">Create token</button></div></form>
+<p class="can"><a href="/dashboard">Cancel</a></p>`
+  );
+}
+
+/** The token, shown once, with what to put where. */
+export function tokenShownPageHTML(label: string, token: string, mcpUrl: string): string {
+  return page(
+    `Token for ${label}`,
+    `<h1>Your token for ${escapeHtml(label)}</h1>
+<p class="muted">Copy it now: it isn't shown again.</p>
+<div class="box"><strong>Server URL</strong><br><code>${escapeHtml(mcpUrl)}</code></div>
+<div class="box"><strong>Header</strong><br><code>Authorization: Bearer ${escapeHtml(token)}</code></div>
+<p class="muted">Keep it secret, like a password. To stop it, ask your agent to revoke the "${escapeHtml(label)} (token)" connection.</p>
+<p class="can"><a href="/dashboard">Done</a></p>`
+  );
+}
+
 /** A plain message page of the delete link (done, used, expired, ...). */
 export function deleteMessagePageHTML(title: string, message: string): string {
   return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/dashboard">Dashboard</a></p>`);

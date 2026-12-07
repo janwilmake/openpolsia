@@ -46,6 +46,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   billing: write("Billing Links", false, true),
   listConnections: read("List Connections"),
   revokeConnection: destructive("Revoke Connection", true),
+  connectionToken: write("Connection Token Link", false),
   // Only a confirm link: the founder deletes
   deleteCompany: destructive("Delete Company", false),
   // The usage wallet (wallet-tools.ts): a Checkout link; a lower cap stops

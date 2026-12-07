@@ -62,7 +62,7 @@ import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/socia
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
-import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp/mcp-account";
+import { handleBillingPage, handleDeleteLink, handleTokenLink, DELETE_LINK_PATH, TOKEN_LINK_PATH } from "./mcp/mcp-account";
 import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from "./mcp/mcp-members";
 import { companyWithRole } from "./platform/members";
@@ -133,7 +133,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // Meta's deauthorize and data deletion callbacks: server to server, the
   // signed_request is their proof (social-meta.ts)
@@ -459,6 +459,7 @@ export default {
     if (mcpAuth) return mcpAuth;
     // ... and deleteCompany's confirm link (the signed-in founder clicks; mcp-account.ts)
     if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
+    if (url.pathname.startsWith(TOKEN_LINK_PATH)) return handleTokenLink(request, env, url, auth);
     // ... and an agent trial's claim link (the signed-in founder keeps the
     // company; works while the switch is off too: mcp-trial.ts)
     if (url.pathname.startsWith(CLAIM_PATH)) return handleClaim(request, env, url, auth);

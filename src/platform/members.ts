@@ -122,6 +122,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   billing: "self",
   listConnections: "self",
   revokeConnection: "self",
+  connectionToken: "self",
   deleteCompany: "self",
   wallet: "self",
   topUpLink: "self",

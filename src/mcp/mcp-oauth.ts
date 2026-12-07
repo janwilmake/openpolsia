@@ -670,6 +670,32 @@ async function issueTokens(db: D1Database, grant: { id: string; client_id: strin
   return json(answer);
 }
 
+/** A connection token lives a year, or until its connection is revoked */
+export const STATIC_TOKEN_TTL_MS = 365 * 86400_000;
+/** The grant's client_id of a connection token (no OAuth client row) */
+export const STATIC_CLIENT_ID = "connection-token";
+
+/** A connection token (connectionToken, mcp-account.ts) for an app that
+ *  only takes a fixed header (Genspark, Taskade, voice-agent platforms): a
+ *  grant of its own with one long-lived access token, no refresh. It shows
+ *  in listConnections and stops with revokeConnection like any connection.
+ *  null when the founder has MAX_GRANTS_PER_USER connections already. */
+export async function createConnectionToken(db: D1Database, userId: string, label: string, issuer: string): Promise<{ token: string; grantId: string } | null> {
+  if ((await activeGrantCount(db, userId)) >= MAX_GRANTS_PER_USER) return null;
+  const grantId = crypto.randomUUID();
+  const token = randomToken("opct_");
+  const now = Date.now();
+  await db.batch([
+    db
+      .prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, NULL, ?, ?, ?, ?, NULL)`)
+      .bind(grantId, userId, MCP_SCOPE, STATIC_CLIENT_ID, `${label} (token)`, new Date(now).toISOString()),
+    db
+      .prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
+      .bind(await hashOf(token), grantId, STATIC_CLIENT_ID, resourceOf(issuer), now + STATIC_TOKEN_TTL_MS, now)
+  ]);
+  return { token, grantId };
+}
+
 /** An agent trial's one access token (mcp-trial.ts): no code, no refresh
  *  token; it ends with the trial. Stored as a hash like every token, so
  *  grantForAccessToken checks it as any other. The prefix optr_ makes a
@@ -1013,6 +1039,7 @@ export async function pruneMcpAuth(db: D1Database): Promise<void> {
     .bind(new Date(now - SESSION_IDLE_MS).toISOString())
     .run();
   await db.prepare(`DELETE FROM mcp_delete_link WHERE expires_at < ?`).bind(now - 86400_000).run();
+  await db.prepare(`DELETE FROM mcp_token_link WHERE expires_at < ?`).bind(now - 86400_000).run().catch(() => {});
   await db
     .prepare(`DELETE FROM mcp_client WHERE kind = 'dcr' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id)`)
     .bind(new Date(now - 7 * 86400_000).toISOString())
