@@ -16,7 +16,10 @@ First-party paid ads: the founder's AI runs ads on **our** ad accounts (the BV r
 
 The rule: ads must scale programmatically to thousands of founders on our accounts; a step the founder can do is fine, a step only we can do by hand is not ([`research/ads.md`](research/ads.md), "Scale to thousands"). Dropped: Reddit, LinkedIn, X, Pinterest. Later: Paved.
 
-**Claude builds** phase 1, the network-agnostic core (advertiser profile, ads wallet rules, campaign card, adapter interface, spend sync and monthly report, kill switch, DSA fields; `research/ads.md`, "Build plan"), then the TikTok adapter as the first pilot if its access comes fastest, Snapchat second, once the BV's accounts exist. The company identity record (being built for domain purchases) gets a documents section (registration extract, ID) for the networks that need them.
+**Built (8 Dec, Claude)**: the core and the Google, Meta and Snapchat adapters (Microsoft and TikTok as stubs), tools `ads` and `adCampaign`, skill `run-ads`, a confirm link per campaign, the wallet reservation and release, network spend + 10%, caps, kill switch (`ADS_KILL`), real spend only with `ADS_LIVE` (off). Open to the Firmkit company only (`ADS`). What it does and how: [`research/ads-build.md`](research/ads-build.md). Waits on:
+
+- [ ] **Jan**: our Facebook Page for ads (`META_ADS_PAGE_ID`); billing on the Google client account(s); Snap's Public Profile allowlist (then `SNAP_ADS_PROFILE_ID`); confirm the 10% fee; the lawyer on the DSA "payor"; then `ADS_LIVE` = `1` and `ADS` wider.
+- [ ] **Claude**: TikTok's adapter once its review passes; Microsoft once there is an Azure directory; the company identity's documents section for networks that need them.
 
 ## URGENT (Jan)
 

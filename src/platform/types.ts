@@ -134,6 +134,47 @@ export interface Env {
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */
   TWILIO_PRIMARY_PROFILE_SID?: string;
+  /** First-party ads (src/capabilities/ads/, research/ads-build.md). ADS:
+   *  "1", or a comma-separated list of company ids or slugs: who may use
+   *  the ads tools to launch (draft and propose too); unset: nobody.
+   *  ADS_LIVE "1": launched campaigns are switched on at the networks
+   *  (real spend); otherwise they are made there PAUSED and wait. ADS_KILL
+   *  "1": the kill switch (nothing launches or runs; the cron pauses every
+   *  campaign). */
+  ADS?: string;
+  ADS_LIVE?: string;
+  ADS_KILL?: string;
+  /** Google Ads: the service account's JSON key (secret) of the Cloud
+   *  project with Google Ads API access, our manager account (no dashes),
+   *  and, while the project can't create client accounts (Explorer
+   *  access), the one client account every company's campaigns run in.
+   *  GOOGLE_ADS_API_VERSION (vNN) overrides ads-google.ts's version. */
+  GOOGLE_ADS_SA_JSON?: string;
+  GOOGLE_ADS_LOGIN_CUSTOMER_ID?: string;
+  GOOGLE_ADS_CUSTOMER_ID?: string;
+  GOOGLE_ADS_PER_COMPANY?: string;
+  GOOGLE_ADS_API_VERSION?: string;
+  /** Meta ads: a system user's token (secret) with ads_management; our ad
+   *  account (default act_377489783302502); the Facebook Page ads run
+   *  from (unset: campaigns wait for their ad); the app secret, only when
+   *  the app requires appsecret_proof. */
+  META_ADS_SYSTEM_TOKEN?: string;
+  META_ADS_ACCOUNT_ID?: string;
+  META_ADS_PAGE_ID?: string;
+  META_ADS_APP_SECRET?: string;
+  /** Snapchat ads: our OAuth app (secrets), the refresh token (secret;
+   *  else the one an admin's sign-in stored, ads-admin.ts), our
+   *  organization (default in ads-snap.ts), and our Public Profile id
+   *  (unset until Snap allowlists it: campaigns wait for their ad). */
+  SNAP_ADS_CLIENT_ID?: string;
+  SNAP_ADS_CLIENT_SECRET?: string;
+  SNAP_ADS_REFRESH_TOKEN?: string;
+  SNAP_ADS_ORG_ID?: string;
+  SNAP_ADS_PROFILE_ID?: string;
+  /** Microsoft Advertising (not available yet, ads-stubs.ts) */
+  MSADS_DEVELOPER_TOKEN?: string;
+  MSADS_CLIENT_ID?: string;
+  MSADS_REFRESH_TOKEN?: string;
   /** First-party social posting (social.ts): each network's developer app.
    *  Unset: that network answers "Not available yet: <network> app pending
    *  approval" (Bluesky needs no app). The redirect URIs to register:

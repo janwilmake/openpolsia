@@ -9,6 +9,7 @@
 // logout). Every admin call is written to admin_audit.
 
 import { forgetMeet } from "../capabilities/meet/meet-events";
+import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -371,6 +372,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     await env.DB.prepare(`DELETE FROM admin_token WHERE id = ?`).bind(actor.label.slice("token:".length)).run();
     return json({ ok: true });
+  }
+
+  // Ads (ads-admin.ts): campaigns, the tick, test actions, Snap's sign-in
+  if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {
+    await audit(env, actor, request);
+    return (await handleAdsAdmin(request, env, url, actor)) || json({ error: "Not found" }, 404);
   }
 
   // Pages and reports

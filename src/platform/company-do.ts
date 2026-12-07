@@ -49,6 +49,7 @@ import { docImage } from "../capabilities/social/social-meta";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import { stripeCardActions, askApproval, appRuleCard } from "../capabilities/payments/stripe-tools";
+import { adsCardActions } from "../capabilities/ads/ads-tools";
 import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "../mcp/mcp-tools";
 import { chatNote } from "./chat-note";
@@ -694,7 +695,9 @@ export class CompanyDO extends DurableObject<Env> {
         ...this.apps.cardActions(),
         ...repoCardActions(await this.repoCtx(request)),
         // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
-        ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe })
+        ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe }),
+        // Ads: the founder's confirmed campaign is approved and launched (ads.ts)
+        ...adsCardActions({ env: this.env, companyId })
       })
     };
   }

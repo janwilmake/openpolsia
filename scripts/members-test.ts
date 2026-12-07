@@ -29,6 +29,7 @@ import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
 import { INVITE_PATH, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
 import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeTransfer, forgetMembers, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
+import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -94,7 +95,7 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
     subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
 `);
-for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) {
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0081_ads"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -641,7 +642,8 @@ await test("transfer: with a free slot, the click moves it: owner, plan slot, ro
   assert.equal(mails[0].subject, "Acme is bob@example.com's now");
   assert.ok(notes.some((n) => n.text === "owner@example.com handed the company over to bob@example.com; they are an admin now."));
   // The old owner's open live Stripe cards are closed
-  assert.deepEqual(closedCards, [{ company: "c1", actions: STRIPE_OWNER_ACTIONS }]);
+  // The old owner's live Stripe cards and ad campaigns (paid from their wallet)
+  assert.deepEqual(closedCards, [{ company: "c1", actions: [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION] }]);
   // Used: the link is gone
   assert.equal((await call(ORIGIN + path, { headers: { cookie } })).status, 404);
   // The admin invite the old owner made stopped with their ownership

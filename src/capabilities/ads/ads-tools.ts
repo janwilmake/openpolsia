@@ -1,0 +1,179 @@
+// The ads tools (ads.ts), the same on both brands: ads (status, report,
+// pause, resume, stop) and adCampaign (draft, propose, launch, discard).
+// A campaign runs only after the founder's click on a confirm link
+// (propose gives it; the card's action approves and launches it).
+import { tool } from "ai";
+import { z } from "zod/v4";
+import type { ToolContext } from "../../mcp/tools/context";
+import { siteOf, ownDomainsOf } from "../../mcp/tools/context";
+import { createCard, CARD_REJECTED, type CardActions } from "../../platform/cards";
+import { makeApprovalLink } from "../payments/stripe-approval-link";
+import { linkSite } from "../../platform/brand";
+import { money } from "../payments/wallet";
+import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS } from "./ads-const";
+import type { AdsEnv } from "./ad-network";
+import {
+  adsReport,
+  adsStatus,
+  approveCampaign,
+  campaignView,
+  cardLines,
+  discardCampaign,
+  draftCampaign,
+  eligible,
+  getCampaign,
+  launchCampaign,
+  markProposed,
+  pauseCampaign,
+  resumeCampaign,
+  stopCampaign
+} from "./ads";
+
+const noEnv = { error: "Ads aren't available here." };
+
+export function adsTools(ctx: ToolContext) {
+  const env = () => (ctx.env?.DB ? (ctx.env as unknown as AdsEnv) : null);
+  const company = () => ({ id: ctx.companyId, slug: ctx.companySlug });
+  const row = async (id: unknown) => (env() ? getCampaign(env()!.DB, ctx.companyId, String(id || "")) : null);
+  /** Close the open card of a campaign (a new proposal or a discard). */
+  const closeCard = (cardId: string | null, why: string) => {
+    if (!cardId) return;
+    const n = [...ctx.sql.exec("UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE id = ? AND status = 'pending' RETURNING id", new Date().toISOString(), why, cardId)].length;
+    if (n) ctx.onDataChange?.("card");
+  };
+
+  return {
+    ads: tool({
+      description:
+        `Paid ads for the company, run by us on our own ad accounts (Google, Meta, Snapchat; Microsoft and TikTok later), paid from the usage wallet: network spend + ${ADS_FEE_BPS / 100}%. status: the networks, whether ads are live, and the campaigns. report: spend (network cost and fee apart), impressions, clicks, conversions (one campaign or all). pause, resume, stop: one campaign (stop ends it; what it didn't use goes back to the wallet once the network's numbers are final). Skill run-ads.`,
+      inputSchema: z.object({
+        action: z.enum(["status", "report", "pause", "resume", "stop"]).optional().describe("Default status"),
+        campaign: z.string().optional().describe("report (optional), pause, resume, stop: the campaign's id (adc_...)")
+      }),
+      execute: async ({ action, campaign }) => {
+        const e = env();
+        if (!e) return noEnv;
+        if (!action || action === "status") return adsStatus(e, company());
+        if (action === "report") return adsReport(e, ctx.companyId, campaign || undefined);
+        const r = await row(campaign);
+        if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
+        try {
+          const out = action === "pause" ? await pauseCampaign(e, r, "founder") : action === "resume" ? await resumeCampaign(e, r) : await stopCampaign(e, r, "founder");
+          if (!out.ok) return { error: out.error };
+        } catch (err) {
+          return { error: `The network refused: ${String((err as Error)?.message || err).slice(0, 300)}` };
+        }
+        if (action === "stop") closeCard(r.card_id, "Closed: the campaign was stopped.");
+        ctx.onDataChange?.("ads");
+        return { campaign: campaignView((await row(r.id))!) };
+      }
+    }),
+
+    adCampaign: tool({
+      description:
+        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), image from the company's files (Meta, Snapchat), daily budget at the network, total cap (fee included; reserved from the wallet at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+      inputSchema: z.object({
+        action: z.enum(["draft", "propose", "launch", "discard"]),
+        campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
+        network: z.enum(AD_NETWORKS).optional().describe("draft: where it runs (ads status says which are available)"),
+        name: z.string().optional().describe("draft: a short name for the founder"),
+        countries: z.array(z.string()).optional().describe("draft: two-letter country codes it shows in, e.g. [\"NL\", \"BE\"]"),
+        landingUrl: z.string().optional().describe("draft: the https page people land on (the company's site)"),
+        headlines: z.array(z.string()).optional().describe("draft: Google 3 to 15 of up to 30 characters; Meta 1 to 5 of up to 40 (the first shows); Snapchat 1 of up to 34"),
+        descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters; Meta the ad's text (the first shows, up to 500); Snapchat none or 1"),
+        keywords: z.array(z.string()).optional().describe("draft, Google: 1 to 50 phrases people search for"),
+        image: z.string().optional().describe("draft, Meta and Snapchat: a JPEG or PNG in the company's files (listFiles); Snapchat 1080x1920"),
+        dailyBudgetUsd: z.number().optional().describe("draft: what the network may spend a day (USD); the wallet pays network spend + ${ADS_FEE_BPS / 100}%"),
+        totalCapUsd: z.number().optional().describe("draft: the most the wallet pays for the campaign, fee included (USD); reserved at launch, the unused part goes back"),
+        startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),
+        endDate: z.string().optional().describe("draft: YYYY-MM-DD (default: until the cap)"),
+        ageMin: z.number().optional().describe("draft: youngest age to show to, 18 or more (default 18)"),
+        notRestricted: z.boolean().optional().describe("draft: true once you checked it isn't for anything in the list above")
+      }),
+      execute: async (a) => {
+        const e = env();
+        if (!e) return noEnv;
+        if (a.action === "draft") {
+          // Ads land on the company's own pages (its addresses here, its own domains)
+          const own = Object.values(ownDomainsOf(ctx)).flatMap((d: any) => [d?.production].filter((h): h is string => typeof h === "string"));
+          const out = await draftCampaign(e, company(), a, a.campaign || undefined, Date.now(), own);
+          if (!out.ok) return { error: out.error };
+          if (out.row.status === "draft" && out.row.card_id) closeCard(out.row.card_id, "Replaced: the campaign changed. A new card asks again.");
+          return { campaign: campaignView(out.row), next: "Show the founder what it says, then adCampaign propose." };
+        }
+        const r = await row(a.campaign);
+        if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
+        if (a.action === "discard") {
+          const out = await discardCampaign(e.DB, ctx.companyId, r.id);
+          if (!out.ok) return { error: out.error };
+          closeCard(r.card_id, "Closed: the campaign was discarded.");
+          return { discarded: r.id };
+        }
+        if (a.action === "launch") {
+          const out = await launchCampaign(e, ctx.companyId, r.id);
+          if (!out.ok) return { error: out.error };
+          ctx.onDataChange?.("ads");
+          return { campaign: campaignView(out.row) };
+        }
+        // propose
+        if (r.status !== "draft" && r.status !== "proposed") return { error: `It is ${r.status}: only a draft is proposed.` };
+        const ok = await eligible(e, ctx.companyId);
+        if (!ok.ok) return { error: ok.error };
+        const lines = cardLines(r);
+        closeCard(r.card_id, "Replaced by a new card for this campaign.");
+        const host = linkSite(ctx.mcp?.origin).host;
+        const card = createCard(
+          ctx.sql,
+          siteOf(ctx),
+          {
+            kind: "decision",
+            title: `Ad campaign: ${r.name} on ${AD_NETWORK_LABEL[r.network]}`.slice(0, 120),
+            body: `Confirm on ${host} to reserve ${money(r.total_cap_cents / 100)} from the usage wallet and launch it; it stops at that cap. You can pause or stop it any time; what it doesn't use goes back to the wallet.`,
+            payload: { ...Object.fromEntries(lines.map(([k, v]) => [k.toLowerCase().replace(/\s+/g, "_"), v])), _action: ADS_CAMPAIGN_ACTION, _campaign: r.id, _hash: r.spec_hash }
+          },
+          "mcp",
+          { allowAction: true }
+        );
+        if ("error" in card) return { error: card.error };
+        ctx.onDataChange?.("card");
+        if (!(await markProposed(e.DB, ctx.companyId, r.id, card.card.id, r.spec_hash))) {
+          closeCard(card.card.id, "Closed: the campaign changed meanwhile.");
+          return { error: "The campaign changed meanwhile; read it again (ads) and propose again." };
+        }
+        const link = ctx.mcp?.grantId
+          ? await makeApprovalLink(ctx.db, { grantId: ctx.mcp.grantId, userId: ctx.mcp.userId || "", origin: ctx.mcp.origin || "", companyId: ctx.companyId, cardId: card.card.id })
+          : { error: "No confirm link from here: the founder confirms it from pendingApprovals." };
+        return {
+          card: card.card.id,
+          ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : { note: link.error }),
+          next: "url" in link
+            ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url} They open it signed in, check the campaign and click Confirm; it is then approved and launched. Until then nothing is reserved or made.`
+            : "The card waits in pendingApprovals; approving it there gives the founder a confirm link."
+        };
+      }
+    })
+  };
+}
+
+/** The founder-only card action (the company DO's founder path, only by
+ *  the confirm link): approve exactly what the card said, then launch. */
+export function adsCardActions(o: { env: AdsEnv; companyId: () => Promise<string | null> }): CardActions {
+  return {
+    [ADS_CAMPAIGN_ACTION]: async (p) => {
+      const companyId = await o.companyId();
+      if (!companyId) return { error: "This company isn't known here; try again." };
+      const out = await approveCampaign(o.env, companyId, String(p._campaign || ""), String(p._hash || ""));
+      return "error" in out ? { error: out.error, close: out.close } : { result: out.result };
+    },
+    // Rejected: the campaign is a draft again (the AI can change and propose it)
+    [ADS_CAMPAIGN_ACTION + CARD_REJECTED]: async (p) => {
+      const companyId = await o.companyId();
+      if (companyId) {
+        await o.env.DB.prepare(`UPDATE ad_campaign SET status = 'draft', card_id = NULL, updated_at = ? WHERE id = ? AND company_id = ? AND status = 'proposed'`)
+          .bind(new Date().toISOString(), String(p._campaign || ""), companyId)
+          .run();
+      }
+      return { result: "Rejected: nothing was reserved or made." };
+    }
+  };
+}

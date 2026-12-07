@@ -1,0 +1,165 @@
+// Ads for the owner (admin.ts calls this after it checked the admin and
+// wrote the audit line), and Snap's one-time sign-in.
+//
+//   GET  /admin/api/ads                     networks, switches, every open campaign, accounts
+//   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
+//   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
+//        launch, pause, resume, stop, sync, close, purge {id}; forget-account {company, network}
+//   GET  /admin/api/ads/snapchat/connect    Snap's sign-in (302; with a bearer token: {url})
+//   GET  /api/ads/snapchat/callback         back from Snap: the refresh token stored sealed
+//
+// approve is the admin's own test path: only for a company whose owner is
+// an admin (our own companies), never a founder's. close skips the
+// settle wait; purge deletes a closed campaign's row (test clean-up).
+import { adminEmails, escapeHtml, type Env } from "../../platform/types";
+import type { Auth } from "../../platform/auth";
+import { sha256Hex, b64url } from "../../platform/encode";
+import { ADS } from "./ads-const";
+import type { AdsEnv } from "./ad-network";
+import {
+  adsTick,
+  campaignView,
+  checkCampaign,
+  closeCampaign,
+  draftCampaign,
+  getCampaign,
+  launchCampaign,
+  networksView,
+  pauseCampaign,
+  resumeCampaign,
+  stopCampaign,
+  adsLive,
+  adsKilled,
+  type CampaignRow
+} from "./ads";
+import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
+
+export const SNAP_CALLBACK_PATH = "/api/ads/snapchat/callback";
+/** Snap's registered redirect URIs: only these origins */
+const SNAP_ORIGINS = ["https://firmkit.cc", "https://openpolsia.com"];
+const STATE_MS = 10 * 60_000;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
+  const path = url.pathname;
+  if (path !== "/admin/api/ads" && !path.startsWith("/admin/api/ads/")) return null;
+  const e = env as unknown as AdsEnv;
+  const method = request.method;
+
+  if (path === "/admin/api/ads" && method === "GET") {
+    const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status != 'closed' OR closed_at > ? ORDER BY created_at DESC LIMIT 200`).bind(new Date(Date.now() - 30 * 86400_000).toISOString()).all<CampaignRow>();
+    const { results: accounts } = await env.DB.prepare(`SELECT * FROM ad_account ORDER BY created_at DESC LIMIT 200`).all();
+    const snap = await env.DB.prepare(`SELECT updated_at FROM ad_network_token WHERE network = 'snapchat'`).first<{ updated_at: string }>();
+    return json({
+      live: adsLive(e),
+      kill: adsKilled(e),
+      open: String(env.ADS || ""),
+      snapSignedIn: !!env.SNAP_ADS_REFRESH_TOKEN || !!snap,
+      networks: networksView(e),
+      campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
+      accounts
+    });
+  }
+
+  if (path === "/admin/api/ads/tick" && method === "POST") return json(await adsTick(e));
+
+  if (path === "/admin/api/ads/campaign" && method === "POST") {
+    const b = (await request.json().catch(() => ({}))) as Record<string, any>;
+    const action = String(b.action || "");
+    if (action === "draft" || action === "forget-account") {
+      const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; slug: string }>();
+      if (!company) return json({ error: "No such company" }, 404);
+      if (action === "forget-account") {
+        const open = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE company_id = ? AND network = ? AND status != 'closed'`).bind(company.id, String(b.network || "")).first<{ n: number }>();
+        if (Number(open?.n)) return json({ error: "It has campaigns that aren't closed" }, 400);
+        const r = await env.DB.prepare(`DELETE FROM ad_account WHERE company_id = ? AND network = ?`).bind(company.id, String(b.network || "")).run();
+        return json({ forgotten: r.meta?.changes || 0 });
+      }
+      const out = await draftCampaign(e, company, b.input && typeof b.input === "object" ? b.input : {});
+      return out.ok ? json({ campaign: campaignView(out.row) }) : json({ error: out.error }, 400);
+    }
+    const row = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE id = ?`).bind(String(b.id || "")).first<CampaignRow>();
+    if (!row) return json({ error: "No such campaign" }, 404);
+    try {
+      if (action === "approve") {
+        // Our own companies only: the owner is an admin
+        const owner = await env.DB.prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(row.company_id).first<{ email: string | null }>();
+        if (!owner?.email || !adminEmails(env).includes(owner.email.toLowerCase())) return json({ error: "Only for a company an admin owns: a founder approves their own campaigns." }, 403);
+        const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = (SELECT user_id FROM "company" WHERE id = ?3), updated_at = ?1 WHERE id = ?2 AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), row.id, row.company_id).run();
+        if (!moved.meta?.changes) return json({ error: `It is ${row.status}` }, 400);
+        const out = await launchCampaign(e, row.company_id, row.id);
+        return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+      }
+      if (action === "launch") {
+        const out = await launchCampaign(e, row.company_id, row.id);
+        return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
+      }
+      if (action === "pause" || action === "resume" || action === "stop") {
+        const out = action === "pause" ? await pauseCampaign(e, row, "admin") : action === "resume" ? await resumeCampaign(e, row) : await stopCampaign(e, row, "admin");
+        if (!out.ok) return json({ error: out.error }, 400);
+      } else if (action === "sync") {
+        await checkCampaign(e, row);
+      } else if (action === "close") {
+        if (row.status !== "stopped") return json({ error: "Only a stopped campaign closes" }, 400);
+        await closeCampaign(e, row);
+      } else if (action === "purge") {
+        if (row.status !== "closed") return json({ error: "Only a closed campaign is purged" }, 400);
+        const r = await env.DB.prepare(`DELETE FROM ad_campaign WHERE id = ? AND status = 'closed'`).bind(row.id).run();
+        return json({ purged: r.meta?.changes || 0 });
+      } else return json({ error: "action: draft, approve, launch, pause, resume, stop, sync, close, purge, forget-account" }, 400);
+    } catch (err) {
+      return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
+    }
+    const after = await getCampaign(env.DB, row.company_id, row.id);
+    return json({ campaign: after ? { ...campaignView(after), ext: JSON.parse(after.ext || "{}") } : null });
+  }
+
+  if (path === "/admin/api/ads/snapchat/connect" && method === "GET") {
+    if (!env.SNAP_ADS_CLIENT_ID || !env.SNAP_ADS_CLIENT_SECRET) return json({ error: "SNAP_ADS_CLIENT_ID and SNAP_ADS_CLIENT_SECRET first" }, 400);
+    const origin = SNAP_ORIGINS.includes(url.origin) ? url.origin : "https://openpolsia.com";
+    const redirect = origin + SNAP_CALLBACK_PATH;
+    const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE expires_at < ?`).bind(Date.now()).run();
+    await env.DB.prepare(`INSERT INTO ad_oauth_state (state_hash, network, user_id, redirect_uri, expires_at) VALUES (?, 'snapchat', ?, ?, ?)`)
+      .bind(await sha256Hex("ads-oauth:" + state), actor.userId, redirect, Date.now() + STATE_MS)
+      .run();
+    const to = snapAuthorizeUrl(e, redirect, state);
+    if (actor.label.startsWith("token:")) return json({ url: to, note: `Open it in a browser signed in to ${origin} as this admin, within 10 minutes.` });
+    return Response.redirect(to, 302);
+  }
+  return json({ error: "Not found" }, 404);
+}
+
+const page = (title: string, msg: string, status = 200) =>
+  new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(msg)}</p>`, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" }
+  });
+
+/** Back from Snap's sign-in: only for the admin who started it (one-use
+ *  state, 10 minutes, the same signed-in admin), on a registered origin.
+ *  The refresh token is stored sealed and never shown. */
+export async function handleSnapCallback(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET") return page("Not here", "Open it in your browser.", 405);
+  if (!SNAP_ORIGINS.includes(url.origin)) return page("Not here", "Wrong address.", 404);
+  const state = url.searchParams.get("state") || "";
+  const row = state
+    ? await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE state_hash = ? AND network = 'snapchat' RETURNING user_id, redirect_uri, expires_at`)
+        .bind(await sha256Hex("ads-oauth:" + state))
+        .first<{ user_id: string; redirect_uri: string; expires_at: number }>()
+    : null;
+  if (!row || row.expires_at < Date.now() || row.redirect_uri !== url.origin + SNAP_CALLBACK_PATH) return page("Link expired", "Start again from the admin (connect Snapchat).", 400);
+  const session = await auth.api.getSession({ headers: request.headers });
+  const email = (session?.user?.email || "").toLowerCase();
+  if (!session || session.user.id !== row.user_id || !adminEmails(env).includes(email)) return page("Not allowed", "Sign in as the admin who started this, then start again.", 403);
+  const err = url.searchParams.get("error");
+  const code = url.searchParams.get("code") || "";
+  if (err || !code) return page("Not connected", `Snap said: ${String(err || "no code").slice(0, 100)}`, 400);
+  try {
+    await snapExchangeCode(env as unknown as AdsEnv, code, row.redirect_uri);
+  } catch (e) {
+    console.error("ads: snap token exchange failed", String((e as Error)?.message || e).slice(0, 200));
+    return page("Not connected", "Snap refused the code. Start again.", 502);
+  }
+  return page("Snapchat connected", `Ads can use our Snap organization now. The token is stored sealed; it isn't shown. (Accounts made a day: ${ADS.accountsPerDay}.)`);
+}

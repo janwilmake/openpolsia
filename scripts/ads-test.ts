@@ -1,0 +1,745 @@
+// Tests for first-party ads (src/capabilities/ads/): drafting and its
+// checks, the card's action (approve exactly what it said, then launch),
+// the wallet reservation and its release, the networks' calls (Google,
+// Meta, Snapchat faked with fetch stubs; any other request fails), the
+// 15-minute tick (numbers, fee, the cap, the kill switch, ADS_LIVE off,
+// closes after the settle wait), the account's currency (EUR at a fixed
+// rate), interrupted launches, the stubs, the tools' roles, and Snap's
+// one-time sign-in storing a sealed refresh token.
+// Node's SQLite stands in for D1, with every migration applied.
+// Run: node scripts/check.mjs ads
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
+import { adsCardActions } from "../src/capabilities/ads/ads-tools";
+import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
+import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
+import { snapExchangeCode } from "../src/capabilities/ads/ads-snap";
+import { googleCountryId } from "../src/capabilities/ads/ads-google";
+import { CARD_REJECTED } from "../src/platform/cards";
+import { LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
+import { toolRole } from "../src/platform/members";
+import { toolNames } from "../src/mcp/tools";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const DAY = 86_400_000;
+
+// ---------- D1 on Node's SQLite ----------
+
+function fakeD1(db: DatabaseSync) {
+  const exec = (sql: string, args: any[]) => {
+    const r = db.prepare(sql).run(...args);
+    return { meta: { changes: Number(r.changes) } };
+  };
+  const stmt = (sql: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? { ...r } : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => exec(sql, args),
+    runNow: () => exec(sql, args)
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => list.map((s) => s.runNow()) } as unknown as D1Database;
+}
+
+class FakeR2 {
+  objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+  private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
+    return { key, size: o.bytes.byteLength, uploaded: new Date("2026-12-01T10:00:00Z"), httpMetadata: { contentType: o.contentType } };
+  }
+  async head(key: string) {
+    const o = this.objects.get(key);
+    return o ? this.meta(key, o) : null;
+  }
+  async get(key: string) {
+    const o = this.objects.get(key);
+    return o ? { ...this.meta(key, o), body: new Response(o.bytes).body! } : null;
+  }
+}
+
+function fresh(walletUsd = 500, walletAgeDays = 10) {
+  const db = new DatabaseSync(":memory:");
+  const dir = join(ROOT, "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
+  const now = new Date().toISOString();
+  db.exec(`
+    INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@free.example', 1, '${now}', '${now}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Free', 'free', 'manual', '${now}', 1);
+    INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
+    INSERT INTO company_identity (company_id, name, organization, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'Acme B.V.', 'NL', '${now}');
+  `);
+  if (walletUsd) db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
+  const r2 = new FakeR2();
+  r2.objects.set("c1/files/ads/hero.jpg", { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), contentType: "image/jpeg" });
+  return { db, d1: fakeD1(db), r2 };
+}
+const balance = (db: DatabaseSync) => Number((db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS b FROM wallet_ledger WHERE user_id = 'u1'`).get() as any).b) / 1e6;
+const ledger = (db: DatabaseSync) => (db.prepare(`SELECT kind, amount_micros, ref FROM wallet_ledger WHERE kind = 'ads' ORDER BY id`).all() as any[]).map((r) => ({ ...r }));
+
+// A real RSA key for the service account (the JWT is signed)
+const kp = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", kp.privateKey)).toString("base64");
+const SA = JSON.stringify({ client_email: "ads@test.iam.gserviceaccount.com", private_key: `-----BEGIN PRIVATE KEY-----\n${pkcs8.match(/.{1,64}/g)!.join("\n")}\n-----END PRIVATE KEY-----\n` });
+
+function env(d: ReturnType<typeof fresh>, more: Record<string, string> = {}) {
+  return {
+    DB: d.d1,
+    FILES: d.r2 as unknown as R2Bucket,
+    BETTER_AUTH_SECRET: "test-auth-secret",
+    ADS: "acme",
+    GOOGLE_ADS_SA_JSON: SA,
+    GOOGLE_ADS_LOGIN_CUSTOMER_ID: "6346555786",
+    GOOGLE_ADS_CUSTOMER_ID: "6154542647",
+    META_ADS_SYSTEM_TOKEN: "meta-system-token",
+    SNAP_ADS_CLIENT_ID: "snap-client",
+    SNAP_ADS_CLIENT_SECRET: "snap-secret",
+    ...more
+  } as any;
+}
+
+// ---------- The networks, faked ----------
+
+interface Call {
+  method: string;
+  url: URL;
+  headers: Headers;
+  body: string;
+}
+let calls: Call[] = [];
+let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
+const reset = () => {
+  calls = [];
+  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false };
+};
+const SNAP_IDS = { account: "11111111-1111-4111-8111-111111111111", campaign: "22222222-2222-4222-8222-222222222222", squad: "33333333-3333-4333-8333-333333333333" };
+let snapStatus: Record<string, string> = {};
+
+globalThis.fetch = (async (input: any, init?: any) => {
+  const req = new Request(input, init);
+  const url = new URL(req.url);
+  const body = req.method === "GET" ? "" : await req.text();
+  calls.push({ method: req.method, url, headers: req.headers, body });
+  if (url.hostname === "oauth2.googleapis.com") {
+    const f = new URLSearchParams(body);
+    assert.equal(f.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+    const [h, p, s] = String(f.get("assertion")).split(".");
+    const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", kp.publicKey, Buffer.from(s, "base64url"), new TextEncoder().encode(`${h}.${p}`));
+    assert.ok(ok, "the JWT is signed with the service account's key");
+    assert.equal(JSON.parse(Buffer.from(p, "base64url").toString()).scope, "https://www.googleapis.com/auth/adwords");
+    return Response.json({ access_token: "g-token", expires_in: 3600 });
+  }
+  if (url.hostname === "googleads.googleapis.com") {
+    assert.equal(req.headers.get("authorization"), "Bearer g-token");
+    assert.equal(req.headers.get("login-customer-id"), "6346555786");
+    assert.equal(req.headers.get("developer-token"), null, "no developer token (retired)");
+    const j = body ? JSON.parse(body) : {};
+    if (url.pathname === "/v26/customers/6346555786:createCustomerClient") {
+      if (!net.clientAccounts) return Response.json({ error: { code: 403, status: "PERMISSION_DENIED", message: "The caller does not have permission", details: [{ errors: [{ message: "The Google Cloud project's API access level doesn't allow this operation (Explorer)." }] }] } }, { status: 403 });
+      assert.equal(j.customerClient.currencyCode, "USD");
+      assert.match(j.customerClient.descriptiveName, /^Acme B\.V\. \(fk:acme\)$/);
+      return Response.json({ resourceName: "customers/7777777777" });
+    }
+    if (url.pathname.endsWith("/googleAds:search")) {
+      if (String(j.query).includes("FROM customer")) return Response.json({ results: [{ customer: { currencyCode: net.googleCurrency } }] });
+      return Response.json({ results: [{ metrics: { costMicros: String(net.googleSpend), impressions: "1000", clicks: "40", conversions: 2 } }] });
+    }
+    if (url.pathname.endsWith("/googleAds:mutate")) {
+      if (net.failMutate) return Response.json({ error: { message: "Request contains an invalid argument.", details: [{ errors: [{ message: "The customer account can't be accessed because it is not yet enabled." }] }] } }, { status: 400 });
+      return Response.json({
+        mutateOperationResponses: [
+          { campaignBudgetResult: { resourceName: "customers/6154542647/campaignBudgets/91" } },
+          { campaignResult: { resourceName: "customers/6154542647/campaigns/92" } },
+          { adGroupResult: { resourceName: "customers/6154542647/adGroups/93" } },
+          { adGroupAdResult: { resourceName: "customers/6154542647/adGroupAds/93~94" } }
+        ]
+      });
+    }
+    if (url.pathname.endsWith("/campaigns:mutate")) return Response.json({ results: [{}] });
+    return Response.json({ error: { message: "unknown" } }, { status: 404 });
+  }
+  if (url.hostname === "graph.facebook.com") {
+    const p = url.pathname.replace(/^\/v\d+\.\d+\//, "");
+    assert.equal(req.headers.get("authorization"), "Bearer meta-system-token");
+    assert.equal(url.searchParams.get("access_token"), null, "the token never in the address");
+    if (p === "act_377489783302502" && req.method === "GET") return Response.json({ currency: "EUR", account_status: 1 });
+    if (p === "act_377489783302502/campaigns") return Response.json({ id: "601" });
+    if (p === "act_377489783302502/adsets") return Response.json({ id: "602" });
+    if (p === "act_377489783302502/adimages") return Response.json({ images: { "hero.jpg": { hash: "imghash" } } });
+    if (p === "act_377489783302502/adcreatives") return Response.json({ id: "603" });
+    if (p === "act_377489783302502/ads") return Response.json({ id: "604" });
+    if (p === "601/insights") return Response.json({ data: [{ spend: net.metaSpend, impressions: "500", clicks: "25", actions: [{ action_type: "offsite_conversion.fb_pixel_lead", value: "3" }, { action_type: "link_click", value: "25" }] }] });
+    if (/^60\d$/.test(p)) return Response.json({ success: true });
+    return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
+  }
+  if (url.hostname === "accounts.snapchat.com") {
+    const f = new URLSearchParams(body);
+    if (f.get("grant_type") === "authorization_code") return Response.json({ access_token: "s-access", refresh_token: "snap-refresh-from-code", expires_in: 1800 });
+    assert.equal(f.get("grant_type"), "refresh_token");
+    net.snapRefresh = String(f.get("refresh_token"));
+    return Response.json({ access_token: "s-access", expires_in: 1800 });
+  }
+  if (url.hostname === "adsapi.snapchat.com") {
+    assert.equal(req.headers.get("authorization"), "Bearer s-access");
+    const p = url.pathname.replace(/^\/v1\//, "");
+    const j = body && !body.startsWith("--") ? JSON.parse(body) : {};
+    if (p.endsWith("/fundingsources")) return Response.json({ fundingsources: [{ fundingsource: { id: "fs1", status: "ACTIVE" } }] });
+    if (p.endsWith("/billingcenters")) return Response.json({ billingcenters: [{ billingcenter: { id: "bc1" } }] });
+    if (p.endsWith("/adaccounts") && req.method === "POST") {
+      assert.equal(j.adaccounts[0].agency_representing_client, true);
+      return Response.json({ adaccounts: [{ sub_request_status: "SUCCESS", adaccount: { id: SNAP_IDS.account, currency: "USD" } }] });
+    }
+    if (p === `adaccounts/${SNAP_IDS.account}/campaigns` && req.method === "POST") return Response.json({ campaigns: [{ sub_request_status: "SUCCESS", campaign: { id: SNAP_IDS.campaign } }] });
+    if (p === `campaigns/${SNAP_IDS.campaign}/adsquads` && req.method === "POST") return Response.json({ adsquads: [{ sub_request_status: "SUCCESS", adsquad: { id: SNAP_IDS.squad } }] });
+    if (p === `campaigns/${SNAP_IDS.campaign}` && req.method === "GET") return Response.json({ campaigns: [{ sub_request_status: "SUCCESS", campaign: { id: SNAP_IDS.campaign, name: "x", status: snapStatus[SNAP_IDS.campaign] || "PAUSED" } }] });
+    if (p === `adaccounts/${SNAP_IDS.account}/campaigns` && req.method === "PUT") {
+      snapStatus[SNAP_IDS.campaign] = j.campaigns[0].status;
+      assert.equal(j.campaigns[0].name, "x", "the whole object is sent back");
+      return Response.json({ campaigns: [{ sub_request_status: "SUCCESS", campaign: j.campaigns[0] }] });
+    }
+    if (p === `campaigns/${SNAP_IDS.campaign}/stats`) return Response.json({ total_stats: [{ total_stat: { stats: { spend: net.snapSpend, impressions: 10, swipes: 2 } } }] });
+    if (p === `campaigns/${SNAP_IDS.campaign}` && req.method === "DELETE") return Response.json({ request_status: "SUCCESS" });
+    return Response.json({ request_status: "ERROR", debug_message: "unknown " + p }, { status: 400 });
+  }
+  if (url.hostname === "api.resend.com") return Response.json({ id: "em_1" });
+  throw new Error("no internet in tests: " + url.hostname);
+}) as typeof fetch;
+
+const googleDraft = {
+  network: "google",
+  name: "Invoices NL",
+  countries: ["nl", "BE"],
+  landingUrl: "https://acme.example/invoices",
+  headlines: ["Invoice App for Freelancers", "Get Paid in 2 Days", "Start Free Today"],
+  descriptions: ["Send invoices in a minute and get paid by card.", "Free to start. No card needed."],
+  keywords: ["invoice app freelancer", "send invoice online"],
+  dailyBudgetUsd: 10,
+  totalCapUsd: 110,
+  notRestricted: true
+};
+const company = { id: "c1", slug: "acme" };
+
+async function approved(e: any, input: Record<string, unknown> = googleDraft) {
+  const d = await draftCampaign(e, company, input);
+  assert.ok(d.ok, (d as any).error);
+  const row = (d as any).row;
+  e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed', card_id = 'card1' WHERE id = ?`).bind(row.id).runNow();
+  return row;
+}
+
+// ---------- Drafting ----------
+
+await test("draft: the restricted list attested, the company's identity, each network's text rules, budgets and dates", async () => {
+  reset();
+  const d = fresh();
+  const e = env(d);
+  const no = async (input: Record<string, unknown>, re: RegExp) => {
+    const r = await draftCampaign(e, company, input);
+    assert.equal(r.ok, false);
+    assert.match((r as any).error, re);
+  };
+  await no({ ...googleDraft, notRestricted: undefined }, /notRestricted: true.*gambling.*political/);
+  await no({ ...googleDraft, network: "x" }, /network: one of/);
+  await no({ ...googleDraft, network: "tiktok" }, /TikTok isn't available: not available yet/);
+  await no({ ...googleDraft, network: "microsoft" }, /Microsoft Advertising isn't available/);
+  await no({ ...googleDraft, headlines: ["One", "Two"] }, /headlines: 3 to 15 lines of at most 30/);
+  await no({ ...googleDraft, headlines: ["A headline that is far too long for Google", "b", "c"] }, /at most 30/);
+  await no({ ...googleDraft, keywords: [] }, /keywords: 1 to 50/);
+  await no({ ...googleDraft, landingUrl: "http://acme.example" }, /landingUrl: an https address/);
+  await no({ ...googleDraft, countries: ["Netherlands"] }, /countries/);
+  await no({ ...googleDraft, dailyBudgetUsd: 500 }, /dailyBudgetUsd/);
+  await no({ ...googleDraft, totalCapUsd: 10.5 }, /must cover at least one day/);
+  await no({ ...googleDraft, totalCapUsd: 5000 }, /totalCapUsd/);
+  await no({ ...googleDraft, startDate: "2020-01-01" }, /startDate and endDate/);
+  await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"] }, /image: a JPEG or PNG/);
+  await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], image: "ads/none.jpg" }, /No file ads\/none.jpg/);
+  // No identity: no ads (DSA: whose ad it is)
+  d.db.exec(`DELETE FROM company_identity`);
+  await no(googleDraft, /identity first/);
+  d.db.exec(`INSERT INTO company_identity (company_id, organization, country, updated_at) VALUES ('c1', 'Acme B.V.', 'NL', 'x')`);
+  const ok = await draftCampaign(e, company, googleDraft);
+  assert.ok(ok.ok);
+  const spec = JSON.parse((ok as any).row.spec);
+  assert.deepEqual(spec.countries, ["NL", "BE"]);
+  assert.equal(spec.advertiser, "Acme B.V.");
+  assert.equal((ok as any).row.fee_bps, ADS_FEE_BPS);
+  assert.equal(ADS_FEE_BPS, 1000, "10% on network spend");
+  // A change makes a new hash; a proposed campaign changed is a draft again
+  const id = (ok as any).row.id;
+  e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed', card_id = 'k' WHERE id = ?`).bind(id).runNow();
+  const ch = await draftCampaign(e, company, { name: "Invoices NL 2" }, id);
+  assert.ok(ch.ok);
+  assert.equal((ch as any).row.status, "draft");
+  assert.notEqual((ch as any).row.spec_hash, (ok as any).row.spec_hash);
+  assert.equal(calls.length, 0, "drafting calls no network");
+});
+
+// ---------- Google: an account per company ----------
+
+await test("Google: a client account per company under our manager when the access level allows it (campaigns in it); GOOGLE_ADS_PER_COMPANY 0 uses the shared account", async () => {
+  reset();
+  net.clientAccounts = true;
+  const d = fresh(500);
+  const e = env(d);
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(JSON.parse(c.ext).account, "7777777777");
+  assert.ok(calls.some((x) => x.url.pathname === "/v26/customers/7777777777/googleAds:mutate"));
+  assert.deepEqual({ ...(d.db.prepare(`SELECT external_id, shared FROM ad_account WHERE company_id = 'c1'`).get() as any) }, { external_id: "7777777777", shared: 0 });
+  await stopCampaign(e, c, "founder");
+  reset();
+  const d2 = fresh(500);
+  const e2 = env(d2, { GOOGLE_ADS_PER_COMPANY: "0" });
+  const r2 = await approved(e2);
+  await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
+  assert.ok(!calls.some((x) => x.url.pathname.endsWith(":createCustomerClient")));
+  assert.equal(JSON.parse((await getCampaign(e2.DB, "c1", r2.id))!.ext).account, "6154542647");
+  net.clientAccounts = false;
+});
+
+// ---------- The card ----------
+
+await test("the card is link-only and owner-only; its action approves exactly what it said, a changed campaign is refused, a rejection makes it a draft", async () => {
+  reset();
+  const d = fresh();
+  const e = env(d);
+  assert.ok(LINK_ONLY_ACTIONS.includes(ADS_CAMPAIGN_ACTION));
+  const row = await approved(e);
+  const actions = adsCardActions({ env: e, companyId: async () => "c1" });
+  const bad = await actions[ADS_CAMPAIGN_ACTION]({ _campaign: row.id, _hash: "other" });
+  assert.match((bad as any).error, /changed after this card was made/);
+  assert.equal((bad as any).close, true);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "proposed");
+  // Another company's campaign id: not found
+  const other = await adsCardActions({ env: e, companyId: async () => "c2" })[ADS_CAMPAIGN_ACTION]({ _campaign: row.id, _hash: row.spec_hash });
+  assert.match((other as any).error, /doesn't exist/);
+  await actions[ADS_CAMPAIGN_ACTION + CARD_REJECTED]({ _campaign: row.id, _hash: row.spec_hash });
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "draft");
+  assert.equal(toolRole("adCampaign", { action: "draft" }), "member");
+  assert.equal(toolRole("adCampaign", { action: "propose" }), "owner");
+  assert.equal(toolRole("adCampaign", { action: "launch" }), "owner");
+  assert.equal(toolRole("ads", {}), "member");
+  assert.equal(toolRole("ads", { action: "report" }), "member");
+  assert.equal(toolRole("ads", { action: "stop" }), "admin");
+  assert.equal(toolRole("ads", { action: "resume" }), "owner");
+  assert.ok(toolNames().includes("ads") && toolNames().includes("adCampaign"));
+});
+
+// ---------- Google: launch paused (ADS_LIVE off), reservation, stop, release ----------
+
+await test("Google, ADS_LIVE off: approval reserves the total cap, makes the campaign PAUSED in the shared account (EU political field, countries, keywords), waits; stop releases it all and removes it", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d);
+  const row = await approved(e);
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /paused, \$110\.00 reserved.*go live once we enable them/);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused");
+  assert.equal(c.pause_reason, "waiting");
+  assert.equal(c.live, 0);
+  assert.equal(c.reserved_micros, 110_000_000);
+  assert.equal(balance(d.db), 390);
+  const ext = JSON.parse(c.ext);
+  assert.deepEqual(ext, { account: "6154542647", campaign: "92", budget: "91", adGroup: "93", ad: "94" });
+  const mutate = calls.find((x) => x.url.pathname.endsWith("/googleAds:mutate"))!;
+  assert.equal(mutate.url.pathname, "/v26/customers/6154542647/googleAds:mutate");
+  const ops = JSON.parse(mutate.body).mutateOperations;
+  const camp = ops.find((o: any) => o.campaignOperation).campaignOperation.create;
+  assert.equal(camp.status, "PAUSED");
+  assert.equal(camp.containsEuPoliticalAdvertising, "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING");
+  assert.match(camp.name, /^fk:acme Invoices NL adc_/);
+  assert.equal(ops.find((o: any) => o.campaignBudgetOperation).campaignBudgetOperation.create.amountMicros, "10000000");
+  assert.deepEqual(ops.filter((o: any) => o.campaignCriterionOperation).map((o: any) => o.campaignCriterionOperation.create.location.geoTargetConstant), ["geoTargetConstants/2528", "geoTargetConstants/2056"]);
+  assert.equal(ops.filter((o: any) => o.adGroupCriterionOperation).length, 2);
+  assert.ok(!calls.some((x) => x.url.pathname.endsWith("/campaigns:mutate")), "never switched on");
+  assert.equal((d.db.prepare(`SELECT external_id, shared FROM ad_account WHERE company_id = 'c1'`).get() as any).shared, 1, "Explorer access refused a client account: the shared one");
+  assert.equal(calls.filter((x) => x.url.pathname.endsWith(":createCustomerClient")).length, 1);
+  // Resume refused while ads aren't live
+  assert.match(((await resumeCampaign(e, c)) as any).error, /Ads aren't live yet/);
+  // Stop: never ran, so closed at once, all of it back, removed at Google
+  const s = await stopCampaign(e, c, "founder");
+  assert.ok(s.ok);
+  assert.equal((s as any).row.status, "closed");
+  assert.equal(balance(d.db), 500);
+  assert.deepEqual(ledger(d.db).map((l) => [l.amount_micros, l.ref]), [[-110_000_000, `ads:hold:${row.id}`], [110_000_000, `ads:release:${row.id}`]]);
+  const rm = calls.filter((x) => x.url.pathname.endsWith("/campaigns:mutate")).map((x) => JSON.parse(x.body).operations[0]);
+  assert.deepEqual(rm.at(-1), { remove: "customers/6154542647/campaigns/92" });
+});
+
+await test("the wallet short: nothing reserved or made, approved with the reason; launch again once there is credit", async () => {
+  reset();
+  const d = fresh(50);
+  const e = env(d);
+  const row = await approved(e);
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /Approved\. It didn't launch yet: The usage wallet has \$50\.00 available; this campaign reserves \$110\.00/);
+  assert.equal(calls.filter((x) => x.url.hostname === "googleads.googleapis.com").length, 0);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "approved");
+  assert.equal(c.reserved_micros, 0);
+  assert.equal(balance(d.db), 50);
+  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 100000000, 'pi:2', ?)`).run(new Date(Date.now() - 10 * DAY).toISOString());
+  const again = await launchCampaign(e, "c1", row.id);
+  assert.ok(again.ok);
+  assert.equal(balance(d.db), 40);
+  // A free company (no plan): refused before money
+  const free = await draftCampaign(env(d, { ADS: "1" }), { id: "c2", slug: "free" }, googleDraft);
+  assert.equal(free.ok, false, "no identity, no ads");
+});
+
+await test("a network that refuses keeps the reservation once, a retry goes on; an interrupted launch is approved again by the tick; stopping an approved one gives the money back", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d);
+  const row = await approved(e);
+  net.failMutate = true;
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /not yet enabled/);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "approved");
+  assert.equal(c.reserved_micros, 110_000_000);
+  assert.equal(balance(d.db), 390);
+  // Retry: reserved once (no second ledger row)
+  const r2 = await launchCampaign(e, "c1", row.id);
+  assert.equal(r2.ok, false);
+  assert.equal(ledger(d.db).length, 1);
+  // Interrupted (status launching for long): the tick sets it back
+  d.db.prepare(`UPDATE ad_campaign SET status = 'launching', updated_at = ? WHERE id = ?`).run(new Date(Date.now() - 20 * 60_000).toISOString(), row.id);
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "approved");
+  assert.match(c.last_error || "", /interrupted/);
+  // Given up: stop gives it all back
+  const s = await stopCampaign(e, c, "founder");
+  assert.ok(s.ok);
+  assert.equal((s as any).row.status, "closed");
+  assert.equal(balance(d.db), 500);
+});
+
+// ---------- Live: on, numbers, fee, cap, kill switch, close ----------
+
+await test("ADS_LIVE on: switched on; the tick reads the cost and charges network spend + 10% of the reservation; the cap stops it early; closed after the settle wait with the rest back", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "active");
+  assert.equal(c.live, 1);
+  const on = calls.filter((x) => x.url.pathname.endsWith("/campaigns:mutate")).map((x) => JSON.parse(x.body).operations[0]);
+  assert.equal(on[0].update.status, "ENABLED");
+  net.googleSpend = 20_000_000;
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.spent_micros, 20_000_000);
+  assert.equal(c.charged_micros, 22_000_000);
+  assert.equal(c.clicks, 40);
+  const rep = await adsReport(e, "c1", row.id);
+  assert.deepEqual(rep.totals.networkCostUsd, 20);
+  assert.deepEqual(rep.totals.feeUsd, 2);
+  assert.equal((rep.campaigns[0] as any).networkAccountId, "6154542647", "the customer gets their account id (Google's third-party policy)");
+  // Near the cap (110 reserved; stops 6 hours of the $11 day early): 97/1.1 at the network
+  net.googleSpend = 98_000_000;
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "stopped");
+  assert.equal(c.pause_reason, "cap");
+  // Late numbers past the reservation: the founder pays at most the cap
+  net.googleSpend = 105_000_000;
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "stopped", "waits for the numbers to settle");
+  assert.equal(c.charged_micros, 110_000_000);
+  assert.equal(c.overage_micros, 5_500_000);
+  await adsTick(e, Date.now() + (ADS.settleDays + 1) * DAY);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "closed");
+  assert.equal(balance(d.db), 390, "the whole cap used, nothing back, never more");
+});
+
+await test("the kill switch and ADS_LIVE off pause running campaigns; a new wallet's credit isn't live for its first days; a wallet below zero pauses", async () => {
+  reset();
+  const d = fresh(500, 1);
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused", "credit 1 day old: not live yet");
+  assert.match(((await resumeCampaign(e, c)) as any).error, /Credit added in the last 3 days/);
+  d.db.exec(`UPDATE wallet_ledger SET created_at = '2026-01-01T00:00:00.000Z' WHERE kind = 'topup'`);
+  assert.ok((await resumeCampaign(e, c)).ok);
+  await adsTick(env(d, { ADS_LIVE: "1", ADS_KILL: "1" }));
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused");
+  assert.equal(c.pause_reason, "kill");
+  assert.match(((await resumeCampaign(env(d, { ADS_LIVE: "1", ADS_KILL: "1" }), c)) as any).error, /switched off/);
+  assert.match(((await launchCampaign(env(d, { ADS_KILL: "1" }), "c1", c.id)) as any).error, /It is paused/);
+  assert.ok((await resumeCampaign(e, c)).ok);
+  await adsTick(env(d));
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.pause_reason, "waiting", "ADS_LIVE turned off: paused");
+  assert.ok((await resumeCampaign(e, c)).ok);
+  d.db.exec(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'dispute', -900000000, 'dispute:x', '2026-12-01')`);
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.pause_reason, "wallet");
+  assert.match(((await resumeCampaign(e, c)) as any).error, /below zero/);
+  assert.ok((await pauseCampaign(e, c, "founder")).ok);
+});
+
+// ---------- Meta: EUR account, DSA fields, the Page ----------
+
+await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend back in dollars), the DSA fields, no ad without our Page; with a Page the image, creative and ad", async () => {
+  reset();
+  setRatesForTests({ USD: 1.25 });
+  const d = fresh(500);
+  const metaDraft = { ...googleDraft, network: "meta", headlines: ["Your first invoice in 5 minutes"], descriptions: ["Chasing payments again? Try it free."], keywords: undefined, image: "ads/hero.jpg" };
+  const e = env(d);
+  const row = await approved(e, metaDraft);
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /reserved/);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.match(c.last_error || "", /waits for our Facebook Page/);
+  const adset = new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adsets"))!.body);
+  assert.equal(adset.get("daily_budget"), "800", "$10 at 1.25 dollars a euro: 8 euros");
+  assert.equal(adset.get("dsa_beneficiary"), "Acme B.V.");
+  assert.equal(adset.get("dsa_payor"), "Wilmake B.V.");
+  assert.equal(adset.get("status"), "PAUSED");
+  assert.deepEqual(JSON.parse(adset.get("targeting")!).geo_locations.countries, ["NL", "BE"]);
+  const camp = new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/campaigns"))!.body);
+  assert.equal(camp.get("objective"), "OUTCOME_TRAFFIC");
+  assert.equal(camp.get("special_ad_categories"), "[]");
+  assert.equal(camp.get("status"), "PAUSED");
+  assert.ok(!calls.some((x) => x.url.pathname.endsWith("/ads")));
+  // With ADS_LIVE on it still can't run without its ad
+  assert.match(((await resumeCampaign(env(d, { ADS_LIVE: "1" }), c)) as any).error, /ad isn't made yet/);
+  // Numbers: 40 euros spent is 50 dollars, plus 10%
+  net.metaSpend = "40.00";
+  d.db.prepare(`UPDATE ad_campaign SET live = 1 WHERE id = ?`).run(row.id);
+  await adsTick(e);
+  c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.spent_micros, 50_000_000);
+  assert.equal(c.charged_micros, 55_000_000);
+  assert.equal(c.conversions, 3);
+  // With our Page: the rest is made, PAUSED
+  reset();
+  const d2 = fresh(500);
+  const e2 = env(d2, { META_ADS_PAGE_ID: "999" });
+  const r2 = await approved(e2, metaDraft);
+  await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
+  const c2 = (await getCampaign(e2.DB, "c1", r2.id))!;
+  assert.deepEqual(JSON.parse(c2.ext), { account: "act_377489783302502", campaign: "601", adset: "602", creative: "603", ad: "604" });
+  const creative = JSON.parse(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adcreatives"))!.body).get("object_story_spec")!);
+  assert.equal(creative.page_id, "999");
+  assert.equal(creative.link_data.image_hash, "imghash");
+  assert.equal(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/ads"))!.body).get("status"), "PAUSED");
+  setRatesForTests(null);
+});
+
+// ---------- Snapchat: the sign-in, an account per company, no Public Profile yet ----------
+
+await test("Snapchat: the admin's code gives a refresh token stored sealed; an ad account per company as an agency; campaign and ad squad PAUSED; without our Public Profile no ad, and nothing goes live", async () => {
+  reset();
+  snapStatus = {};
+  const d = fresh(500);
+  const e = env(d);
+  await snapExchangeCode(e, "the-code", "https://openpolsia.com/api/ads/snapchat/callback");
+  const stored = d.db.prepare(`SELECT sealed FROM ad_network_token WHERE network = 'snapchat'`).get() as any;
+  assert.ok(stored?.sealed && !String(stored.sealed).includes("snap-refresh-from-code"), "sealed, not in the clear");
+  const snapDraft = { ...googleDraft, network: "snapchat", headlines: ["Invoices done in 5 minutes"], descriptions: [], keywords: undefined, image: "ads/hero.jpg", dailyBudgetUsd: 10 };
+  const row = await approved(e, snapDraft);
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /reserved/);
+  assert.equal(net.snapRefresh, "snap-refresh-from-code", "the stored refresh token is used");
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused");
+  assert.match(c.last_error || "", /Public Profile/);
+  const acct = JSON.parse(calls.find((x) => x.url.pathname.endsWith("/adaccounts") && x.method === "POST")!.body).adaccounts[0];
+  assert.equal(acct.currency, "USD");
+  assert.equal(acct.funding_source_ids[0], "fs1");
+  assert.equal(acct.advertiser, "Acme B.V.");
+  const camp = JSON.parse(calls.find((x) => x.url.pathname.endsWith("/campaigns") && x.method === "POST")!.body).campaigns[0];
+  assert.equal(camp.status, "PAUSED");
+  assert.equal(camp.objective_v2_properties.objective_v2_type, "TRAFFIC");
+  const sq = JSON.parse(calls.find((x) => x.url.pathname.endsWith("/adsquads"))!.body).adsquads[0];
+  assert.equal(sq.daily_budget_micro, 10_000_000);
+  assert.deepEqual(sq.targeting.geos, [{ country_code: "nl" }, { country_code: "be" }]);
+  // Stop: closed, all back, deleted at Snap
+  const s = await stopCampaign(e, c, "founder");
+  assert.equal((s as any).row.status, "closed");
+  assert.ok(calls.some((x) => x.method === "DELETE" && x.url.pathname.endsWith(SNAP_IDS.campaign)));
+  assert.equal(balance(d.db), 500);
+  // A second campaign reuses the company's account
+  const before = calls.filter((x) => x.url.pathname.endsWith("/adaccounts") && x.method === "POST").length;
+  const r2 = await approved(e, snapDraft);
+  await approveCampaign(e, "c1", r2.id, r2.spec_hash);
+  assert.equal(calls.filter((x) => x.url.pathname.endsWith("/adaccounts") && x.method === "POST").length, before);
+});
+
+// ---------- What the security review asked for ----------
+
+await test("an approval is for the owner who gave it and lasts 24 hours; a transfer stops what the old owner paid for (the rest back to them)", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d);
+  // Approved, launch failed (wallet short), a day later: proposed again
+  const row = await approved(e);
+  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 50000000`);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 500000000`);
+  d.db.prepare(`UPDATE ad_campaign SET approved_at = ? WHERE id = ?`).run(new Date(Date.now() - 25 * 3600_000).toISOString(), row.id);
+  assert.match(((await launchCampaign(e, "c1", row.id)) as any).error, /more than 24 hours old/);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "draft");
+  // Approved by Ada, then the company is Bob's: not launched on Bob's wallet
+  const r2 = await approved(e);
+  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 50000000`);
+  await approveCampaign(e, "c1", r2.id, r2.spec_hash);
+  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 500000000; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
+  assert.match(((await launchCampaign(e, "c1", r2.id)) as any).error, /from another owner/);
+  d.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  // Running on Ada's money, the company moves: stopped, all back to Ada
+  const r3 = await approved(e);
+  await approveCampaign(e, "c1", r3.id, r3.spec_hash);
+  assert.equal(balance(d.db), 390);
+  d.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  assert.equal(await stopForTransfer(e, "c1"), 1);
+  assert.equal((await getCampaign(e.DB, "c1", r3.id))!.status, "closed");
+  assert.equal(balance(d.db), 500);
+  // ... and the cron does it too, for one the transfer step missed
+  d.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
+  const r4 = await approved(e);
+  await approveCampaign(e, "c1", r4.id, r4.spec_hash);
+  d.db.exec(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", r4.id))!.status, "closed");
+  assert.equal(balance(d.db), 500);
+});
+
+await test("cleared funds: credit from the last 3 days doesn't put ads live, whatever older credit there is", async () => {
+  reset();
+  const d = fresh(5, 30);
+  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 500000000, 'pi:new', ?)`).run(new Date().toISOString());
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused");
+  assert.equal(c.pause_reason, "waiting");
+});
+
+await test("a running campaign whose numbers can't be read for 2 hours is switched off; the image approved is the image launched", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1" });
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+  // Google can't be read: fine for now, off after 2 hours
+  const prev = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => (String(new Request(i, init).url).includes("googleAds:search") ? Response.json({ error: { message: "backend error" } }, { status: 500 }) : prev(i, init))) as typeof fetch;
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+  await adsTick(e, Date.now() + 3 * 3600_000);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  globalThis.fetch = prev;
+  assert.equal(c.status, "paused");
+  assert.equal(c.pause_reason, "stale");
+  // Meta: the file changed after the approval: not launched
+  reset();
+  setRatesForTests({ USD: 1.25 });
+  const d2 = fresh(500);
+  const e2 = env(d2, { META_ADS_PAGE_ID: "999" });
+  const r2 = await approved(e2, { ...googleDraft, network: "meta", headlines: ["Hi there"], descriptions: ["Text"], keywords: undefined, image: "ads/hero.jpg" });
+  assert.match(JSON.parse(r2.spec).imageSha256, /^[0-9a-f]{64}$/);
+  d2.r2.objects.set("c1/files/ads/hero.jpg", { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9, 9]), contentType: "image/jpeg" });
+  const out = await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
+  assert.match((out as any).result, /changed after the founder approved it/);
+  assert.ok(!calls.some((x) => x.url.pathname.endsWith("/adcreatives")));
+  setRatesForTests(null);
+});
+
+await test("a hold booked without its row is found and released; a paused campaign stops at its end date; a stopped one that runs is switched off each tick", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d);
+  const row = await approved(e);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?, approved_by = 'u1' WHERE id = ?`).run(new Date(Date.now() - 30 * 3600_000).toISOString(), row.id);
+  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'ads', -110000000, 'c1', ?, 'x', ?)`).run(`ads:hold:${row.id}`, new Date().toISOString());
+  assert.equal(balance(d.db), 390);
+  // The approval is old, but money is held: not a draft, its hold found; stop gives it back
+  await launchCampaign(e, "c1", row.id);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.reserved_micros, 110_000_000);
+  assert.notEqual(c.status, "draft");
+  assert.ok((await stopCampaign(e, c, "founder")).ok);
+  assert.equal(balance(d.db), 500);
+  // Paused past its end date: stopped
+  const r2 = await approved(e);
+  await approveCampaign(e, "c1", r2.id, r2.spec_hash);
+  d.db.prepare(`UPDATE ad_campaign SET end_date = '2026-01-01' WHERE id = ?`).run(r2.id);
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", r2.id))!.status, "closed");
+  // Stopped but live: switched off at every tick until it closes
+  const r3 = await approved(e);
+  await approveCampaign(e, "c1", r3.id, r3.spec_hash);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'stopped', live = 1, stopped_at = ? WHERE id = ?`).run(new Date().toISOString(), r3.id);
+  calls = [];
+  await adsTick(e);
+  assert.ok(calls.some((x) => x.url.pathname.endsWith("/campaigns:mutate") && JSON.parse(x.body).operations[0].update?.status === "PAUSED"));
+  assert.equal((await getCampaign(e.DB, "c1", r3.id))!.status, "stopped");
+});
+
+await test("ads land only on the company's own pages (its live addresses, its own domains), never a preview or another site", async () => {
+  assert.ok(ownLanding("acme.openpolsia.app", "acme", []));
+  assert.ok(ownLanding("acme.firmkit.cloud", "acme", []));
+  assert.ok(ownLanding("shop--acme.openpolsia.app", "acme", []));
+  assert.ok(ownLanding("acme.example", "acme", ["acme.example"]));
+  assert.ok(!ownLanding("shop--preview-abc--acme.openpolsia.app", "acme", []));
+  assert.ok(!ownLanding("evil.example", "acme", ["acme.example"]));
+  assert.ok(!ownLanding("other.openpolsia.app", "acme", []));
+  const d = fresh();
+  const out = await draftCampaign(env(d), company, { ...googleDraft, landingUrl: "https://evil.example/x" }, undefined, Date.now(), ["acme.example"]);
+  assert.match((out as any).error, /company's own site/);
+  assert.ok((await draftCampaign(env(d), company, { ...googleDraft, landingUrl: "https://acme.openpolsia.app/x" }, undefined, Date.now(), [])).ok);
+});
+
+// ---------- Status and the stubs ----------
+
+await test("status: networks with why not, the fee, the switches; Microsoft and TikTok are stubs that refuse; country ids", async () => {
+  reset();
+  const d = fresh();
+  const s = await adsStatus(env(d, { SNAP_ADS_CLIENT_ID: "" }), company);
+  assert.equal(s.feePercent, 10);
+  assert.equal(s.live, false);
+  const by = Object.fromEntries(s.networks.map((n) => [n.network, n]));
+  assert.equal(by.google.available, true);
+  assert.equal(by.snapchat.available, false);
+  assert.match(String(by.microsoft.why), /not available yet/);
+  await assert.rejects(NETWORKS.tiktok.stats({} as any, {} as any, {}), /isn't available yet/);
+  assert.equal(googleCountryId("US"), 2840);
+  assert.equal(googleCountryId("nl"), 2528);
+  assert.equal(googleCountryId("XX"), null);
+  assert.equal((await adsStatus(env(d, { ADS: "" }), company)).open, false);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

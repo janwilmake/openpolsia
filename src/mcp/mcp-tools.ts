@@ -204,6 +204,9 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // Phone (phone-tools.ts): what costs money or loses numbers
   phone: (a) => (a.action === "on" ? "turned the company's phone on" : a.action === "cap" ? `set phone's daily spend cap to $${Number(a.dailyCapUsd) || 0}` : a.action === "close" ? "closed the company's phone (its numbers released)" : null),
   phoneNumber: (a, out) => (out?.bought ? `bought the phone number ${q(out.bought, 20)} (${q(out.charged, 12)} a month, from the wallet)` : out?.released ? `released the phone number ${q(out.released, 20)}` : a.action === "assign" ? `pointed the phone number ${q(a.number, 20)} at ${a.app ? q(a.app, 30) : "no app"}` : null),
+  // Ads (ads-tools.ts): what costs money or changes what runs
+  ads: (a, out) => (out?.campaign && ["pause", "resume", "stop"].includes(a.action) ? `${a.action === "stop" ? "stopped" : a.action === "pause" ? "paused" : "resumed"} the ad campaign ${q(out.campaign.name, 60)}` : null),
+  adCampaign: (a, out) => (out?.approvalUrl || out?.card ? `proposed an ad campaign for your approval (card ${q(out.card, 40)})` : a.action === "launch" && out?.campaign ? `launched the ad campaign ${q(out.campaign.name, 60)}` : out?.discarded ? "discarded an ad campaign draft" : null),
   phoneCompliance: (a) => (a.action === "status" || a.action === "requirements" ? null : `filed a phone paperwork step (${q(a.action, 12)}) at Twilio`)
 };
 

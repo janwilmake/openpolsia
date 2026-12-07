@@ -196,7 +196,12 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // releasing and closing move money or lose numbers
   phone: destructive("Phone", false, true),
   phoneNumber: destructive("Phone Numbers", false, true),
-  phoneCompliance: write("Phone Compliance", false, true)
+  phoneCompliance: write("Phone Compliance", false, true),
+
+  // Ads (ads-tools.ts): run on our ad accounts, paid from the wallet;
+  // stopping ends a campaign, launching reserves money
+  ads: destructive("Ads", false, true),
+  adCampaign: destructive("Ad Campaign", false, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the
