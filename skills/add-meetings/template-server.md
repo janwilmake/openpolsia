@@ -47,7 +47,7 @@ export class App extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS room (key TEXT PRIMARY KEY, meeting_id TEXT NOT NULL, joins INTEGER NOT NULL DEFAULT 0, last_ms INTEGER NOT NULL, created_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS joined (meeting_id TEXT NOT NULL, participant_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT, host INTEGER NOT NULL, created_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS joined (meeting_id TEXT NOT NULL, participant_id TEXT NOT NULL, custom_id TEXT, name TEXT NOT NULL, email TEXT, host INTEGER NOT NULL, created_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS joined_meeting ON joined (meeting_id, created_ms);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))`);
@@ -149,8 +149,8 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
   }
   async ticketOk(meetingId, t) {
     const [pid, exp, sig] = String(t || "").split(".");
-    if (!pid || !/^[A-Za-z0-9_-]{1,100}$/.test(pid) || !(Number(exp) > Date.now()) || !sig) return false;
-    return same(sig, await this.sign(`meet-ticket|${meetingId}|${pid}|${exp}`));
+    if (!pid || !/^[A-Za-z0-9_-]{1,100}$/.test(pid) || !(Number(exp) > Date.now()) || !sig) return null;
+    return same(sig, await this.sign(`meet-ticket|${meetingId}|${pid}|${exp}`)) ? pid : null;
   }
 
   // POST /api/join { room: "" (the company room) or a meeting id, as: "host" | "guest", name, email }
@@ -191,17 +191,23 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
         meetingId = await this.companyRoom(true);
         p = await this.env.MEET.addParticipant(meetingId, { name, preset_name: preset, custom_participant_id: custom });
       }
-      // A guest's address: the follow-up after the call goes to them
-      if (!asHost && email) await this.env.MEET.updateMeeting(meetingId, { followUp: { email, name } });
     } catch (e) {
       const t = trouble(e);
       console.error(`join ${meetingId || "room"} failed: ${e?.message || e}`);
       return json({ error: t.error }, t.status);
     }
     const now = Date.now();
-    this.sql.exec("INSERT INTO joined (meeting_id, participant_id, name, email, host, created_ms) VALUES (?, ?, ?, ?, ?, ?)", meetingId, p.id, name, email || null, asHost ? 1 : 0, now);
+    this.sql.exec("INSERT INTO joined (meeting_id, participant_id, custom_id, name, email, host, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?)", meetingId, p.id, custom, name, email || null, asHost ? 1 : 0, now);
     this.sql.exec("UPDATE room SET joins = joins + 1, last_ms = ? WHERE meeting_id = ?", now, meetingId);
     return json({ token: p.token, meetingId, participantId: p.id, ticket: await this.ticket(meetingId, p.id), host: asHost });
+  }
+
+  // Who is in the call now (custom ids; the platform knows from
+  // RealtimeKit's events), or null when it doesn't know anyone yet
+  async inCall(meetingId) {
+    const r = await this.env.MEET.inCall(meetingId);
+    const ids = new Set((r?.people || []).map((x) => x.customParticipantId).filter(Boolean));
+    return ids.size ? ids : null;
   }
 
   // The recording in progress, or null
@@ -228,17 +234,32 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       if (f.action === "start") {
         if (!host) return json({ error: TEXT.hostOnly }, 403);
         if (!(await this.activeRecording(meetingId))) await this.env.MEET.startRecording(meetingId);
-        // The follow-up: the latest guest of this call who gave an address
-        // (the company room's, else nobody: it's shared by every call)
-        const g = this.sql.exec("SELECT name, email FROM joined WHERE meeting_id = ? AND host = 0 AND email IS NOT NULL AND created_ms > ? ORDER BY created_ms DESC LIMIT 1", meetingId, Date.now() - RECENT).toArray()[0];
-        const followUp = g ? { email: g.email, name: g.name } : meetingId === this.roomId() ? null : undefined;
+        // The follow-up, in the company room only (a booking's room keeps
+        // the booker's address): the latest guest with an address who is
+        // in the call now (not someone who only reached the waiting room),
+        // else nobody (the room is shared by every call)
+        let followUp;
+        if (meetingId === this.roomId()) {
+          const here = await this.inCall(meetingId);
+          const rows = this.sql.exec("SELECT custom_id, name, email FROM joined WHERE meeting_id = ? AND host = 0 AND email IS NOT NULL AND created_ms > ? ORDER BY created_ms DESC LIMIT 50", meetingId, Date.now() - RECENT).toArray();
+          const g = here ? rows.find((r) => here.has(r.custom_id)) : null;
+          followUp = g ? { email: g.email, name: g.name } : null;
+        }
         await this.env.MEET.updateMeeting(meetingId, { transcribe_on_end: true, summarize_on_end: true, ...(followUp !== undefined ? { followUp } : {}) });
         console.log(`recording ${meetingId}: started by ${host.email}`);
         return json({ recording: true });
       }
       if (f.action === "stop") {
-        // Anyone who joined this call (their ticket), or a host
-        if (!host && !(await this.ticketOk(meetingId, f.ticket))) return json({ error: TEXT.inCallOnly }, 403);
+        // Anyone in this call (their ticket, and in the call now: not someone
+        // left in the waiting room), or a host
+        if (!host) {
+          const pid = await this.ticketOk(meetingId, f.ticket);
+          if (!pid) return json({ error: TEXT.inCallOnly }, 403);
+          const here = await this.inCall(meetingId);
+          const who = this.sql.exec("SELECT custom_id FROM joined WHERE meeting_id = ? AND participant_id = ?", meetingId, pid).toArray()[0];
+          // (the platform knows nobody yet: the ticket is enough)
+          if (here && !(who && here.has(who.custom_id))) return json({ error: TEXT.inCallOnly }, 403);
+        }
         // Transcription off first: nothing more is transcribed, whatever happens next
         await this.env.MEET.updateMeeting(meetingId, { transcribe_on_end: false, summarize_on_end: false });
         const active = await this.activeRecording(meetingId);

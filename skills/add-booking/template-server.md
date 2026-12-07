@@ -285,6 +285,8 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       else if (this.cancellable(b)) {
         this.setStatus(id, "cancelled");
         console.log(`cancelled ${id}`);
+        // Its room closes: the old invite can't reach the call any more
+        if (b.meeting_id && this.env.MEET) await this.env.MEET.updateMeeting(b.meeting_id, { status: "INACTIVE" }).catch((e) => console.error(`room of ${id} stays open: ${e?.message || e}`));
         await this.notify(id, "cancelled");
       }
       return Response.redirect(`${base}?t=${b.token}`, 303);

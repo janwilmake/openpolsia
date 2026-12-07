@@ -36,10 +36,11 @@ export const TEXT = {
   waiting: "Waiting for the host to let you in…",
   rejected: "The host didn't let you in.",
   left: "You left the call.",
-  recording: "This call is being recorded and transcribed.",
+  recording: "This call is being recorded and transcribed (the notes cover the whole call).",
   stop: "Stop recording",
   record: "Record",
-  recordAsk: "Record and transcribe this call? Everyone in it sees that, and anyone can stop it.",
+  recordAsk: "Record and transcribe this call? Everyone in it sees that, and anyone can stop it. The notes are made from the whole call, also what was said before.",
+  recordNote: "If the host records the call, you see it here and can stop it.",
   stopped: "Recording stopped.",
   nameNeeded: "Please enter your name.",
   emailBad: "Please enter a valid email address, or leave it empty.",
@@ -54,9 +55,10 @@ export const TEXT = {
   error: "Something went wrong. Please try again."
 };
 
-// RealtimeKit's web UI kit and SDK (major version 2)
-const UI_KIT = "https://cdn.jsdelivr.net/npm/@cloudflare/realtimekit-ui@2/loader/index.es2017.js";
-const SDK = "https://cdn.jsdelivr.net/npm/@cloudflare/realtimekit@2/dist/browser.js";
+// RealtimeKit's web UI kit and SDK, an exact version (a published version
+// never changes; a newer one is taken only by changing it here)
+const UI_KIT = "https://cdn.jsdelivr.net/npm/@cloudflare/realtimekit-ui@2.2.0/loader/index.es2017.js";
+const SDK = "https://cdn.jsdelivr.net/npm/@cloudflare/realtimekit@2.2.0/dist/browser.js";
 
 export const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -84,7 +86,7 @@ export function roomPage(cfg, o) {
     ? `<p class="muted">${esc(TEXT.signedIn)} ${esc(o.host.email)}</p><button class="primary" type="submit">${esc(TEXT.joinHost)}</button>`
     : `<label>${esc(TEXT.name)}<input name="name" required maxlength="60" autocomplete="name"></label>
 <label>${esc(TEXT.email)}<input name="email" type="email" maxlength="254" autocomplete="email"></label>
-<button class="primary" type="submit">${esc(TEXT.join)}</button>`;
+<button class="primary" type="submit">${esc(TEXT.join)}</button><p class="muted">${esc(TEXT.recordNote)}</p>`;
   const account = o.host
     ? `<form method="post" action="/auth/logout?next=${esc(encodeURIComponent(o.path))}"><button class="link" type="submit">${esc(TEXT.signOut)}</button></form>`
     : `<p><a class="muted" href="/auth/login?next=${esc(encodeURIComponent(o.path))}">${esc(TEXT.hostSignIn)}</a></p>`;

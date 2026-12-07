@@ -855,7 +855,12 @@ export class MeetProxy {
     }
     const first = await this.d.db.prepare("UPDATE meet_session SET summary_asked = 1 WHERE session_id = ? AND summary_asked = 0 RETURNING session_id").bind(id).first();
     if (!first) throw new MeetError(409, "A summary of this session was asked for already: summary() gives it.");
-    return rtkData(await this.rtk()("POST", `/sessions/${id}/summary`), "Making the summary");
+    try {
+      return rtkData(await this.rtk()("POST", `/sessions/${id}/summary`), "Making the summary");
+    } catch (e) {
+      await this.d.db.prepare("UPDATE meet_session SET summary_asked = 0 WHERE session_id = ?").bind(id).run();
+      throw e;
+    }
   }
 
 
@@ -921,6 +926,14 @@ export class MeetProxy {
     const data = rtkData(await this.rtk()("PATCH", `/presets/${own.id}`, patch), "Updating the preset");
     const t = (patch as any).permissions?.transcription_enabled;
     if (typeof t === "boolean") await this.d.db.prepare("UPDATE meet_preset SET captions = ? WHERE preset_id = ?").bind(t ? 1 : 0, own.id).run();
+    // Turned on: everyone added with this preset is billed for captions
+    // from now on, also if it is turned off again before they leave
+    if (t === true) {
+      await this.d.db
+        .prepare("UPDATE meet_participant SET captions = 1 WHERE company_id = ? AND preset = ? AND meeting_id IN (SELECT id FROM meet_meeting WHERE company_id = ? AND env = ?)")
+        .bind(this.c.companyId, own.name, this.c.companyId, this.c.env)
+        .run();
+    }
     return this.renameOut(data, own.name);
   }
 
@@ -969,6 +982,14 @@ export class MeetProxy {
       if (e instanceof FilesError) throw new MeetError(e.status, e.message);
       throw e;
     }
+  }
+
+  /** Who is in a meeting's call now (joined, not left: from RealtimeKit's
+   *  events), by the ids the app gave them. Empty: nobody, or no event yet. */
+  async inCall(meetingId: unknown) {
+    const row = await this.own(meetingId);
+    const { results } = await this.d.db.prepare("SELECT custom_id, joined_at FROM meet_presence WHERE meeting_id = ? AND left_at IS NULL ORDER BY joined_at LIMIT 100").bind(row.id).all<{ custom_id: string | null; joined_at: number }>();
+    return { people: (results || []).map((r) => ({ customParticipantId: r.custom_id, joinedAt: new Date(Number(r.joined_at)).toISOString() })) };
   }
 
   /** Today's minutes and the limits, for the app's own screens. */
@@ -1138,6 +1159,9 @@ export class AppMeet extends WorkerEntrypoint<Env, AppMeetProps> {
   }
   file(id: string, name: string) {
     return this.#run((m) => m.file(id, name));
+  }
+  inCall(id: string) {
+    return this.#run((m) => m.inCall(id));
   }
   usage() {
     return this.#run((m) => m.usage());

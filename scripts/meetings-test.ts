@@ -231,7 +231,12 @@ async function setup(o: { hosts?: string[] } = {}) {
     return readAppLogs(c.sql, { app: "meet", env: "preview", limit: 200 }).map((l) => `${l.level} ${l.text}`);
   };
   const meetingRow = (id: string) => db.prepare("SELECT * FROM meet_meeting WHERE id = ?").get(id) as any;
-  return { c, db, d1, req, join, record, rows, logs, meetCalls, meetOf, meetingRow };
+  /** Someone who joined is in the call now (RealtimeKit's joined event, as the platform keeps it) */
+  const enter = (who: { j: { meetingId: string; participantId: string } }) => {
+    const p = db.prepare("SELECT custom_id FROM meet_participant WHERE participant_id = ?").get(who.j.participantId) as any;
+    db.prepare("INSERT INTO meet_presence (peer_id, meeting_id, company_id, custom_id, joined_at) VALUES (?, ?, 'c1', ?, ?)").run("peer-" + who.j.participantId, who.j.meetingId, p.custom_id, clock);
+  };
+  return { c, db, d1, req, join, record, rows, logs, meetCalls, meetOf, meetingRow, enter };
 }
 type T = Awaited<ReturnType<typeof setup>>;
 
@@ -265,8 +270,8 @@ await test("the skill serves the template's four files; its settings pass deploy
   for (const f of ["config.js", "openpolsia.json", "page.js", "index.js", "template.md", "template-server.md"]) assert.ok(SKILL_MD.includes(f), `SKILL.md names ${f}`);
   for (const [f, code] of Object.entries(TEMPLATE)) for (const [, dep] of code.matchAll(/from "\.\/([a-z_-]+\.js)"/g)) assert.ok(dep === "__openpolsia.js" || dep in TEMPLATE, `${f} imports ${dep}`);
   // The UI kit and SDK at a pinned major version, not @latest
-  assert.match(TEMPLATE["page.js"], /@cloudflare\/realtimekit-ui@2\/loader\/index\.es2017\.js/);
-  assert.match(TEMPLATE["page.js"], /@cloudflare\/realtimekit@2\/dist\/browser\.js/);
+  assert.match(TEMPLATE["page.js"], /@cloudflare\/realtimekit-ui@2\.\d+\.\d+\/loader\/index\.es2017\.js/, "an exact version");
+  assert.match(TEMPLATE["page.js"], /@cloudflare\/realtimekit@2\.\d+\.\d+\/dist\/browser\.js/);
   assert.ok(!TEMPLATE["page.js"].includes("@latest"));
   // Meetings never record from the start
   assert.match(TEMPLATE["index.js"], /record_on_start: false/);
@@ -391,19 +396,23 @@ await test("hosts: only config.js hosts can sign in; a host joins with the host 
   }
 });
 
-await test("recording: only a host starts it; anyone who joined stops it (their signed ticket); transcription and the summary go on and off with it", async () => {
+await test("recording: only a host starts it; anyone in the call stops it (their signed ticket, and in the call: not the waiting room); transcription and the summary go on and off with it", async () => {
   const t = await setup();
   try {
     const guest = await t.join({ room: "", as: "guest", name: "Ann", email: "Ann@Client.example" });
     const id = guest.j.meetingId;
-    // A guest's address: the follow-up after the call
-    assert.deepEqual(JSON.parse(t.meetingRow(id).follow_up), { email: "ann@client.example", name: "Ann" });
+    // Joining sets no follow-up (a visitor in the waiting room isn't in the call)
+    assert.equal(t.meetingRow(id).follow_up, null);
+    t.enter(guest);
     // A guest can't start it (with or without a ticket)
     assert.deepEqual(await t.record({ meetingId: id, action: "start", ticket: guest.j.ticket }), { status: 403, j: { error: "Only the host can start recording." } });
     assert.equal(callsTo("POST", /^\/recordings$/).length, 0);
     const cookie = (await login(t, FOUNDER))!;
     const host = await t.join({ room: "", as: "host" }, cookie);
     assert.equal(host.j.meetingId, id);
+    t.enter(host);
+    // Someone who stays in the waiting room, with an address and a valid ticket
+    const waiting = await t.join({ room: "", as: "guest", name: "Eve", email: "eve@elsewhere.example" });
     const before = rtk.calls.length;
     const on = await t.record({ meetingId: id, action: "start" }, cookie);
     assert.deepEqual(on, { status: 200, j: { recording: true } });
@@ -413,7 +422,9 @@ await test("recording: only a host starts it; anyone who joined stops it (their 
     const patch = rtk.calls.slice(before).find((x) => x.method === "PATCH" && x.path === `/meetings/${id}`)!;
     assert.deepEqual(patch.body, { transcribe_on_end: true, summarize_on_end: true });
     assert.equal(t.meetingRow(id).transcribe, 1);
-    assert.deepEqual(JSON.parse(t.meetingRow(id).follow_up), { email: "ann@client.example", name: "Ann" }, "the call's guest");
+    assert.deepEqual(JSON.parse(t.meetingRow(id).follow_up), { email: "ann@client.example", name: "Ann" }, "the call's guest, not the later one in the waiting room");
+    // The waiting-room visitor's ticket is valid, but they aren't in the call
+    assert.deepEqual(await t.record({ meetingId: id, action: "stop", ticket: waiting.j.ticket }), { status: 403, j: { error: "Only people in this call can stop the recording." } });
     // Again (the host's page syncs when the call's own controls started it): no second recording
     assert.equal((await t.record({ meetingId: id, action: "start" }, cookie)).status, 200);
     assert.equal(callsTo("POST", /^\/recordings$/).length, 1);
@@ -464,8 +475,8 @@ await test("the follow-up when recording starts: the latest guest of this call w
     const id = a.j.meetingId;
     // Five hours later, another call in the same room, its guest gave no address
     clock += 5 * HOUR;
-    await t.join({ room: "", as: "guest", name: "Bo" });
-    await t.join({ room: "", as: "host" }, cookie);
+    t.enter(await t.join({ room: "", as: "guest", name: "Bo" }));
+    t.enter(await t.join({ room: "", as: "host" }, cookie));
     assert.equal((await t.record({ meetingId: id, action: "start" }, cookie)).status, 200);
     assert.equal(t.meetingRow(id).follow_up, null, "not Ann: her call was earlier");
     assert.equal((await t.record({ meetingId: id, action: "stop" }, cookie)).status, 200);

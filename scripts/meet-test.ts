@@ -562,6 +562,8 @@ await test("live captions: billed when the participant's preset has them, also w
   const m: any = await h.proxy().createMeeting({ title: "Captions" });
   await h.proxy().addParticipant(m.id, { preset_name: "plain", custom_participant_id: "cap" });
   await h.proxy().updatePreset("plain", { permissions: { transcription_enabled: true } });
+  // ... and off again before anyone leaves: still billed (they had captions)
+  await h.proxy().updatePreset("plain", { permissions: { transcription_enabled: false } });
   const joined = new Date(clock).toISOString();
   await h.post({ event: "meeting.participantJoined", meeting: meetingOf(m.id), participant: { peerId: "peer-c", customParticipantId: "cap", joinedAt: joined } }, { uuid: "cj" });
   await h.post({ event: "meeting.participantLeft", meeting: meetingOf(m.id), participant: { peerId: "peer-c", customParticipantId: "cap", joinedAt: joined, leftAt: new Date(clock + 3 * 60_000).toISOString() } }, { uuid: "cl" });
@@ -809,6 +811,9 @@ await test("forgetMeet: the company's calls end, its own presets go at RealtimeK
   const mine: any = await h.proxy().createMeeting({ title: "A" });
   const theirs: any = await h.proxy("c2").createMeeting({ title: "B" });
   await h.proxy().createPreset("coach", { permissions: {} });
+  await h.proxy().addParticipant(mine.id, { preset_name: "group_call_guest", custom_participant_id: "x" });
+  // An old meeting nobody was added to in the last day: no valid token, left alone
+  const old: any = await h.proxy().createMeeting({ title: "Old" });
   await h.post({ event: "meeting.participantJoined", meeting: meetingOf(mine.id), participant: { peerId: "p", customParticipantId: "x", joinedAt: new Date(clock).toISOString() } }, { uuid: "fj" });
   const calls: any[] = [];
   const env: any = { DB: h.db, CF_REALTIME_ACCOUNT_ID: "acc", CF_REALTIME_APP_ID: "app", CF_REALTIME_TOKEN: "tok" };
@@ -823,6 +828,7 @@ await test("forgetMeet: the company's calls end, its own presets go at RealtimeK
   assert.ok(calls.some((c) => c.method === "PATCH" && c.url.endsWith(`/meetings/${mine.id}`)));
   assert.ok(calls.some((c) => c.method === "DELETE" && /\/presets\//.test(c.url)));
   assert.ok(calls.every((c) => !c.url.includes(theirs.id)));
+  assert.ok(calls.every((c) => !c.url.includes(old.id)), "only meetings with a token of the last day");
   assert.ok(calls.every((c) => c.url.startsWith("https://api.cloudflare.com/client/v4/accounts/acc/realtime/kit/app/")));
   for (const t of ["meet_meeting", "meet_presence", "meet_preset", "meet_event", "meet_session"]) assert.equal(h.db.raw.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE company_id = 'c1'`).get().n, 0, t);
   assert.equal(h.db.raw.prepare("SELECT COUNT(*) AS n FROM meet_meeting WHERE company_id = 'c2'").get().n, 1);

@@ -208,7 +208,13 @@ async function onJoined(d: MeetEventDeps, row: MeetingRow, p: any) {
   if ((await liveInMeeting(db, row.id)) > row.max_participants && d.rtk && custom) {
     await d.rtk("POST", `/meetings/${row.id}/active-session/kick`, { custom_participant_ids: [custom] }).catch(() => null);
   }
-  await enforceDailyMinutes(d, row.company_id);
+  // Over the day's minutes: the newcomer goes at once (the sweep of every
+  // call runs at most once a minute)
+  if ((await enforceDailyMinutes(d, row.company_id)) && d.rtk && custom) {
+    const p = await db.prepare("SELECT participant_id FROM meet_participant WHERE meeting_id = ? AND custom_id = ?").bind(row.id, custom).first<{ participant_id: string }>();
+    if (p) await d.rtk("DELETE", `/meetings/${row.id}/participants/${p.participant_id}`).catch(() => null);
+    await d.rtk("POST", `/meetings/${row.id}/active-session/kick`, { custom_participant_ids: [custom] }).catch(() => null);
+  }
 }
 
 async function onLeft(d: MeetEventDeps, row: MeetingRow, p: any) {
@@ -662,8 +668,15 @@ export async function forgetMeet(env: Env, companyId: string): Promise<void> {
   if (rtk) {
     const live = await db.prepare("SELECT DISTINCT meeting_id FROM meet_presence WHERE company_id = ? AND left_at IS NULL").bind(companyId).all<{ meeting_id: string }>().catch(() => ({ results: [] as { meeting_id: string }[] }));
     for (const r of live.results || []) await rtk("POST", `/meetings/${r.meeting_id}/active-session/kick-all`, {}).catch(() => null);
-    // Every meeting closed (a token of the day can't join it again)
-    const meetings = await db.prepare("SELECT id FROM meet_meeting WHERE company_id = ? ORDER BY created_at DESC LIMIT 5000").bind(companyId).all<{ id: string }>().catch(() => ({ results: [] as { id: string }[] }));
+    // Meetings someone could still join (tokens last a day) are closed;
+    // older ones have no valid token left. A handful of calls, not one per
+    // meeting ever made: RealtimeKit's API limit is every company's
+    const since = new Date(Date.now() - (MEET_LIMITS.tokenHours + 1) * 3600_000).toISOString();
+    const meetings = await db
+      .prepare("SELECT DISTINCT meeting_id AS id FROM meet_participant WHERE company_id = ? AND created_at > ? LIMIT 200")
+      .bind(companyId, since)
+      .all<{ id: string }>()
+      .catch(() => ({ results: [] as { id: string }[] }));
     for (const r of meetings.results || []) await rtk("PATCH", `/meetings/${r.id}`, { status: "INACTIVE" }).catch(() => null);
     const presets = await db.prepare("SELECT preset_id FROM meet_preset WHERE company_id = ?").bind(companyId).all<{ preset_id: string }>().catch(() => ({ results: [] as { preset_id: string }[] }));
     for (const r of presets.results || []) await rtk("DELETE", `/presets/${r.preset_id}`).catch(() => null);

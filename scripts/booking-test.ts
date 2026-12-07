@@ -143,6 +143,10 @@ const meetStub = (props: any) => ({
     meetCalls.push({ method: "createMeeting", args: [structuredClone(opts)], props });
     if (meetFails) throw new Error(meetFails);
     return { id: `0b9b2d9e-0000-4000-8000-${String(++meetN).padStart(12, "0")}`, title: opts.title, notes: !!opts.notes };
+  },
+  updateMeeting: async (id: string, opts: any) => {
+    meetCalls.push({ method: "updateMeeting", args: [id, structuredClone(opts)], props });
+    return { id, ...opts };
   }
 });
 
@@ -811,7 +815,9 @@ await test("meet: a room per confirmed booking; its link in the invite, the emai
     const cancel = (await (await t.req(link.pathname + "/invite.ics" + link.search)).text()).replace(/\r\n /g, "");
     assert.match(cancel, /\r\nLOCATION:Video call \(the link follows by email\)\r\n/);
     assert.ok(!emails[2].text.includes("Join the call"));
-    assert.equal(meetCalls.length, 1);
+    // ... and its room closes, so the old invite can't reach the call
+    assert.deepEqual(meetCalls.map((c) => c.method), ["createMeeting", "updateMeeting"]);
+    assert.deepEqual(meetCalls[1].args[1], { status: "INACTIVE" });
   } finally {
     t.c.cleanup();
   }
