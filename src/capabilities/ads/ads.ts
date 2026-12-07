@@ -197,11 +197,11 @@ export async function listCampaigns(db: D1Database, companyId: string, all = fal
   return results ?? [];
 }
 
-/** Which networks can be used now, and why not. */
-export function networksView(env: AdsEnv) {
+/** Which networks can be used now (by this company), and why not. */
+export function networksView(env: AdsEnv, companyId?: string) {
   return AD_NETWORKS.map((id) => {
     const n = NETWORKS[id];
-    const why = n.unavailable(env);
+    const why = n.unavailable(env) || (companyId ? n.unavailableFor?.(env, companyId) : null) || null;
     return { network: id, label: AD_NETWORK_LABEL[id], available: !why, ...(why ? { why } : {}), notes: n.notes(env) };
   });
 }
@@ -214,7 +214,7 @@ export async function adsStatus(env: AdsEnv, company: { id: string; slug: string
     ...(adsKilled(env) ? { killSwitch: "on: no campaign runs for now" } : {}),
     feePercent: ADS_FEE_BPS / 100,
     paidBy: ADS_PAYOR,
-    networks: networksView(env),
+    networks: networksView(env, company.id),
     campaigns: (await listCampaigns(env.DB, company.id)).map(campaignView),
     how: adsLive(env)
       ? "Draft a campaign (adCampaign draft), propose it (a card and a confirm link for the founder), and it launches once they confirm."
@@ -284,7 +284,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   const pick = <T>(v: unknown, old: T): unknown => (v === undefined ? old : v);
   const network = String(pick(input.network, before?.network) || "") as AdNetworkId;
   if (!(AD_NETWORKS as readonly string[]).includes(network)) return { ok: false, error: `network: one of ${AD_NETWORKS.join(", ")} (ads shows which are available).` };
-  const why = NETWORKS[network].unavailable(env);
+  const why = NETWORKS[network].unavailable(env) || NETWORKS[network].unavailableFor?.(env, company.id);
   if (why) return { ok: false, error: `${AD_NETWORK_LABEL[network]} isn't available: ${why}` };
   if (pick(input.notRestricted, before ? true : undefined) !== true) {
     return {
@@ -461,8 +461,12 @@ async function walletSeasoned(db: D1Database, userId: string, now: number): Prom
 }
 
 /** The company's account at a network: the one we have, or a new one. */
-async function ensureAccount(env: AdsEnv, net: AdNetwork, company: { id: string; slug: string; name: string }, advertiser: string, country: string, now: number): Promise<AdAccountRow> {
+async function ensureAccount(env: AdsEnv, net: AdNetwork, company: { id: string; slug: string; name: string; user_id: string }, advertiser: string, country: string, now: number): Promise<AdAccountRow> {
+  // Suspended at this network (the company, or its owner with another company): never a new account there (circumvention)
+  const suspended = await env.DB.prepare(`SELECT reason FROM ad_suspension WHERE network = ? AND (company_id = ? OR user_id = ?) LIMIT 1`).bind(net.id, company.id, company.user_id).first<{ reason: string }>();
+  if (suspended) throw new Error(`${net.label} suspended this advertiser, so we can't run its ads there (a new account would get around the suspension). Another network may be possible.`);
   const have = await env.DB.prepare(`SELECT * FROM ad_account WHERE company_id = ? AND network = ?`).bind(company.id, net.id).first<AdAccountRow>();
+  if (have?.status === "suspended") throw new Error(`The company's ${net.label} account is suspended.`);
   if (have) return have;
   if (!(await reserveDailyLimit(env.DB, "ads_accounts", ADS.accountsPerDay))) throw new Error(`${ADS.accountsPerDay} new ad accounts were made today, the most a day; it goes on tomorrow.`);
   const a = await net.account(env, { ...company, advertiser, country });
@@ -486,7 +490,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   if (row.status !== "approved") return { ok: false, error: row.status === "draft" || row.status === "proposed" ? "The founder hasn't approved it yet (adCampaign propose gives them the confirm link)." : `It is ${row.status} already.` };
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now (nothing launches); try again later." };
   const net = NETWORKS[row.network];
-  const why = net.unavailable(env);
+  const why = net.unavailable(env) || net.unavailableFor?.(env, companyId);
   if (why) return { ok: false, error: `${net.label} isn't available: ${why}` };
   const ok = await eligible(env, companyId);
   if (!ok.ok) return ok;
@@ -717,6 +721,31 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     await pauseCampaign(env, r, "wallet", now);
     return tell(env, r, "Your ads are paused", [`The campaign "${r.name}" is paused: your usage wallet went below zero (a refund or dispute took credit back). Add credit, then ask your AI to resume it.`]);
   }
+}
+
+/** A network suspended an advertiser (the admin records it): no new account
+ *  there for this company or its owner, its account marked, its campaigns
+ *  there stopped (what they didn't use goes back after the settle wait). */
+export async function recordSuspension(env: AdsEnv, companyId: string, network: AdNetworkId, reason: string, actor: string, now = Date.now()): Promise<{ stopped: number }> {
+  const c = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
+  if (!c) throw new Error("No such company");
+  const acct = await env.DB.prepare(`SELECT external_id FROM ad_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<{ external_id: string }>();
+  await env.DB.prepare(`INSERT INTO ad_suspension (network, company_id, user_id, external_id, reason, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(network, companyId, c.user_id, acct?.external_id ?? null, reason.slice(0, 300), actor.slice(0, 100), nowIso(now))
+    .run();
+  await env.DB.prepare(`UPDATE ad_account SET status = 'suspended', updated_at = ? WHERE company_id = ? AND network = ?`).bind(nowIso(now), companyId, network).run();
+  const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND network = ? AND status IN ('active', 'paused', 'approved')`).bind(companyId, network).all<CampaignRow>();
+  let stopped = 0;
+  for (const row of results ?? []) {
+    try {
+      if ((await stopCampaign(env, row, "admin", now)).ok) stopped++;
+    } catch (e) {
+      // A suspended account may refuse every call: stopped here, the money settles as usual
+      await setRow(env.DB, row.id, { status: "stopped", pause_reason: "admin", stopped_at: nowIso(now), last_error: String((e as Error)?.message || e).slice(0, 300) }, ["active", "paused"], now);
+      stopped++;
+    }
+  }
+  return { stopped };
 }
 
 /** An ownership transfer (mcp-members.ts): every campaign the old owner

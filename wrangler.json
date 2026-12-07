@@ -71,6 +71,7 @@
         "CF_REALTIME_APP_ID": "4e162714-585a-4883-afb2-52d6c30c3378",
         "PHONE": "1",
         "ADS": "d80881c8-ef25-4d74-8513-aed68df725d4",
+        "ADS_SHARED_ACCOUNT_COMPANY": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"
       },
       "triggers": {

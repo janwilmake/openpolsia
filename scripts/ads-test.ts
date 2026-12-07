@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
+import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
@@ -103,7 +103,8 @@ function env(d: ReturnType<typeof fresh>, more: Record<string, string> = {}) {
     DB: d.d1,
     FILES: d.r2 as unknown as R2Bucket,
     BETTER_AUTH_SECRET: "test-auth-secret",
-    ADS: "acme",
+    ADS: "acme,beta",
+    ADS_SHARED_ACCOUNT_COMPANY: "c1",
     GOOGLE_ADS_SA_JSON: SA,
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: "6346555786",
     GOOGLE_ADS_CUSTOMER_ID: "6154542647",
@@ -153,7 +154,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (url.pathname === "/v26/customers/6346555786:createCustomerClient") {
       if (!net.clientAccounts) return Response.json({ error: { code: 403, status: "PERMISSION_DENIED", message: "The caller does not have permission", details: [{ errors: [{ message: "The Google Cloud project's API access level doesn't allow this operation (Explorer)." }] }] } }, { status: 403 });
       assert.equal(j.customerClient.currencyCode, "USD");
-      assert.match(j.customerClient.descriptiveName, /^Acme B\.V\. \(fk:acme\)$/);
+      assert.match(j.customerClient.descriptiveName, /^(Acme B\.V\. \(fk:acme\)|Beta B\.V\. \(fk:beta\))$/);
       return Response.json({ resourceName: "customers/7777777777" });
     }
     if (url.pathname.endsWith("/googleAds:search")) {
@@ -726,6 +727,47 @@ await test("ads land only on the company's own pages (its live addresses, its ow
   const out = await draftCampaign(env(d), company, { ...googleDraft, landingUrl: "https://evil.example/x" }, undefined, Date.now(), ["acme.example"]);
   assert.match((out as any).error, /company's own site/);
   assert.ok((await draftCampaign(env(d), company, { ...googleDraft, landingUrl: "https://acme.openpolsia.app/x" }, undefined, Date.now(), [])).ok);
+});
+
+// ---------- One advertiser per account; suspensions ----------
+
+await test("our shared accounts carry only our own company's ads: another company gets its own account or a clear no; a suspended advertiser gets no new account (nor its owner's other companies)", async () => {
+  reset();
+  const d = fresh(500);
+  const now = new Date().toISOString();
+  d.db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Beta', 'beta', 'manual', '${now}', 1);
+    INSERT INTO company_identity (company_id, organization, country, updated_at) VALUES ('c3', 'Beta B.V.', 'NL', '${now}');
+    UPDATE user_billing SET subscribed_company_count = 2 WHERE user_id = 'u1'`);
+  const e = env(d);
+  const beta = { id: "c3", slug: "beta" };
+  // Meta: refused before anything is made
+  const m = await draftCampaign(e, beta, { ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], keywords: undefined, image: "ads/hero.jpg" });
+  assert.match((m as any).error, /Meta.*isn't available: not available for this company yet: Meta allows one advertiser per ad account/);
+  const s = await adsStatus(e, beta);
+  assert.equal(s.networks.find((n) => n.network === "meta")!.available, false);
+  // Google: its own client account refused (Explorer): no fallback to ours
+  const g = await draftCampaign(e, beta, googleDraft);
+  assert.ok(g.ok);
+  e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed' WHERE id = ?`).bind((g as any).row.id).runNow();
+  const out = await approveCampaign(e, "c3", (g as any).row.id, (g as any).row.spec_hash);
+  assert.match((out as any).result, /isn't available for this company yet: Google allows one advertiser per ad account/);
+  assert.ok(!calls.some((x) => x.url.pathname.includes("6154542647")), "never our shared account");
+  assert.equal(d.db.prepare(`SELECT COUNT(*) AS n FROM ad_account WHERE company_id = 'c3'`).get()!.n, 0);
+  // With client accounts allowed it gets its own
+  net.clientAccounts = true;
+  const l3 = await launchCampaign(e, "c3", (g as any).row.id);
+  assert.ok(l3.ok, (l3 as any).error);
+  assert.equal(JSON.parse((await getCampaign(e.DB, "c3", (g as any).row.id))!.ext).account, "7777777777");
+  net.clientAccounts = false;
+  // Suspended on Google: stopped, and no new Google account for its owner's other company either
+  const sus = await recordSuspension(e, "c3", "google", "policy: circumvention test", "admin");
+  assert.equal(sus.stopped, 1);
+  assert.equal((await getCampaign(e.DB, "c3", (g as any).row.id))!.status, "closed");
+  d.db.exec(`DELETE FROM ad_account WHERE company_id = 'c1'`);
+  const r = await approved(e);
+  const again = await approveCampaign(e, "c1", r.id, r.spec_hash);
+  assert.match((again as any).result, /Google Ads suspended this advertiser.*new account would get around the suspension/);
+  assert.equal(balance(d.db) <= 500, true);
 });
 
 // ---------- Status and the stubs ----------
