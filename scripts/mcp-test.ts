@@ -144,6 +144,9 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
 import { PAYWALL_WHY, PLAN_PRICE, TRIAL_UNLOCKS } from "../src/platform/paywall";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
+import { skillUseReport } from "../src/mcp/mcp-skill-use";
+import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
+import { skillUseSection } from "../src/platform/pages/admin-metrics";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS, TRIAL_LINK_CHECKOUTS_PER_DAY } from "../src/mcp/mcp-account";
@@ -267,6 +270,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 // The store a connection came from (?ref= on the MCP address)
 main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"));
+// Which clients load the skills (mcp-skill-use.ts)
+main.exec(readFileSync(join(ROOT, "migrations/0074_mcp_skill_use.sql"), "utf8"));
 // The first company a brand-new founder chose on the consent page
 main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -602,7 +607,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
       "testAppWrite", "shareLinks",
       // What the platform covers for the business, and other MCP servers for its gaps (fit.ts)
-      "businessFit",
+      "businessFit", "readSkill",
       // How a page looks (app-browser.ts)
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
@@ -6143,10 +6148,38 @@ await test("skills over MCP: initialize declares the extension and resources; sk
   assert.equal((await call(MCP_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skills/list" }) })).status, 401);
 });
 
+await test("readSkill: the skills as a tool for clients without skills over MCP (list, SKILL.md with its files, one file, errors); skill use is counted per connection (declared at initialize, protocol reads, tool reads) for /admin/metrics", async () => {
+  const s = await initSession(sk.access_token);
+  const list = (await sessionTool(sk.access_token, s.sid, "readSkill")).json;
+  assert.deepEqual(list.skills.map((x: any) => x.skill), [...SKILL_NAMES]);
+  assert.ok(list.skills.every((x: any) => x.for.length > 30));
+  const start = (await sessionTool(sk.access_token, s.sid, "readSkill", { skill: "start-my-business" })).json;
+  assert.equal(start.file, "SKILL.md");
+  assert.match(start.text, /^---\nname: start-my-business/);
+  assert.ok(start.files.includes("landing-page.md"), JSON.stringify(start.files));
+  const page = (await sessionTool(sk.access_token, s.sid, "readSkill", { skill: "start-my-business", file: "landing-page.md" })).json;
+  assert.equal(page.file, "landing-page.md");
+  assert.equal(page.text, brandText(SKILL_SOURCES["start-my-business"]["landing-page.md"], DEFAULT_BRAND), "the same bytes as skill://");
+  const missing = await sessionTool(sk.access_token, s.sid, "readSkill", { skill: "launch", file: "../grow/SKILL.md" });
+  assert.match(missing.json.error, /launch has no file grow\/SKILL\.md|launch has no file \.\.\/grow/);
+  // Counted: a client that declares the extension, reads over MCP and with the tool
+  const withExt = await rpc(sk.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: { extensions: { "io.modelcontextprotocol/skills": {} } }, clientInfo: { name: "x", version: "1" } } });
+  await withExt.json();
+  await rpc(sk.access_token, { jsonrpc: "2.0", id: 2, method: "skills/get", params: { uri: "skill://grow/SKILL.md" } });
+  await rpc(sk.access_token, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "skill://grow/SKILL.md" } });
+  const row = main.prepare(`SELECT * FROM mcp_skill_use WHERE grant_id = ?`).get(sk.grant) as any;
+  assert.ok(row, "a row for the connection");
+  assert.ok(row.sessions >= 2 && row.declared === 1 && row.reads >= 2 && row.tool_reads === 4, JSON.stringify(row));
+  const report = await skillUseReport(env.DB);
+  const mine = report.find((r) => r.connections > 0 && r.viaTool > 0);
+  assert.ok(mine && mine.declared >= 1 && mine.viaProtocol >= 1, JSON.stringify(report));
+  assert.match(skillUseSection(report), /Skills by client.*Never read/s);
+});
+
 await test("skills over MCP: the instructions and whoami name the skill for the company's stage (no company: start; live website without sign-ups: grow)", async () => {
   const none = await initSession(skNone.access_token);
   assert.match(none.body.result.instructions, /Now: start-my-business \(The founder has no company yet\)/);
-  assert.match(none.body.result.instructions, /skill:\/\/<skill>\/SKILL\.md/);
+  assert.match(none.body.result.instructions, /Where skills don't load, call readSkill \{skill\}/);
   const w0 = await sessionTool(skNone.access_token, none.sid, "whoami");
   assert.equal(w0.json.nextSkill.skill, "start-my-business");
 

@@ -125,6 +125,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   shareLinks: read("Share Links"),
   // Only counts what the founder's business needs (business-fit.ts)
   businessFit: read("Business Fit and Other Tools"),
+  readSkill: read("Read a Skill"),
   // A new slug changes the website and email addresses; the old ones stop
   updateCompany: destructive("Update Company", true, true),
 

@@ -17,6 +17,7 @@ import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../tri
 import { retentionReport, type RetentionReport } from "../retention";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
 import { gapReport, type GapReport, type GapRow } from "../business-fit";
+import { skillUseReport, type SkillUseRow } from "../../mcp/mcp-skill-use";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -341,6 +342,20 @@ export function gapSection(r: GapReport | null): string {
 <p class="note">Hit by: companies (hits). In fit: companies whose business type has it. Types: ${types || "none"}. JSON: /admin/api/gaps</p>${other}`;
 }
 
+/** Which clients load the skills (mcp-skill-use.ts): per client, the
+ *  connections of the last 30 days and how they got the skills. */
+export function skillUseSection(rows: SkillUseRow[] | null): string {
+  const head = `<h2>Skills by client</h2>`;
+  if (!rows) return head + '<p class="note">Not available (migration 0074 not applied, or the query failed).</p>';
+  if (!rows.length) return head + '<p class="note">No connections counted yet.</p>';
+  const body = rows
+    .map((r) => `<tr><td>${esc(r.client)}</td><td>${r.connections}</td><td>${r.sessions}</td><td>${r.declared}</td><td>${r.viaProtocol}</td><td>${r.viaTool}</td><td>${r.never}</td></tr>`)
+    .join("");
+  return `${head}
+<div class="box"><table><thead><tr><th>Client, 30 d</th><th>Connections</th><th>Sessions</th><th>Declares skills</th><th>Read over MCP</th><th>Read with readSkill</th><th>Never read</th></tr></thead><tbody>${body}</tbody></table></div>
+<p class="note">Declares skills: the client sent the skills extension at initialize. Read over MCP: skills/list, skills/get or skill:// resources. A connection that never reads one works without our skills.</p>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -464,6 +479,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("gap report failed", String(e).slice(0, 200));
     return null;
   });
+  const skillUse = await skillUseReport(env.DB).catch((e) => {
+    console.error("skill use report failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -532,6 +551,7 @@ ${subs ? `<div class="kpis">
 ${retentionSection(retention, trialReport?.trials ?? null)}
 ${countrySection(countries)}
 ${gapSection(gaps)}
+${skillUseSection(skillUse)}
 <h2>All time</h2>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
