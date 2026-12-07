@@ -656,12 +656,15 @@ async function issueTokens(db: D1Database, grant: { id: string; client_id: strin
   const refresh = randomToken("oprt_");
   const now = Date.now();
   const answer = { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: MCP_SCOPE };
+  const sealed = { ...answer, issued_at: now };
   const ins = `INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`;
   await db.batch([
     db.prepare(ins).bind(await hashOf(access), "access", grant.id, grant.client_id, resource, now + ACCESS_TTL_MS, now),
     db.prepare(ins).bind(await hashOf(refresh), "refresh", grant.id, grant.client_id, resource, now + REFRESH_TTL_MS, now),
     ...(rotated
-      ? [db.prepare(`UPDATE mcp_token SET grace_box = ? WHERE token_hash = ? AND kind = 'refresh'`).bind(await sealGrace(rotated, answer), await hashOf(rotated))]
+      ? [db.prepare(`UPDATE mcp_token SET grace_box = ? WHERE token_hash = ? AND kind = 'refresh'`).bind(await sealGrace(rotated, sealed), await hashOf(rotated)),
+          // Older answers of this grant are past their window: gone
+          db.prepare(`UPDATE mcp_token SET grace_box = NULL WHERE grant_id = ? AND kind = 'refresh' AND grace_box IS NOT NULL AND used_at < ?`).bind(grant.id, now - REFRESH_GRACE_MS)]
       : [])
   ]);
   return json(answer);
@@ -771,7 +774,9 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
         .bind(await hashOf(next), t.grant_id)
         .first();
       if (!fresh || !(await liveGrant(db, t.grant_id))) return null;
-      return json(answer);
+      const { issued_at, ...out } = answer as Record<string, unknown> & { issued_at?: number };
+      const left = Math.max(0, Math.floor((Number(issued_at) + ACCESS_TTL_MS - Date.now()) / 1000));
+      return json({ ...out, expires_in: Number.isFinite(left) ? left : out.expires_in });
     };
     if (t.used_at) return (await retry(Number(t.used_at), t.grace_box)) ?? reuse();
     if (Number(t.expires_at) <= Date.now()) return oauthError("invalid_grant", "The refresh token expired");
@@ -780,7 +785,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     if (!took) {
       // Two requests at once: the other one is issuing; its answer may be sealed by now
       const again = await db.prepare(`SELECT used_at, grace_box FROM mcp_token WHERE token_hash = ?`).bind(h).first<{ used_at: number | null; grace_box: string | null }>();
-      return (await retry(again?.used_at ?? null, again?.grace_box ?? null)) ?? oauthError("invalid_grant", "This refresh token is being used by another request. Try again in a moment.");
+      return (await retry(again?.used_at ?? null, again?.grace_box ?? null)) ?? new Response(JSON.stringify({ error: "temporarily_unavailable", error_description: "This refresh token is being used by another request. Try again in a moment." }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "2" } });
     }
     const grant = await liveGrant(db, t.grant_id);
     if (!grant) return oauthError("invalid_grant", "This connection was revoked");
@@ -994,6 +999,8 @@ export async function pruneMcpAuth(db: D1Database): Promise<void> {
   const iso = new Date(now).toISOString();
   await db.prepare(`DELETE FROM mcp_code WHERE expires_at < ?`).bind(now - 86400_000).run();
   await db.prepare(`DELETE FROM mcp_token WHERE expires_at < ?`).bind(now).run();
+  // Sealed refresh answers past their retry window (REFRESH_GRACE_MS)
+  await db.prepare(`UPDATE mcp_token SET grace_box = NULL WHERE grace_box IS NOT NULL AND used_at < ?`).bind(now - REFRESH_GRACE_MS).run();
   await db
     .prepare(
       `UPDATE mcp_grant SET revoked_at = ?1 WHERE revoked_at IS NULL AND created_at < ?2

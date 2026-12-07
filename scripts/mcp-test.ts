@@ -877,6 +877,7 @@ await test("an expired access token is refused; the refresh token rotates; a ref
   assert.equal((await rpc(t2.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200, "still connected");
   const box = q(`SELECT grace_box FROM mcp_token WHERE kind = 'refresh' AND grace_box IS NOT NULL`)[0]?.grace_box as string;
   assert.ok(box && !box.includes(t2.refresh_token.slice(5, 20)), "the answer is stored sealed, not readable");
+  assert.ok(t2b.expires_in <= t2.expires_in && t2b.expires_in > t2.expires_in - 60, "expires_in counts from the first answer");
   // Past the window: reuse revokes, as before
   main.prepare(`UPDATE mcp_token SET used_at = used_at - 61000 WHERE kind = 'refresh' AND used_at IS NOT NULL`).run();
   const reused = await refresh(refresh_token);
@@ -896,6 +897,8 @@ await test("refresh grace: a retry after the new refresh token was used is real 
   const t2 = (await (await refresh(c.refresh_token)).json()) as any;
   const t3 = (await (await refresh(t2.refresh_token)).json()) as any;
   assert.ok(t3.refresh_token, "the chain moved on");
+  const stale = q(`SELECT COUNT(*) AS n FROM mcp_token WHERE grace_box IS NOT NULL AND used_at < ?`, Date.now() - 61000)[0].n;
+  assert.equal(stale, 0, "no sealed answer outlives its window by more than one rotation");
   const late = await refresh(c.refresh_token);
   assert.equal(late.status, 400, "the first token's answer is no longer fresh: reuse");
   assert.equal((await rpc(t3.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401, "the grant stopped");
