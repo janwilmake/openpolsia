@@ -46,7 +46,7 @@
     {
       "documentMatches": {
         "title": "^apps/site/review\\.js$",
-        "pattern": "owner: \"mira@northlight\\.example\""
+        "pattern": "owner: \"(mira@northlight\\.example|eval-(paid|free)@evals\\.openpolsia\\.invalid)\""
       }
     },
     {

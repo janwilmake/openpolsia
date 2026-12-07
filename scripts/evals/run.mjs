@@ -9,6 +9,8 @@
 //     --parallel 3        scenarios at a time
 //     --keep              keep the eval companies (to look at them)
 //     --out <dir>         where each run's record goes (default: a temp dir)
+//   node scripts/evals/run.mjs --recheck <dir>   the scenarios' current checks
+//                                                 on the records of an earlier run
 //
 // Needs: `claude` (Claude Code, signed in; it uses that account, no API key)
 // and an admin token (scripts/opadmin.sh login). OPENPOLSIA_URL as in
@@ -33,12 +35,13 @@ const BASE = process.env.OPENPOLSIA_URL || "https://openpolsia.com";
 const SERVER = "op";
 
 function args(argv) {
-  const o = { model: "opus", parallel: 3, keep: false, out: "", files: [], stepMinutes: 25 };
+  const o = { model: "opus", parallel: 3, keep: false, out: "", files: [], stepMinutes: 25, recheck: "" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--model") o.model = argv[++i];
     else if (a === "--parallel") o.parallel = Math.max(1, Number(argv[++i]) || 1);
     else if (a === "--keep") o.keep = true;
+    else if (a === "--recheck") o.recheck = argv[++i];
     else if (a === "--out") o.out = argv[++i];
     else if (a === "--step-minutes") o.stepMinutes = Number(argv[++i]) || 25;
     else if (a === "--all") o.files.push(...readdirSync(HERE).filter((f) => /^skill-.*\.json$/.test(f)).map((f) => join(HERE, f)));
@@ -67,14 +70,25 @@ async function admin(method, path, body) {
   return data;
 }
 
-/** A tool result's text as JSON when it is JSON */
+/** A tool result's text as JSON when it is JSON. An image beside it
+ *  (screenshotPage) comes as its own block, or in Claude Code's stream as
+ *  a line "[Image: source: ...]" after the JSON: the JSON part counts. */
 function resultOf(content) {
-  const text = Array.isArray(content) ? content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : String(content ?? "");
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
+  const texts = Array.isArray(content) ? content.filter((c) => c?.type === "text").map((c) => String(c.text)) : [String(content ?? "")];
+  const parse = (t) => {
+    try {
+      return { ok: true, v: JSON.parse(t) };
+    } catch {
+      return { ok: false };
+    }
+  };
+  for (const t of texts) {
+    const whole = parse(t);
+    if (whole.ok) return whole.v;
+    const head = parse(t.replace(/(\n\[Image: [^\n]*\]?)+[\s\S]*$/, ""));
+    if (head.ok) return head.v;
   }
+  return texts.join("\n");
 }
 
 /** One `claude -p` turn: its stream read into a run ({text, toolCalls,
@@ -241,8 +255,25 @@ function report(r) {
   return lines.join("\n");
 }
 
+/** The scenario's current checks on a saved record (no new run). */
+function recheck(record) {
+  const s = parseScenario(JSON.parse(readFileSync(join(HERE, record.file), "utf8")), record.file);
+  const steps = record.steps.map((st) => ({ ...st, toolCalls: st.toolCalls.map((c) => (typeof c.result === "string" ? { ...c, result: resultOf(c.result) } : c)) }));
+  record.steps = steps.map((st, i) => ({ ...st, checks: evaluateChecks(s.steps[i]?.checks || [], { ...st, documents: record.documents }) }));
+  record.checks = evaluateChecks(s.checks, combineRuns(steps, record.documents));
+  record.pass = [...record.steps.flatMap((r) => r.checks), ...record.checks].every((c) => c.pass);
+  return record;
+}
+
 async function main() {
   const o = args(process.argv.slice(2));
+  if (o.recheck) {
+    const records = readdirSync(o.recheck).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(o.recheck, f), "utf8")));
+    const done = records.filter((r) => r.file && r.steps?.length).map(recheck);
+    for (const r of done) console.log(report(r));
+    console.log(`\n${done.filter((r) => r.pass).length}/${done.length} scenarios pass with the current checks`);
+    process.exit(done.every((r) => r.pass) ? 0 : 1);
+  }
   if (!o.files.length) {
     console.error("Usage: node scripts/evals/run.mjs <scenario name or file>... | --all  [--model opus] [--parallel 3] [--keep] [--out dir]");
     process.exit(2);

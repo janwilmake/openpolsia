@@ -279,6 +279,12 @@ await test("cms: the pages show the blocks (defaults, escaped, line breaks); /ad
     assert.equal(emails[0].from, "Bakery De Vries <hello@bakery.example>");
     assert.match(emails[0].subject, /Your sign-in link for Bakery De Vries/);
     assert.match(emails[0].text, /works once, for 15 minutes/);
+    // testAppWrite (the founder's AI) posts as the app's own page: the form takes it
+    emails.length = 0;
+    const tested = (await t.c.apps.test({ name: "site", path: "/auth/email", method: "POST", body: "email=owner%40bakery.example", contentType: "application/x-www-form-urlencoded" }, "acme")) as any;
+    assert.equal(tested.error, undefined, String(tested.error));
+    assert.notEqual(tested.status, 403, "testAppWrite isn't refused by the sign-in form");
+    assert.equal(emails.length, 1, "the sign-in email of a testAppWrite");
     // A form from another site (or another app on the apps domain): refused
     assert.equal((await t.req("/auth/email", { ...form({ email: "owner@bakery.example" }), origin: "https://evil.example" })).status, 403);
     assert.equal((await t.req("/auth/email", { ...form({ email: "owner@bakery.example" }), headers: { "sec-fetch-site": "same-site" } })).status, 403);
@@ -681,7 +687,11 @@ await test("monthly report: the scheduled task's prompt runs unattended on its c
   assert.match(p, /^1\. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami\b[^\n]*; never call switchCompany\b/m);
   assert.match(p, /Never sendMail in this run/);
   for (const tool of ["getAnalytics", "listPosts", "stripeStatus", "queryAppDb", "readFile", "proposeCard"]) assert.ok(p.includes(tool), tool);
-  assert.match(p, /proposeCard kind email_reply/);
+  // A connected agent can't make an email_reply card (cards.ts): a decision
+  // card, and the founder's Claude sends it after the approval
+  assert.match(p, /proposeCard kind decision\b/);
+  assert.doesNotMatch(text, /email_reply/);
+  assert.match(text, /take to, subject and body from the card as `pendingApprovals` shows them, `decideCard` approve, then `sendMail` them/);
   assert.match(p, /never estimate/);
   assert.match(text, /cron `7 8 1 \* \*`/);
   assert.match(text, /`sendMail` it to the client only after their yes/);
