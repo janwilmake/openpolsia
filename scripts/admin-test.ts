@@ -27,6 +27,7 @@ import { planMoveStripe, planMoveOf, monthlyOf, type PlanSubscription } from "..
 import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
+import { grantForAccessToken } from "../src/mcp/mcp-oauth";
 import { signupSources, sourceGroup } from "../src/platform/signup-source";
 import { countrySection, retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
 import { countryOf, countryReport, recordCountry } from "../src/platform/founder-country";
@@ -166,6 +167,7 @@ async function main() {
     ["POST", "/admin/api/eval/company"],
     ["GET", "/admin/api/eval/companies"],
     ["DELETE", "/admin/api/eval/company/co1"],
+    ["POST", "/admin/api/eval/company/co1/mcp-token"],
     ["GET", "/admin/api/company/co1/apps/site/logs"],
     ["POST", "/admin/api/company/co1/stripe/fee-rate"]
   ];
@@ -306,11 +308,23 @@ async function main() {
   ok(free.status === 200, "a free eval company");
   const listed = await call("GET", "/admin/api/eval/companies");
   ok(listed.data.companies.length === 2, "eval companies listed");
+  // An MCP token for an eval run: only for eval companies, pinned to it
+  const noTok = await call("POST", "/admin/api/eval/company/co1/mcp-token");
+  ok(noTok.status === 404 && !(main.prepare(`SELECT COUNT(*) AS n FROM mcp_grant WHERE company_id = 'co1'`).get() as any).n, "eval token: refused for a customer company (no grant made)");
+  const tok = await call("POST", `/admin/api/eval/company/${made.data.id}/mcp-token`);
+  ok(tok.status === 200 && /^opev_/.test(tok.data.token) && tok.data.mcp === "https://openpolsia.com/mcp", "eval token: made, for the /mcp resource", tok.data);
+  const tokRow = main.prepare(`SELECT g.user_id, g.company_id, g.client_id, t.expires_at, t.resource FROM mcp_grant g JOIN mcp_token t ON t.grant_id = g.id WHERE g.revoked_at IS NULL AND g.company_id = ?`).all(made.data.id) as any[];
+  ok(tokRow.length === 1 && tokRow[0].user_id === EVAL_USER_IDS.paid && tokRow[0].client_id === "eval-runner" && tokRow[0].expires_at < Date.now() + 4 * 3600_000, "eval token: the eval owner's grant, pinned to the company, one short-lived token", tokRow);
+  const grantFor = await grantForAccessToken(DB, tok.data.token, "https://openpolsia.com/mcp");
+  ok("grant" in grantFor && grantFor.grant.company_id === made.data.id, "eval token: works on /mcp for that company");
+  const tok2 = await call("POST", `/admin/api/eval/company/${made.data.id}/mcp-token`);
+  ok(tok2.status === 200 && "error" in (await grantForAccessToken(DB, tok.data.token, "https://openpolsia.com/mcp")), "eval token: a new one revokes the earlier one");
   const refuse = await call("DELETE", "/admin/api/eval/company/co1");
   ok(refuse.status === 404 && (main.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE id = 'co1'`).get() as any).n === 1, "DELETE refuses a customer company (and leaves it alone)");
   const del = await call("DELETE", `/admin/api/eval/company/${made.data.id}`);
   ok(del.status === 200 && (main.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`).get(made.data.id) as any).n === 0, "DELETE removes an eval company");
   ok((main.prepare(`SELECT deleted_at FROM eval_company WHERE id = ?`).get(made.data.id) as any).deleted_at, "the eval_company row stays (marked deleted)");
+  ok("error" in (await grantForAccessToken(DB, tok2.data.token, "https://openpolsia.com/mcp")), "DELETE revokes its eval token");
   ok((await call("DELETE", `/admin/api/eval/company/${made.data.id}`)).status === 404, "deleting it again: not found");
 
   // ---------- Metrics leave eval companies out ----------

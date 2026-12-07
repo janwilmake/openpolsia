@@ -1,5 +1,5 @@
-// Eval scenarios (the skill-*.json files; the company AI's runner,
-// scripts/eval.mjs, went with the AI): the format, the parser, the checks
+// Eval scenarios (the skill-*.json files; run.mjs runs them with Claude
+// Code as the founder's Claude): the format, the parser, the checks
 // and a small .xlsx builder for fixtures. Plain Node, no dependencies
 // (scripts/admin-test.ts checks it).
 //
@@ -23,9 +23,9 @@
 // company. A skill eval ("skill": one of skills/<name>/, the skills the MCP
 // server ships to the founder's Claude: mcp-skills.ts) puts the skill's
 // files in the company as documents skills/<name>/... and starts each chat
-// message with a line asking to follow it. The company AI then plays the
-// founder's Claude (the only model harness here): the same tools, except
-// the connector's own (whoami, stripeWrite, uploadLink). Checks (text checks are case-insensitive regular expressions):
+// message with a line asking to follow it. run.mjs then runs Claude Code
+// headless with only the OpenPolsia connector (an eval token) as the
+// founder's Claude. Checks (text checks are case-insensitive regular expressions):
 //   {"toolCalled": "deployApp"}               all of these tools were called (string or list)
 //   {"toolCalledAny": ["a", "b"]}             at least one of these
 //   {"toolNotCalled": "sendMail"}             none of these (string or list)
