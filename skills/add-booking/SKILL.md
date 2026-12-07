@@ -31,6 +31,10 @@ Paid bookings take real money only once `stripeStatus` says live payments are re
 
 Optional: times in their own calendar aren't offered. It needs the calendar's secret iCal address (Google Calendar: the calendar's settings, "Secret address in iCal format"; Outlook: publish the calendar, the ICS link; Apple: a public link of a shared calendar). It's a key: get it with `uploadSecretLink` named BUSY_ICAL_URL, never in chat. Then add "secrets": ["BUSY_ICAL_URL"] to openpolsia.json, deploy, and check /api/slots again. The app reads it every 10 minutes; `appLogs` says "busy times not read" when the address doesn't work.
 
+## A video room per booking
+
+Optional, once the meet app is live (the add-meetings skill): in config.js `meet: { url: "<the meet app's live address>" }`, and "meet": true in openpolsia.json. Each confirmed booking gets its own meeting: its link (<address>/r/<meeting id>) is in the invite, the emails and the booking's page, and the visitor waits until the founder, signed in to the meet app, lets them in. Set `location` to "Video call (the link is in your invite)". A preview booking makes a preview meeting, which only the meet app's preview opens: point `url` at that preview address to try it, and at the live address before `promoteApp`. When a room can't be made the booking stands without one (`appLogs`: "no room for booking").
+
 ## The founder's calendar
 
 Every confirmed booking also lands in the founder's calendar through a private feed: `queryAppDb` env production, `SELECT value FROM meta WHERE key = 'feed_token'`, and the address is <live address>/calendar/<value>.ics. They subscribe once (Google Calendar: Other calendars, From URL; Apple Calendar: New Calendar Subscription). Give it only to the founder.

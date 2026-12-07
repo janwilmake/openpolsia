@@ -27,7 +27,8 @@ export default {
   },
   price: null, // paid bookings: { amount: 5000, currency: "eur" } (in cents)
   cancelHours: 24, // visitors can cancel online until this many hours before
-  cancelNote: "" // the refund policy for paid bookings, in the founder's words
+  cancelNote: "", // the refund policy for paid bookings, in the founder's words
+  meet: null // a video room per booking: { url: "<the meet app's address>" } and "meet": true in openpolsia.json
 };
 ```
 
@@ -45,7 +46,7 @@ export default {
 ```js
 // The pages visitors see. All text is here: translate it to the site's
 // language when needed. Times show in the visitor's own time zone.
-import { googleLink } from "./lib.js";
+import { googleLink, roomLink } from "./lib.js";
 
 export const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -146,9 +147,10 @@ export function bookingView(b, cfg, base, canCancel) {
     conflict: "Your payment came in after the time was taken. " + cfg.business + " will contact you about another time or a refund."
   }[b.status];
   const ics = base + "/invite.ics?t=" + encodeURIComponent(b.token);
+  const room = b.status === "confirmed" ? roomLink(b, cfg) : null;
   const add =
     b.status === "confirmed"
-      ? `<p><a class="btn" href="${esc(googleLink(b, cfg))}" target="_blank" rel="noopener">Add to Google Calendar</a> <a class="btn" href="${esc(ics)}">Download invite (.ics)</a></p>`
+      ? `${room ? `<p><a class="btn primary" href="${esc(room)}">Join the call</a></p>` : ""}<p><a class="btn" href="${esc(googleLink(b, cfg))}" target="_blank" rel="noopener">Add to Google Calendar</a> <a class="btn" href="${esc(ics)}">Download invite (.ics)</a></p>`
       : "";
   const cancel = canCancel
     ? `<form method="post" action="${esc(base + "/cancel")}" onsubmit="return confirm('Cancel this booking?')"><input type="hidden" name="t" value="${esc(b.token)}"><button type="submit">Cancel booking</button></form>${cfg.cancelNote && b.amount ? `<p class="muted">${esc(cfg.cancelNote)}</p>` : ""}`

@@ -119,7 +119,7 @@ function templateFiles(): Record<string, string> {
 const TEMPLATE = templateFiles();
 
 /** config.js with test values (each replacement must find its line) */
-function config(o: { hours?: string; price?: string; owner?: string; cancelNote?: string } = {}) {
+function config(o: { hours?: string; price?: string; owner?: string; cancelNote?: string; meet?: string } = {}) {
   let c = TEMPLATE["config.js"];
   const swap = (re: RegExp, to: string) => {
     assert.match(c, re, `config.js has ${re}`);
@@ -129,12 +129,27 @@ function config(o: { hours?: string; price?: string; owner?: string; cancelNote?
   if (o.price) swap(/price: null,/, `price: ${o.price},`);
   if (o.owner) swap(/ownerEmail: "",/, `ownerEmail: ${JSON.stringify(o.owner)},`);
   if (o.cancelNote) swap(/cancelNote: ""/, `cancelNote: ${JSON.stringify(o.cancelNote)}`);
+  if (o.meet) swap(/meet: null/, `meet: { url: ${JSON.stringify(o.meet)} }`);
   return c;
 }
 
+// ---------- env.MEET, faked (the proxy itself: scripts/meetings-test.ts) ----------
+
+const meetCalls: { method: string; args: any[]; props: any }[] = [];
+let meetFails: string | null = null;
+let meetN = 0;
+const meetStub = (props: any) => ({
+  createMeeting: async (opts: any) => {
+    meetCalls.push({ method: "createMeeting", args: [structuredClone(opts)], props });
+    if (meetFails) throw new Error(meetFails);
+    return { id: `0b9b2d9e-0000-4000-8000-${String(++meetN).padStart(12, "0")}`, title: opts.title, notes: !!opts.notes };
+  }
+});
+
 /** A company with the booking app deployed as "book" (a preview). */
-async function setup(o: { config?: string; settings?: Record<string, unknown>; secrets?: Record<string, string>; stripe?: boolean } = {}) {
+async function setup(o: { config?: string; settings?: Record<string, unknown>; secrets?: Record<string, string>; stripe?: boolean; index?: string } = {}) {
   const c = fakeCompany();
+  c.hosts.exports.AppMeet = (x: any) => meetStub(x.props);
   c.sql.exec(SECRET_TABLE_SQL);
   for (const [name, value] of Object.entries(o.secrets || {})) {
     const r = await saveSecret(c.sql, "test-auth-secret", "c1", { name, value });
@@ -147,7 +162,7 @@ async function setup(o: { config?: string; settings?: Record<string, unknown>; s
     s.appEnv = async () => ({ STRIPE_API_HOST, STRIPE_KEY: "opsk_test_booking", STRIPE_WEBHOOK_SECRET: WHSEC });
     s.signature = async (_app: string, _env: string, payload: string) => stripeSignatureHeader(payload, WHSEC, Math.floor(Date.now() / 1000));
   }
-  const files: Record<string, string> = { ...TEMPLATE, "config.js": o.config ?? config() };
+  const files: Record<string, string> = { ...TEMPLATE, "config.js": o.config ?? config(), "index.js": o.index ?? TEMPLATE["index.js"] };
   const settings = o.settings ?? (() => {
     const j = JSON.parse(TEMPLATE["openpolsia.json"]);
     delete j.stripe;
@@ -728,6 +743,156 @@ await test("emails for free bookings, a reminder a day ahead by the cron (once; 
     assert.equal((await t.req(`/calendar/${"a".repeat(32)}.ics`)).status, 404);
   } finally {
     clock = Date.parse("2027-03-26T08:00:00Z");
+    t.c.cleanup();
+  }
+});
+
+// ---------- A video room per booking (config.js meet, env.MEET) ----------
+
+const MEET_URL = "https://meet--acme.openpolsia.app";
+const meetSettings = (o: { stripe?: boolean; meet?: boolean } = {}) => {
+  const j = { ...JSON.parse(TEMPLATE["openpolsia.json"]), email: true, ...(o.meet === false ? {} : { meet: true }) };
+  if (!o.stripe) delete j.stripe;
+  return j;
+};
+
+await test("meet: off by default, no env.MEET call and no room; with \"meet\" in openpolsia.json but not in config.js, none either", async () => {
+  meetCalls.length = 0;
+  for (const settings of [undefined, meetSettings()]) {
+    const t = await setup({ config: config({ owner: "founder@acme.example" }), ...(settings ? { settings } : {}) });
+    emails.length = 0;
+    try {
+      const link = linkOf(await t.bookForm("2027-03-29T07:00:00.000Z"));
+      const page = await (await t.req(link.pathname + link.search)).text();
+      assert.match(page, /You're booked/);
+      assert.ok(!/Join the call/.test(page));
+      assert.equal((await t.booking(idOf(link))).meeting_id, null);
+      const inv = (await (await t.req(link.pathname + "/invite.ics" + link.search)).text()).replace(/\r\n /g, "");
+      assert.match(inv, /\r\nLOCATION:Video call \(the link follows by email\)\r\n/);
+      for (const e of emails) assert.ok(!/Join the call/.test(e.text));
+    } finally {
+      t.c.cleanup();
+    }
+  }
+  assert.equal(meetCalls.length, 0);
+});
+
+await test("meet: a room per confirmed booking; its link in the invite, the emails, the Google link and the booking's page; a paid booking's only once paid", async () => {
+  meetCalls.length = 0;
+  const t = await setup({ config: config({ owner: "founder@acme.example", meet: MEET_URL + "/" }), settings: meetSettings() });
+  emails.length = 0;
+  try {
+    const link = linkOf(await t.bookForm("2027-03-29T07:00:00.000Z"));
+    const id = idOf(link);
+    assert.equal(meetCalls.length, 1);
+    assert.deepEqual(meetCalls[0].args[0], { title: "30-minute intro call with Ada Visitor", notes: true, followUp: { email: "ada@example.com", name: "Ada Visitor" } });
+    assert.deepEqual(meetCalls[0].props, { companyId: "c1", app: "book", env: "preview", tier: "paid" });
+    const b = await t.booking(id);
+    assert.match(b.meeting_id, /^0b9b2d9e-/);
+    const room = `${MEET_URL}/r/${b.meeting_id}`;
+    // The booking's page
+    const page = await (await t.req(link.pathname + link.search)).text();
+    assert.ok(page.includes(`<a class="btn primary" href="${room}">Join the call</a>`));
+    assert.ok(page.includes("location=" + encodeURIComponent(room)), "the Google link's place");
+    // The invite: the room is the place, and in the description
+    const inv = (await (await t.req(link.pathname + "/invite.ics" + link.search)).text()).replace(/\r\n /g, "");
+    assert.ok(inv.includes(`\r\nLOCATION:${room}\r\n`), inv);
+    assert.ok(inv.includes(`\r\nDESCRIPTION:Join the call: ${room}\\n\\nBooking: `));
+    // The emails: the visitor's (with the invite) and the founder's copy
+    assert.equal(emails.length, 2);
+    assert.ok(emails[0].text.includes(`Join the call: ${room}`));
+    assert.ok(Buffer.from(emails[0].attachments[0].content, "base64").toString("utf8").replace(/\r\n /g, "").includes(`LOCATION:${room}`));
+    assert.ok(emails[1].text.includes(room));
+    // The founder's calendar feed too
+    const [{ value: token }] = await t.rows("SELECT value FROM meta WHERE key = 'feed_token'");
+    assert.ok((await (await t.req(`/calendar/${token}.ics`)).text()).replace(/\r\n /g, "").includes(`LOCATION:${room}`));
+    // Cancelled: the cancellation has no room
+    await t.req(`/booking/${id}/cancel`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "t=" + link.searchParams.get("t") });
+    const cancel = (await (await t.req(link.pathname + "/invite.ics" + link.search)).text()).replace(/\r\n /g, "");
+    assert.match(cancel, /\r\nLOCATION:Video call \(the link follows by email\)\r\n/);
+    assert.ok(!emails[2].text.includes("Join the call"));
+    assert.equal(meetCalls.length, 1);
+  } finally {
+    t.c.cleanup();
+  }
+  // Paid: held while paying (no room), a room when the payment confirms it, once
+  meetCalls.length = 0;
+  const p = await setup({ config: config({ price: PRICE, owner: "founder@acme.example", meet: MEET_URL }), settings: meetSettings({ stripe: true }), stripe: true });
+  emails.length = 0;
+  try {
+    await p.bookForm("2027-03-30T08:00:00.000Z");
+    const s = lastSession();
+    const id = s.metadata.booking;
+    assert.equal(meetCalls.length, 0, "not while it's held");
+    sessions.set(s.id, paidNow(s));
+    await p.webhook("checkout.session.completed", sessions.get(s.id));
+    await p.webhook("checkout.session.completed", sessions.get(s.id));
+    assert.equal(meetCalls.length, 1, "once");
+    const b = await p.booking(id);
+    assert.equal(b.status, "confirmed");
+    assert.ok(emails[0].text.includes(`Join the call: ${MEET_URL}/r/${b.meeting_id}`));
+    // A reminder has it too
+    clock = Date.parse("2027-03-29T10:00:00Z");
+    assert.equal((await p.c.apps.runCronNow({ app: "book", name: "bookings", env: "preview" })).error, undefined);
+    assert.match(emails[emails.length - 1].subject, /^Reminder: /);
+    assert.ok(emails[emails.length - 1].text.includes(`Join the call: ${MEET_URL}/r/${b.meeting_id}`));
+  } finally {
+    clock = Date.parse("2027-03-26T08:00:00Z");
+    p.c.cleanup();
+  }
+});
+
+await test("meet: a room that can't be made leaves the booking as it is (logged); config.js meet without \"meet\": true says so", async () => {
+  meetCalls.length = 0;
+  meetFails = "This call is full: 10 people at most.";
+  const t = await setup({ config: config({ meet: MEET_URL }), settings: meetSettings() });
+  emails.length = 0;
+  try {
+    const link = linkOf(await t.bookForm("2027-03-29T07:00:00.000Z"));
+    const id = idOf(link);
+    const b = await t.booking(id);
+    assert.equal(b.status, "confirmed");
+    assert.equal(b.meeting_id, null);
+    assert.equal(meetCalls.length, 1);
+    assert.match(await (await t.req(link.pathname + link.search)).text(), /You're booked/);
+    assert.equal(emails.length, 1);
+    assert.ok(!emails[0].text.includes("Join the call"));
+    assert.ok((await t.logs()).includes(`error no room for booking ${id}: This call is full: 10 people at most.`));
+  } finally {
+    meetFails = null;
+    t.c.cleanup();
+  }
+  const n = await setup({ config: config({ meet: MEET_URL }), settings: meetSettings({ meet: false }) });
+  try {
+    const id = idOf(linkOf(await n.bookForm("2027-03-29T07:00:00.000Z")));
+    assert.equal((await n.booking(id)).status, "confirmed");
+    assert.ok((await n.logs()).includes(`error config.js has meet, but openpolsia.json has no "meet": true: no room for booking ${id}`));
+  } finally {
+    n.c.cleanup();
+  }
+});
+
+await test("meet: an install from before the room keeps its bookings (the column is added once, on the next start)", async () => {
+  const MIGRATION = /\n {4}\/\/ Added later[^\n]*\n[^\n]*ALTER TABLE booking ADD COLUMN meeting_id TEXT"\);/;
+  assert.match(TEMPLATE["index.js"], MIGRATION);
+  const t = await setup({ index: TEMPLATE["index.js"].replace(MIGRATION, "") });
+  try {
+    const before = idOf(linkOf(await t.bookForm("2027-03-29T07:00:00.000Z")));
+    const q = (await t.c.apps.queryDb({ name: "book", env: "preview", sql: "SELECT meeting_id FROM booking" })) as any;
+    assert.match(String(q.error), /no such column: meeting_id/, "the old table");
+    t.c.write("apps/book/index.js", TEMPLATE["index.js"]);
+    assert.equal((await t.c.apps.deploy({ name: "book" }, "acme")).error, undefined);
+    const link = linkOf(await t.bookForm("2027-03-29T08:00:00.000Z"));
+    assert.deepEqual(await t.rows("SELECT id, status, meeting_id FROM booking ORDER BY start_ms"), [
+      { id: before, status: "confirmed", meeting_id: null },
+      { id: idOf(link), status: "confirmed", meeting_id: null }
+    ]);
+    // And again (a restart): no second column, nothing lost
+    t.c.write("apps/book/page.js", TEMPLATE["page.js"] + "\n");
+    assert.equal((await t.c.apps.deploy({ name: "book" }, "acme")).error, undefined);
+    assert.equal((await t.rows("SELECT COUNT(*) AS n FROM booking"))[0].n, 2);
+    assert.match(await (await t.req(link.pathname + link.search)).text(), /You're booked/);
+  } finally {
     t.c.cleanup();
   }
 });

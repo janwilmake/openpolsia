@@ -5,8 +5,9 @@ Part of the booking app template (SKILL.md of this skill): apps/book/lib.js, cop
 ## apps/book/lib.js
 
 ```js
-// Time zones, free slots, busy times from an iCal feed, .ics invites and
-// Stripe's webhook signature. No state here: index.js has the database.
+// Time zones, free slots, busy times from an iCal feed, .ics invites, a
+// booking's video room and Stripe's webhook signature. No state here:
+// index.js has the database.
 const MIN = 60000;
 const DAY = 86400000;
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -180,6 +181,7 @@ const calendar = (method, events) =>
   ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Booking page//EN", "CALSCALE:GREGORIAN", "METHOD:" + method, ...events, "END:VCALENDAR"].map(fold).join("\r\n") + "\r\n";
 
 function event(b, cfg, cancelled) {
+  const room = cancelled ? null : roomLink(b, cfg);
   return [
     "BEGIN:VEVENT",
     "UID:" + b.id + "@booking",
@@ -188,8 +190,8 @@ function event(b, cfg, cancelled) {
     "DTSTART:" + stamp(b.start_ms),
     "DTEND:" + stamp(b.end_ms),
     "SUMMARY:" + text(cfg.title + " (" + cfg.business + ", " + b.name + ")"),
-    "DESCRIPTION:" + text((b.note ? b.note + "\n\n" : "") + "Booking: " + b.origin + "/booking/" + b.id + "?t=" + b.token),
-    "LOCATION:" + text(cfg.location),
+    "DESCRIPTION:" + text((b.note ? b.note + "\n\n" : "") + (room ? "Join the call: " + room + "\n\n" : "") + "Booking: " + b.origin + "/booking/" + b.id + "?t=" + b.token),
+    "LOCATION:" + text(room || cfg.location),
     cfg.ownerEmail ? "ORGANIZER;CN=" + quoted(cfg.business) + ":mailto:" + cfg.ownerEmail : null,
     "ATTENDEE;CN=" + quoted(b.name) + ";ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=FALSE:mailto:" + b.email,
     "STATUS:" + (cancelled ? "CANCELLED" : "CONFIRMED"),
@@ -208,8 +210,29 @@ export function invite(b, cfg) {
 export const feed = (bookings, cfg) => calendar("PUBLISH", ["X-WR-CALNAME:" + text(cfg.business + " bookings"), ...bookings.flatMap((b) => event(b, cfg, false))]);
 
 export function googleLink(b, cfg) {
-  const q = new URLSearchParams({ action: "TEMPLATE", text: cfg.title + " (" + cfg.business + ")", dates: stamp(b.start_ms) + "/" + stamp(b.end_ms), details: cfg.description || "", location: cfg.location || "" });
+  const q = new URLSearchParams({ action: "TEMPLATE", text: cfg.title + " (" + cfg.business + ")", dates: stamp(b.start_ms) + "/" + stamp(b.end_ms), details: cfg.description || "", location: roomLink(b, cfg) || cfg.location || "" });
   return "https://calendar.google.com/calendar/render?" + q;
+}
+
+// ---------- A video room per booking (config.js meet; the add-meetings skill) ----------
+
+// The room's address: the meet app's /r/<meeting id>, or null
+export const roomLink = (b, cfg) => (cfg.meet?.url && b.meeting_id ? cfg.meet.url.replace(/\/+$/, "") + "/r/" + b.meeting_id : null);
+
+// A meeting for a confirmed booking (env.MEET): its id, or null. The booking
+// stands without a room when none can be made.
+export async function makeRoom(env, cfg, b) {
+  if (!cfg.meet || !b || b.meeting_id) return b?.meeting_id || null;
+  if (!env.MEET) {
+    console.error(`config.js has meet, but openpolsia.json has no "meet": true: no room for booking ${b.id}`);
+    return null;
+  }
+  try {
+    return (await env.MEET.createMeeting({ title: cfg.title + " with " + b.name, notes: true, followUp: { email: b.email, name: b.name } })).id;
+  } catch (e) {
+    console.error(`no room for booking ${b.id}: ${e?.message || e}`);
+    return null;
+  }
 }
 
 // ---------- Stripe's webhook signature (Stripe-Signature: t=...,v1=...) ----------

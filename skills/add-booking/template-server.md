@@ -9,10 +9,11 @@ Part of the booking app template (SKILL.md of this skill): apps/book/index.js, c
 // booking per time (checked and saved in one transaction), .ics invites,
 // a cancel link, paid bookings through Stripe Checkout (the time is held
 // while the visitor pays, released when the payment expires), emails when
-// env.RESEND_KEY is there, and busy times from env.BUSY_ICAL_URL.
+// env.RESEND_KEY is there, busy times from env.BUSY_ICAL_URL, and a video
+// room per booking with config.js meet (env.MEET).
 import { DurableObject } from "cloudflare:workers";
 import CONFIG from "./config.js";
-import { freeSlots, parseBusy, invite, feed, validZone, googleLink, stripeSigned } from "./lib.js";
+import { freeSlots, parseBusy, invite, feed, validZone, googleLink, stripeSigned, makeRoom, roomLink } from "./lib.js";
 import { bookingPage, bookingView, message, when } from "./page.js";
 
 const MIN = 60000;
@@ -39,6 +40,8 @@ CREATE INDEX IF NOT EXISTS booking_start ON booking (start_ms);
 CREATE TABLE IF NOT EXISTS busy (start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))`);
+    // Added later (bookings made before keep theirs): a booking's video room
+    if (!this.sql.exec("PRAGMA table_info(booking)").toArray().some((c) => c.name === "meeting_id")) this.sql.exec("ALTER TABLE booking ADD COLUMN meeting_id TEXT");
     this.feedToken();
   }
 
@@ -183,6 +186,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     const link = `${url.origin}/booking/${id}?t=${token}`;
     if (!paid) {
       console.log(`booked ${id} at ${new Date(start).toISOString()}`);
+      await this.room(id);
       await this.notify(id, "confirmed");
       return isJson ? json({ status: "confirmed", url: link }) : Response.redirect(link, 303);
     }
@@ -251,7 +255,14 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       return !clash;
     });
     if (!ok) console.error(`booking ${b.id} was paid after its time was taken: refund it or offer another time`);
+    else await this.room(b.id);
     await this.notify(b.id, ok ? "confirmed" : "conflict");
+  }
+
+  // A confirmed booking's video room (config.js meet): kept on the booking
+  async room(id) {
+    const meetingId = await makeRoom(this.env, CONFIG, this.get(id));
+    if (meetingId) this.sql.exec("UPDATE booking SET meeting_id = ? WHERE id = ? AND meeting_id IS NULL", meetingId, id);
   }
 
   // /booking/<id>?t=<token> and its .ics, cancel and release
@@ -306,12 +317,14 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     const b = this.get(id);
     if (!this.env.RESEND_KEY || !b) return;
     const link = `${b.origin}/booking/${b.id}?t=${b.token}`;
+    const room = kind === "confirmed" || kind === "reminder" ? roomLink(b, CONFIG) : null;
     const subject = { confirmed: "Booked", cancelled: "Cancelled", reminder: "Reminder", conflict: "Payment received, time taken" }[kind] + `: ${CONFIG.title}, ${when(b.start_ms, b.tz || CONFIG.timeZone)}`;
     const lines = [
       kind === "conflict" ? `Your payment came in after this time was taken. ${CONFIG.business} will contact you about another time or a refund.` : null,
       `${CONFIG.title} with ${CONFIG.business}`,
       when(b.start_ms, b.tz || CONFIG.timeZone),
       CONFIG.location,
+      room ? `Join the call: ${room}` : null,
       "",
       kind === "cancelled" ? null : `Add it to your calendar: ${googleLink(b, CONFIG)}`,
       kind === "cancelled" ? null : `Or download the invite: ${b.origin}/booking/${b.id}/invite.ics?t=${b.token}`,
@@ -321,7 +334,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     await this.mail(b.email, subject, lines.filter((l) => l !== null).join("\n"), attach);
     if (CONFIG.ownerEmail && kind !== "reminder") {
       const who = `${b.name} <${b.email}>${b.note ? "\n\n" + b.note : ""}`;
-      await this.mail(CONFIG.ownerEmail, `[${kind}] ${b.name}, ${when(b.start_ms, CONFIG.timeZone)}`, `${who}\n\n${when(b.start_ms, CONFIG.timeZone)}\n${link}`, attach, b.email);
+      await this.mail(CONFIG.ownerEmail, `[${kind}] ${b.name}, ${when(b.start_ms, CONFIG.timeZone)}`, `${who}\n\n${when(b.start_ms, CONFIG.timeZone)}\n${room ? room + "\n" : ""}${link}`, attach, b.email);
     }
   }
 
