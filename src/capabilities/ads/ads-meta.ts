@@ -3,8 +3,9 @@
 // business portfolio "Code From Anywhere", app "Firmkit").
 //
 // Accounts: our one ad account (META_ADS_ACCOUNT_ID, default
-// act_377489783302502, in EUR: ads-fx.ts converts), each company's
-// campaigns named with it ("fk:<slug> ..."). Meta's target is an ad
+// act_377489783302502, in EUR: ads-fx.ts converts) carries only our own
+// company's ads (ADS_SHARED_ACCOUNT_COMPANY): Meta allows one end
+// advertiser per ad account (Developer Policies 10.5). Meta's target is an ad
 // account per company, but the API makes at most 5 ad accounts per
 // business; beyond that Meta's 2-tier model (a child business per client,
 // paid from our credit line) is "limited: contact your Meta
@@ -18,7 +19,7 @@
 // (META_ADS_PAGE_ID), the image, a link creative and the ad. Without a
 // Page the campaign and ad set are made and the ad waits (a note).
 import type { AdNetwork, AdsEnv, AdExt } from "./ad-network";
-import { adFetch, microsOfAmount } from "./ad-network";
+import { adFetch, microsOfAmount, sharedAccountFor } from "./ad-network";
 import { ADS_PAYOR } from "./ads-const";
 
 /** Graph API version (Dec 2026); META_API_VERSION overrides it, as for social. */
@@ -67,6 +68,10 @@ export const metaAds: AdNetwork = {
   unavailable(env) {
     return env.META_ADS_SYSTEM_TOKEN ? null : "not set up yet (Meta keys pending).";
   },
+  // Meta allows one advertiser per ad account: ours carries only our own company's ads
+  unavailableFor(env, companyId) {
+    return sharedAccountFor(env, companyId) ? null : "not available for this company yet: Meta allows one advertiser per ad account, and an account of its own comes with Meta's 2-tier access (pending).";
+  },
   notes(env) {
     return [
       "Link ads on Facebook and Instagram: a headline (40 characters), the text, an image from the company's files (1080x1080 or 1200x628).",
@@ -74,7 +79,8 @@ export const metaAds: AdNetwork = {
       "Runs in our Meta ad account for now (an ad account per company once Meta gives us 2-tier access)."
     ];
   },
-  async account(env) {
+  async account(env, company) {
+    if (!sharedAccountFor(env, company.id)) throw new Error("Meta isn't available for this company yet (an ad account of its own is needed).");
     const a = await meta(env, "GET", accountId(env), { fields: "currency,account_status" });
     if (Number(a?.account_status) !== 1) throw new Error(`Meta: the ad account isn't active (status ${a?.account_status})`);
     return { externalId: accountId(env), shared: true, currency: String(a?.currency || "USD") };

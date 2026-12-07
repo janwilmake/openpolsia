@@ -8,7 +8,8 @@
 // (CreateCustomerClient, in USD). The project's Explorer access level
 // can't create client accounts (Basic can): when Google refuses for that,
 // and GOOGLE_ADS_CUSTOMER_ID is set, the company's campaigns run in that
-// one client account instead, named with the company ("fk:<slug> ..."),
+// one client account instead (only for ADS_SHARED_ACCOUNT_COMPANY, our own
+// company: Google allows one end advertiser per account), named "fk:<slug> ...",
 // and no new try is made for an hour. GOOGLE_ADS_PER_COMPANY "0": the
 // shared account only. A new client account has no billing of its own
 // yet: its campaigns are made, but serve only once billing is set up.
@@ -19,7 +20,7 @@
 // Google shows the advertiser's verified name on ads (advertiser
 // verification, in the Ads UI; no API).
 import type { AdNetwork, AdsEnv, AdExt } from "./ad-network";
-import { adFetch, AdNetworkError } from "./ad-network";
+import { adFetch, AdNetworkError, sharedAccountFor } from "./ad-network";
 import { b64url } from "../../platform/encode";
 
 /** The current API version (Dec 2026); GOOGLE_ADS_API_VERSION overrides it. */
@@ -117,7 +118,8 @@ export const googleAds: AdNetwork = {
     ];
   },
   async account(env, company) {
-    const shared = sharedAccount(env);
+    // Only our own company's ads in the shared account (one advertiser per account)
+    const shared = sharedAccountFor(env, company.id) ? sharedAccount(env) : "";
     let refused = "";
     if (perCompany(env) && !(explorerUntil > Date.now() && shared)) {
       try {
@@ -130,13 +132,14 @@ export const googleAds: AdNetwork = {
       } catch (e) {
         // The project's access level can't make client accounts (Explorer):
         // our shared account, and no new try for an hour
-        if (!shared || !(e instanceof AdNetworkError) || !ACCESS_REFUSED.test(e.message)) throw e;
+        if (!(e instanceof AdNetworkError) || !ACCESS_REFUSED.test(e.message)) throw e;
+        if (!shared) throw new Error("Google Ads isn't available for this company yet: Google allows one advertiser per ad account, and making the company's own account needs Google's approval of our API access (pending).");
         explorerUntil = Date.now() + 3600_000;
         refused = e.message;
         console.log("ads: google client accounts refused, shared account used", e.message.slice(0, 200));
       }
     }
-    if (!shared) throw new Error("Google Ads: no shared account (GOOGLE_ADS_CUSTOMER_ID) and client accounts are off");
+    if (!shared) throw new Error("Google Ads isn't available for this company yet: an account of its own is needed (client accounts are off).");
     if (!/^\d{10}$/.test(shared)) throw new Error("Google Ads: GOOGLE_ADS_CUSTOMER_ID isn't a 10-digit account id");
     const r = await gads(env, `customers/${shared}/googleAds:search`, { query: "SELECT customer.currency_code FROM customer" }).catch((e) => {
       throw new Error(`${String((e as Error)?.message || e)}${refused ? ` (shared account ${shared}; a client account of our own was refused first: ${refused})` : ` (shared account ${shared})`}`);

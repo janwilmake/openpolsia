@@ -5,7 +5,7 @@
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
-//        purge {id}; forget-account {company, network}
+//        purge {id}; forget-account {company, network}; suspended {company, network, reason}
 //   GET  /admin/api/ads/snapchat/connect    Snap's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/snapchat/callback         back from Snap: the refresh token stored sealed
 //
@@ -15,7 +15,7 @@
 import { adminEmails, escapeHtml, type Env } from "../../platform/types";
 import type { Auth } from "../../platform/auth";
 import { sha256Hex, b64url } from "../../platform/encode";
-import { ADS } from "./ads-const";
+import { ADS, AD_NETWORKS, type AdNetworkId } from "./ads-const";
 import type { AdsEnv } from "./ad-network";
 import {
   NETWORKS,
@@ -27,6 +27,7 @@ import {
   getCampaign,
   launchCampaign,
   networksView,
+  recordSuspension,
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
@@ -68,6 +69,14 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
   if (path === "/admin/api/ads/campaign" && method === "POST") {
     const b = (await request.json().catch(() => ({}))) as Record<string, any>;
     const action = String(b.action || "");
+    if (action === "suspended") {
+      // A network suspended this company's account: recorded, no new account there for it or its owner
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
+      if (!company) return json({ error: "No such company" }, 404);
+      const network = String(b.network || "");
+      if (!(AD_NETWORKS as readonly string[]).includes(network) || !String(b.reason || "").trim()) return json({ error: "network and reason" }, 400);
+      return json(await recordSuspension(e, company.id, network as AdNetworkId, String(b.reason), actor.label));
+    }
     if (action === "draft" || action === "forget-account") {
       const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; slug: string }>();
       if (!company) return json({ error: "No such company" }, 404);
@@ -113,7 +122,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         if (row.status !== "closed") return json({ error: "Only a closed campaign is purged" }, 400);
         const r = await env.DB.prepare(`DELETE FROM ad_campaign WHERE id = ? AND status = 'closed'`).bind(row.id).run();
         return json({ purged: r.meta?.changes || 0 });
-      } else return json({ error: "action: draft, approve, launch, pause, resume, stop, read, sync, close, purge, forget-account" }, 400);
+      } else return json({ error: "action: draft, approve, launch, pause, resume, stop, read, sync, close, purge, forget-account, suspended" }, 400);
     } catch (err) {
       return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
     }

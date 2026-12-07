@@ -144,6 +144,11 @@ export interface Env {
   ADS?: string;
   ADS_LIVE?: string;
   ADS_KILL?: string;
+  /** The one company whose ads may run in our shared accounts (Google's
+   *  GOOGLE_ADS_CUSTOMER_ID, our Meta ad account): ours. The networks allow
+   *  one advertiser per ad account, so every other company needs an account
+   *  of its own there. Unset: nobody's ads use a shared account. */
+  ADS_SHARED_ACCOUNT_COMPANY?: string;
   /** Google Ads: the service account's JSON key (secret) of the Cloud
    *  project with Google Ads API access, our manager account (no dashes),
    *  and, while the project can't create client accounts (Explorer

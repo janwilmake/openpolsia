@@ -25,6 +25,7 @@ export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
       | "ADS"
       | "ADS_LIVE"
       | "ADS_KILL"
+      | "ADS_SHARED_ACCOUNT_COMPANY"
       | "GOOGLE_ADS_SA_JSON"
       | "GOOGLE_ADS_LOGIN_CUSTOMER_ID"
       | "GOOGLE_ADS_CUSTOMER_ID"
@@ -113,6 +114,8 @@ export interface AdNetwork {
   label: string;
   /** Why it can't be used now (keys missing, approval pending), or null */
   unavailable(env: AdsEnv): string | null;
+  /** Why this company can't use it now (an account of its own isn't possible yet), or null */
+  unavailableFor?(env: AdsEnv, companyId: string): string | null;
   /** What it shows, for the founder (DSA name, what's pending) */
   notes(env: AdsEnv): string[];
   /** The company's account: the existing one, or a new one (a client
@@ -129,6 +132,10 @@ export interface AdNetwork {
   remove(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<void>;
   stats(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<AdStats>;
 }
+
+/** Our shared accounts carry one advertiser's ads only (the networks'
+ *  rules): the company named in ADS_SHARED_ACCOUNT_COMPANY, ours. */
+export const sharedAccountFor = (env: AdsEnv, companyId: string) => !!env.ADS_SHARED_ACCOUNT_COMPANY && env.ADS_SHARED_ACCOUNT_COMPANY.trim() === companyId;
 
 /** A network's answer that wasn't OK, with its words for the logs. */
 export class AdNetworkError extends Error {
