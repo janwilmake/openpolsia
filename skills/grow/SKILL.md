@@ -1,6 +1,6 @@
 ---
 name: grow
-description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for short links with QR codes for print. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a short link or a QR code."
+description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for short links with QR codes for print, and forms and surveys. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a short link, a QR code, a survey or a form (feedback, a quote request, a registration)."
 ---
 
 # Grow
@@ -43,6 +43,7 @@ With the founder in the chat: propose them in two lines each and ask which one.
 Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan.
 
 - short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.
+- survey.md: a form of the founder's own questions (a customer survey, a quote request, a registration; the app "survey"): answers in the app's database by question id, optionally emailed to the founder.
 
 ## 4. Log
 

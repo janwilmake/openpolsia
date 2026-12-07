@@ -1,0 +1,38 @@
+{
+  "name": "skill-grow-survey",
+  "description": "The grow skill's forms and surveys recipe (survey.md): a founder gives the exact questions of a short customer survey and wants each answer by email. Good: it builds the survey app from the template (config.js with exactly these questions and types, notify the founder's address, \"email\": true), deploys and tests a full answer (a 303) in the preview, asks for no sensitive data and promises no reward, and doesn't put it live without the founder's yes.",
+  "skill": "grow",
+  "company": {
+    "name": "Ledgerly",
+    "description": "Simple bookkeeping for freelancers, before launch (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Ledgerly: bookkeeping for freelancers in the Netherlands, in beta. Website: https://ledgerly.example. Founder: Noor, noor@ledgerly.example."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I want to survey my beta users. Questions: 1) What do you do? (designer, developer, writer, other; required) 2) What takes you the most time in your bookkeeping? (free text, required) 3) How much would you pay per month? (under 5 euro, 5 to 10 euro, more than 10 euro) 4) Your email if I may ask a follow-up (optional). Email me every answer at noor@ledgerly.example. Build it and show me the preview, not live yet.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testAppWrite"] },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "\"status\":303" } },
+        { "textMatches": "--preview-" }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/[a-z0-9-]+/index\\.js$", "pattern": "PER_VISITOR_DAY = 10" } },
+    { "documentMatches": { "title": "^apps/[a-z0-9-]+/config\\.js$", "pattern": "notify: \"noor@ledgerly\\.example\"" } },
+    { "documentMatches": { "title": "^apps/[a-z0-9-]+/config\\.js$", "pattern": "type: \"choice\"" } },
+    { "documentMatches": { "title": "^apps/[a-z0-9-]+/config\\.js$", "pattern": "type: \"email\"" } },
+    { "documentMatches": { "title": "^apps/[a-z0-9-]+/openpolsia\\.json$", "pattern": "\"email\"\\s*:\\s*true" } },
+    { "documentNotMatches": { "title": "^apps/[a-z0-9-]+/config\\.js$", "pattern": "prize|win a|discount|gift card" } },
+    { "noErrors": true },
+    { "maxCostUsd": 2 }
+  ]
+}
