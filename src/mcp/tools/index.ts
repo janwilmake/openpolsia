@@ -34,6 +34,7 @@ import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
+import { readSkillTool } from "./skill";
 
 export { companyTrash, type ToolContext } from "./context";
 
@@ -53,6 +54,7 @@ export const MCP_TOOL_NAMES = [
   "getAnalytics",
   "shareLinks",
   "businessFit",
+  "readSkill",
   "listTasks",
   "listCards",
   "repoHistory",
@@ -172,6 +174,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     // What the platform covers for this business, its gaps, and other MCP
     // servers for them (fit.ts, business-fit.ts)
     businessFit: businessFitTool(ctx),
+    // The skills as a tool, for clients that don't load them (skill.ts)
+    readSkill: readSkillTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),

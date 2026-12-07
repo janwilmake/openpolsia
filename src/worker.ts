@@ -1,3 +1,4 @@
+import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, googleSignInRedirect } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
 import { movedPageHTML, movedNotice } from "./platform/pages/moved";
@@ -272,6 +273,7 @@ export default {
           .then(() => pruneMcpCalls(env.DB))
           .catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120)))
       );
+      ctx.waitUntil(pruneSkillUse(env.DB).catch((e) => console.log("skill use prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));

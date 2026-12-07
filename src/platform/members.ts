@@ -165,6 +165,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   listMail: "member",
   readMail: "member",
   businessFit: "member",
+  readSkill: "member",
   overview: "member",
   pendingApprovals: "member",
   // The work
