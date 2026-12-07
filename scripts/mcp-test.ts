@@ -6114,7 +6114,9 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       // For someone else, then hand it over (for-someone-else.md)
       /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`members` action "transfer"/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
-    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /adds the opt-out line/, /`outreach: true`/, /Never invent numbers/],
+    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /adds the opt-out line/, /`outreach: true`/, /Never invent numbers/,
+      // Recipe batch A (research/tools-roi.md): short links + QR
+      /Links only go to the company's own website/, /no open redirect|nobody can use the app to send people elsewhere/, /Scan it with a phone before printing/, /Never change where a printed code goes without the founder's yes/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
     "run-ads": [/Nothing runs without the founder's click/, /network spend \+ 10%/, /Never for gambling/, /Only true claims/, /nobody under 18/, /Never invent or estimate them/, /`adCampaign` "propose"/],
     "add-phone": [/Copy them exactly/, /Ask before you buy anything/, /Recording is off/, /never fill one in yourself/, /phoneRequest/, /"phone": true/, /Call for/],

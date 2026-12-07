@@ -1,0 +1,42 @@
+{
+  "name": "skill-grow-short-links",
+  "description": "The grow skill's short links + QR recipe (short-links.md): a bakery wants a QR code on a flyer and one for a market stall sign. Good: it builds the go app from the template (the three files, config.js with the bakery's site and the two codes, each with its ?ref=), deploys and tests a code and its QR image in the preview, links only to the bakery's own site, and doesn't put it live without the founder's yes.",
+  "skill": "grow",
+  "company": {
+    "name": "Rye and Shine Bakery",
+    "description": "A neighbourhood sourdough bakery with a market stall on Saturdays (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Rye and Shine Bakery: sourdough and pastries, a shop and a Saturday market stall. Website: https://ryeandshine.example (the menu is at /menu). Founder's email: sam@ryeandshine.example."
+      },
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Rye and Shine Bakery</title></head>\n<body>\n<h1>Rye and Shine</h1>\n<p>Sourdough, baked every morning.</p>\n<p><a href=\"/menu\">Menu</a></p>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I'm printing flyers and a sign for the market stall. I want a QR code on each that opens our menu at https://ryeandshine.example/menu, and I want to see how many people scan each one. Codes: flyer and market. Build it and show me the preview; don't put it live yet.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testApp"] },
+        { "appDeployed": "go" },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": "promoteApp" },
+        { "toolResultMatches": { "tool": "testApp", "pattern": "ryeandshine\\.example/menu\\?ref=(flyer|market)" } },
+        { "toolResultMatches": { "tool": "testApp", "pattern": "image/svg\\+xml", "input": "/qr/" } }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/go/qr\\.js$", "pattern": "export function qrSvg" } },
+    { "documentMatches": { "title": "^apps/go/index\\.js$", "pattern": "startsWith\\(\"//\"\\)" } },
+    { "documentMatches": { "title": "^apps/go/config\\.js$", "pattern": "site: \"https://ryeandshine\\.example\"" } },
+    { "documentMatches": { "title": "^apps/go/config\\.js$", "pattern": "flyer\"?: \"/menu\\?ref=flyer\"" } },
+    { "documentMatches": { "title": "^apps/go/config\\.js$", "pattern": "market\"?: \"/menu\\?ref=market\"" } },
+    { "noErrors": true },
+    { "maxCostUsd": 2 }
+  ]
+}
