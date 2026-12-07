@@ -93,7 +93,7 @@ Could a business run entirely through Firmkit? Per type, the gaps and a companio
 | 1 | Customer login (Google login and email links) and a client portal | R + P | 14 | S | Portal: batch D (#231); Google login and email links: #230, in review |
 | 2 | CMS: content edited without AI | R | 7 | S | Batch D (#231) |
 | 3 | Proposals and simple e-signatures | R | 8 | S | Batch D (#231) |
-| 4 | Agency pack: handover, white label (agency pricing later) | P | 7 | M | Handover built (multiplayer step 1, in review) |
+| 4 | Agency pack: handover, white label (agency pricing later) | P | 7 | M | Handover built (multiplayer step 1); live payments and bought domains in the client's name from day 1, so they move with the handover (8 Dec 2026, in review); the handover recipe next |
 | 5 | Team seats and roles | P | 10 | M | Built (multiplayer step 1, in review); attribution and approval limits next |
 | 6 | VAT (Stripe Tax, OSS) | P | 6 | S | Queued |
 | 7 | Paid ads, first-party | P | 8 | L | Top priority |

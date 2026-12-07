@@ -13,7 +13,9 @@
 // the fee by monthly revenue (the brackets, the monthly refund: idempotent,
 // safe to stop half way, never more than was kept, per currency); the
 // digital downloads recipe of skills/launch/downloads.md, its code as the
-// skill gives it, end to end in a preview (with env.FILES).
+// skill gives it, end to end in a preview (with env.FILES); live payments in
+// a client's name (setupPayments for: the emailed link, our setup page,
+// onboarded_by_email from account.updated, the maker kept out of the form).
 // Stripe is faked (no network); Node's SQLite stands in for D1 and the
 // company DO; app code really runs (scripts/app-fakes.ts).
 // Run: npm run check:stripe (scripts/check.mjs bundles it).
@@ -63,6 +65,7 @@ import { sha256Hex } from "../src/platform/encode";
 import { handleStripeApi, checkParams, isStripeApiUrl, stripeError, STRIPE_PROXY_LIMITS } from "../src/capabilities/payments/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/capabilities/payments/stripe-apps";
 import { approvalView } from "../src/capabilities/payments/stripe-approval-link";
+import { handlePaymentsSetupLink } from "../src/capabilities/payments/stripe-client-setup";
 import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/capabilities/payments/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
@@ -125,6 +128,9 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0043_stripe_fee_tiers.sql"), "utf8
 d1db.exec(readFileSync(join(ROOT, "migrations/0062_stripe_dispute_lost.sql"), "utf8"));
 d1db.exec("CREATE TABLE IF NOT EXISTS user_billing (user_id TEXT PRIMARY KEY, stripe_customer_id TEXT, subscription_status TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER DEFAULT 0)");
 d1db.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
+// Live payments in a client's name (0073 also adds to 0065's domains)
+d1db.exec(readFileSync(join(ROOT, "migrations/0065_domain_sales.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0073_client_name.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -1509,6 +1515,137 @@ await test("setupPayments: a founder-only card that opens Stripe with only what 
   // Without a company id the card actions refuse (never another DO's id)
   const blind = stripeCardActions({ env, sql: c1.sql, companyId: async () => null, stripe: c1.apps.stripe });
   await assert.rejects(Promise.resolve(blind[STRIPE_ONBOARD_ACTION]({ country: "NL" })), /isn't known/);
+});
+
+// ---------- Live payments in the client's name (setupPayments for) ----------
+
+d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('cl1', 'u1', 'Client Bakery', 'client-bakery', '2026-01-01')").run();
+const clientTools = () => stripeTools({ sql: c1.sql, env, companyId: "cl1", slug: () => "client-bakery", apps: c1.apps }) as any;
+const clientActions = () => stripeCardActions({ env, sql: c1.sql, companyId: async () => "cl1", stripe: c1.apps.stripe });
+const liveRow = (company: string) => d1db.prepare("SELECT * FROM stripe_account WHERE company_id = ? AND mode = 'live'").get(company) as any;
+const setupPage = (url: string, init: RequestInit = {}) => handlePaymentsSetupLink(new Request(url, { redirect: "manual", ...init }), env, new URL(url));
+let clientLink = "";
+
+await test("setupPayments for a client: the owner's card emails the client our link (never the founder); the account is made with the client's email", async () => {
+  assert.match(String((await run(clientTools().setupPayments, { country: "NL", for: { email: "not-an-email" } })).error), /for\.email/);
+  const out = await run(clientTools().setupPayments, { country: "be", for: { email: "Klant@Example.com ", name: "Kim Klant" } });
+  assert.ok(out.cardId, JSON.stringify(out));
+  assert.match(out.note, /never shown here/);
+  const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;
+  assert.equal(card.title, "Take payments in Kim Klant's name: we email them Stripe's verification");
+  const payload = JSON.parse(card.payload);
+  assert.deepEqual([payload.country, payload._for_email, payload._for_name, payload._action], ["BE", "klant@example.com", "Kim Klant", STRIPE_ONBOARD_ACTION]);
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "klant@example.com" } })).error), /already waiting/);
+  const n = emails.length;
+  const done = (await clientActions()[STRIPE_ONBOARD_ACTION](payload)) as any;
+  assert.equal(done.reply, undefined, "no link for the founder");
+  assert.match(done.result, /We emailed klant@example\.com the link to Stripe's verification .*you don't see their details/);
+  assert.ok(!/payments-setup/.test(done.result));
+  c1.sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", out.cardId);
+  // The live account: Express as always, the client's email prefilled
+  const create = calls.filter((c) => c.method === "POST" && c.path === "/v1/accounts" && c.headers.authorization === "Bearer sk_live_platform").pop()!;
+  assert.equal(create.body.get("email"), "klant@example.com");
+  assert.equal(create.body.get("country"), "BE");
+  assert.equal(create.body.get("controller[stripe_dashboard][type]"), "express");
+  assert.equal(create.body.get("metadata[openpolsia_company]"), "cl1");
+  const row = liveRow("cl1");
+  assert.deepEqual([row.onboarding_for_email, row.onboarding_for_name, row.onboarding_invited_by, row.onboarding_opened_at, row.onboarded_by_email], ["klant@example.com", "Kim Klant", "u1", null, null]);
+  // The email: to the client, from us, naming the company and who invited them
+  const sent = emails.slice(n);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].to, ["klant@example.com"]);
+  assert.equal(sent[0].subject, "Set up payments for Client Bakery");
+  assert.match(sent[0].text, /^Hi Kim,/);
+  assert.match(sent[0].text, /Ada Founder \(founder@acme\.example\) is building Client Bakery for you/);
+  assert.match(sent[0].text, /Ada Founder doesn't see these details/);
+  clientLink = sent[0].text.match(/https:\/\/openpolsia\.com\/payments-setup\/opps_[A-Za-z0-9_-]{43}/)![0];
+  assert.ok(clientLink);
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_setup_link WHERE company_id = 'cl1' AND revoked_at IS NULL").get()!.n, 1);
+});
+
+await test("the client's page: no sign-in; its button makes a fresh Stripe link each time; Stripe's return shows how it stands", async () => {
+  const page = await setupPage(clientLink);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Set up payments for Client Bakery/);
+  assert.match(html, /Whoever invited you doesn&#39;t see these details|Whoever invited you doesn't see these details/);
+  assert.match(html, /<form method="post" action="\/payments-setup\/opps_/);
+  assert.equal(liveRow("cl1").onboarding_opened_at, null, "only looking opens nothing");
+  const before = calls.length;
+  const go = await setupPage(clientLink, { method: "POST" });
+  assert.equal(go.status, 303);
+  assert.match(go.headers.get("location")!, /^https:\/\/connect\.stripe\.com\/setup\/e\/acct_live\d+\/x$/);
+  const link = calls.slice(before).find((c) => c.path === "/v1/account_links")!;
+  assert.equal(link.body.get("account"), liveRow("cl1").account_id);
+  assert.equal(link.body.get("return_url"), `${clientLink}?done=1`);
+  assert.equal(link.body.get("refresh_url"), clientLink, "an expired Stripe link comes back here for a fresh one");
+  assert.ok(liveRow("cl1").onboarding_opened_at, "opened");
+  assert.equal((await setupPage(clientLink, { method: "POST" })).status, 303, "again: a fresh one");
+  // Unknown and malformed tokens
+  assert.equal((await setupPage("https://openpolsia.com/payments-setup/opps_" + "x".repeat(43))).status, 404);
+  assert.equal((await setupPage("https://openpolsia.com/payments-setup/nope")).status, 404);
+  // Back from Stripe, not done yet: the button again
+  assert.match(await (await setupPage(`${clientLink}?done=1`)).text(), /Continue with Stripe/);
+});
+
+await test("once the client opened Stripe, the form is theirs: the founder's own-name setup and another client are refused; before, switching was fine", async () => {
+  // In the founder's own name: refused at the tool, at the card and on the owner's route
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE" })).error), /sent to klant@example\.com, who opened it: it stays theirs/);
+  const own = (await clientActions()[STRIPE_ONBOARD_ACTION]({ country: "BE" })) as any;
+  assert.match(own.error, /who opened it/);
+  assert.equal(own.close, true);
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "other@example.com" } })).error), /sent to klant@example\.com, who opened it/);
+  // The same client again: fine (a new link; the old one stops)
+  const again = (await clientActions()[STRIPE_ONBOARD_ACTION]({ country: "BE", _for_email: "klant@example.com", _for_name: "Kim Klant" })) as any;
+  assert.match(again.result, /We emailed klant@example\.com/);
+  assert.equal((await setupPage(clientLink)).status, 410, "the older link is revoked");
+  clientLink = emails.at(-1).text.match(/https:\/\/openpolsia\.com\/payments-setup\/opps_[A-Za-z0-9_-]{43}/)![0];
+  assert.ok(liveRow("cl1").onboarding_opened_at, "still opened (same person)");
+  // Before anyone opened it, the founder could switch: another company shows it
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('cl2', 'u1', 'Switch Co', 'switch-co', '2026-01-01')").run();
+  const sw = () => stripeCardActions({ env, sql: c1.sql, companyId: async () => "cl2", stripe: c1.apps.stripe });
+  await sw()[STRIPE_ONBOARD_ACTION]({ country: "NL", _for_email: "first@example.com" });
+  await sw()[STRIPE_ONBOARD_ACTION]({ country: "NL", _for_email: "second@example.com" });
+  assert.equal(liveRow("cl2").onboarding_for_email, "second@example.com", "another client before anyone opened it");
+  const emailUpdate = calls.filter((c) => c.method === "POST" && c.path === `/v1/accounts/${liveRow("cl2").account_id}`).pop()!;
+  assert.equal(emailUpdate.body.get("email"), "second@example.com", "Stripe's email is the new client's");
+  const mine = (await sw()[STRIPE_ONBOARD_ACTION]({ country: "NL" })) as any;
+  assert.match(mine.reply.url, /^https:\/\/connect\.stripe\.com\//, "the founder's own name after all");
+  assert.equal(liveRow("cl2").onboarding_for_email, null);
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_setup_link WHERE company_id = 'cl2' AND revoked_at IS NULL").get()!.n, 0, "the client's link stopped");
+  // The client's links per company per day are limited
+  for (let i = 0; i < 3; i++) await sw()[STRIPE_ONBOARD_ACTION]({ country: "NL", _for_email: `c${i}@example.com` });
+  assert.match(((await sw()[STRIPE_ONBOARD_ACTION]({ country: "NL", _for_email: "late@example.com" })) as any).error, /Limit: 5 payment set-up emails a day/);
+});
+
+await test("Stripe reports the client's details submitted: onboarded_by_email records the address the link went to; Stripe's form stays theirs", async () => {
+  const acct = liveRow("cl1").account_id;
+  accounts.get(acct).details_submitted = true;
+  accounts.get(acct).charges_enabled = true;
+  accounts.get(acct).requirements.currently_due = [];
+  const res = await sendEvent("live", { id: "evt_client_done", type: "account.updated", account: acct, livemode: true, data: { object: { ...accounts.get(acct) } } });
+  assert.equal(res.status, 200);
+  const row = liveRow("cl1");
+  assert.equal(row.details_submitted, 1);
+  assert.equal(row.onboarded_by_email, "klant@example.com");
+  // Back from Stripe: done
+  assert.match(await (await setupPage(`${clientLink}?done=1`)).text(), /Payments for Client Bakery are set up/);
+  // The founder's own name: refused; the client again: fine; anyone else: refused
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE" })).error), /Live payments are in klant@example\.com's name/);
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "other@example.com" } })).error), /Stripe verified klant@example\.com/);
+  assert.ok((await run(clientTools().setupPayments, { country: "BE", for: { email: "KLANT@example.com" } })).cardId);
+  c1.sql.exec("UPDATE card SET status = 'rejected' WHERE json_extract(payload, '$._for_email') = 'klant@example.com' AND status = 'pending'");
+  // stripeStatus says whose they are
+  const s = await run(clientTools().stripeStatus);
+  assert.match(s.liveInNameOf, /^klant@example\.com \(they verified with Stripe through the link we emailed them; we can't check who filled it in beyond that address\)/);
+  // A second account.updated never moves it to someone else
+  d1db.prepare("UPDATE stripe_account SET onboarding_for_email = 'other@example.com' WHERE company_id = 'cl1' AND mode = 'live'").run();
+  await sendEvent("live", { id: "evt_client_again", type: "account.updated", account: acct, livemode: true, data: { object: { ...accounts.get(acct) } } });
+  assert.equal(liveRow("cl1").onboarded_by_email, "klant@example.com");
+  d1db.prepare("UPDATE stripe_account SET onboarding_for_email = 'klant@example.com' WHERE company_id = 'cl1' AND mode = 'live'").run();
+  // A setup page whose link has expired
+  d1db.prepare("UPDATE stripe_setup_link SET expires_at = ? WHERE company_id = 'cl1' AND revoked_at IS NULL").run(Date.now() - 1);
+  assert.equal((await setupPage(clientLink)).status, 410);
 });
 
 await test("stripeEvents and stripeTestEvent: recent events with each app's delivery, and a test event to a preview", async () => {

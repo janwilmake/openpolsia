@@ -229,6 +229,18 @@ export interface StripeAccountRow {
   disabled_reason: string | null;
   created_at: string;
   updated_at: string;
+  // Live payments in the client's name (migration 0073,
+  // stripe-client-setup.ts); undefined before it is applied
+  /** setupPayments for: the address the client's link was emailed to (lowercase) */
+  onboarding_for_email?: string | null;
+  onboarding_for_name?: string | null;
+  /** The user id who sent it (the owner then) */
+  onboarding_invited_by?: string | null;
+  /** When the client first opened Stripe from the link */
+  onboarding_opened_at?: string | null;
+  /** Once Stripe reports the details submitted: the address the link went
+   *  to (we can't verify who filled in the form beyond that) */
+  onboarded_by_email?: string | null;
 }
 
 export async function getAccount(db: D1Database, companyId: string, mode: StripeMode): Promise<StripeAccountRow | null> {
@@ -254,7 +266,23 @@ export async function saveAccountStatus(db: D1Database, accountId: string, accou
     )
     .bind(s.charges_enabled, s.payouts_enabled, s.details_submitted, s.requirements_due, s.disabled_reason, new Date().toISOString(), accountId)
     .run();
+  // Submitted through the client's link (setupPayments for): from now on
+  // the payments are in the name of the address it went to, once. Before
+  // migration 0073 there is no such column: nothing to record
+  if (s.details_submitted) {
+    await db
+      .prepare("UPDATE stripe_account SET onboarded_by_email = onboarding_for_email WHERE account_id = ? AND onboarding_for_email IS NOT NULL AND onboarded_by_email IS NULL")
+      .bind(accountId)
+      .run()
+      .catch((e) => {
+        if (!clientColumnsMissing(e)) throw e;
+      });
+  }
 }
+
+/** The error of a query on migration 0073's columns or table before it is applied. */
+export const clientColumnsMissing = (e: unknown): boolean =>
+  /no such (column|table): .*(onboarding_for|onboarded_by|onboarding_opened|onboarding_invited|registrant_email|handed_over|stripe_setup_link)/i.test(String((e as Error)?.message ?? e));
 
 interface CompanyInfo {
   name: string;
@@ -496,6 +524,15 @@ export async function startLiveOnboarding(
   companyId: string,
   input: { country?: string; email?: string; returnUrl: string; refreshUrl: string }
 ): Promise<{ url: string } | { error: string; status: number }> {
+  const row = await ensureLiveAccount(env, companyId, input);
+  if ("error" in row) return row;
+  return { url: await onboardingLink(env, row.account_id, input) };
+}
+
+/** The company's live Express account, made on first need (its country,
+ *  and prefilled the email Stripe's onboarding and Express dashboard use:
+ *  the founder's, or the client's for setupPayments for). */
+export async function ensureLiveAccount(env: Env, companyId: string, input: { country?: string; email?: string }): Promise<StripeAccountRow | { error: string; status: number }> {
   let row = await getAccount(env.DB, companyId, "live");
   if (!row) {
     const country = String(input.country || "").toUpperCase();
@@ -530,15 +567,21 @@ export async function startLiveOnboarding(
     row = await getAccount(env.DB, companyId, "live");
     if (!row) return { error: "Stripe isn't available right now. Try again in a minute.", status: 503 };
   }
-  // Only what is due now: the shortest onboarding (more comes later, when needed)
+  return row;
+}
+
+/** Stripe's onboarding link of an account: only what is due now (the
+ *  shortest onboarding; more comes later, when needed). Single use and
+ *  short-lived: Stripe sends the person to refreshUrl for a new one. */
+export async function onboardingLink(env: Env, accountId: string, o: { returnUrl: string; refreshUrl: string }): Promise<string> {
   const link = await platformCall(env, "live", "POST", "/v1/account_links", {
-    account: row.account_id,
+    account: accountId,
     type: "account_onboarding",
-    return_url: input.returnUrl,
-    refresh_url: input.refreshUrl,
+    return_url: o.returnUrl,
+    refresh_url: o.refreshUrl,
     collection_options: { fields: "currently_due" }
   });
-  return { url: String(link.url) };
+  return String(link.url);
 }
 
 // ---------- Keys ----------
@@ -2257,4 +2300,5 @@ export async function removeCompanyStripe(env: Env, companyId: string): Promise<
   await env.DB.prepare("DELETE FROM stripe_charge WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_app_rule WHERE company_id = ?").bind(companyId).run().catch(() => null);
   await env.DB.prepare("DELETE FROM stripe_app_refusal WHERE company_id = ?").bind(companyId).run().catch(() => null);
+  await env.DB.prepare("DELETE FROM stripe_setup_link WHERE company_id = ?").bind(companyId).run().catch(() => null);
 }

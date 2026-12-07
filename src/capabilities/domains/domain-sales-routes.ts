@@ -4,6 +4,7 @@
 //   GET  /dashboard/:id/domains[?buy=<name>&years=<n>][?renew=<name>][?done=<code>]
 //   POST /api/company/:id/registrations/checkout          the purchase form -> Stripe's Checkout page
 //   POST /api/company/:id/registrations/:domain/renew     a renewal by hand -> Stripe's Checkout page
+//   POST /api/company/:id/registrations/:domain/card      a card for renewals (setup mode) -> Stripe's Checkout page
 //   POST /api/company/:id/registrations/:domain/transfer-out
 //   POST /api/company/:id/registrations/:domain/dns       op=add (type, name, content, priority) | op=delete (id)
 // Without CF_REGISTRAR_TOKEN none of this exists (null: the worker goes on
@@ -30,6 +31,7 @@ import {
   requestTransferOut,
   startPurchase,
   startRenewal,
+  startCardSetup,
   savedCard,
   ONE_CLICK_BUSY_MS,
   getReg,
@@ -46,11 +48,12 @@ import { clearIdentity, completeIdentity, getIdentity, updateIdentity, type Comp
 type Auth = ReturnType<typeof createAuth>;
 
 const PAGE_RE = /^\/dashboard\/([^/]+)\/domains\/?$/;
-const API_RE = /^\/api\/company\/([^/]+)\/(?:registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns))|(identity))$/;
+const API_RE = /^\/api\/company\/([^/]+)\/(?:registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns|card))|(identity))$/;
 
 const DONE: Record<string, string> = {
   paid: "Paid. The domain is being registered: this page shows it in a minute.",
   renewed: "Renewal paid.",
+  card: "Card saved for renewals: nothing was charged. This page shows it in a minute.",
   transfer: "Transfer requested: you get the authorization code by email within 5 days.",
   dns: "DNS record saved.",
   identity: "Company details saved.",
@@ -116,6 +119,10 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   const action = api![4];
   if (action === "renew") {
     const r = await startRenewal(env, { userId: user.id, userEmail: user.email, companyId: company.id, domain, origin: url.origin, brand });
+    return r.ok ? Response.redirect(r.url, 303) : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
+  }
+  if (action === "card") {
+    const r = await startCardSetup(env, { userId: user.id, userEmail: user.email, companyId: company.id, domain, origin: url.origin });
     return r.ok ? Response.redirect(r.url, 303) : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
   }
   if (action === "transfer-out") {

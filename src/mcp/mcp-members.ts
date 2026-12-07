@@ -27,14 +27,22 @@
 //   owner's wallet and their hold goes back; the company's wallet cap is
 //   reset. For the rest of that month it runs on its included amount; from
 //   the next month on the new owner's wallet pays (default cap).
-// - Live payments: never moved (Stripe verified the old owner). A transfer
-//   waits while live payments are set up (transferBlockers); an onboarding
-//   never finished is dropped, so the new owner verifies in their own name
-//   (setupPayments). Test mode stays.
+// - Live payments: a Stripe account never changes hands. Set up in the new
+//   owner's name (setupPayments for: the link went to their verified email)
+//   they stay on, nothing changes at Stripe, and the owner's live powers
+//   move with ownership. In anyone else's name a transfer waits
+//   (transferBlockers). An onboarding never finished is dropped, so the new
+//   owner verifies in their own name (setupPayments), unless it was sent to
+//   them. Test mode stays.
 // - The company's saved details (company-identity.ts: usually the old
-//   owner's own name, phone and address) are cleared.
-// - Domains bought here: the registrant and the renewal card are the
-//   buyer's. A transfer waits while the company has one (support moves it).
+//   owner's own name, phone and address) are cleared, unless they carry
+//   the new owner's email.
+// - Domains bought here: registered with the new owner as registrant (the
+//   purchase page's choice), they come along: renewals and their emails go
+//   to the new owner, the old owner's card is cleared (never charged again)
+//   and the new owner is asked to add theirs before the renewal date (else
+//   the renewal-failure path turns auto-renew off, with notice). In anyone
+//   else's name a transfer waits (a registrant change goes through support).
 // - Social accounts: each stays with the person who connected it. The old
 //   owner stays in the team as an admin, so theirs stay connected until they
 //   leave or are removed (then they are disconnected, as anyone's).
@@ -69,6 +77,7 @@ import {
   openTransfer,
   roleOf,
   transferBlockers,
+  transferCarries,
   transferPlan,
   withMembers,
   insertInvite,
@@ -78,6 +87,7 @@ import {
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
+import { domainsHandedOver, emailDomainHandover } from "../capabilities/domains/domain-sales";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -92,7 +102,7 @@ export const MEMBERS_TOOL: McpToolDef = {
   description:
     `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). Seats are free, up to ${MEMBERS_MAX} people besides the owner. ` +
     `action "list": people, open invites, a transfer waiting. "invite" (email, role: member or admin; admins invite members, the owner admins too): we email them a link, the answer has it too; only their own Google account of that email can join with it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. "revoke" (email): withdraws an open invite. "remove" (email): takes someone out (your own email: leave); their social accounts are disconnected. "role" (email, role): the owner makes someone admin or member. ` +
-    `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer says what moves. "cancelTransfer". Only on the founder's word: invites email people and a transfer gives the company away. company: slug or id (default: this session's).`,
+    `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block. "cancelTransfer". Only on the founder's word: invites email people and a transfer gives the company away. company: slug or id (default: this session's).`,
   inputSchema: {
     type: "object",
     properties: {
@@ -276,8 +286,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (role !== "owner") return fail(`Only the owner hands "${c.name}" over: you are ${article(role)}.`);
       if (!person) return fail(`${email} isn't in "${c.name}": invite them first (they accept, then transfer).`);
       if (person.role === "owner") return fail("They own it already.");
-      const blockers = await transferBlockers(db, c.id);
-      if (blockers.length) return fail("Not yet: something here belongs to the owner in person.", { blockers });
+      const blockers = await transferBlockers(db, c.id, person.user_id);
+      if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${person.email}'s.`, { blockers });
+      const carries = await transferCarries(db, c.id, person.user_id);
       if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
       const token = randomToken("opxf_");
       const now = Date.now();
@@ -320,7 +331,15 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
               : "It is on the founder's paid plan: the new owner needs a free slot on their own plan first (the link says how). Until they accept it keeps running here."
             : "It leaves the founder's account and takes the new owner's plan (free plan: its limits).",
           wallet: "Usage so far is booked to the founder's wallet. The rest of this month: the included amount only. From next month: the new owner's wallet.",
-          payments: "Test mode stays. Live payments are set up by the new owner in their own name (setupPayments).",
+          payments:
+            carries.payments === "live"
+              ? "Test mode stays. Live payments are in their name already (they verified with Stripe through our link): they stay on, nothing changes at Stripe; the owner's live powers move to them."
+              : carries.payments === "pending"
+                ? "Test mode stays. Live payments: the Stripe link we emailed them stays theirs to finish."
+                : "Test mode stays. Live payments are set up by the new owner in their own name (setupPayments).",
+          ...(carries.domains.length
+            ? { domains: `${carries.domains.join(", ")}: registered in their name, so they come along. Your card is no longer charged for renewals: we ask them to add theirs before the renewal date (else auto-renew turns off then, with notice).` }
+            : {}),
           you: "You stay in the team as an admin; the new owner can change that."
         },
         note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Nothing changes until they accept, signed in. cancelTransfer withdraws it.`
@@ -427,9 +446,10 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
   if (!t || t.to_user !== user.id) return pageOf("Unknown link", "This link doesn't exist anymore, or it is for another account.", 404);
   if (t.expires_at <= Date.now()) return pageOf("Link expired", "Ask the owner to propose it again.", 410);
   if (t.owner !== t.from_user || (await roleOf(env.DB, t.company_id, user.id)) === null) return pageOf("Not anymore", "The company changed hands or you left it in the meantime.", 410);
-  const blockers = await transferBlockers(env.DB, t.company_id);
-  if (blockers.length) return pageOf("Not yet", "Something here belongs to the owner in person. They sort it out first:", 409, { points: blockers });
+  const blockers = await transferBlockers(env.DB, t.company_id, user.id);
+  if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
   const plan = await transferPlan(env.DB, t.company_id, user.id);
+  const carries = await transferCarries(env.DB, t.company_id, user.id);
   if (plan.paidNow && !plan.slot) {
     return pageOf(`Take over ${t.name}?`, `It is on ${t.from_email || "the owner"}'s Company plan. To take it over without a pause, your plan needs a free company slot.`, 200, {
       box: `${plan.subscribed ? "Add a company to your plan" : "Subscribe"} at ${billingUrl(url.origin)}, then open this link again.`
@@ -441,7 +461,14 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
         "Its apps, documents, email, domains, files and repos stay as they are.",
         plan.paidNow ? "It takes a slot of your Company plan; theirs frees." : plan.subscribed ? "It moves to your plan." : "It moves to your account on the free plan (its limits apply).",
         "Your wallet pays its usage above what's included from next month.",
-        "Live payments: you set them up in your own name (setupPayments).",
+        carries.payments === "live"
+          ? "Live payments are in your name already (you verified with Stripe): they stay on."
+          : carries.payments === "pending"
+            ? "Live payments: finish Stripe's verification on the link we emailed you."
+            : "Live payments: you set them up in your own name (setupPayments).",
+        ...(carries.domains.length
+          ? [`${carries.domains.join(", ")}: registered in your name. Renewals go on your card from now on: add one on the domains page before the renewal date.`]
+          : []),
         `${t.from_email || "The old owner"} stays as an admin; you can change that.`
       ],
       button: { label: `Take over ${t.name}`, action: url.pathname }
@@ -491,6 +518,14 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
   const from = await userOf(db, fromUser).catch(() => null);
   await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
+  // Domains in the new owner's name came along (completeTransfer): their
+  // renewals wait for the new owner's card, the old owner's is never charged
+  let domains: string[] = [];
+  await step("the new owner's domain renewal email", async () => {
+    const regs = await domainsHandedOver(env, companyId, fromUser, to.id);
+    domains = regs.map((r) => r.domain);
+    await emailDomainHandover(env, regs, name);
+  });
   if (from?.email) {
     await step("the old owner's email", () =>
       companyBrand(db, companyId).then((brand) =>
@@ -499,7 +534,14 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
           {
             to: from.email,
             subject: `${name} is ${to.email}'s now`,
-            text: ["Hi,", "", `The handover is done: ${to.email} owns ${name} now, with its plan and billing. You're an admin of it; they can change that.`, "", "OpenPolsia"].join("\n"),
+            text: [
+              "Hi,",
+              "",
+              `The handover is done: ${to.email} owns ${name} now, with its plan and billing. You're an admin of it; they can change that.`,
+              ...(domains.length ? ["", `${domains.join(", ")} renew${domains.length === 1 ? "s" : ""} on their card from now on: yours is no longer charged for ${domains.length === 1 ? "it" : "them"}.`] : []),
+              "",
+              "OpenPolsia"
+            ].join("\n"),
             brand
           },
           `team-transferred:${companyId}:${to.id}`

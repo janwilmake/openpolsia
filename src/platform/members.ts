@@ -424,34 +424,90 @@ export async function openTransfer(db: D1Database, companyId: string, now = Date
   );
 }
 
-/** SQL: live payments are set up for company ?2 (the Stripe account is the
- *  owner's identity: Stripe verified them; it never moves). */
-const LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1))`;
-/** SQL: company ?2 has a real domain bought here (the owner is its
- *  registrant and their card pays renewals; the Registrar's sandbox doesn't
- *  count) */
-const BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
+// What a transfer may take along (the agency model, Jan, 8 Dec 2026:
+// migration 0073). A live Stripe account and a domain's registrant are a
+// person's identity and never change hands. Set up in the client's name from
+// day 1 (setupPayments for: stripe-client-setup.ts; the purchase page's
+// registrant choice: domain-sales.ts), they move with the company to that
+// client: the new owner's verified Google email must be the one Stripe's
+// link went to (onboarded_by_email) and the domain's registrant_email. In
+// the maker's name they still block. Nothing changes at Stripe or the
+// registrar; a domain's renewals then wait for the new owner's card.
 
-/** What stops a transfer now, in words for the owner; [] when nothing. The
- *  same conditions are in completeTransfer's UPDATE (the page's check can't
- *  be raced). Fails closed: a query that fails is a blocker too. */
-export async function transferBlockers(db: D1Database, companyId: string): Promise<string[]> {
+/** SQL: the verified email of the new owner ?1 (lowercase), or NULL. */
+const TO_EMAIL_SQL = `(SELECT lower(email) FROM "user" WHERE id = ?1 AND emailVerified = 1)`;
+/** SQL: live payments of company ?2 that the new owner ?1 can't take: set
+ *  up (Stripe verified someone) and not through the link to ?1's email. */
+const LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1) AND NOT COALESCE(lower(onboarded_by_email) = ${TO_EMAIL_SQL}, 0))`;
+/** SQL: a real domain of company ?2 bought here that the new owner ?1
+ *  can't take (the Registrar's sandbox doesn't count): any but a registered
+ *  one with ?1's email as its registrant. */
+const BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered') AND NOT (state = 'registered' AND COALESCE(lower(registrant_email) = ${TO_EMAIL_SQL}, 0)))`;
+/** The same before migration 0073 (no client columns): any of them blocks. */
+const LEGACY_LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1))`;
+const LEGACY_BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
+/** A query on migration 0073's columns before it is applied. */
+const clientMissing = (e: unknown) => /no such (column|table): .*(onboarded_by|onboarding_for|registrant_email|handed_over|stripe_setup_link)/i.test(String((e as Error)?.message ?? e));
+
+/** What stops a transfer to toUser now (null: not known yet; then only
+ *  what blocks anyone), in words for the owner; [] when nothing. The same
+ *  conditions are in completeTransfer's UPDATE (the page's check can't be
+ *  raced). Fails closed: a query that fails is a blocker too. */
+export async function transferBlockers(db: D1Database, companyId: string, toUser: string | null = null): Promise<string[]> {
   const out: string[] = [];
   try {
-    const live = await db.prepare(`SELECT ${LIVE_STRIPE_SQL} AS x`).bind(null, companyId).first<{ x: number }>();
-    if (live?.x) {
-      out.push("Live payments are set up in the owner's name (Stripe verified them). A Stripe account can't change hands, and payments, refunds and payouts of it stay theirs: ask support to disconnect it first. Hand over before setupPayments next time.");
+    const owner = await db.prepare(`SELECT u.email, u.name FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string | null }>();
+    const maker = owner?.name || owner?.email || "the owner";
+    const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
+    const toEmail = to?.email || null;
+    let live: { who: string | null } | null;
+    let regs: { domain: string; state: string; registrant: string | null }[];
+    const LIVE = `FROM stripe_account WHERE company_id = ? AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1)`;
+    const REGS = `FROM domain_registration WHERE company_id = ? AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered')`;
+    try {
+      live = await db.prepare(`SELECT lower(onboarded_by_email) AS who ${LIVE}`).bind(companyId).first<{ who: string | null }>();
+      regs = (await db.prepare(`SELECT domain, state, lower(registrant_email) AS registrant ${REGS}`).bind(companyId).all<{ domain: string; state: string; registrant: string | null }>()).results ?? [];
+    } catch (e) {
+      if (!clientMissing(e)) throw e;
+      live = await db.prepare(`SELECT NULL AS who ${LIVE}`).bind(companyId).first<{ who: string | null }>();
+      regs = (await db.prepare(`SELECT domain, state, NULL AS registrant ${REGS}`).bind(companyId).all<{ domain: string; state: string; registrant: string | null }>()).results ?? [];
     }
-    const { results } = await db
-      .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered')`)
-      .bind(companyId)
-      .all<{ domain: string }>();
-    for (const d of results ?? []) out.push(`${d.domain} was bought here: the owner is its registrant and their card pays its renewals. Moving it is a registrar transfer: ask support first.`);
+    if (live && !live.who) {
+      out.push(`Live payments are in ${maker}'s name (Stripe verified them), and a Stripe account can't change hands: set them up again in the new owner's name, or ask support. Next time, setupPayments with for (the business owner's email) puts them in their name from day 1.`);
+    } else if (live?.who && live.who !== toEmail) {
+      out.push(`Live payments are in ${live.who}'s name (they verified with Stripe through our link): only they can take the company over with them, signed in with Google as ${live.who}. Otherwise ask support.`);
+    }
+    for (const d of regs) {
+      if (!d.registrant) out.push(`${d.domain} is registered in ${maker}'s name (bought here, renewed from their card): a registrant change goes through support.`);
+      else if (d.state !== "registered") out.push(`${d.domain} is still being bought: hand over once it is registered.`);
+      else if (d.registrant !== toEmail) out.push(`${d.domain} is registered in ${d.registrant}'s name: only they can take the company over with it, signed in with Google as ${d.registrant}. Otherwise a registrant change goes through support.`);
+    }
   } catch (e) {
     console.error("transfer blockers not read", String((e as Error)?.message || e).slice(0, 160));
     return ["We couldn't check the company's live payments and domains just now. Try again in a minute."];
   }
   return out;
+}
+
+/** What a transfer to toUser takes along in their name (set up for them
+ *  from day 1): live payments (verified, or a set-up link sent to them) and
+ *  registered domains. Empty before migration 0073, or on a failed read. */
+export async function transferCarries(db: D1Database, companyId: string, toUser: string): Promise<{ payments: "live" | "pending" | null; domains: string[] }> {
+  try {
+    const to = await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>();
+    if (!to?.email) return { payments: null, domains: [] };
+    const acct = await db
+      .prepare(`SELECT lower(onboarded_by_email) AS who, lower(onboarding_for_email) AS sent FROM stripe_account WHERE company_id = ? AND mode = 'live'`)
+      .bind(companyId)
+      .first<{ who: string | null; sent: string | null }>();
+    const { results } = await db
+      .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND lower(registrant_email) = ? ORDER BY domain`)
+      .bind(companyId, to.email)
+      .all<{ domain: string }>();
+    return { payments: acct?.who === to.email ? "live" : !acct?.who && acct?.sent === to.email ? "pending" : null, domains: (results ?? []).map((r) => r.domain) };
+  } catch {
+    return { payments: null, domains: [] };
+  }
 }
 
 /** SQL: the company is on its owner's paid plan now (subscribed, active). */
@@ -474,20 +530,38 @@ export async function transferPlan(db: D1Database, companyId: string, toUser: st
  * Complete a transfer, once: true when this call did it. One D1 batch (a
  * transaction), each step only where this very transfer happened:
  * - the company's owner becomes the new one, only while nothing blocks it
- *   (no live payments set up, no real domain bought here: the same as
- *   transferBlockers, checked in the same statement); active as a new
- *   company of theirs would be (plan.ts): a company on the old owner's paid
- *   plan moves only into a free slot of the new owner's (else nothing
- *   happens: the page sends them to billing first), any other at once;
+ *   (no live payments or real domain bought here in anyone's name but the
+ *   new owner's verified email: the same as transferBlockers, checked in the
+ *   same statement); active as a new company of theirs would be (plan.ts):
+ *   a company on the old owner's paid plan moves only into a free slot of
+ *   the new owner's (else nothing happens: the page sends them to billing
+ *   first), any other at once;
  * - the new owner's member row goes, the old owner becomes an admin;
  * - the company's saved details (company-identity.ts: usually the old
- *   owner's own name, phone and address) go;
- * - a live Stripe onboarding never finished (in the old owner's name) goes,
- *   so the new owner verifies in their own;
+ *   owner's own name, phone and address) go, unless they are the new
+ *   owner's (their email: a client's details entered for them);
+ * - a live Stripe onboarding never finished goes (with its client link),
+ *   so the new owner verifies in their own name; unless it was sent to the
+ *   new owner's email (setupPayments for): they go on with it;
+ * - the company's registered domains (all in the new owner's name by now,
+ *   or sandbox) are theirs: renewals and emails go to them, and the old
+ *   owner's saved card is cleared, so it is never charged again (the new
+ *   owner adds one: domain-sales.ts);
  * - the transfer row goes.
- * The caller does the rest (the DO, the wallet: mcp-members.ts).
+ * The caller does the rest (the DO, the wallet, the emails: mcp-members.ts).
+ * Before migration 0073: the same as before it (any live payments or real
+ * domain blocks; nothing of the client's to keep).
  */
-export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now()): Promise<{ fromUser: string } | null> {
+export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now()): Promise<{ fromUser: string; at: string } | null> {
+  try {
+    return await completeTransferWith(db, companyId, tokenHash, toUser, now, false);
+  } catch (e) {
+    if (!clientMissing(e)) throw e;
+    return completeTransferWith(db, companyId, tokenHash, toUser, now, true);
+  }
+}
+
+async function completeTransferWith(db: D1Database, companyId: string, tokenHash: string, toUser: string, now: number, legacy: boolean): Promise<{ fromUser: string; at: string } | null> {
   const t = await db
     .prepare(`SELECT from_user, to_user FROM company_transfer WHERE company_id = ? AND token_hash = ? AND expires_at > ?`)
     .bind(companyId, tokenHash, now)
@@ -504,14 +578,24 @@ export async function completeTransfer(db: D1Database, companyId: string, tokenH
         WHERE id = ?2 AND user_id = ?4 AND ${pending}
           AND EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2 AND user_id = ?1)
           AND (NOT ${PAID_NOW_SQL} OR ${NEW_COMPANY_ACTIVE_SQL} = 1)
-          AND NOT ${LIVE_STRIPE_SQL} AND NOT ${BOUGHT_DOMAIN_SQL}`
+          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL}`
     ),
     bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${moved} AND ${pending}`),
     bind(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT ?2, ?4, 'admin', ?1, ?3 WHERE ${moved} AND ${pending}`),
-    bind(`DELETE FROM company_identity WHERE company_id = ?2 AND ${moved} AND ${pending}`),
-    bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND ${moved} AND ${pending}`),
+    bind(`DELETE FROM company_identity WHERE company_id = ?2 AND NOT COALESCE(lower(email) = ${TO_EMAIL_SQL}, 0) AND ${moved} AND ${pending}`),
+    ...(legacy
+      ? [bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND ${moved} AND ${pending}`)]
+      : [
+          bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND NOT COALESCE(lower(onboarding_for_email) = ${TO_EMAIL_SQL}, 0) AND ${moved} AND ${pending}`),
+          bind(`DELETE FROM stripe_setup_link WHERE company_id = ?2 AND NOT EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live') AND ${moved} AND ${pending}`),
+          // The domains: the new owner's from now on; the old owner's card goes
+          bind(
+            `UPDATE domain_registration SET handed_over_from = user_id, handed_over_at = ?3, user_id = ?1, stripe_customer_id = NULL, payment_method_id = NULL, card_label = NULL, oneclick_at = NULL, updated_at = ?3
+              WHERE company_id = ?2 AND state = 'registered' AND user_id != ?1 AND ${moved} AND ${pending}`
+          )
+        ]),
     bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${moved} AND ${pending}`),
     bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND ${moved}`)
   ]);
-  return Number(took?.meta?.changes) > 0 ? { fromUser: t.from_user } : null;
+  return Number(took?.meta?.changes) > 0 ? { fromUser: t.from_user, at } : null;
 }

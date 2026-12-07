@@ -67,6 +67,7 @@ import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from
 import { companyWithRole } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, setupRefusal, dropClientSetup } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
@@ -123,14 +124,15 @@ export type { Env } from "./platform/types";
  * button of the billing page (/billing, mcp-account.ts); and the Keep
  * button of an agent trial's claim link (/claim/, mcp-trial.ts); and the
  * Join and Take over buttons of an invite and a transfer (/invite/,
- * /transfer/, mcp-members.ts);
+ * /transfer/, mcp-members.ts); and the Continue with Stripe button of a
+ * client's payments link (/payments-setup/, stripe-client-setup.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // Meta's deauthorize and data deletion callbacks: server to server, the
   // signed_request is their proof (social-meta.ts)
@@ -463,6 +465,9 @@ export default {
     // mcp-members.ts)
     if (url.pathname.startsWith(INVITE_PATH)) return handleInviteLink(request, env, ctx, url, auth);
     if (url.pathname.startsWith(TRANSFER_PATH)) return handleTransferLink(request, env, ctx, url, auth);
+    // ... and a client's payments link (setupPayments for: no sign-in, a
+    // fresh Stripe onboarding link per click; stripe-client-setup.ts)
+    if (url.pathname.startsWith(PAYMENTS_SETUP_PATH)) return handlePaymentsSetupLink(request, env, url);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
@@ -573,11 +578,18 @@ export default {
       if (request.method === "GET") {
         const acct = await getAccount(env.DB, company.id, "live");
         if (!acct) return Response.redirect(dashboard, 302);
+        // Live payments being set up in a client's name (setupPayments for):
+        // their form, never the founder's (stripe-client-setup.ts)
+        if (acct.onboarding_for_email || acct.onboarded_by_email) return Response.redirect(`${dashboard}?payments=client`, 302);
         const fresh = await refreshAccount(env, company.id, "live").catch(() => acct);
         if (fresh?.details_submitted) return Response.redirect(`${dashboard}?payments=connected`, 302);
         const r = await startLiveOnboarding(env, company.id, links).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 200), status: 502 }));
         return "url" in r ? Response.redirect(r.url, 302) : Response.redirect(`${dashboard}?payments=error`, 302);
       }
+      // In the founder's own name: not over a client's form they opened or Stripe verified
+      const refusal = setupRefusal(await getAccount(env.DB, company.id, "live"), null);
+      if (refusal) return Response.json({ error: refusal }, { status: 409 });
+      await dropClientSetup(env.DB, company.id);
       const body = await request.json<{ country?: unknown }>().catch(() => ({}) as { country?: unknown });
       const r = await startLiveOnboarding(env, company.id, { ...links, country: typeof body.country === "string" ? body.country : undefined, email: session.user.email || undefined }).catch(
         (e) => ({ error: `Stripe isn't available right now: ${String((e as Error)?.message || e).slice(0, 200)}`, status: 502 })

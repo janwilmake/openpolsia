@@ -19,7 +19,8 @@ const NOTICES: [string, string, string][] = [
   ["billing", "success", "Subscribed. Thank you."],
   ["billing", "cancelled", "Checkout cancelled. Nothing was charged."],
   ["payments", "connected", "Stripe: live payments are set up."],
-  ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
+  ["payments", "client", "Stripe: these live payments are set up in your client's name, on the link we emailed them. Ask Claude to send it again (setupPayments for)."],
+  ["payments", "error","Stripe's verification didn't open. Ask Claude to run setupPayments again."],
   ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
   ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
 ];

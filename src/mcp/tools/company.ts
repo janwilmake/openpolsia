@@ -16,6 +16,7 @@ import { websiteAddress } from "../../capabilities/hosting/app-address";
 import { chatAt } from "../../platform/chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
+import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
@@ -443,6 +444,19 @@ export function whoamiTool(ctx: ToolContext) {
       // The company's details are often a person's (the owner's name, phone,
       // address): only the owner sees them (members.ts)
       const identityNow = notOwner ? null : await getIdentity(ctx.db, ctx.companyId).catch(() => null);
+      // In a client's name (setupPayments for; the domain page's registrant
+      // choice): whose the live payments are, and domains that came with the
+      // company and wait for the owner's card (migration 0073; none before)
+      const client = clientOf(live);
+      const needCard = notOwner
+        ? []
+        : ((
+            await ctx.db
+              .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND payment_method_id IS NULL AND auto_renew = 1 AND handed_over_at IS NOT NULL ORDER BY domain`)
+              .bind(ctx.companyId)
+              .all<{ domain: string }>()
+              .catch(() => null)
+          )?.results ?? []).map((r) => r.domain);
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
@@ -454,6 +468,10 @@ export function whoamiTool(ctx: ToolContext) {
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
         stage,
+        ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
+        ...(needCard.length
+          ? { domainRenewals: `No card is saved for the renewal of ${needCard.join(", ")} (came with the company): add one on the domains page (checkDomain with the name says by when), or auto-renew turns off then.` }
+          : {}),
         nextSkill: nextSkill(stage),
         ...(weekly
           ? {

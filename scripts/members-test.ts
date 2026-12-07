@@ -12,8 +12,10 @@
 // tools, the plan's offer replaced by "ask the owner", the log names them);
 // roles; removal and leaving (social accounts that person connected go);
 // the ownership transfer (blockers, the plan's slot, the page, the click:
-// owner, roles, wallet, Stripe onboarding, the DO, the emails); both brands;
-// a deleted company's team.
+// owner, roles, wallet, Stripe onboarding, the DO, the emails); in the
+// client's name (migration 0073: live payments and domains go along only to
+// the client's verified email, the maker's card is cleared, both emailed);
+// both brands; a deleted company's team.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -553,12 +555,13 @@ await test("transfer: only the owner, only to someone in the team; live payments
   main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, created_at, updated_at) VALUES ('c1', 'live', 'acct_live', 1, ?, ?)`).run(nowIso, nowIso);
   const live = await tool(owner.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" });
   assert.equal(live.isError, true);
-  assert.match(live.data.blockers[0], /Live payments are set up in the owner's name/);
+  // (Before migration 0073: the checks as before it, in the maker's name)
+  assert.match(live.data.blockers[0], /Live payments are in Olive Owner's name \(Stripe verified them\).*set them up again in the new owner's name, or ask support/);
   main.prepare(`DELETE FROM stripe_account`).run();
   main.prepare(
     `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_1', 'acme.com', 'c1', 'u1', 1, 'registered', 1000, 1000, 1500, '{}', ?, ?, ?)`
   ).run(nowIso, nowIso, nowIso);
-  assert.match((await tool(owner.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" })).data.blockers[0], /acme\.com was bought here/);
+  assert.match((await tool(owner.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" })).data.blockers[0], /acme\.com is registered in Olive Owner's name .*a registrant change goes through support/);
   main.prepare(`UPDATE domain_registration SET state = 'transferred_out'`).run();
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_transfer`)[0].n, 0);
 });
@@ -725,6 +728,109 @@ await test("after a transfer, a failing step is tried twice, then the ops alert 
   assert.ok(alert, "the ops alert went out");
   assert.match(alert!.subject, /Ownership transfer: steps failed for company c3/);
   main.prepare(`DELETE FROM wallet_company WHERE company_id = 'c3'`).run();
+});
+
+// ---------- In the client's name (the agency model, migration 0073) ----------
+// The transfers above ran before 0073 (the checks as before it). From here
+// on: live payments set up through the link emailed to the client
+// (onboarded_by_email) and domains with the client as registrant
+// (registrant_email) go with the company to that client, and only to them.
+
+main.exec(readFileSync(join(ROOT, "migrations/0073_client_name.sql"), "utf8"));
+const inDays = (n: number) => new Date(Date.now() + n * 86400_000).toISOString();
+
+await test("in the client's name: live payments and a domain block anyone but the client's verified email; in the maker's name they block everyone", async () => {
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c4', 'u1', 'Gamma', 'gamma', 'describe', ?)`).run(nowIso);
+  for (const u of ["u6", "u4", "u5"]) main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c4', ?, 'member', ?)`).run(u, nowIso);
+  // Verified by the client through our link (the case of the address doesn't matter)
+  main.prepare(
+    `INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, charges_enabled, onboarding_for_email, onboarded_by_email, created_at, updated_at) VALUES ('c4', 'live', 'acct_gamma', 1, 1, 'gina@example.com', 'Gina@Example.com', ?, ?)`
+  ).run(nowIso, nowIso);
+  assert.deepEqual(await transferBlockers(DB, "c4", "u6"), [], "to the client: nothing blocks");
+  assert.match((await transferBlockers(DB, "c4", "u4"))[0], /Live payments are in gina@example\.com's name .*signed in with Google as gina@example\.com/);
+  assert.match((await transferBlockers(DB, "c4"))[0], /gina@example\.com's name/, "nobody named yet: blocked");
+  // An address Google didn't verify never matches
+  main.prepare(`UPDATE stripe_account SET onboarded_by_email = 'unverified@example.com' WHERE company_id = 'c4'`).run();
+  assert.equal((await transferBlockers(DB, "c4", "u5")).length, 1);
+  // Set up in the maker's own name: blocks everyone, the client too
+  main.prepare(`UPDATE stripe_account SET onboarding_for_email = NULL, onboarded_by_email = NULL WHERE company_id = 'c4'`).run();
+  assert.match((await transferBlockers(DB, "c4", "u6"))[0], /Live payments are in Olive Owner's name .*set them up again in the new owner's name, or ask support/);
+  main.prepare(`UPDATE stripe_account SET onboarding_for_email = 'gina@example.com', onboarded_by_email = 'gina@example.com' WHERE company_id = 'c4'`).run();
+  // Domains: the client as registrant, with the maker's saved card for renewals
+  const reg = (id: string, domain: string, state: string, registrant: string | null) =>
+    main
+      .prepare(
+        `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, registered_at, expires_at, auto_renew, stripe_customer_id, payment_method_id, card_label, registrant_email, created_at, updated_at)
+         VALUES (?, ?, 'c4', 'u1', 1, ?, 0, 1000, 1000, 1300, '{}', ?, ?, ?, 1, 'cus_maker', 'pm_maker', 'Visa •••• 4242', ?, ?, ?)`
+      )
+      .run(id, domain, state, nowIso, nowIso, inDays(100), registrant, nowIso, nowIso);
+  reg("dr_g1", "gamma.com", "registered", "gina@example.com");
+  assert.deepEqual(await transferBlockers(DB, "c4", "u6"), []);
+  assert.match((await transferBlockers(DB, "c4", "u4")).join("\n"), /gamma\.com is registered in gina@example\.com's name/);
+  reg("dr_g2", "gamma.shop", "paid", "gina@example.com");
+  assert.match((await transferBlockers(DB, "c4", "u6")).join("\n"), /gamma\.shop is still being bought/);
+  main.prepare(`UPDATE domain_registration SET state = 'refunded' WHERE id = 'dr_g2'`).run();
+  reg("dr_g3", "gamma-maker.com", "registered", null);
+  assert.match((await transferBlockers(DB, "c4", "u6")).join("\n"), /gamma-maker\.com is registered in Olive Owner's name .*a registrant change goes through support/);
+  main.prepare(`UPDATE domain_registration SET state = 'transferred_out' WHERE id = 'dr_g3'`).run();
+  assert.deepEqual(await transferBlockers(DB, "c4", "u6"), []);
+});
+
+await test("in the client's name: the transfer to the client keeps live payments and the domain; the maker's card goes; both hear what renews where", async () => {
+  // Proposed to someone else: refused, it isn't theirs
+  const wrong = await tool(owner.token, "members", { action: "transfer", email: "dave@example.com", company: "gamma" });
+  assert.equal(wrong.isError, true);
+  assert.match(wrong.data.blockers.join("\n"), /gina@example\.com's name/);
+  const r = await tool(owner.token, "members", { action: "transfer", email: "gina@example.com", company: "gamma" });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  assert.match(r.data.moves.payments, /in their name already .*nothing changes at Stripe/);
+  assert.match(r.data.moves.domains, /^gamma\.com: registered in their name.*Your card is no longer charged/);
+  // The move checks again: live payments now in the maker's name stop it
+  const hash = q(`SELECT token_hash FROM company_transfer WHERE company_id = 'c4'`)[0].token_hash;
+  main.prepare(`UPDATE stripe_account SET onboarded_by_email = NULL WHERE company_id = 'c4'`).run();
+  assert.equal(await completeTransfer(DB, "c4", hash, "u6"), null);
+  main.prepare(`UPDATE stripe_account SET onboarded_by_email = 'gina@example.com' WHERE company_id = 'c4'`).run();
+  const cookie = await sessionCookie("u6");
+  const path = new URL(r.data.url).pathname;
+  const page = await (await call(ORIGIN + path, { headers: { cookie } })).text();
+  assert.match(page, /Live payments are in your name already/);
+  assert.match(page, /gamma\.com: registered in your name/);
+  mails.length = 0;
+  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  assert.match(await done.text(), /Gamma is yours/);
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c4'`)[0].user_id, "u6");
+  assert.deepEqual(q(`SELECT account_id, onboarded_by_email FROM stripe_account WHERE company_id = 'c4' AND mode = 'live'`), [{ account_id: "acct_gamma", onboarded_by_email: "gina@example.com" }], "nothing changes at Stripe");
+  assert.deepEqual(q(`SELECT user_id, handed_over_from, payment_method_id, stripe_customer_id, card_label FROM domain_registration WHERE id = 'dr_g1'`)[0], {
+    user_id: "u6",
+    handed_over_from: "u1",
+    payment_method_id: null,
+    stripe_customer_id: null,
+    card_label: null
+  });
+  assert.deepEqual(q(`SELECT user_id, payment_method_id FROM domain_registration WHERE id = 'dr_g3'`)[0], { user_id: "u1", payment_method_id: "pm_maker" }, "a domain no longer here stays as it was");
+  const ask = mails.find((m) => m.to === "gina@example.com");
+  assert.ok(ask, JSON.stringify(mails.map((m) => m.to)));
+  assert.equal(ask!.subject, "Gamma: add a card for your domain renewals");
+  assert.match(ask!.text, /- gamma\.com: ends \d{4}-\d{2}-\d{2}; \$13\.00 charged on \d{4}-\d{2}-\d{2}/);
+  assert.match(ask!.text, /Add yours on the domains page before \d{4}-\d{2}-\d{2}: https:\/\/openpolsia\.com\/dashboard\/c4\/domains/);
+  const old = mails.find((m) => m.to === "owner@example.com");
+  assert.match(old!.text, /gamma\.com renews on their card from now on: yours is no longer charged for it\./);
+});
+
+await test("in the client's name: an unfinished onboarding sent to the new owner stays theirs; one sent to someone else goes with its link", async () => {
+  const setup = (company: string, sentTo: string) => {
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u1', ?, ?, 'describe', ?)`).run(company, company, company, nowIso);
+    main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES (?, 'u6', 'member', ?)`).run(company, nowIso);
+    main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, onboarding_for_email, created_at, updated_at) VALUES (?, 'live', ?, 0, ?, ?, ?)`).run(company, `acct_${company}`, sentTo, nowIso, nowIso);
+    main.prepare(`INSERT INTO stripe_setup_link (token_hash, company_id, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`).run(`h_${company}`, company, sentTo, nowIso, Date.now() + 86400_000);
+    main.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES (?, ?, 'u1', 'u6', ?, ?)`).run(company, `t_${company}`, nowIso, Date.now() + 86400_000);
+  };
+  setup("c5", "gina@example.com");
+  setup("c6", "someone@example.com");
+  assert.ok(await completeTransfer(DB, "c5", "t_c5", "u6"));
+  assert.ok(await completeTransfer(DB, "c6", "t_c6", "u6"));
+  assert.deepEqual(q(`SELECT company_id FROM stripe_account WHERE company_id IN ('c5', 'c6') AND mode = 'live'`), [{ company_id: "c5" }]);
+  assert.deepEqual(q(`SELECT company_id FROM stripe_setup_link WHERE company_id IN ('c5', 'c6')`), [{ company_id: "c5" }]);
 });
 
 // ---------- Both brands, deletion ----------
