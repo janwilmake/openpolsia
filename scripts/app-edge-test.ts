@@ -176,6 +176,44 @@ await test("a static app is served at the edge from the record and file caches; 
   }
 });
 
+await test("favicon: an app without its own gets OpenPolsia's mark (no 404 in its error count); its own wins; a worker's 404 for it becomes ours; a deploy folder written as apps/x/. or ./apps/x/ works", async () => {
+  const t = setup();
+  try {
+    (t.c.apps as any).paidCache = { value: false, at: Date.now() };
+    const first = await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
+    assert.match(String(first.plan), /free trial adds .*AI in the app \(env\.AI/, "Free: deployApp says what the trial adds");
+    const draft = await t.deploy("draft", { "index.html": "draft" }, false);
+    assert.match(String(draft.notLive), /preview address is secret/, "no live version: deployApp says so");
+    assert.match(String((t.c.apps.list(SLUG) as any[]).find((a) => a.name === "draft")?.notLive), /Nothing is live yet/, "... and so does the app list");
+    assert.equal((t.c.apps.list(SLUG) as any[]).find((a) => a.name === MAIN_APP)?.notLive, undefined, "a live app has no such note");
+    (t.c.apps as any).paidCache = { value: true, at: Date.now() };
+    let res = await t.visit(MAIN_APP, "/favicon.ico");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/svg+xml");
+    assert.match(await res.text(), /^<svg /);
+    assert.equal((await t.visit(MAIN_APP, "/favicon.png")).status, 404, "only /favicon.ico");
+    await t.deploy("shop", { "index.html": "shop", "favicon.ico": "MINE" });
+    res = await t.visit("shop", "/favicon.ico");
+    assert.equal(await res.text(), "MINE", "the app's own favicon wins");
+    const paid = await t.deploy("api", { "index.js": "export default { fetch(r) { return new URL(r.url).pathname === '/' ? new Response('hi') : new Response('no', { status: 404 }) } }" });
+    assert.equal(paid.plan, undefined, "no plan note on the trial or the plan");
+    res = await t.visit("api", "/favicon.ico");
+    assert.equal(res.status, 200, "a worker's 404 for /favicon.ico becomes ours");
+    assert.equal(res.headers.get("content-type"), "image/svg+xml");
+    await res.text();
+    assert.equal((await t.visit("api", "/other")).status, 404, "other 404s stay the app's");
+    for (const folder of ["apps/blog/.", "./apps/blog/", "apps/./blog", "/apps/blog//"]) {
+      t.c.write("apps/blog/index.html", "blog");
+      const out = await t.c.apps.deploy({ name: "blog", folder }, SLUG);
+      assert.equal(out.error, undefined, `folder ${folder}: ${out.error}`);
+    }
+    assert.ok((await t.c.apps.deploy({ name: "blog", folder: "apps/../x" }, SLUG)).error, "a .. stays refused");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
 await test("deploy, promote, rollback, turn-off and delete reach visitors within freshMs", async () => {
   const t = setup();
   try {
