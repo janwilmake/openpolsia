@@ -1,8 +1,10 @@
 // The public pages say what is true now (worker.ts renders every static
 // page through renderPricePage):
-// - the Company plan's price as Stripe has it (stripe.ts planPriceCheck): $20
-//   once STRIPE_PRICE_COMPANY is the $20 price, else the price it really is
-//   (unknown, e.g. Stripe down: the $20 the plan is);
+// - the Company plan's price as Stripe has it (stripe.ts planPriceCheck: the
+//   price STRIPE_PRICE_COMPANY names, or the last one read): $50 before the
+//   switch, $20 after; unknown (never read): no amount at all, never a guess;
+// - the apps' use a new subscriber gets included, by that price (usage.ts
+//   includedForPrice: $50 on the old price, $10 on the new);
 // - the fee on sales: the flat 10% (at least €0.30) only once FEE_FLAT_FROM
 //   is set (fee.ts flatStartOf), the brackets before. In the HTML,
 //   <!--if:flat-->...<!--/if:flat--> and <!--if:brackets-->...<!--/if:brackets-->
@@ -12,20 +14,28 @@
 // - the flat fee's start and the last bracket month (fee-tiers.ts
 //   withFeeDates).
 import type { Env } from "../types";
-import { PLAN_UNIT_CENTS, planPriceCheck, stripeTaxOn } from "../../capabilities/payments/stripe";
+import { planPriceCheck, stripeTaxOn, usdText } from "../../capabilities/payments/stripe";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
-
-const usd = (cents: number) => (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100));
+import { includedForPrice } from "../usage";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";
 export const FEE_SALES_BRACKETS = "20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included";
 
-/** The markers of the public pages filled in. */
-export function priceTexts(o: { planCents: number; tax: boolean; flat?: boolean }): Record<string, string> {
+/** The markers of the public pages filled in. `planCents`: the plan's
+ *  price a month per company as Stripe has it, null when unknown. */
+export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: boolean }): Record<string, string> {
+  const p = o.planCents;
   return {
-    "{{PLAN_USD}}": usd(o.planCents),
+    // First: they hold markers of their own ({{VAT_EXCL}})
+    "{{PLAN_PRICE_BIG}}": p ? `${usdText(p)} <small>per company / month{{VAT_EXCL}}</small>` : `<small>per company / month, shown at checkout</small>`,
+    "{{PLAN_PRICE_TEXT}}": p ? `US${usdText(p)} per company per month` : "a monthly price per company (shown at checkout)",
+    "{{PLAN_PRICE_EACH}}": p ? `US${usdText(p)} per month` : "the plan's monthly price (shown at checkout)",
+    "{{PLAN_PRICE_META}}": p ? `US${usdText(p)} per month per company` : "the Company plan",
+    // What a new subscriber's apps get included, by that price
+    "{{INCLUDED_USD}}": p ? `$${includedForPrice(p)}` : "an amount",
+    "{{INCLUDED_DOCS}}": p ? `the $${includedForPrice(p)} a month each paid company includes` : "what each paid company's plan includes",
     "{{FEE_SALES}}": o.flat ? FEE_SALES_FLAT : FEE_SALES_BRACKETS,
     "{{VAT_EXCL}}": o.tax ? ", excl. VAT" : "",
     "{{VAT_PLUS}}": o.tax ? " (plus VAT where applicable)" : "",
@@ -33,10 +43,13 @@ export function priceTexts(o: { planCents: number; tax: boolean; flat?: boolean 
     "{{VAT_Q}}": o.tax ? " VAT?" : "",
     "{{VAT_FAQ}}": o.tax
       ? "All prices are in US dollars and exclude VAT. Where VAT applies, Stripe adds it at checkout; an EU business with a valid VAT number pays none (reverse charge)."
-      : "All prices are in US dollars.",
+      : o.flat
+        ? "All prices are in US dollars."
+        : "All prices are in US dollars. The fee on sales is counted in euros.",
+    // The terms' VAT paragraph: only once we collect VAT (the terms didn't have one before)
     "{{VAT_TERMS}}": o.tax
-      ? "Prices exclude VAT. Where VAT or a similar tax applies, it is added at checkout and on each invoice, also on wallet top-ups. If you buy as an EU business and give a valid VAT number, you pay no VAT and account for it yourself (reverse charge)."
-      : "We don't charge VAT on our prices yet. Before we start, we tell you; from then on it is added at checkout and on each invoice where it applies (an EU business with a valid VAT number pays none: reverse charge)."
+      ? "<p>\n      Prices exclude VAT. Where VAT or a similar tax applies, it is added at checkout and on each invoice, also on wallet top-ups. If you buy as an EU business and give a valid VAT number, you pay no VAT and account for it yourself (reverse charge).\n    </p>"
+      : ""
   };
 }
 
@@ -55,8 +68,8 @@ export function feeBlocks(html: string, flat: boolean): string {
 export async function renderPricePage(path: string, html: string, env: Env): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
   const flat = flatFeeOn(env);
-  const check = html.includes("{{PLAN_USD}}") ? await planPriceCheck(env).catch(() => null) : null;
-  const planCents = check && check.monthlyUsdCents !== null ? check.monthlyUsdCents : PLAN_UNIT_CENTS;
+  const check = /\{\{(PLAN_PRICE_|INCLUDED)/.test(html) ? await planPriceCheck(env).catch(() => null) : null;
+  const planCents = check?.monthlyUsdCents ?? null;
   const out = fillMarkers(feeBlocks(html, flat), priceTexts({ planCents, tax: stripeTaxOn(env), flat }));
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

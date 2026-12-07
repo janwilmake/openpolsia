@@ -125,7 +125,7 @@ Synced from the server. 77 tools since #141, each with a `title` and all four hi
 > - See how it goes: visitors, sources, sign-ups, errors and revenue, and an overview of the whole company.
 > - Keep the code in Git repos, files and documents in one place, with a 7-day trash for anything deleted.
 >
-> Free to start: a website, one static app and a company email address. The Company plan ($20 per company per month, 3-day trial) adds apps with code and a database, your own domain and payments.
+> Free to start: a website, one static app and a company email address. The Company plan ($50 per company per month, 3-day trial) adds apps with code and a database, your own domain and payments.
 >
 > Sign in with Google. One connection reaches all your companies.
 
@@ -165,7 +165,7 @@ Synced from the server. 77 tools since #141, each with a `title` and all four hi
 4. Connect my domain tidecoffee.com to the website.
 5. What needs my approval?
 
-**What users need before they connect:** a Google account. Nothing else for the Free plan (a website, one static app, a company email address). Apps with code, an own domain and payments need the Company plan (US$20 per company per month, 3-day trial), which Claude can open a checkout link for. Live payments need Stripe's identity check, which Firmkit starts from the chat.
+**What users need before they connect:** a Google account. Nothing else for the Free plan (a website, one static app, a company email address). Apps with code, an own domain and payments need the Company plan (US$50 per company per month, 3-day trial), which Claude can open a checkout link for. Live payments need Stripe's identity check, which Firmkit starts from the chat.
 
 **Reads or writes:** both.
 

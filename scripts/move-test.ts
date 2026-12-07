@@ -46,6 +46,8 @@ import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src
 import { createCard } from "../src/platform/cards";
 import { BRANDS, brandText } from "../src/platform/brand";
 import { landingHTML } from "../src/platform/pages/landing";
+import { GUIDE_PAGES } from "../src/platform/pages/guides";
+import { forgetPlanPrice, planPriceCheck } from "../src/capabilities/payments/stripe";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -345,28 +347,70 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     assert.ok(!/href="\/new"/.test(html), `${name}: no link to the old start page`);
     assert.ok(!/href="\/about"/.test(html), `${name}: no link to the About page`);
   }
+  // Merging and deploying this changes nothing customers see until the switch: in the
+  // pre-switch configuration (FEE_FLAT_FROM unset, STRIPE_TAX unset, STRIPE_PRICE_COMPANY the $50
+  // price), every public page says what it said before: $50, $50 of use included, the brackets
+  const saved = { key: env.STRIPE_SECRET_KEY, price: env.STRIPE_PRICE_COMPANY, flat: env.FEE_FLAT_FROM, tax: env.STRIPE_TAX };
+  env.STRIPE_SECRET_KEY = "sk_test_pre_switch";
+  env.STRIPE_PRICE_COMPANY = "price_company50";
+  forgetPlanPrice();
+  await planPriceCheck(env, async (id: string) => ({ id, currency: "usd", unit_amount: 5000, recurring: { interval: "month", interval_count: 1 }, tax_behavior: null }) as any);
+  try {
+    const paths = ["/", "/pricing", "/terms", "/privacy", "/docs", ...Object.keys(GUIDE_PAGES)];
+    for (const path of paths) {
+      for (const host of ["openpolsia.com", "firmkit.cc"]) {
+        const html = await (await call(path, { headers: { host } })).text();
+        const at = `${host}${path}`;
+        assert.ok(!html.includes("{{") && !html.includes("<!--if:"), `${at}: no marker left`);
+        assert.ok(!/\$20\b|US\$20/.test(html), `${at}: no $20`);
+        assert.ok(!/\$10 (a month )?(of apps|included)|\$10 a month included/.test(html), `${at}: no $10 included`);
+        assert.ok(!/10% of each|flat 10%|at least €0\.30|Talk to us for a lower rate/.test(html), `${at}: no flat fee`);
+        assert.ok(!/excl\. VAT|reverse charge|plus VAT where applicable/.test(html), `${at}: no VAT`);
+      }
+    }
+    const pricing = await (await call("/pricing")).text();
+    assert.match(pricing, /<meta name="description" content="Open Polsia pricing: start free, or US\$50 per month per company with a 3-day free trial\." \/>/);
+    assert.match(pricing, /<div class="price">\$50 <small>per company \/ month<\/small><\/div>/);
+    assert.match(pricing, /<li>Payments with Stripe in your apps<\/li>/);
+    assert.match(pricing, /Apps' use: \$50 a month included per company, then from your prepaid wallet/);
+    assert.match(pricing, /Each company on the Company plan includes \$50 of it a month\./);
+    assert.match(pricing, /topped up with your card \(\$10 to \$1,000 at a time, or automatically/);
+    assert.match(pricing, /Stripe charges US\$50 per company per month to your card, starting when the trial ends/);
+    assert.match(pricing, /Each company is US\$50 per month\./);
+    assert.match(pricing, /<dd>A fee by your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000 and 5% above\. €150 in a month costs €25\./);
+    assert.match(pricing, /<dt>Which currency\?<\/dt>\s*<dd>All prices are in US dollars\. The fee on sales is counted in euros\.<\/dd>/);
+    const terms = await (await call("/terms")).text();
+    assert.match(terms, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month \(UTC\), counted like tax\s+brackets/);
+    assert.match(terms, /Each company on the Company plan includes an amount of app usage a month, at our provider's list/);
+    assert.ok(!/VAT/.test(terms.split("<h3>10. Subscription</h3>")[1].split("<h3>11")[0]), "no VAT paragraph");
+    const docs = await (await call("/docs")).text();
+    assert.match(docs, /Prepaid credit for apps' use above the \$50 a month each paid company includes/);
+    for (const [path, re] of [
+      ["/payments", /By monthly revenue: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above; Stripe's fees included/],
+      ["/website", /\$50 of apps' use a month included/],
+      ["/vs/polsia", /Free plan; Company plan US\$50 per company per month/],
+      ["/vs/polsia", /By monthly revenue: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above\. Stripe's fees included/],
+      ["/claude", /The Company plan \(US\$50 per company per month\) adds apps with code/]
+    ] as [string, RegExp][]) {
+      assert.ok(GUIDE_PAGES[path], `${path} is a page`);
+      assert.match(await (await call(path)).text(), re, path);
+    }
+  } finally {
+    env.STRIPE_SECRET_KEY = saved.key;
+    env.STRIPE_PRICE_COMPANY = saved.price;
+    env.FEE_FLAT_FROM = saved.flat;
+    env.STRIPE_TAX = saved.tax;
+    forgetPlanPrice();
+  }
+  // Without the price (Stripe never read): no amount at all, never a guess
   const pricing = await (await call("/pricing")).text();
+  assert.ok(!/\$20\b|\$50 <small>/.test(pricing) && !pricing.includes("{{"));
+  assert.match(pricing, /<div class="price"><small>per company \/ month, shown at checkout<\/small><\/div>/);
   assert.ok(!/credit/i.test(pricing), "no AI credits");
   assert.ok(!/AI employee|chat with/i.test(pricing), "no company AI");
   assert.ok(!pricing.includes('href="/dashboard">Start'), "no trial button on the dashboard");
-  assert.match(pricing, /\$20 <small>per company \/ month<\/small>/, "no VAT mention while STRIPE_TAX is off; the price as Stripe has it (none here: \$20)");
-  assert.ok(!pricing.includes("{{"), "no marker left");
-  assert.match(pricing, /<dt>Which currency\?<\/dt>\s*<dd>All prices are in US dollars\.<\/dd>/);
   assert.match(pricing, /3-day free trial/);
-  // Before the switch (no FEE_FLAT_FROM here): the brackets, as before; the flat fee only once it starts
-  assert.match(pricing, /A fee by your company's revenue in a calendar month: 20% of the first €100/);
-  assert.match(pricing, /Payments with Stripe in your apps: 20% of the first €100 a month/);
-  assert.ok(!pricing.includes("<!--if:") && !/at least €0\.30/.test(pricing), "no flat fee before the switch");
-  assert.match(pricing, /Selling more than \$10,000 a month\?<\/dt>\s*<dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
-  assert.ok(!pricing.includes("{{"), "no marker left");
   assert.match(pricing, /up to \$1 a month/);
-  assert.match(pricing, /\$10 a month included per company, then from your prepaid wallet/);
-  // The terms name the flat fee's start (here no migration 0069: not known yet), never a placeholder
-  const termsHtml = await (await call("/terms")).text();
-  assert.ok(!termsHtml.includes("{{"), "no placeholder left");
-  assert.match(termsHtml, /We don't charge VAT on our prices yet\./, "VAT only once STRIPE_TAX is on");
-  assert.match(termsHtml, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month/, "the brackets until the switch");
-  assert.ok(!termsHtml.includes("<!--if:") && !/at least €0\.30/.test(termsHtml));
   // The landing page and pricing: the same GitHub pill in the menu
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
   assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));

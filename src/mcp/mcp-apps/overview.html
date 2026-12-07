@@ -152,6 +152,7 @@
       var lines = r.liveRevenue.length ? r.liveRevenue : [];
       tiles.appendChild(tile("Revenue · this month", lines.length ? lines.map(function (l) { return money(l.gross, l.currency); }).join(" + ") : "—",
         lines.length ? "net " + lines.map(function (l) { return money(l.net, l.currency); }).join(" + ") + ", fee " + lines.map(function (l) { return money(l.fee, l.currency); }).join(" + ")
+            + (r.brackets || []).filter(function (b) { return b.fee !== null; }).map(function (b) { return " · by the brackets " + money(b.fee, b.currency) + " (" + b.effectivePercent + "%), the rest back next month"; }).join("")
           : r.live === "none" ? "Live payments not set up" : r.live === "setting_up" ? "Verifying with Stripe" : "No payments yet"));
     }
     var w = d.waiting || {};

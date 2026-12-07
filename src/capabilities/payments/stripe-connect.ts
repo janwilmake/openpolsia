@@ -49,8 +49,8 @@ import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
-import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets } from "./fee-tiers";
-import { companyFeeBps, feeFlatFrom, paymentFee } from "./fee";
+import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets, feeTiersFrom, monthOf, tierView, type TierView } from "./fee-tiers";
+import { companyFeeBps, feeFlatFrom, flatFeeOn, paymentFee } from "./fee";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -1690,6 +1690,20 @@ export interface RecentPayment {
 }
 /** A bracket month that is over (fee-tiers.ts): its fee and what came back
  *  for it after the month (stripe-fee-rebates.ts) */
+/** This month so far, per currency: what the fee comes to by the brackets
+ *  (fee-tiers.ts), until the flat fee starts. Stripe takes 20% of each
+ *  payment; the rest of it comes back early next month. */
+export interface MonthLine {
+  /** "2026-12" (UTC) */
+  month: string;
+  currency: string;
+  /** Paid less refunded this month */
+  revenue: number;
+  /** In euros: where the month stands in the brackets (amounts in cents) */
+  tier?: TierView;
+  /** Not in euros: converted when the month is over */
+  note?: string;
+}
 export interface FeeMonthLine {
   month: string;
   currency: string;
@@ -1708,6 +1722,8 @@ export interface PaymentsSummary {
   feeBps: number;
   /** The last bracket months checked, newest first */
   pastMonths: Record<StripeMode, FeeMonthLine[]>;
+  /** This month so far in the brackets (empty once the flat fee has started) */
+  thisMonth: Record<StripeMode, MonthLine[]>;
   recent: RecentPayment[];
   /** Kinds of live requests the founder allowed for apps (revocable) */
   rules: AppRule[];
@@ -1907,8 +1923,30 @@ export async function paymentsSummary(
 
 /** The last bracket months' checks (stripe-fee-rebates.ts): what each
  *  month's fee came to and what came back after it. */
-async function feeMonths(env: Env, companyId: string): Promise<Pick<PaymentsSummary, "pastMonths">> {
+async function feeMonths(env: Env, companyId: string, nowMs = Date.now()): Promise<Pick<PaymentsSummary, "thisMonth" | "pastMonths">> {
+  const thisMonth: Record<StripeMode, MonthLine[]> = { test: [], live: [] };
   const pastMonths: Record<StripeMode, FeeMonthLine[]> = { test: [], live: [] };
+  // This month in the brackets, as before the switch: only until the flat fee starts (fee.ts flatFeeOn)
+  const from = feeTiersFrom(env);
+  const month = monthOf(nowMs / 1000);
+  // Without the brackets (no FEE_TIERS_FROM, or before them): nothing, as before
+  if (!from || month < from) return { thisMonth, pastMonths };
+  if (!flatFeeOn(env, nowMs)) {
+    const { results } = await env.DB.prepare(
+      `SELECT mode, currency, SUM(MAX(0, captured - refunded - disputed_lost)) AS revenue FROM stripe_charge
+       WHERE company_id = ? AND captured > 0 AND created_at >= ? GROUP BY mode, currency ORDER BY revenue DESC`
+    )
+      .bind(companyId, `${month}-01T00:00:00.000Z`)
+      .all<{ mode: StripeMode; currency: string; revenue: number }>();
+    for (const r of results || []) {
+      const revenue = Number(r.revenue) || 0;
+      thisMonth[r.mode === "live" ? "live" : "test"].push(
+        r.currency === "eur"
+          ? { month, currency: r.currency, revenue, tier: tierView(revenue) }
+          : { month, currency: r.currency, revenue, note: "The brackets are in euros: converted at Stripe's rate when the month is over." }
+      );
+    }
+  }
   const past = await env.DB.prepare(
     "SELECT mode, month, currency, revenue, target, rebated FROM stripe_fee_rebate WHERE company_id = ? AND skipped IS NULL ORDER BY month DESC LIMIT 6"
   )
@@ -1918,7 +1956,7 @@ async function feeMonths(env: Env, companyId: string): Promise<Pick<PaymentsSumm
   for (const r of past.results || []) {
     pastMonths[r.mode === "live" ? "live" : "test"].push({ month: r.month, currency: r.currency, revenue: r.revenue, fee: r.target, refunded: r.rebated });
   }
-  return { pastMonths };
+  return { thisMonth, pastMonths };
 }
 
 export interface AppRule {

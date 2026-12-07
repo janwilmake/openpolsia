@@ -87,7 +87,7 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Free plan", "The website at name.openpolsia.app with a sign-up form (up to 500 sign-ups), and one static app; apps' use up to $1 a month"],
-      ["Company plan", "Up to 10 apps besides the website, with code, a database and scheduled jobs; $10 of apps' use a month included"],
+      ["Company plan", "Up to 10 apps besides the website, with code, a database and scheduled jobs; {{INCLUDED_USD}} of apps' use a month included"],
       ["Files", "100 MB on Free, 1 GB on the Company plan"],
       ["Analytics", "Cookie-free visitor stats on every website"]
     ],
@@ -258,7 +258,7 @@ export const CAPABILITIES: Capability[] = [
       ["Plan", "Company plan (payments in your apps)"],
       ["Account", "Each company has its own Stripe account in your name; Stripe pays out to your bank"],
       ["Safety", "Every live Stripe write waits for your click on a confirmation link; live refunds are capped per day"],
-      ["Fee on sales", "{{FEE_SALES}}. Selling more than $10,000 a month? Talk to us for a lower rate"]
+      ["Fee on sales", "<!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? Talk to us for a lower rate<!--/if:flat-->"]
     ],
     faq: [
       ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser."],

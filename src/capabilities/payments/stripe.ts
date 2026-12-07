@@ -4,6 +4,7 @@ import { recordRevenue } from "../../platform/metrics";
 import { releaseUserDomains } from "../domains/domains";
 import { releaseUserMailDomains } from "../email/mail-domain";
 import { planActive, wakeCompany } from "../../platform/plan";
+import { LEGACY_PLAN_CENTS } from "../../platform/usage";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
 import { handleDomainSaleEvent } from "../domains/domain-sales";
 import { PLAN_PRICE, recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
@@ -27,12 +28,20 @@ async function setTrialEnd(env: Env, where: { userId: string } | { subscriptionI
  *  0069): it sets the apps' included usage (usage.ts includedForPrice).
  *  Never fails the webhook (a deploy before the migration only keeps the
  *  old included amount). */
-export async function setPlanPrice(env: Env, where: { userId: string } | { subscriptionId: string }, sub: { items?: { data?: { price?: { unit_amount?: number | null } }[] } }): Promise<void> {
+export async function setPlanPrice(env: Env, where: { userId: string } | { subscriptionId: string }, sub: { created?: number; items?: { data?: { price?: { unit_amount?: number | null } }[] } }, nowMs = Date.now()): Promise<void> {
   const unit = sub.items?.data?.[0]?.price?.unit_amount;
   if (!Number.isInteger(unit)) return;
   try {
     if ("userId" in where) await env.DB.prepare(`UPDATE user_billing SET plan_unit_cents = ? WHERE user_id = ?`).bind(unit, where.userId).run();
-    else await env.DB.prepare(`UPDATE user_billing SET plan_unit_cents = ? WHERE stripe_subscription_id = ?`).bind(unit, where.subscriptionId).run();
+    // A subscription that drops from the old price (5000 and up; unknown for one older than a day) to the new: the old
+    // included usage runs to the end of this month (as the plan move does: also when its own write failed)
+    else
+      await env.DB.prepare(
+        `UPDATE user_billing SET plan_legacy_until = CASE WHEN ?1 < ?4 AND (plan_unit_cents >= ?4 OR (plan_unit_cents IS NULL AND ?5 < ?6)) THEN COALESCE(plan_legacy_until, ?3) ELSE plan_legacy_until END,
+           plan_unit_cents = ?1 WHERE stripe_subscription_id = ?2`
+      )
+        .bind(unit, where.subscriptionId, new Date(Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth() + 1, 1)).toISOString(), LEGACY_PLAN_CENTS, Number(sub.created) || 0, Math.floor(nowMs / 1000) - 86400)
+        .run();
   } catch (e) {
     console.error("plan price not stored", String(e).slice(0, 160));
   }
@@ -108,9 +117,9 @@ export const PLAN_UNIT_CENTS = 2000;
 let planPriceCache: { at: number; key: string; value: PlanPriceCheck | null } | null = null;
 /** For the tests: read the price again. */
 export const forgetPlanPrice = () => (planPriceCache = null);
-export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">, read = (id: string) => getStripe(env as Env).prices.retrieve(id)): Promise<PlanPriceCheck | null> {
+export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">, read = (id: string) => getStripe(env as Env).prices.retrieve(id), maxAgeMs = 10 * 60_000): Promise<PlanPriceCheck | null> {
   if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return null;
-  if (planPriceCache && planPriceCache.key === env.STRIPE_PRICE_COMPANY && Date.now() - planPriceCache.at < 10 * 60_000) return planPriceCache.value;
+  if (planPriceCache && planPriceCache.key === env.STRIPE_PRICE_COMPANY && Date.now() - planPriceCache.at < maxAgeMs) return planPriceCache.value;
   let value: PlanPriceCheck | null = null;
   try {
     const p = await read(env.STRIPE_PRICE_COMPANY);
@@ -118,18 +127,26 @@ export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIP
     value = { id: p.id, monthlyUsdCents: monthly, taxBehavior: p.tax_behavior ?? null, ok: monthly === PLAN_UNIT_CENTS && p.tax_behavior === "exclusive" };
   } catch (e) {
     console.error("plan price not read", String((e as Error)?.message || e).slice(0, 160));
+    // Stripe unreachable: the last price read stays (tried again in a
+    // minute); never a guess
+    const last = planPriceCache?.key === env.STRIPE_PRICE_COMPANY ? planPriceCache.value : null;
+    planPriceCache = { at: Date.now() - 9 * 60_000, key: env.STRIPE_PRICE_COMPANY, value: last };
+    return last;
   }
   planPriceCache = { at: Date.now(), key: env.STRIPE_PRICE_COMPANY, value };
   return value;
 }
 
+/** A price in cents as text: "$20", "$19.99" */
+export const usdText = (cents: number) => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
+
 /** The plan's price in words for the founder and the AI ("$20 a month per
- *  company"): the price Stripe charges (STRIPE_PRICE_COMPANY), else, when it
- *  can't be read, PLAN_PRICE. */
+ *  company"): the price Stripe charges (STRIPE_PRICE_COMPANY, or the last
+ *  one read), else PLAN_PRICE, which names no amount (never a guess). */
 export async function planPriceText(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">): Promise<string> {
   const c = await planPriceCheck(env).catch(() => null);
   const cents = c?.monthlyUsdCents;
-  return typeof cents === "number" && cents > 0 ? `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100} a month per company` : PLAN_PRICE;
+  return typeof cents === "number" && cents > 0 ? `${usdText(cents)} a month per company` : PLAN_PRICE;
 }
 
 /** The Checkout Session parameters for VAT (none while STRIPE_TAX is off). */

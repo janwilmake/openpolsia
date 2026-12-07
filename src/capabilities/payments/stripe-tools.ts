@@ -45,7 +45,8 @@ import {
   moneyText,
   type StripeMode,
   type PaymentsSummary,
-  type FeeMonthLine
+  type FeeMonthLine,
+  type MonthLine
 } from "./stripe-connect";
 import { BIG_VOLUME_TEXT, FEE_BPS, FEE_TEXT, flatFeeOn, feeText } from "./fee";
 import { BRACKETS_TEXT, bracketNote } from "./fee-tiers";
@@ -610,10 +611,23 @@ export function stripeRequestAlias(args: Record<string, unknown>): { name: "stri
   return { name: "stripeWrite", args };
 }
 
-/** A bracket month that is over, in one line (fee-tiers.ts) */
-export function pastMonthText(mode: StripeMode, l: FeeMonthLine): string {
+/** This month in the brackets, in one line ("live: €150.00 this month ..."):
+ *  only until the flat fee starts */
+export function monthText(mode: StripeMode, l: MonthLine): string {
   const m = (n: number) => moneyText(n, l.currency);
-  return `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} (at most the earlier brackets), ${m(l.refunded)} came back after the month`;
+  const head = `${mode}${mode === "test" ? " (no real money)" : ""}: ${m(l.revenue)} this month (${l.month})`;
+  if (!l.tier) return `${head}. ${l.note || ""}`.trim();
+  const t = l.tier;
+  const next = t.next ? `; ${t.ratePercent}% until ${m(t.next.at)}, then ${t.next.ratePercent}%` : `; ${t.ratePercent}% from here on`;
+  return `${head}: fee ${m(t.fee)} by the brackets (${t.effectivePercent}%)${next}. Stripe took 20%; the difference comes back early next month.`;
+}
+/** A checked month that is over, in one line (fee-tiers.ts): as before the
+ *  switch, or after it (at most the brackets) */
+export function pastMonthText(mode: StripeMode, l: FeeMonthLine, flat = true): string {
+  const m = (n: number) => moneyText(n, l.currency);
+  return flat
+    ? `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} (at most the earlier brackets), ${m(l.refunded)} came back after the month`
+    : `${mode} ${l.month}: ${m(l.revenue)} revenue, fee ${m(l.fee)} by the brackets, ${m(l.refunded)} of Stripe's 20% came back`;
 }
 
 export function stripeTools(c: StripeToolsContext) {
@@ -646,9 +660,14 @@ export function stripeTools(c: StripeToolsContext) {
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
-          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes and after the month (what Stripe took above the fee); net is what goes to the founder. ${flat ? `OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}` : `OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${BRACKETS_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`}`,
+          feeNote: flat
+            ? `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes and after the month (what Stripe took above the fee); net is what goes to the founder. OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}`
+            : `fee: what OpenPolsia kept (read from Stripe where it says so, else about 20%), less what went back on refunds and lost disputes and in the monthly refunds; net is what goes to the founder. OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${BRACKETS_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`,
+          ...(s.thisMonth.live.length || s.thisMonth.test.length
+            ? { feeThisMonth: [...s.thisMonth.live.map((l) => monthText("live", l)), ...s.thisMonth.test.map((l) => monthText("test", l))] }
+            : {}),
           ...(s.pastMonths.live.length || s.pastMonths.test.length
-            ? { feeLastMonths: [...s.pastMonths.live.map((l) => pastMonthText("live", l)), ...s.pastMonths.test.map((l) => pastMonthText("test", l))] }
+            ? { feeLastMonths: [...s.pastMonths.live.map((l) => pastMonthText("live", l, flat)), ...s.pastMonths.test.map((l) => pastMonthText("test", l, flat))] }
             : {}),
           recentPayments: s.recent,
           paymentsCheckedAtStripe: fromStripe.checked.length ? `now (${fromStripe.checked.join(", ")} mode${fromStripe.checked.length === 1 ? "" : "s"})` : "not now",

@@ -55,7 +55,7 @@ Paste these. Character counts are the stores' limits. Every field of the registr
 > - See how it goes: visitors, sources, sign-ups, errors and revenue, and an overview of the whole company.
 > - Keep the code in Git repos, files and documents in one place, with a 7-day trash for anything deleted.
 >
-> Free to start: a website, one static app and a company email address. The Company plan ($20 per company per month, 3-day trial) adds apps with code and a database, your own domain and payments.
+> Free to start: a website, one static app and a company email address. The Company plan ($50 per company per month, 3-day trial) adds apps with code and a database, your own domain and payments.
 >
 > Sign in with Google. One connection reaches all your companies.
 
@@ -83,7 +83,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 
 **Transport:** Streamable HTTP, `https://firmkit.cc/mcp`. MCP Apps: `overview`, `pendingApprovals` (`text/html;profile=mcp-app`).
 
-**Pricing:** Free plan. Company plan US$20 per company per month (excl. VAT), 3-day trial. A fee on sales: 10% of each payment, at least €0.30 (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
+**Pricing:** Free plan. Company plan US$50 per company per month, 3-day trial. A fee on sales: 20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
 
 **URLs:** website `https://firmkit.cc` · MCP `https://firmkit.cc/mcp` · privacy `https://firmkit.cc/privacy` · terms `https://firmkit.cc/terms` · pricing `https://firmkit.cc/pricing` · docs `https://firmkit.cc/docs` (`public/docs.html`) · support `support@firmkit.cc` · GitHub `https://github.com/janwilmake/openpolsia` (becomes `firmkit-ai/firmkit`).
 

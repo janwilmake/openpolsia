@@ -84,6 +84,35 @@ export function bracketFee(revenue: number, eurPerUnit = 1): number {
   return Math.min(Math.ceil(total - 1e-9), Math.ceil((revenue * STRIPE_FEE_BPS) / 10_000));
 }
 
+export interface TierView {
+  /** Revenue this month (net of refunds), euro cents */
+  revenue: number;
+  /** The fee on it by the brackets, euro cents */
+  fee: number;
+  /** fee / revenue, in % (one decimal); 20 when there is no revenue yet */
+  effectivePercent: number;
+  /** The rate of the next euro, in % */
+  ratePercent: number;
+  /** Where the next, lower rate starts (euro cents), and that rate in % */
+  next: { at: number; ratePercent: number } | null;
+}
+
+/** Where a month with `revenue` euro cents stands in the brackets. */
+export function tierView(revenue: number): TierView {
+  const r = Math.max(0, Math.round(revenue) || 0);
+  const fee = bracketFee(r);
+  const i = FEE_BRACKETS.findIndex((b) => r < b.upTo);
+  const b = FEE_BRACKETS[i];
+  const n = FEE_BRACKETS[i + 1];
+  return {
+    revenue: r,
+    fee,
+    effectivePercent: r > 0 ? Math.round((fee / r) * 1000) / 10 : STRIPE_FEE_BPS / 100,
+    ratePercent: b.bps / 100,
+    next: n ? { at: b.upTo, ratePercent: n.bps / 100 } : null
+  };
+}
+
 // ---------- Months (UTC) ----------
 
 const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
