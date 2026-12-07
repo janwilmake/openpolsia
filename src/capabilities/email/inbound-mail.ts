@@ -57,6 +57,7 @@
 // when something fails before it's stored, the claim is given back and the
 // webhook answers 5xx, so Resend tries again.
 
+import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
 import { isAutomatedEmail } from "../../platform/cards";
@@ -260,6 +261,24 @@ export function cloudflareFounderAuth(auth: { ar: string | null; arc: string | n
  *  sender both exactly the owner's address (Resend: its top-level from
  *  too, so a second From can't hide in merged headers), and DMARC pass for
  *  the owner's domain. Anything else is a normal, untrusted email. */
+/** The company's admin or member (not the owner) who really sent this
+ *  email, by isFromOwner's strict check against each one's verified Google
+ *  email, or null. Before migration 0072, or on a failed read: null. */
+export async function memberSender(db: D1Database, companyId: string, mail: Parameters<typeof isFromOwner>[0]): Promise<string | null> {
+  const emails = await withMembers(
+    async () =>
+      (
+        await db
+          .prepare(`SELECT lower(u.email) AS email FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND u.emailVerified = 1`)
+          .bind(companyId)
+          .all<{ email: string | null }>()
+      ).results ?? [],
+    () => []
+  ).catch(() => [] as { email: string | null }[]);
+  for (const e of emails) if (e.email && isFromOwner(mail, e.email)) return e.email;
+  return null;
+}
+
 export function isFromOwner(
   mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "cloudflareAuth" | "authentication" | "resendFrom">,
   ownerEmail: string
@@ -459,6 +478,10 @@ export async function handleInboundMail(
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
   const ownerEmail = (owner?.email || "").toLowerCase();
   const fromFounder = !!ownerEmail && isFromOwner(mail, ownerEmail);
+  // A colleague in the company (an admin or member: members.ts), by the same
+  // strict check: internal mail. Not an instruction (founder_email is the
+  // owner's), not a customer waiting for a reply, starts no routine
+  const fromMember = fromFounder ? null : await memberSender(env.DB, company.id, mail);
   // Auto-replies, bounces and the company's own mail are never answered:
   // that would loop (an out-of-office reply to our reply, and so on)
   // Without a known envelope sender (no Return-Path) the From address counts;
@@ -480,13 +503,13 @@ export async function handleInboundMail(
         to_addr: mail.to,
         reply_to: addressIn(mail.headers.get("reply-to")) || undefined,
         // The AI sees mail from outside only inside untrusted markers
-        origin: fromFounder ? "founder" : "external",
-        needs_reply: !fromFounder && !automated,
+        origin: fromFounder ? "founder" : fromMember ? "member" : "external",
+        needs_reply: !fromFounder && !fromMember && !automated,
         // What the receiving server said, and who wrote it as far as it
         // proves: a person (not automated) whose From was authenticated
         // becomes someone the company knows (outreach.ts); never Reply-To
         auth: authSummary(mail),
-        ...(!automated && !fromFounder && fromAuthenticated(mail) ? { contact: fromAuthenticated(mail) } : {})
+        ...(!automated && !fromFounder && !fromMember && fromAuthenticated(mail) ? { contact: fromAuthenticated(mail) } : {})
       })
     })
   );
@@ -498,7 +521,7 @@ export async function handleInboundMail(
   // with readMail, marked untrusted). founder_email only when the founder
   // check above passed (DMARC for the founder's domain); otherwise the mail
   // is an email event. Automated mail starts nothing.
-  if (!automated && env.BETTER_AUTH_SECRET) {
+  if (!automated && !fromMember && env.BETTER_AUTH_SECRET) {
     const emailId = await stored
       .clone()
       .json<{ id?: unknown }>()

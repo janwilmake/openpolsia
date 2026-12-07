@@ -202,6 +202,7 @@ const CARD_SCHEMA = obj(
     confirm: BOOL,
     confirmReject: BOOL,
     money: { type: "boolean", description: "It moves money or changes live payments" },
+    approver: { type: "string", enum: ["owner", "admin"], description: "Who may approve or edit it: the owner only (money, the live Stripe account), or an admin or the owner. An admin or the owner may reject any card" },
     details: { type: "array", items: { type: "array", items: STR, minItems: 2, maxItems: 2 } },
     links: { type: "array", items: obj({ label: STR, url: STR }) },
     secretName: { type: "string", description: "An Add key card's secret name (uploadSecretLink)" },
@@ -229,7 +230,7 @@ const CARD_SCHEMA = obj(
     },
     error: { type: ["string", "null"], description: "The last failure; the card waits to be approved again" }
   },
-  ["id", "kind", "tag", "title", "body", "from", "status", "approve", "reject", "text", "answer", "confirm", "confirmReject", "money", "details", "links", "error"]
+  ["id", "kind", "tag", "title", "body", "from", "status", "approve", "reject", "text", "answer", "confirm", "confirmReject", "money", "approver", "details", "links", "error"]
 );
 const APPROVALS_OUTPUT = obj({ company: obj({ name: STR }), cards: { type: "array", description: "Oldest first", items: CARD_SCHEMA } });
 const REVENUE_LINE = obj({ currency: STR, payments: NUM, gross: NUM, refunds: NUM, fee: NUM, net: NUM });
@@ -525,6 +526,8 @@ export interface CardView {
   confirmReject: boolean;
   /** It moves money or changes live payments */
   money: boolean;
+  /** Who may approve or edit it (cardApprover) */
+  approver: "owner" | "admin";
   details: [string, string][];
   links: { label: string; url: string }[];
   /** "Add key" cards: the secret's name (uploadSecretLink) */
@@ -592,6 +595,21 @@ const asText = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 const TIKTOK_PRIVACY_SHORT: Record<TikTokPrivacy, string> = { PUBLIC_TO_EVERYONE: "Everyone", MUTUAL_FOLLOW_FRIENDS: "Friends", FOLLOWER_OF_CREATOR: "Followers", SELF_ONLY: "Only me" };
 const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ? String((c.payload as any)._action) : "");
 
+/** Card actions only the owner approves or edits (multiplayer step 3):
+ *  money and the live Stripe account, which is the owner's identity (a live
+ *  request, verification, an app's live rule, live branding) and an ad
+ *  campaign (paid from the owner's ad balance). Admins up to a limit: not
+ *  yet (TODO.md, Jan). */
+export const OWNER_CARD_ACTIONS: readonly string[] = [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION];
+
+/** Who may approve or edit a card: "owner" (OWNER_CARD_ACTIONS), else
+ *  "admin" (an admin or the owner: posts, email replies, decisions, the
+ *  newsletter, restores, clone links). Rejecting: anyone who decides cards
+ *  (an admin or the owner, members.ts). Members propose; they don't decide. */
+export function cardApprover(c: Card): "owner" | "admin" {
+  return OWNER_CARD_ACTIONS.includes(actionOf(c)) ? "owner" : "admin";
+}
+
 /** A card for the founder: what it is, what approving and rejecting do, its
  *  text. Text of a reply drafted from a customer email is wrapped in the
  *  untrusted markers (as listCards over MCP: the model reads it).
@@ -623,6 +641,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     confirm: false,
     confirmReject: false,
     money: false,
+    approver: cardApprover(c),
     details: shown([]),
     links: [] as { label: string; url: string }[],
     error: c.status === "pending" && c.result ? String(c.result).slice(0, 300) : null
@@ -844,6 +863,7 @@ function cardText(v: CardView, n?: number): string {
   if (v.preview) lines.push(`Preview: ${v.preview}`);
   for (const l of v.links) lines.push(`${l.label}: ${l.url}`);
   lines.push(`${v.approve.label}: ${v.approve.does} ${v.reject.label}: ${v.reject.does}`);
+  if (v.approver === "owner") lines.push("Only the owner approves it.");
   if (v.secretName) lines.push(`To add it: uploadSecretLink {"name": "${v.secretName}"}.`);
   if (v.error) lines.push(`Last try failed: ${v.error}`);
   return lines.join("\n");
@@ -934,8 +954,16 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       const conn = await connectedChannels(x.env, company.id);
       const views = cards.map((c) => cardView(c, x.origin, conn.channels, conn.labels));
       await withMediaLinks(x, company.id, cards.map((c, i) => [c, views[i]]));
+      // Who decides (step 3): a member proposes; an admin decides all but the owner's
+      const role = x.company.role;
+      const who =
+        role === "member"
+          ? " The founder works as a member here: an admin or the owner decides them."
+          : role === "admin" && views.some((v) => v.approver === "owner")
+            ? ' The founder works as an admin here: cards marked "Only the owner approves it" go to the owner (rejecting is fine).'
+            : "";
       const text = views.length
-        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
+        ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.${who}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
       return answer(text, { company: { name: company.name }, cards: views }, editableMeta(cards));
     }
@@ -973,15 +1001,14 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
   if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
   const action = actionOf(card);
-  // The live Stripe account is the owner's identity (members.ts): its cards
-  // (a live request, verification, an app's live rule, live branding) are
-  // approved or edited only by the owner; anyone else may only reject them
-  if (decision !== "reject" && STRIPE_OWNER_ACTIONS.includes(action) && x.company.role !== "owner") {
-    return fail("This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideCard). You can reject it.");
-  }
-  // An ad campaign is paid from the owner's ad balance: only the owner approves it
-  if (decision !== "reject" && action === ADS_CAMPAIGN_ACTION && x.company.role !== "owner") {
-    return fail("This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideCard). You can reject it.");
+  // Who may approve or edit it (cardApprover): money and the live Stripe
+  // account only the owner; anyone else who decides cards may reject it
+  if (decision !== "reject" && cardApprover(card) === "owner" && x.company.role !== "owner") {
+    return fail(
+      action === ADS_CAMPAIGN_ACTION
+        ? "This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideCard). You can reject it."
+        : "This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideCard). You can reject it."
+    );
   }
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
   const cardNets: string[] = card.kind === "post" && Array.isArray((card.payload as any)?.channels) ? networksOf((card.payload as any).channels) : [];

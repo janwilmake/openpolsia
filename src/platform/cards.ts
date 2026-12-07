@@ -1459,6 +1459,8 @@ export function emailMeta(row: any) {
     created_at: row.created_at,
     needs_reply: row.needs_reply === 1,
     from_outside: true,
+    // From someone in the company's team (inbound-mail.ts memberSender)
+    ...(row.origin === "member" ? { from_team: true } : {}),
     // An answer to the company's cold outreach (outreach.ts)
     ...(row.outreach === "reply" || row.outreach === "said_no" ? { outreach: row.outreach } : {})
   };
