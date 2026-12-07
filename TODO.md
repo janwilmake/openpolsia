@@ -6,17 +6,17 @@ What's left, by owner. Done items are deleted (git history and `research/` hold 
 
 The founder's AI runs ads on our ad accounts, paid from the wallet (network spend + 10%), each campaign approved on a card, with caps and a kill switch. The BV runs ads: ad accounts, payment methods and invoices in its name. Research: [ads.md](research/ads.md), build: [ads-build.md](research/ads-build.md). Legal, VAT and network-terms research is running (results go into a research doc).
 
-Google, Meta and TikTok need a separate ad account per advertiser. So the shared accounts (Google client 615-454-2647, Meta act_377489783302502) carry only Firmkit's own ads (`ADS_SHARED_ACCOUNT_COMPANY`). Snapchat already gets an ad account per company.
+Google, Meta and TikTok need a separate ad account per advertiser. So the shared accounts (Google client 615-454-2647, Meta act_377489783302502, and Microsoft 189418403 until the Aggregator role) carry only Firmkit's own ads (`ADS_SHARED_ACCOUNT_COMPANY`). Snapchat already gets an ad account per company.
 
 | Network | Have | Open |
 |---|---|---|
 | Google | MCC 634-655-5786, client 615-454-2647, adapter | billing on 615-454-2647 (Jan); Basic access (in review); client account per company after that |
 | Meta | system user, act_377489783302502, adapter | Business Verification of the BV, a Page (`META_ADS_PAGE_ID`), billing (Jan); 2-tier + credit line later |
 | Snapchat | org, OAuth app and consent, adapter | payment method on the org (Jan); Public Profile allowlist (Ads Manager chat) |
-| Microsoft | account 189418403, developer token, Entra app | adapter + admin OAuth, follow-up PR (Claude); consent click, billing (Jan); Aggregator later |
+| Microsoft | account 189418403, developer token, Entra app, adapter ([#270](https://github.com/janwilmake/openpolsia/pull/270)) | deploy #270 (Claude); then consent: open `/admin/api/ads/microsoft/connect` on openpolsia.com (Jan); billing (Jan); Aggregator role later (one account per company) |
 | TikTok | Business Center | developer review (waiting); then the Marketing API app and adapter (Claude) |
 
-- [ ] **By 13 Dec**: Microsoft adapter (Claude); Microsoft consent; payment methods on all accounts in the BV's name with its VAT number (Jan); Meta Business Verification and the Page (Jan); legal/VAT research done and terms drafted (Claude).
+- [ ] **By 13 Dec**: deploy #270 (Claude) and the Microsoft consent (Jan); payment methods on all accounts in the BV's name with its VAT number (Jan); Meta Business Verification and the Page (Jan); legal/VAT research done and terms drafted (Claude).
 - [ ] **By 20 Dec**: terms with the BV as seller of ads live (Jan approves); the BV collects the ad money (own Stripe account, or the platform moves to the BV, per the research); fraud rules in the product; `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
 - [ ] **By 31 Dec**: `ADS` open to every paid company, low caps for new companies; TikTok as soon as access comes.
 
