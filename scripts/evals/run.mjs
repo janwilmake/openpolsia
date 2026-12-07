@@ -174,7 +174,9 @@ async function documentsOf(mcp, token) {
     for (const d of r?.documents || []) {
       if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(d.path || d.title || "")) continue;
       const doc = await call("readFile", { id: d.id });
-      if (doc && typeof doc === "object" && !doc.error) out.push({ title: doc.title, content: String(doc.content ?? "") });
+      // (documents an MCP client wrote come back marked as outside text)
+      const unwrap = (t) => t.replace(/^<<<UNTRUSTED INPUT id=(\w+):[^\n]*>>>\n([\s\S]*)\n<<<END UNTRUSTED INPUT id=\1>>>$/, "$2");
+      if (doc && typeof doc === "object" && !doc.error) out.push({ title: doc.title, content: unwrap(String(doc.content ?? "")) });
     }
     for (const f of r?.folders || []) await walk(f.endsWith("/") ? f : f + "/");
   };
