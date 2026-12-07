@@ -41,6 +41,9 @@
 // "build") gets full access all the same, since the scope parameter isn't
 // read. Grants made for the old Read and Build presets were revoked
 // (migrations/0040_mcp_full.sql).
+// The metadata also lists "offline_access": Claude asks for refresh tokens
+// only when it is listed, and OpenAI says to list it. Every grant gets a
+// refresh token anyway, so it changes nothing here.
 // Clients identify themselves by dynamic client registration (RFC 7591) or
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
@@ -156,7 +159,7 @@ export function authorizationServerMetadata(issuer: string) {
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
     revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
-    scopes_supported: [MCP_SCOPE],
+    scopes_supported: [MCP_SCOPE, "offline_access"],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true
   };
@@ -171,7 +174,7 @@ export function protectedResourceMetadata(issuer: string, ref: string | null = n
     resource: resourceOf(issuer) + (ref ? `?ref=${ref}` : ""),
     authorization_servers: [issuer],
     bearer_methods_supported: ["header"],
-    scopes_supported: [MCP_SCOPE],
+    scopes_supported: [MCP_SCOPE, "offline_access"],
     resource_name: brandOfHost(new URL(issuer).hostname).name
   };
 }
