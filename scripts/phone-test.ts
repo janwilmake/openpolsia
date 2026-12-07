@@ -132,7 +132,10 @@ function resetTwilio() {
     numbers: new Map(),
     countries: [
       { iso_code: "US", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: true, high_risk_tollfraud_numbers_enabled: false },
-      { iso_code: "CU", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: true }
+      { iso_code: "CU", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: true },
+      { iso_code: "DE", low_risk_numbers_enabled: false, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false },
+      { iso_code: "FR", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false },
+      { iso_code: "BR", low_risk_numbers_enabled: false, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false }
     ],
     failStep: null,
     running: [],
@@ -360,6 +363,8 @@ await test("phone on: paid plan and wallet needed; the subaccount (main key), di
   const us = ups.find((u: any) => u.iso_code === "US");
   assert.deepEqual(us, { iso_code: "US", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false });
   assert.deepEqual(ups.find((u: any) => u.iso_code === "CU"), { iso_code: "CU", low_risk_numbers_enabled: false, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false }, "everything else off");
+  assert.equal(ups.find((u: any) => u.iso_code === "DE")?.low_risk_numbers_enabled, true, "ours on");
+  assert.deepEqual(ups.map((u: any) => u.iso_code).sort(), ["CU", "DE", "US"], "only what needs a change; no CA (Twilio lists none: US covers +1)");
   const key = callsTo(/iam\.twilio\.com\/v1\/Keys/)[0];
   assert.equal(key.form.get("AccountSid"), SUB);
   assert.deepEqual(JSON.parse(key.form.get("Policy")!), { allow: PHONE_KEY_POLICY });

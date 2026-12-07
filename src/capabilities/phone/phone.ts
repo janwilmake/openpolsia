@@ -370,24 +370,19 @@ async function findSubaccount(main: TwilioCreds, companyId: string, sid?: string
  *  range off; every other country that has anything on: off. */
 export async function setDialingPermissions(creds: TwilioCreds): Promise<void> {
   await twilio(creds, "POST", `${TWILIO_HOSTS.voice}/Settings`, { DialingPermissionsInheritance: false });
+  // Every country Twilio lists (one entry can stand for several: the US
+  // entry covers Canada too, under +1, and Twilio has no CA entry): ours
+  // on for ordinary numbers, the rest and every high-risk range off; only
+  // the entries that need a change
   const ours = new Set(PHONE_DIAL_COUNTRIES);
-  const updates: { iso_code: string; low_risk_numbers_enabled: boolean; high_risk_special_numbers_enabled: boolean; high_risk_tollfraud_numbers_enabled: boolean }[] = PHONE_DIAL_COUNTRIES.map((iso) => ({
-    iso_code: iso,
-    low_risk_numbers_enabled: true,
-    high_risk_special_numbers_enabled: false,
-    high_risk_tollfraud_numbers_enabled: false
-  }));
-  // Anything else that is on (whatever the subaccount started with)
-  const seen = new Set<string>();
-  for (const filter of [{ LowRiskNumbersEnabled: true }, { HighRiskSpecialNumbersEnabled: true }, { HighRiskTollfraudNumbersEnabled: true }]) {
-    const list = await twilioList(creds, `${TWILIO_HOSTS.voice}/DialingPermissions/Countries`, "content", { ...filter, PageSize: 250 }, 400);
-    for (const c of list) {
-      const iso = String(c?.iso_code || "").toUpperCase();
-      if (!iso || seen.has(iso)) continue;
-      seen.add(iso);
-      if (ours.has(iso) && !c.high_risk_special_numbers_enabled && !c.high_risk_tollfraud_numbers_enabled) continue;
-      if (!ours.has(iso)) updates.push({ iso_code: iso, low_risk_numbers_enabled: false, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false });
-    }
+  const all = await twilioList(creds, `${TWILIO_HOSTS.voice}/DialingPermissions/Countries`, "content", { PageSize: 250 }, 1000);
+  const updates: { iso_code: string; low_risk_numbers_enabled: boolean; high_risk_special_numbers_enabled: boolean; high_risk_tollfraud_numbers_enabled: boolean }[] = [];
+  for (const c of all) {
+    const iso = String(c?.iso_code || "").toUpperCase();
+    if (!iso) continue;
+    const want = ours.has(iso);
+    if (c.low_risk_numbers_enabled === want && !c.high_risk_special_numbers_enabled && !c.high_risk_tollfraud_numbers_enabled) continue;
+    updates.push({ iso_code: iso, low_risk_numbers_enabled: want, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false });
   }
   for (let i = 0; i < updates.length; i += 50) {
     await twilio(creds, "POST", `${TWILIO_HOSTS.voice}/DialingPermissions/BulkCountryUpdates`, { UpdateRequest: JSON.stringify(updates.slice(i, i + 50)) });
