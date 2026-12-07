@@ -597,6 +597,21 @@ await test("compliance: requirements, address, a bundle made, filled and submitt
   assert.equal(callsTo(/Bundles\/BU\w+$/, "POST").at(-1)!.form.get("Status"), "pending-review");
   const st = (await phoneCompliance(env, "c1", "status", {})) as any;
   assert.equal(st.records.find((r: any) => r.kind === "bundle").status, "twilio-approved");
+  // A draft: made and checked, not sent; then sent, or removed
+  d1.prepare(`DELETE FROM phone_compliance`).run();
+  const posts = () => callsTo(/Bundles\/BU\w+$/, "POST").length;
+  const p0 = posts();
+  const draft = (await phoneCompliance(env, "c1", "bundle", { country: "NL", type: "local", fields: { business_name: "Acme BV" }, documents: ["RD" + "6".repeat(32)], draft: true })) as any;
+  assert.equal(draft.draft, true);
+  assert.equal(posts(), p0, "not sent for review");
+  assert.match(((await phoneCompliance(env, "c1", "submit", { sid: "BU" + "0".repeat(32) })) as any).error, /draft bundle/);
+  const sub = (await phoneCompliance(env, "c1", "submit", { sid: draft.bundleSid })) as any;
+  assert.equal(sub.submitted, true);
+  assert.equal(callsTo(/Bundles\/BU\w+$/, "POST").at(-1)!.form.get("Status"), "pending-review");
+  const rm = (await phoneCompliance(env, "c1", "remove", { sid: draft.bundleSid })) as any;
+  assert.equal(rm.removed, draft.bundleSid);
+  assert.equal(callsTo(/Bundles\/BU\w+$/, "DELETE").length, 1);
+  assert.equal(((await phoneCompliance(env, "c1", "status", {})) as any).records.filter((r: any) => r.kind === "bundle").length, 0);
   assert.match(((await phoneCompliance(env, "c1", "profile", { fields: {} })) as any).error, /isn't set up on the platform/);
   const env2 = envOf(d1, { TWILIO_PRIMARY_PROFILE_SID: "BU" + "9".repeat(32) });
   assert.match(((await phoneCompliance(env2, "c1", "profile", { fields: {} })) as any).error, /fields needs business_name/);

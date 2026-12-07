@@ -743,11 +743,13 @@ export async function dayCost(creds: TwilioCreds, day: string): Promise<number> 
   return priceMicros(Math.max(0, total - numbers));
 }
 
-/** Today's spend so far at Twilio (USD, Twilio's price). */
+/** Today's spend so far at Twilio (USD, Twilio's price), less the numbers'
+ *  fees (prepaid monthly, so a number bought today doesn't eat the cap). */
 export async function todaySpend(creds: TwilioCreds): Promise<number> {
-  const r = await twilio(creds, "GET", `${acct(creds.user)}/Usage/Records/Today.json`, { Category: "totalprice" });
-  const rec = (Array.isArray(r?.usage_records) ? r.usage_records : []).find((u: any) => u?.category === "totalprice");
-  return Math.max(0, Number(rec?.price) || 0);
+  const r = await twilio(creds, "GET", `${acct(creds.user)}/Usage/Records/Today.json`, { PageSize: 1000 });
+  const recs = Array.isArray(r?.usage_records) ? r.usage_records : [];
+  const price = (cat: string) => Number(recs.find((u: any) => u?.category === cat)?.price) || 0;
+  return Math.max(0, price("totalprice") - price("phonenumbers"));
 }
 
 /** Charge one company's day: what Twilio counts now, less what was charged

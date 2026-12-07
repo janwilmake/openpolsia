@@ -228,7 +228,9 @@ const MASKED_ARGS: Record<string, string[]> = {
   stripeWrite: ["body", "idempotencyKey"],
   stripeRequest: ["body", "idempotencyKey"],
   // The company's details: a person's name, contact and address (company-identity.ts)
-  updateCompany: ["identity", "postalAddress"]
+  updateCompany: ["identity", "postalAddress"],
+  // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
+  phoneCompliance: ["fields"]
 };
 /** Tools whose path is a Stripe path (stripeRequest: the old name) */
 const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest"];

@@ -27,7 +27,7 @@ export const TRUST_POLICIES = {
   a2pProfile: "RNb0d4771c2c98518d916a3d4cd70a8f8b"
 } as const;
 
-export const COMPLIANCE_ACTIONS = ["status", "requirements", "address", "document", "bundle", "profile", "shaken", "a2p", "campaign"] as const;
+export const COMPLIANCE_ACTIONS = ["status", "requirements", "address", "document", "bundle", "profile", "shaken", "a2p", "campaign", "submit", "remove"] as const;
 export type ComplianceAction = (typeof COMPLIANCE_ACTIONS)[number];
 
 const nowIso = () => new Date().toISOString();
@@ -86,7 +86,7 @@ async function owner(env: PhoneEnv, row: PhoneAccountRow): Promise<string> {
 
 /** One compliance step for the company. `fields`: the step's facts; `file`:
  *  a path in the company's files (document). */
-export async function phoneCompliance(env: PhoneEnv, companyId: string, action: ComplianceAction, input: { country?: string; type?: string; fields?: unknown; file?: string; documents?: string[]; name?: string }) {
+export async function phoneCompliance(env: PhoneEnv, companyId: string, action: ComplianceAction, input: { country?: string; type?: string; fields?: unknown; file?: string; documents?: string[]; name?: string; draft?: boolean; sid?: string }) {
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "setup" || row.status === "closed") return { error: 'Phone isn\'t on for this company: the phone tool with action "on" first.' };
   const creds = await subCreds(env, row);
@@ -105,13 +105,17 @@ export async function phoneCompliance(env: PhoneEnv, companyId: string, action: 
       case "bundle":
         return await bundle(env, row, creds, input);
       case "profile":
-        return await profile(env, row, creds, cleanFields(input.fields) || {});
+        return await profile(env, row, creds, cleanFields(input.fields) || {}, input.draft === true);
       case "shaken":
-        return await shaken(env, row, creds);
+        return await shaken(env, row, creds, input.draft === true);
       case "a2p":
         return await a2p(env, row, creds, cleanFields(input.fields) || {});
       case "campaign":
         return await campaign(env, row, creds, cleanFields(input.fields) || {});
+      case "submit":
+        return await submit(env, row, creds, String(input.sid || ""));
+      case "remove":
+        return await remove(env, row, creds, String(input.sid || ""));
     }
   } catch (e) {
     if (e instanceof TwilioError) return { error: e.message };
@@ -255,7 +259,7 @@ async function document(env: PhoneEnv, companyId: string, creds: TwilioCreds, in
 
 // ---------- Regulatory bundle ----------
 
-async function bundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, input: { country?: string; type?: string; fields?: unknown; documents?: string[] }) {
+async function bundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, input: { country?: string; type?: string; fields?: unknown; documents?: string[]; draft?: boolean }) {
   const iso = String(input.country || "").toUpperCase();
   const nt = NUMBER_TYPES[String(input.type || "local")];
   if (!/^[A-Z]{2}$/.test(iso) || !nt) return { error: "country (two letters) and type (local, mobile, tollfree, national)." };
@@ -273,6 +277,7 @@ async function bundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, i
     await save(env.DB, row.company_id, "bundle", b.sid, `${iso} ${nt} business`, "draft", { evaluation: ev.results });
     return { bundleSid: b.sid, submitted: false, evaluation: ev.results, note: "Not complete: add what the evaluation names, then make the bundle again." };
   }
+  if (input.draft) return { bundleSid: b.sid, submitted: false, draft: true, note: "Complete, kept as a draft: submit (sid) sends it for review, remove deletes it." };
   const s = await twilio(creds, "POST", `${TWILIO_HOSTS.numbers}/RegulatoryCompliance/Bundles/${b.sid}`, { Status: "pending-review" });
   await save(env.DB, row.company_id, "bundle", b.sid, `${iso} ${nt} business`, s.status ?? "pending-review");
   return { bundleSid: b.sid, submitted: true, status: s.status, note: "Twilio reviews it (usually 1 to 3 days). Once twilio-approved, buy with bundleSid." };
@@ -280,7 +285,7 @@ async function bundle(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, i
 
 // ---------- Trust Hub: secondary customer profile, SHAKEN/STIR ----------
 
-async function profile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>) {
+async function profile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>, draft = false) {
   const primary = env.TWILIO_PRIMARY_PROFILE_SID;
   if (!primary) return { error: "Trust Hub isn't set up on the platform yet (our primary profile). Calls work without it, with lower caller ID attestation." };
   const existing = (await records(env.DB, row.company_id, "profile")).find((r) => r.status !== "twilio-rejected");
@@ -343,6 +348,7 @@ async function profile(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, 
     await save(env.DB, row.company_id, "profile", p.sid, String(f.business_name), "draft", { evaluation: ev.results });
     return { profileSid: p.sid, submitted: false, evaluation: ev.results };
   }
+  if (draft) return { profileSid: p.sid, submitted: false, draft: true, note: "Complete, kept as a draft: submit (sid) sends it for review, remove deletes it." };
   const s = await twilio(creds, "POST", `${TWILIO_HOSTS.trusthub}/CustomerProfiles/${p.sid}`, { Status: "pending-review" });
   await save(env.DB, row.company_id, "profile", p.sid, String(f.business_name), s.status ?? "pending-review");
   return { profileSid: p.sid, submitted: true, status: s.status, next: "Once twilio-approved: shaken (A-level caller ID for US calls) and, for US texting, a2p." };
@@ -352,8 +358,9 @@ async function approvedProfile(env: PhoneEnv, companyId: string): Promise<Rec | 
   return (await records(env.DB, companyId, "profile")).find((r) => r.status === "twilio-approved") || null;
 }
 
-async function shaken(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds) {
-  const prof = await approvedProfile(env, row.company_id);
+async function shaken(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, draft = false) {
+  // A draft may sit on a profile still in draft or review; a submission needs it approved
+  const prof = (await approvedProfile(env, row.company_id)) || (draft ? (await records(env.DB, row.company_id, "profile")).filter((r) => r.status !== "twilio-rejected").at(-1) || null : null);
   if (!prof) return { error: "SHAKEN/STIR needs the company's Trust Hub profile approved first (profile; status shows it)." };
   const us = (await liveNumbers(env.DB, row.company_id)).filter((n) => n.country === "US");
   if (!us.length) return { error: "No US numbers: SHAKEN/STIR is for calls from US numbers." };
@@ -377,6 +384,7 @@ async function shaken(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds) {
       if (!(e instanceof TwilioError && e.status === 409)) throw e;
     });
   }
+  if (draft) return { shakenSid: sid, submitted: false, draft: true, numbers: us.map((n) => n.number), note: "Kept as a draft: submit (sid) once the profile is approved, remove deletes it." };
   if (!t || t.status === "draft") {
     const s = await twilio(creds, "POST", `${TWILIO_HOSTS.trusthub}/TrustProducts/${sid}`, { Status: "pending-review" });
     await save(env.DB, row.company_id, "shaken", sid, "SHAKEN/STIR", s.status ?? "pending-review");
@@ -457,4 +465,57 @@ async function campaign(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds,
   await save(env.DB, row.company_id, "campaign", c.sid, String(f.usecase), c.campaign_status ?? "PENDING", { service: svc.sid });
   for (const n of us) await twilio(creds, "POST", `${TWILIO_HOSTS.messaging}/Services/${svc.sid}/PhoneNumbers`, { PhoneNumberSid: n.sid }).catch(() => {});
   return { campaignSid: c.sid, messagingService: svc.sid, numbers: us.map((n) => n.number), status: c.campaign_status, note: "Campaign vetting takes days; texts to US numbers go out once it is VERIFIED." };
+}
+
+// ---------- Drafts: submit, remove ----------
+
+const SUBMIT_URL: Record<string, (sid: string) => { url: string; policy?: string }> = {
+  bundle: (sid) => ({ url: `${TWILIO_HOSTS.numbers}/RegulatoryCompliance/Bundles/${sid}` }),
+  profile: (sid) => ({ url: `${TWILIO_HOSTS.trusthub}/CustomerProfiles/${sid}`, policy: TRUST_POLICIES.secondaryProfile }),
+  shaken: (sid) => ({ url: `${TWILIO_HOSTS.trusthub}/TrustProducts/${sid}`, policy: TRUST_POLICIES.shakenStir }),
+  a2p_profile: (sid) => ({ url: `${TWILIO_HOSTS.trusthub}/TrustProducts/${sid}`, policy: TRUST_POLICIES.a2pProfile })
+};
+
+async function recordOf(env: PhoneEnv, companyId: string, sid: string): Promise<Rec | null> {
+  if (!/^[A-Z]{2}[0-9a-f]{32}$/.test(sid)) return null;
+  return env.DB.prepare(`SELECT * FROM phone_compliance WHERE company_id = ? AND sid = ?`).bind(companyId, sid).first<Rec>();
+}
+
+/** Send a draft (bundle, profile, SHAKEN/STIR, A2P profile) for review. */
+async function submit(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, sid: string) {
+  const r = await recordOf(env, row.company_id, sid);
+  if (!r || !SUBMIT_URL[r.kind]) return { error: "sid: a draft bundle, profile or SHAKEN/STIR of this company (status lists them)." };
+  if (r.status !== "draft") return { error: `It is ${r.status}, not a draft.` };
+  if (r.kind === "shaken" && !(await approvedProfile(env, row.company_id))) return { error: "The company's profile must be approved before SHAKEN/STIR is submitted." };
+  const { url, policy } = SUBMIT_URL[r.kind](sid);
+  const ev = await twilio(creds, "POST", `${url}/Evaluations`, policy ? { PolicySid: policy } : {});
+  if (ev?.status && ev.status !== "compliant") {
+    await save(env.DB, row.company_id, r.kind, sid, r.label || r.kind, "draft", { evaluation: ev.results });
+    return { sid, submitted: false, evaluation: ev.results };
+  }
+  const s = await twilio(creds, "POST", url, { Status: "pending-review" });
+  await save(env.DB, row.company_id, r.kind, sid, r.label || r.kind, s.status ?? "pending-review");
+  return { sid, submitted: true, status: s.status };
+}
+
+const REMOVE_URL: Record<string, (sid: string, account: string) => string> = {
+  address: (sid, account) => `${TWILIO_HOSTS.api}/Accounts/${account}/Addresses/${sid}.json`,
+  document: (sid) => `${TWILIO_HOSTS.numbers}/RegulatoryCompliance/SupportingDocuments/${sid}`,
+  bundle: (sid) => `${TWILIO_HOSTS.numbers}/RegulatoryCompliance/Bundles/${sid}`,
+  profile: (sid) => `${TWILIO_HOSTS.trusthub}/CustomerProfiles/${sid}`,
+  shaken: (sid) => `${TWILIO_HOSTS.trusthub}/TrustProducts/${sid}`,
+  a2p_profile: (sid) => `${TWILIO_HOSTS.trusthub}/TrustProducts/${sid}`
+};
+
+/** Delete a record at Twilio (a draft, an address, a document) and here. */
+async function remove(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, sid: string) {
+  const r = await recordOf(env, row.company_id, sid);
+  if (!r || !REMOVE_URL[r.kind]) return { error: "sid: an address, document, bundle or profile of this company (status lists them); brands and campaigns can't be removed here." };
+  try {
+    await twilio(creds, "DELETE", REMOVE_URL[r.kind](sid, creds.user));
+  } catch (e) {
+    if (!(e instanceof TwilioError && e.status === 404)) throw e;
+  }
+  await env.DB.prepare(`DELETE FROM phone_compliance WHERE company_id = ? AND sid = ?`).bind(row.company_id, sid).run();
+  return { removed: sid, kind: r.kind };
 }

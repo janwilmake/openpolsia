@@ -85,7 +85,7 @@ export function phoneTools(ctx: ToolContext) {
 
     phoneCompliance: tool({
       description:
-        "Paperwork for phone numbers, through Twilio: requirements (what a country's numbers need), address, document (from the company's files), bundle (submit for review), profile (the business, for trusted caller ID), shaken (A-level caller ID on US calls), a2p and campaign (texting US numbers). status shows each record; Twilio reviews in 1 to 3 days. Ask the founder for the facts; never make them up.",
+        "Paperwork for phone numbers, through Twilio: requirements (what a country's numbers need), address, document (from the company's files), bundle (for review), profile (the business, for trusted caller ID), shaken (A-level caller ID on US calls), a2p and campaign (texting US numbers). draft: true makes a bundle, profile or shaken without sending it; submit sends a draft, remove deletes one. status shows each record; Twilio reviews in 1 to 3 days. Ask the founder for the facts; never make them up.",
       inputSchema: z.object({
         action: z.enum(COMPLIANCE_ACTIONS),
         country: z.string().optional().describe("requirements, bundle: two letters"),
@@ -93,7 +93,9 @@ export function phoneTools(ctx: ToolContext) {
         fields: z.record(z.string(), z.any()).optional().describe("The step's facts (the error names what is missing)"),
         file: z.string().optional().describe("document: a PDF, JPEG or PNG in the company's files (up to 5 MB)"),
         documents: z.array(z.string()).optional().describe("bundle: the documents' SIDs"),
-        name: z.string().optional().describe("document: a short name")
+        name: z.string().optional().describe("document: a short name"),
+        draft: z.boolean().optional().describe("bundle, profile, shaken: make it, check it, don't send it for review"),
+        sid: z.string().optional().describe("submit, remove: the record's SID (status lists them)")
       }),
       execute: async (a) => {
         const e = env();

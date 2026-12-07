@@ -200,7 +200,11 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   disconnectSocial: (a, out) => (out?.disconnected ? `disconnected the ${out.owner ? `${q(out.owner, 40)}'s` : "company's"} ${q(out.network || a.network, 14)} account` : null),
   inviteSocial: (a, out) => (out?.url ? `made an invite for ${q(out.name || a.name, 40)} to connect their own social accounts` : null),
   deletePost: (a, out) => (out?.deleted?.length ? `deleted a post (card ${q(a.card, 40)}) on ${q(out.deleted.join(", "), 80)}` : out?.cancelled?.length ? `cancelled a scheduled post (card ${q(a.card, 40)})` : null),
-  reschedulePost: (a, out) => (out?.waitsForApproval ? `moved a post a colleague had approved (card ${q(a.card, 40)}): it waits for approval again` : out?.scheduled ? `moved a scheduled post (card ${q(a.card, 40)}) to ${q(out.scheduled, 60)}` : out?.unscheduled ? `unscheduled a post (card ${q(a.card, 40)}): it waits for your approval again` : null)
+  reschedulePost: (a, out) => (out?.waitsForApproval ? `moved a post a colleague had approved (card ${q(a.card, 40)}): it waits for approval again` : out?.scheduled ? `moved a scheduled post (card ${q(a.card, 40)}) to ${q(out.scheduled, 60)}` : out?.unscheduled ? `unscheduled a post (card ${q(a.card, 40)}): it waits for your approval again` : null),
+  // Phone (phone-tools.ts): what costs money or loses numbers
+  phone: (a) => (a.action === "on" ? "turned the company's phone on" : a.action === "cap" ? `set phone's daily spend cap to $${Number(a.dailyCapUsd) || 0}` : a.action === "close" ? "closed the company's phone (its numbers released)" : null),
+  phoneNumber: (a, out) => (out?.bought ? `bought the phone number ${q(out.bought, 20)} (${q(out.charged, 12)} a month, from the wallet)` : out?.released ? `released the phone number ${q(out.released, 20)}` : a.action === "assign" ? `pointed the phone number ${q(a.number, 20)} at ${a.app ? q(a.app, 30) : "no app"}` : null),
+  phoneCompliance: (a) => (a.action === "status" || a.action === "requirements" ? null : `filed a phone paperwork step (${q(a.action, 12)}) at Twilio`)
 };
 
 /** The note of one tool call (without who did it), or null. */
