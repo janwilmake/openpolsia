@@ -13,6 +13,7 @@ import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
 import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
 import { balanceView, createTopUp, refundTopUps, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
+import { startKyc } from "./ads-kyc";
 import type { AdsEnv } from "./ad-network";
 import {
   adsReport,
@@ -160,9 +161,9 @@ export function adsTools(ctx: ToolContext) {
 
     adBalance: tool({
       description:
-        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the card. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer).`,
+        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the card. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer). verify: the founder's identity check, once before the first campaign (a link for them).`,
       inputSchema: z.object({
-        action: z.enum(["status", "topup", "refund", "end", "business"]).optional().describe("Default status"),
+        action: z.enum(["status", "topup", "refund", "end", "business", "verify"]).optional().describe("Default status"),
         amountUsd: z.number().optional().describe(`topup: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}`),
         confirm: z.boolean().optional().describe("end: true, once the founder said yes"),
         registrationNumber: z.string().optional().describe("business: the business register number, as the founder gives it"),
@@ -194,6 +195,13 @@ export function adsTools(ctx: ToolContext) {
           for (const row of results ?? []) closeCard(row.card_id, "Closed: the ads service ended.");
           ctx.onDataChange?.("ads");
           return { ended: true, note: "Every campaign stops; what isn't used is refunded to the cards it came from once they are closed (a few days)." };
+        }
+        if (action === "verify") {
+          // Who the founder is, once, before their first campaign (Stripe Identity: a document and a selfie)
+          const r = await startKyc(e, owner.user_id, `${ctx.mcp?.origin || "https://openpolsia.com"}/?ads_verify=done`);
+          if ("error" in r) return { error: r.error };
+          if ("verified" in r) return { verified: true };
+          return { url: r.url, next: "Give the founder this link: they show an ID document and take a selfie at Stripe (a few minutes). Campaigns can launch once it is verified." };
         }
         if (action === "business") {
           const r = await setBusinessNumbers(e.DB, ctx.companyId, a);

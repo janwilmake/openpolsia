@@ -229,6 +229,7 @@ export async function createTopUp(env: BalanceEnv, o: { companyId: string; userI
   if (p?.frozen_at) return { ok: false, error: "The ad balance is frozen while a check runs." };
   // The UK and Switzerland: businesses only
   const i = await getIdentity(env.DB, o.companyId);
+  if (["RU", "BY", "IR", "KP", "SY"].includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria." };
   if (!p?.registration_number && BUSINESS_ONLY.includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "In the United Kingdom and Switzerland we sell ads to businesses only: add the business's registration number first (adBalance business)." };
   if (p?.ended_at) return { ok: false, error: "The ads service of this company has ended." };
   // The cap per founder account (held now, open top-ups, this one): the

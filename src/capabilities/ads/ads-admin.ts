@@ -7,7 +7,8 @@
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
-//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason}
+//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
+//        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; stripe-webhook-events
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -40,7 +41,8 @@ import {
 } from "./ads";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
-import { createTopUp, invoiceCompany } from "./ads-balance";
+import { bvStripe, createTopUp, invoiceCompany } from "./ads-balance";
+import { loadSanctionLists } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -71,6 +73,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       snapSignedIn: !!env.SNAP_ADS_REFRESH_TOKEN || !!snap,
       microsoftSignedIn: !!(await env.DB.prepare(`SELECT 1 AS x FROM ad_network_token WHERE network = 'microsoft'`).first()) || !!env.MSADS_REFRESH_TOKEN,
       networks: networksView(e),
+      sanctions: {
+        lists: (await env.DB.prepare(`SELECT source, names, loaded_at FROM ad_sanction_source`).all()).results,
+        open: (await env.DB.prepare(`SELECT id, user_id, company_id, screened, matched, created_at FROM ad_sanction_hit WHERE status = 'open' ORDER BY id DESC LIMIT 50`).all()).results
+      },
+      kyc: (await env.DB.prepare(`SELECT user_id, status, method, country, reason, verified_at FROM ad_kyc ORDER BY updated_at DESC LIMIT 50`).all()).results,
       campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
       accounts
     });
@@ -81,6 +88,30 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
   if (path === "/admin/api/ads/campaign" && method === "POST") {
     const b = (await request.json().catch(() => ({}))) as Record<string, any>;
     const action = String(b.action || "");
+    if (action === "sanctions-load") {
+      // The lists now (the cron does it daily)
+      return json(await loadSanctionLists(env));
+    }
+    if (action === "sanctions-decide") {
+      // A person's decision on a possible match: cleared (unfrozen when nothing else is open) or confirmed (stays frozen, no refund)
+      const hit = await env.DB.prepare(`SELECT * FROM ad_sanction_hit WHERE id = ? AND status = 'open'`).bind(Number(b.hit) || 0).first<{ id: number; user_id: string }>();
+      if (!hit || (b.decision !== "cleared" && b.decision !== "confirmed")) return json({ error: "hit (an open one) and decision: cleared | confirmed" }, 400);
+      await env.DB.prepare(`UPDATE ad_sanction_hit SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?`).bind(b.decision, actor.label, new Date().toISOString(), hit.id).run();
+      if (b.decision === "cleared") {
+        const other = await env.DB.prepare(`SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed')`).bind(hit.user_id).first();
+        if (!other) await env.DB.prepare(`UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL WHERE frozen_reason = 'sanctions' AND company_id IN (SELECT id FROM "company" WHERE user_id = ?)`).bind(hit.user_id).run();
+      }
+      return json({ decided: b.decision });
+    }
+    if (action === "stripe-webhook-events") {
+      // The BV's webhook endpoint listens to what the hook handles (identity checks too)
+      const list = await bvStripe(e as any, "GET", "/v1/webhook_endpoints", { limit: 20 });
+      const ep = (list?.data || []).find((w: any) => String(w?.url || "").endsWith("/api/webhooks/ads-stripe"));
+      if (!ep) return json({ error: "No endpoint for /api/webhooks/ads-stripe" }, 404);
+      const events = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.expired", "charge.refunded", "charge.refund.updated", "charge.dispute.created", "charge.dispute.closed", "identity.verification_session.verified", "identity.verification_session.requires_input", "identity.verification_session.canceled"];
+      const up = await bvStripe(e as any, "POST", `/v1/webhook_endpoints/${ep.id}`, { enabled_events: events });
+      return json({ endpoint: up.id, events: up.enabled_events, livemode: up.livemode });
+    }
     if (action === "probe") {
       // Microsoft: who the signed-in user is and what it may use (nothing changed)
       return json(await msProbe(e));

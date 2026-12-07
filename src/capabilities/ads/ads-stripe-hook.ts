@@ -7,6 +7,7 @@ import type { Env } from "../../platform/types";
 import { verifyStripeSignature } from "../payments/stripe-connect";
 import { bookDispute, bookRefunds, creditTopUp, refundUpdated, type BalanceEnv } from "./ads-balance";
 import { pauseCampaign, type CampaignRow } from "./ads";
+import { kycEvent } from "./ads-kyc";
 
 export const ADS_STRIPE_HOOK_PATH = "/api/webhooks/ads-stripe";
 
@@ -48,6 +49,11 @@ export async function handleAdsStripeWebhook(request: Request, env: Env): Promis
       }
       case "charge.dispute.closed":
         await bookDispute(e, o, true);
+        break;
+      case "identity.verification_session.verified":
+      case "identity.verification_session.requires_input":
+      case "identity.verification_session.canceled":
+        await kycEvent(e, o);
         break;
     }
   } catch (err) {

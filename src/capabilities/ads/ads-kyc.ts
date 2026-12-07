@@ -1,0 +1,330 @@
+// Who the founder is, before their first campaign, and sanctions
+// (research/ads-legal.md "Sanctions and KYC"):
+// - KYC: a founder whose live Stripe Connect account is verified
+//   (details submitted, charges and payouts on) counts as verified: evidence,
+//   not a guarantee. Otherwise Stripe Identity on the BV's account (a
+//   document and a selfie); 18 or older; the document's country not blocked.
+// - Country blocks: Russia, Belarus, Iran, North Korea, Syria (the
+//   company's country, the document's, the click's IP country).
+// - Lists: the EU, UN, UK and US (OFAC SDN) lists, loaded daily as
+//   normalized names. The founder, their verified name, the business and
+//   the advertiser are screened at every launch and daily. A possible match
+//   pauses everything and freezes the ad balance (no refund) until an admin
+//   decides: a person, never the code alone (GDPR art. 22).
+import type { Env } from "../../platform/types";
+import { sendOwnerEmail } from "../../platform/owner-alert";
+import { getIdentity } from "../../platform/company-identity";
+import { bvStripe, type BalanceEnv } from "./ads-balance";
+
+const nowIso = (now = Date.now()) => new Date(now).toISOString();
+const DAY_MS = 86_400_000;
+
+/** Countries we never sell ads to or for (EU Reg. 833/2014 art. 5n; Stripe's own bars). */
+export const BLOCKED_COUNTRIES = ["RU", "BY", "IR", "KP", "SY"];
+export const blockedCountry = (c: unknown) => BLOCKED_COUNTRIES.includes(String(c || "").toUpperCase());
+
+// ---------- KYC ----------
+
+export interface KycRow {
+  user_id: string;
+  status: "pending" | "verified" | "failed";
+  method: string | null;
+  session_id: string | null;
+  name: string | null;
+  birth_year: number | null;
+  country: string | null;
+  reason: string | null;
+  verified_at: string | null;
+}
+
+async function setKyc(db: D1Database, userId: string, sets: Record<string, unknown>, now = Date.now()): Promise<void> {
+  await db.prepare(`INSERT OR IGNORE INTO ad_kyc (user_id, status, updated_at) VALUES (?, 'pending', ?)`).bind(userId, nowIso(now)).run();
+  const keys = Object.keys(sets);
+  await db.prepare(`UPDATE ad_kyc SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE user_id = ?`).bind(...keys.map((k) => sets[k] ?? null), nowIso(now), userId).run();
+}
+
+/** The founder's verification: stored, or (once) their verified live Stripe Connect account. */
+export async function kycOf(db: D1Database, userId: string, now = Date.now()): Promise<KycRow | null> {
+  const row = await db.prepare(`SELECT * FROM ad_kyc WHERE user_id = ?`).bind(userId).first<KycRow>();
+  if (row?.status === "verified" || row?.status === "failed") return row;
+  const connect = await db
+    .prepare(`SELECT a.account_id FROM stripe_account a JOIN "company" c ON c.id = a.company_id WHERE c.user_id = ? AND a.mode = 'live' AND a.details_submitted = 1 AND a.charges_enabled = 1 AND a.payouts_enabled = 1 LIMIT 1`)
+    .bind(userId)
+    .first<{ account_id: string }>();
+  if (connect) {
+    await setKyc(db, userId, { status: "verified", method: "connect", verified_at: nowIso(now), reason: `Stripe Connect ${connect.account_id}` }, now);
+    return db.prepare(`SELECT * FROM ad_kyc WHERE user_id = ?`).bind(userId).first<KycRow>();
+  }
+  return row;
+}
+
+/** A Stripe Identity check for the founder (a link to give them), or their status when done. */
+export async function startKyc(env: BalanceEnv, userId: string, returnUrl: string, now = Date.now()): Promise<{ verified: true } | { url: string } | { error: string }> {
+  const k = await kycOf(env.DB, userId, now);
+  if (k?.status === "verified") return { verified: true };
+  if (k?.status === "failed") return { error: `The identity check failed: ${k.reason || "ask support"}. Ads aren't possible for this account.` };
+  const s = await bvStripe(env, "POST", "/v1/identity/verification_sessions", {
+    type: "document",
+    options: { document: { require_matching_selfie: "true", require_live_capture: "true", require_id_number: "false" } },
+    metadata: { user_id: userId, ads_kyc: "1" },
+    return_url: returnUrl
+  });
+  if (!s?.id || !s?.url) return { error: "Stripe didn't give an identity check; try again." };
+  await setKyc(env.DB, userId, { status: "pending", method: "identity", session_id: s.id }, now);
+  return { url: String(s.url) };
+}
+
+/** Stripe Identity's result (the BV's verified webhook): the session read back with its verified data. */
+export async function kycEvent(env: BalanceEnv, session: { id: string; status?: string; metadata?: Record<string, string> }, now = Date.now()): Promise<void> {
+  if (session.metadata?.ads_kyc !== "1") return;
+  const userId = String(session.metadata?.user_id || "");
+  const row = await env.DB.prepare(`SELECT * FROM ad_kyc WHERE user_id = ? AND session_id = ?`).bind(userId, session.id).first<KycRow>();
+  if (!row) return;
+  if (session.status !== "verified") {
+    if (session.status === "canceled") await setKyc(env.DB, userId, { status: "pending", session_id: null, reason: "canceled" }, now);
+    return;
+  }
+  const s = await bvStripe(env, "GET", `/v1/identity/verification_sessions/${session.id}`, { expand: ["verified_outputs", "verified_outputs.dob"] });
+  const out = s?.verified_outputs || {};
+  const name = [out.first_name, out.last_name].filter(Boolean).join(" ").slice(0, 200);
+  const year = Number(out?.dob?.year) || null;
+  const country = String(out?.address?.country || s?.last_verification_report?.document?.issuing_country || "").toUpperCase() || null;
+  const age = year ? new Date(now).getUTCFullYear() - year - 1 : null;
+  const failed = age !== null && age < 18 ? "under 18" : blockedCountry(country) ? `a document of ${country}` : null;
+  await setKyc(env.DB, userId, { status: failed ? "failed" : "verified", name, birth_year: year, country, reason: failed, verified_at: failed ? null : nowIso(now) }, now);
+}
+
+// ---------- Sanctions lists ----------
+
+/** Lower-case words without accents, sorted and joined: one key per name. */
+export function nameKey(raw: string): string {
+  const words = String(raw || "")
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter((w) => w.length >= 2);
+  return [...new Set(words)].sort().join(" ");
+}
+
+/** One CSV line (quotes, doubled quotes), with a separator. */
+export function splitCsv(l: string, sep = ","): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let q = false;
+  for (let i = 0; i < l.length; i++) {
+    const ch = l[i];
+    if (q) {
+      if (ch === '"' && l[i + 1] === '"') (cur += '"'), i++;
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === sep) out.push(cur), (cur = "");
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+/** The lines of a download, streamed (never the whole file at once). */
+async function* linesOf(url: string): AsyncGenerator<string> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(120_000), headers: { "user-agent": "ads-sanctions-check" } });
+  if (!res.ok || !res.body) throw new Error(`${url}: ${res.status}`);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    const parts = (rest + (value || "")).split(/\r?\n/);
+    rest = done ? "" : parts.pop() || "";
+    if (rest.length > 1_000_000) throw new Error(`${url}: a line too long`);
+    for (const p of parts) yield p;
+    if (done) break;
+  }
+}
+
+/** Where each list is and how its names are read. */
+export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: AsyncGenerator<string>) => AsyncGenerator<string> }> = {
+  ofac: {
+    url: "https://www.treasury.gov/ofac/downloads/sdn.csv",
+    async *names(lines) {
+      for await (const l of lines) {
+        const c = splitCsv(l);
+        if (c[1] && c[1] !== "-0-") yield c[1].replace(/^(.+?), (.+)$/, "$2 $1");
+      }
+    }
+  },
+  eu: {
+    url: "https://webgate.ec.europa.eu/fsd/fsf/public/files/csvFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw",
+    async *names(lines) {
+      let col = -1;
+      for await (const l of lines) {
+        const c = splitCsv(l, ";");
+        if (col < 0) {
+          col = c.findIndex((h) => /NameAlias_WholeName/i.test(h));
+          continue;
+        }
+        if (c[col]) yield c[col];
+      }
+    }
+  },
+  uk: {
+    url: "https://ofsistorage.blob.core.windows.net/publishlive/2022format/ConList.csv",
+    async *names(lines) {
+      let head: string[] | null = null;
+      for await (const l of lines) {
+        const c = splitCsv(l);
+        if (!head) {
+          if (c.some((h) => /^Name 6$/i.test(h.trim()))) head = c.map((h) => h.trim().toLowerCase());
+          continue;
+        }
+        const at = (n: string) => c[head!.indexOf(n)] || "";
+        const n = [at("name 1"), at("name 2"), at("name 3"), at("name 4"), at("name 5"), at("name 6")].filter(Boolean).join(" ");
+        if (n) yield n;
+      }
+    }
+  },
+  un: {
+    url: "https://scsanctions.un.org/resources/xml/en/consolidated.xml",
+    async *names(lines) {
+      let cur: string[] = [];
+      for await (const l of lines) {
+        for (const m of l.matchAll(/<(FIRST_NAME|SECOND_NAME|THIRD_NAME|FOURTH_NAME)>([^<]*)</g)) cur.push(m[2]);
+        for (const m of l.matchAll(/<ALIAS_NAME>([^<]+)</g)) yield m[1];
+        if (/<\/(INDIVIDUAL|ENTITY)>/.test(l)) {
+          if (cur.length) yield cur.join(" ");
+          cur = [];
+        }
+      }
+    }
+  }
+};
+
+/** Load one list as a new version; the old version goes once the new one is in. */
+export async function loadSanctionList(env: Pick<Env, "DB">, source: string, now = Date.now(), fetchLines: (url: string) => AsyncGenerator<string> = linesOf): Promise<number> {
+  const src = SANCTION_SOURCES[source];
+  if (!src) throw new Error("unknown list");
+  const version = nowIso(now);
+  const seen = new Set<string>();
+  let batch: D1PreparedStatement[] = [];
+  let rows: [string, string][] = [];
+  const flush = async () => {
+    if (rows.length) {
+      batch.push(env.DB.prepare(`INSERT INTO ad_sanction_name (source, version, name_key, name) VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")}`).bind(...rows.flatMap(([k, n]) => [source, version, k, n])));
+      rows = [];
+    }
+    if (batch.length >= 50) {
+      await env.DB.batch(batch);
+      batch = [];
+    }
+  };
+  for await (const name of src.names(fetchLines(src.url))) {
+    const key = nameKey(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    rows.push([key, name.slice(0, 200)]);
+    if (rows.length >= 25) await flush();
+  }
+  await flush();
+  if (batch.length) await env.DB.batch(batch);
+  // Too few names: a broken download, the old version stays
+  if (seen.size < 200) {
+    await env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version = ?`).bind(source, version).run();
+    throw new Error(`${source}: only ${seen.size} names`);
+  }
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source) DO UPDATE SET version = ?2, names = ?3, loaded_at = ?4`).bind(source, version, seen.size, nowIso(now)),
+    env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version != ?`).bind(source, version)
+  ]);
+  return seen.size;
+}
+
+/** Daily (worker.ts): every list, each on its own (one that fails keeps its last version). */
+export async function loadSanctionLists(env: Pick<Env, "DB">, now = Date.now()): Promise<Record<string, number | string>> {
+  const out: Record<string, number | string> = {};
+  for (const s of Object.keys(SANCTION_SOURCES)) {
+    try {
+      out[s] = await loadSanctionList(env, s, now);
+    } catch (e) {
+      out[s] = String((e as Error)?.message || e).slice(0, 200);
+      console.error("ads: sanctions list not loaded", s, out[s]);
+    }
+  }
+  return out;
+}
+
+/** The lists are loaded and fresh enough to screen with (all four, within 3 days). */
+export async function listsReady(db: D1Database, now = Date.now()): Promise<boolean> {
+  const r = await db.prepare(`SELECT COUNT(*) AS n FROM ad_sanction_source WHERE loaded_at > ?`).bind(nowIso(now - 3 * DAY_MS)).first<{ n: number }>();
+  return (Number(r?.n) || 0) >= Object.keys(SANCTION_SOURCES).length;
+}
+
+/** List names that contain every word of this name (two words at least), or equal it. */
+export async function screenName(db: D1Database, name: string): Promise<{ source: string; name: string }[]> {
+  const key = nameKey(name);
+  const words = key.split(" ").filter(Boolean);
+  if (!words.length) return [];
+  const live = `EXISTS (SELECT 1 FROM ad_sanction_source s WHERE s.source = n.source AND s.version = n.version)`;
+  if (words.length < 2) {
+    const { results } = await db.prepare(`SELECT n.source, n.name FROM ad_sanction_name n WHERE n.name_key = ? AND ${live} LIMIT 5`).bind(key).all<{ source: string; name: string }>();
+    return results ?? [];
+  }
+  const { results } = await db
+    .prepare(`SELECT n.source, n.name FROM ad_sanction_name n WHERE ${words.map(() => `(' ' || n.name_key || ' ') LIKE ?`).join(" AND ")} AND ${live} LIMIT 5`)
+    .bind(...words.map((w) => `% ${w} %`))
+    .all<{ source: string; name: string }>();
+  return results ?? [];
+}
+
+/**
+ * Screen a founder (their account name, verified name, the company's
+ * identity and advertiser) and refuse what is blocked. A possible match:
+ * an open hit, the founder's ad balances frozen and their campaigns paused
+ * by the caller, the owner told. "clear" | "blocked" (with why).
+ */
+export async function screenFounder(env: Pick<Env, "DB"> & Partial<Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">>, userId: string, companyId: string | null, extra: string[] = [], now = Date.now()): Promise<{ ok: true } | { ok: false; why: string; hit: boolean }> {
+  const open = await env.DB.prepare(`SELECT matched FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed') LIMIT 1`).bind(userId).first<{ matched: string }>();
+  if (open) return { ok: false, why: "A sanctions check is open for this account: a person reviews it.", hit: true };
+  if (!(await listsReady(env.DB, now))) return { ok: false, why: "The sanctions lists aren't loaded yet: nothing launches until they are (they load daily).", hit: false };
+  const user = await env.DB.prepare(`SELECT name FROM "user" WHERE id = ?`).bind(userId).first<{ name: string | null }>();
+  const kyc = await env.DB.prepare(`SELECT name, country FROM ad_kyc WHERE user_id = ?`).bind(userId).first<{ name: string | null; country: string | null }>();
+  const ident = companyId ? await getIdentity(env.DB, companyId) : null;
+  if (blockedCountry(ident?.country) || blockedCountry(kyc?.country)) return { ok: false, why: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria.", hit: false };
+  const names = [...new Set([user?.name, kyc?.name, ident?.name, ident?.organization, ...extra].map((n) => String(n || "").trim()).filter((n) => n.length >= 3))];
+  for (const n of names) {
+    const m = await screenName(env.DB, n);
+    if (m.length) {
+      const matched = `${m[0].source}: ${m[0].name}`;
+      await env.DB.prepare(`INSERT INTO ad_sanction_hit (user_id, company_id, screened, matched, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)`).bind(userId, companyId, n.slice(0, 200), matched.slice(0, 300), nowIso(now)).run();
+      // Every company of the founder: frozen (nothing runs or is refunded) until a person decides
+      await env.DB.prepare(
+        `INSERT INTO ad_profile (company_id, frozen_at, frozen_reason, updated_at) SELECT id, ?1, 'sanctions', ?1 FROM "company" WHERE user_id = ?2
+         ON CONFLICT(company_id) DO UPDATE SET frozen_at = ?1, frozen_reason = 'sanctions', updated_at = ?1`
+      )
+        .bind(nowIso(now), userId)
+        .run();
+      if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
+        await sendOwnerEmail(env as any, "Ads: a possible sanctions match to review", `<p>A screening found a possible match: <b>${escape(n)}</b> against <b>${escape(matched)}</b> (user ${escape(userId)}). The founder's ads are paused and the ad balance frozen. Decide in the admin (ads sanctions).</p>`).catch(() => {});
+      return { ok: false, why: "A sanctions check needs a person's review: the ads are paused meanwhile.", hit: true };
+    }
+  }
+  return { ok: true };
+}
+const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+
+/** Daily: every founder with ads (open campaigns or money on a balance) screened again. */
+export async function screenAll(env: Pick<Env, "DB"> & Partial<Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">>, now = Date.now()): Promise<{ screened: number; hits: number }> {
+  if (!(await listsReady(env.DB, now))) return { screened: 0, hits: 0 };
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT user_id, company_id FROM (
+       SELECT user_id, company_id FROM ad_campaign WHERE user_id IS NOT NULL AND status IN ('approved', 'launching', 'active', 'paused', 'stopped')
+       UNION SELECT user_id, company_id FROM ad_balance_ledger GROUP BY company_id, user_id HAVING SUM(amount_micros) > 0) LIMIT 500`
+  ).all<{ user_id: string; company_id: string }>();
+  let hits = 0;
+  for (const r of results ?? []) {
+    const out = await screenFounder(env, r.user_id, r.company_id, [], now);
+    if (!out.ok && out.hit) hits++;
+  }
+  return { screened: results?.length || 0, hits };
+}

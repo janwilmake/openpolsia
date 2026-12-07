@@ -80,6 +80,7 @@ import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-h
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
 import { adsTick } from "./capabilities/ads/ads";
 import { invoiceMonth } from "./capabilities/ads/ads-balance";
+import { loadSanctionLists, screenAll } from "./capabilities/ads/ads-kyc";
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 
@@ -323,6 +324,8 @@ export default {
             .catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
+      // Ads (ads-kyc.ts): the sanctions lists loaded, then every founder with ads screened
+      ctx.waitUntil(loadSanctionLists(env).then(() => screenAll(env)).then((r) => r.hits && console.log("ads sanctions hits", r.hits)).catch((e) => console.log("ads sanctions failed", String(e).slice(0, 120))));
       // Ads (ads-balance.ts): last month's invoices from the BV, in the first days of a month
       ctx.waitUntil(invoiceMonth(env as any).then((n) => n && console.log("ads invoices", n)).catch((e) => console.log("ads invoices failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets

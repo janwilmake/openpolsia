@@ -20,9 +20,10 @@ Rules:
 ## 1. Before the first campaign
 
 1. `ads` (status): which networks are available, whether ads are live, the fee.
-2. The company's identity must have its legal name (organization) and country: every ad names whose it is (EU law). `whoami` shows it; ask the founder and save it with `updateCompany` identity when it's missing.
-3. The ad balance needs the total cap (`adBalance`; `adBalance` "topup" gives the founder a payment link: a deposit, VAT is invoiced monthly on what ran). Unused money goes back to the card within 14 days of adding it (`adBalance` "refund"), or when the founder ends the ads service (`adBalance` "end"); never otherwise. The business's registration and VAT numbers: `adBalance` "business", with the founder's facts.
-4. Ask in one message: what the ad should get (visits, sign-ups, sales), for whom and in which countries, the daily budget and the total cap. Start small: $5 to $20 a day and a total cap of $50 to $200 for a first test.
+2. The founder verifies who they are, once: `adBalance` "verify" gives them a link (an ID document and a selfie at Stripe; a verified Stripe account of theirs counts too). Ads aren't possible for people or businesses in Russia, Belarus, Iran, North Korea or Syria, nor for anyone on a sanctions list.
+3. The company's identity must have its legal name (organization) and country: every ad names whose it is (EU law). `whoami` shows it; ask the founder and save it with `updateCompany` identity when it's missing.
+4. The ad balance needs the total cap (`adBalance`; `adBalance` "topup" gives the founder a payment link: a deposit, VAT is invoiced monthly on what ran). Unused money goes back to the card within 14 days of adding it (`adBalance` "refund"), or when the founder ends the ads service (`adBalance` "end"); never otherwise. The business's registration and VAT numbers: `adBalance` "business", with the founder's facts.
+5. Ask in one message: what the ad should get (visits, sign-ups, sales), for whom and in which countries, the daily budget and the total cap. Start small: $5 to $20 a day and a total cap of $50 to $200 for a first test.
 
 ## 2. Pick a network
 

@@ -201,7 +201,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const decision = form.get("decision");
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Reject on the page.", 400);
   // An ad campaign: the boxes ticked, stored with the approval before it is decided (the link stays unused when they aren't)
-  const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), userAgent: request.headers.get("user-agent") } : null;
+  const adsApproval = ads && decision === "approve" ? { companyId: company.id, campaignId: String((card.payload as any)?._campaign || ""), hash: String((card.payload as any)?._hash || ""), cardId: card.id, userId, form, ip: request.headers.get("cf-connecting-ip"), ipCountry: String((request as any).cf?.country || request.headers.get("cf-ipcountry") || ""), userAgent: request.headers.get("user-agent") } : null;
   if (adsApproval) {
     // The boxes first (the link stays unused when they aren't ticked)
     const ok = await checkApproval(env.DB, adsApproval);
