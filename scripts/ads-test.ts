@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
+import { startKyc, loadSanctionList, listsReady, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
@@ -90,6 +91,9 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
     INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Free', 'free', 'manual', '${now}', 1);
     INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
     INSERT INTO company_identity (company_id, name, organization, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'Acme B.V.', 'NL', '${now}');
+    -- The founder verified who they are (ads-kyc.ts), and the sanctions lists are loaded (no one on them here)
+    INSERT INTO ad_kyc (user_id, status, method, name, country, verified_at, updated_at) VALUES ('u1', 'verified', 'identity', 'Ada Lovelace', 'NL', '${now}', '${now}');
+    INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES ('ofac', 'v1', 1, '${now}'), ('ofac_alt', 'v1', 1, '${now}'), ('eu', 'v1', 1, '${now}'), ('uk', 'v1', 1, '${now}'), ('un', 'v1', 1, '${now}');
   `);
   // The company's ad balance at the BV (ads-balance.ts), paid some days ago
   if (walletUsd) db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', ?, 'topup:cs_test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
@@ -132,7 +136,7 @@ interface Call {
 }
 let calls: Call[] = [];
 const emails: any[] = [];
-const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean } = { calls: [], refunds: [] };
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
   const payload = JSON.stringify(event);
@@ -290,6 +294,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
     stripe.calls.push({ method: req.method, path: url.pathname, form: f, key: req.headers.get("idempotency-key") });
     const p = url.pathname;
     if (p === "/v1/customers") return Response.json({ id: "cus_bv1" });
+    if (p === "/v1/identity/verification_sessions") return Response.json({ id: "vs_1", url: "https://verify.stripe.com/x" });
+    if (p === "/v1/identity/verification_sessions/vs_1") return Response.json({ id: "vs_1", status: "verified", verified_outputs: stripe.identity, last_verification_report: { document: { issuing_country: stripe.docCountry || "NL" } } });
+    if (p === "/v1/identity/verification_sessions/vs_1/redact") return Response.json({ id: "vs_1", redaction: { status: "processing" } });
     if (p.startsWith("/v1/customers/") && p.endsWith("/tax_ids")) return Response.json({ id: "txi_1" });
     if (p === "/v1/checkout/sessions") return Response.json({ id: `cs_${stripe.calls.length}`, url: "https://checkout.stripe.com/c/pay/x" });
     if (p === "/v1/refunds" && req.method === "POST") {
@@ -1167,6 +1174,82 @@ await test("the confirm page: seller, price with VAT, the ad-library notice, the
   assert.match(((await approveCampaign(env(d), "c1", r2.id, r2.spec_hash)) as any).result, /starts once we could email you/);
   assert.match(((await launchCampaign(env(d), "c1", r2.id)) as any).error, /confirmation email/);
   assert.equal((await getCampaign(e.DB, "c1", r2.id))!.reserved_micros, 0);
+});
+
+// ---------- KYC and sanctions (PR C) ----------
+
+await test("KYC before the first campaign (a verified live Stripe Connect account, else Stripe Identity; 18+; not a blocked country); the sanctions lists parsed and loaded; a possible match freezes and pauses until a person decides; blocked countries refused", async () => {
+  reset();
+  stripe.calls = [];
+  const d = fresh(500);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv" });
+  // Not verified: no launch; the identity link
+  d.db.exec(`DELETE FROM ad_kyc`);
+  const row = await approved(e);
+  assert.match(((await approveCampaign(e, "c1", row.id, row.spec_hash)) as any).result, /verifies who they are first/);
+  const k = await startKyc(e, "u1", "https://openpolsia.com/?v");
+  assert.equal((k as any).url, "https://verify.stripe.com/x");
+  const vs = stripe.calls.find((x) => x.path === "/v1/identity/verification_sessions")!.form;
+  assert.equal(vs.get("options[document][require_matching_selfie]"), "true");
+  // Stripe says verified: the session read back; under 18 fails, an adult passes
+  stripe.identity = { first_name: "Ada", last_name: "Lovelace", dob: { year: 2015, month: 1, day: 1 }, address: { country: "NL" } };
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
+  assert.equal((d.db.prepare(`SELECT status, reason FROM ad_kyc`).get() as any).reason, "under 18");
+  // A Russian document with a Dutch address: refused
+  d.db.exec(`UPDATE ad_kyc SET status = 'pending', reason = NULL`);
+  stripe.identity = { first_name: "Ada", last_name: "Lovelace", dob: { year: 1990, month: 5, day: 1 }, address: { country: "NL" } };
+  stripe.docCountry = "RU";
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
+  assert.equal((d.db.prepare(`SELECT reason FROM ad_kyc`).get() as any).reason, "a blocked country");
+  stripe.docCountry = "NL";
+  // Someone else's ID: a person reviews it
+  d.db.exec(`UPDATE ad_kyc SET status = 'pending', reason = NULL`);
+  stripe.identity = { first_name: "Bob", last_name: "Stranger", dob: { year: 1990, month: 5, day: 1 }, address: { country: "NL" } };
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
+  assert.deepEqual({ ...(d.db.prepare(`SELECT status, reason FROM ad_kyc`).get() as any) }, { status: "review", reason: "the ID's name doesn't match the account" });
+  d.db.exec(`UPDATE ad_kyc SET status = 'pending', reason = NULL`);
+  stripe.identity = { first_name: "Ada", last_name: "Lovelace", dob: { year: 1990, month: 5, day: 1 }, address: { country: "NL" } };
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
+  assert.deepEqual({ ...(d.db.prepare(`SELECT status, name, birth_year FROM ad_kyc`).get() as any) }, { status: "verified", name: "Ada Lovelace", birth_year: 1990 });
+  assert.ok(stripe.calls.some((x) => x.path === "/v1/identity/verification_sessions/vs_1/redact"), "the images go at Stripe");
+  // A redelivered event (the session now redacted) changes nothing
+  stripe.identity = { first_name: "", last_name: "" };
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u1" } } } }), e);
+  assert.equal((d.db.prepare(`SELECT status FROM ad_kyc`).get() as any).status, "verified");
+  assert.ok((await launchCampaign(e, "c1", row.id)).ok);
+  assert.equal(ageOn(2008, 12, 9, Date.parse("2026-12-08T12:00:00Z")), 17, "the day before the 18th birthday");
+  assert.equal(ageOn(2008, 12, 8, Date.parse("2026-12-08T12:00:00Z")), 18);
+  assert.ok(blockedRegion("UA", "43") && blockedRegion("UA", "Crimea") && !blockedRegion("UA", "30"));
+  // The lists: each format parsed into names
+  const lines = (text: string) => async function* () { for (const l of text.split("\n")) yield l; };
+  const many = (f: (i: number) => string) => Array.from({ length: 250 }, (_, i) => f(i)).join("\n");
+  assert.equal(await loadSanctionList(e, "ofac", Date.now(), lines(many((i) => `${i},"PERSON${i}, Bad",individual`)) as any), 250);
+  assert.equal(await loadSanctionList(e, "ofac_alt", Date.now(), lines(many((i) => `${i},1,"aka","Wagner Group${i}x",-0-`)) as any), 250);
+  assert.equal(await loadSanctionList(e, "eu", Date.now(), lines("Entity_Id;NameAlias_WholeName\n" + many((i) => `${i};Evil Corp ${i}x`)) as any), 250);
+  assert.equal(await loadSanctionList(e, "uk", Date.now(), lines("Last Updated,x\nName 6,Name 1,Name 2,Name 3,Name 4,Name 5\n" + many((i) => `SMITH${i},John,,,,`)) as any), 250);
+  assert.equal(await loadSanctionList(e, "un", Date.now(), lines(many((i) => `<INDIVIDUAL><FIRST_NAME>Ivan${i}</FIRST_NAME><SECOND_NAME>Petrov</SECOND_NAME></INDIVIDUAL>`)) as any), 250);
+  await assert.rejects(loadSanctionList(e, "ofac", Date.now(), lines("1,ONLY, One,x") as any), /only 1 names/);
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_sanction_name WHERE source = 'ofac'`).get() as any).n, 250, "a broken download keeps the last list");
+  assert.ok(await listsReady(e.DB));
+  assert.equal((await screenName(e.DB, "Bad Person7"))[0].source, "ofac");
+  assert.equal((await screenName(e.DB, "Ada Lovelace")).length, 0);
+  // A business with a legal form, a listed group inside its name
+  assert.equal((await screenName(e.DB, "Wagner Group7x Trading LLC"))[0].source, "ofac_alt");
+  // Legal forms out of both sides; a listed name inside a longer business name
+  assert.equal((await screenName(e.DB, "Evil 7x Trading BV"))[0].source, "eu");
+  // A founder on a list: frozen, paused by the tick, no refund, until a person clears it
+  d.db.exec(`UPDATE "user" SET name = 'John Smith3' WHERE id = 'u1'`);
+  const r2 = await approved(e);
+  assert.match(((await approveCampaign(e, "c1", r2.id, r2.spec_hash)) as any).result, /sanctions check needs a person/);
+  assert.equal((d.db.prepare(`SELECT frozen_reason FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_reason, "sanctions");
+  await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "ended", recentOnly: false }), /frozen/);
+  // A person clears it: not raised again for the same pair
+  d.db.exec(`UPDATE ad_sanction_hit SET status = 'cleared'; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
+  assert.ok((await screenFounder(e, "u1", "c1")).ok);
+  // Blocked countries: the identity's
+  d.db.exec(`UPDATE "user" SET name = 'Ada' WHERE id = 'u1'; DELETE FROM ad_sanction_hit; UPDATE ad_profile SET frozen_at = NULL; UPDATE company_identity SET country = 'RU'`);
+  assert.match(((await screenFounder(e, "u1", "c1")) as any).why, /Russia/);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x" })) as any).error, /Russia/);
 });
 
 // ---------- Status and the stubs ----------

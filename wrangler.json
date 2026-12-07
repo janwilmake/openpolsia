@@ -76,7 +76,7 @@
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"
       },
       "triggers": {
-        "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *"]
+        "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *", "40 5 * * *"]
       },
       "observability": {
         "logs": { "enabled": false, "invocation_logs": true }

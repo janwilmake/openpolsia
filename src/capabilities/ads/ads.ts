@@ -49,6 +49,7 @@ import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
 import { tiktokAds } from "./ads-stubs";
 import { approvalFor, sendApprovalEmail } from "./ads-approval";
+import { kycOf, screenFounder } from "./ads-kyc";
 import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
 
@@ -526,6 +527,20 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     if (!row.reserved_micros) await setRow(db, id, { status: "draft", card_id: null, approved_at: null, approved_by: null }, ["approved"], now);
     return { ok: false, error: row.reserved_micros ? "The company changed owner since it was approved: stop it (ads action stop)." : `The approval is more than ${ADS.approvalHours} hours old or from another owner: it is a draft again; propose it again.` };
   }
+  // Who the founder is (KYC), and the sanctions lists, at every launch
+  const kyc = await kycOf(db, company.user_id, now);
+  if (kyc?.status !== "verified")
+    return {
+      ok: false,
+      error:
+        kyc?.status === "failed"
+          ? `The identity check failed (${kyc.reason || "see support"}): ads aren't possible for this account.`
+          : kyc?.status === "review"
+            ? "The identity check waits for a person's review; campaigns launch once it is done."
+            : "The founder verifies who they are first (once): adBalance verify gives the link."
+    };
+  const screen = await screenFounder(env as any, company.user_id, companyId, [specOf(row).advertiser], now);
+  if (!screen.ok) return { ok: false, error: screen.why };
   if (!row.reserved_micros) {
     // Never before the founder has the confirmation of their approval (a durable medium, before it starts)
     const conf = await db

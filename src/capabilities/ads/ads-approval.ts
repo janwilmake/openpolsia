@@ -16,6 +16,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { getIdentity } from "../../platform/company-identity";
 import { ADS_SELLER, ADS_FEE_BPS, AD_NETWORK_LABEL, type AdNetworkId } from "./ads-const";
 import { adProfile } from "./ads-balance";
+import { blockedCountry, blockedRegion } from "./ads-kyc";
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 
@@ -84,7 +85,7 @@ export async function adsApprovalView(db: D1Database, company: { id: string; nam
   return { companyName: company.name, title: card.title, rows, network: AD_NETWORK_LABEL[row.network] || row.network, advertiser, capUsd: `$${(row.total_cap_cents / 100).toFixed(2)}`, consumer: st.consumer, country: st.country, registration: st.registration, refused: st.refused };
 }
 
-type ApprovalInput = { companyId: string; campaignId: string; hash: string; cardId?: string; userId: string; form: URLSearchParams; ip: string | null; userAgent: string | null; now?: number };
+type ApprovalInput = { companyId: string; campaignId: string; hash: string; cardId?: string; userId: string; form: URLSearchParams; ip: string | null; ipCountry?: string | null; ipRegion?: string | null; userAgent: string | null; now?: number };
 
 /** The founder's click: the campaign still waits as the card shows it, the boxes are ticked. */
 export async function checkApproval(db: D1Database, o: ApprovalInput): Promise<{ ok: true; consumer: boolean; advertiser: string; hash: string } | { ok: false; error: string }> {
@@ -92,6 +93,7 @@ export async function checkApproval(db: D1Database, o: ApprovalInput): Promise<{
   if (!row) return { ok: false, error: "This campaign doesn't exist any more." };
   const st = await customerStatus(db, o.companyId);
   if (st.refused) return { ok: false, error: st.refused };
+  if (blockedCountry(o.ipCountry) || blockedCountry(st.country) || blockedRegion(o.ipCountry, o.ipRegion) || String(o.ipCountry || "").toUpperCase() === "T1") return { ok: false, error: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria." };
   if (row.status !== "proposed" || row.spec_hash !== o.hash) return { ok: false, error: "The campaign changed after this page was made: nothing was approved. Your agent proposes it again." };
   // The status the page showed is the one declared (it may have changed since)
   if (o.form.get("status") !== statusKey(st)) return { ok: false, error: "Your business details changed since this page was shown: open the link again to see them." };

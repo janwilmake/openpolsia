@@ -229,6 +229,7 @@ export async function createTopUp(env: BalanceEnv, o: { companyId: string; userI
   if (p?.frozen_at) return { ok: false, error: "The ad balance is frozen while a check runs." };
   // The UK and Switzerland: businesses only
   const i = await getIdentity(env.DB, o.companyId);
+  if (["RU", "BY", "IR", "KP", "SY"].includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria." };
   if (!p?.registration_number && BUSINESS_ONLY.includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "In the United Kingdom and Switzerland we sell ads to businesses only: add the business's registration number first (adBalance business)." };
   if (p?.ended_at) return { ok: false, error: "The ads service of this company has ended." };
   // The cap per founder account (held now, open top-ups, this one): the
@@ -309,6 +310,8 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   const db = env.DB;
   const p = await adProfile(db, companyId);
   if (p?.frozen_at) throw new Error("The ad balance is frozen: no refund.");
+  const hit = await db.prepare(`SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed') LIMIT 1`).bind(userId).first();
+  if (hit) throw new Error("A sanctions check is open or confirmed: no refund.");
   // Credit we gave (admin corrections) is never paid out to a card: only what came from top-ups
   const given = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind = 'adjustment'`).bind(companyId, userId).first<{ n: number }>();
   const bal = await balanceOf(db, companyId, userId);
