@@ -119,7 +119,7 @@ export const PLAN_PRICE_TIMEOUT_MS = 2_500;
 let planPriceCache: { at: number; key: string; value: PlanPriceCheck | null } | null = null;
 /** For the tests: read the price again. */
 export const forgetPlanPrice = () => (planPriceCache = null);
-export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">, read = (id: string) => getStripe(env as Env).prices.retrieve(id), maxAgeMs = 10 * 60_000): Promise<PlanPriceCheck | null> {
+export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY"> & { PLAN_PRICE_CENTS?: string }, read = (id: string) => getStripe(env as Env).prices.retrieve(id), maxAgeMs = 10 * 60_000): Promise<PlanPriceCheck | null> {
   if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return null;
   if (planPriceCache && planPriceCache.key === env.STRIPE_PRICE_COMPANY && Date.now() - planPriceCache.at < maxAgeMs) return planPriceCache.value;
   let value: PlanPriceCheck | null = null;
@@ -137,8 +137,13 @@ export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIP
     // Stripe unreachable: the last price read stays (tried again in a
     // minute); never a guess
     const last = planPriceCache?.key === env.STRIPE_PRICE_COMPANY ? planPriceCache.value : null;
-    planPriceCache = { at: Date.now() - 9 * 60_000, key: env.STRIPE_PRICE_COMPANY, value: last };
-    return last;
+    // Never read: the configured price (PLAN_PRICE_CENTS, kept beside
+    // STRIPE_PRICE_COMPANY), not ok, so nothing that needs Stripe's own
+    // answer (the plan move, VAT) runs on it
+    const configured = Number(env.PLAN_PRICE_CENTS);
+    const value = last ?? (Number.isInteger(configured) && configured > 0 ? { id: env.STRIPE_PRICE_COMPANY, monthlyUsdCents: configured, taxBehavior: null, ok: false } : null);
+    planPriceCache = { at: Date.now() - 9 * 60_000, key: env.STRIPE_PRICE_COMPANY, value };
+    return value;
   }
   planPriceCache = { at: Date.now(), key: env.STRIPE_PRICE_COMPANY, value };
   return value;
@@ -150,7 +155,7 @@ export const usdText = (cents: number) => `$${cents % 100 ? (cents / 100).toFixe
 /** The plan's price in words for the founder and the AI ("$20 a month per
  *  company"): the price Stripe charges (STRIPE_PRICE_COMPANY, or the last
  *  one read), else PLAN_PRICE, which names no amount (never a guess). */
-export async function planPriceText(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">): Promise<string> {
+export async function planPriceText(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY"> & { PLAN_PRICE_CENTS?: string }): Promise<string> {
   const c = await planPriceCheck(env).catch(() => null);
   const cents = c?.monthlyUsdCents;
   return typeof cents === "number" && cents > 0 ? `${usdText(cents)} a month per company` : PLAN_PRICE;

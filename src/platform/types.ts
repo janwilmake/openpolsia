@@ -65,6 +65,10 @@ export interface Env {
   STRIPE_CONNECT_LIVE_KEY?: string;
   STRIPE_WEBHOOK_SECRET: string;
   STRIPE_PRICE_COMPANY: string;
+  /** The plan's monthly price in US cents ("5000") as configured beside
+   *  STRIPE_PRICE_COMPANY: shown when Stripe's price can't be read (the
+   *  platform key may lack Prices: Read). Change it together with that price. */
+  PLAN_PRICE_CENTS?: string;
   /** Test-mode secret key of the same Stripe account (Stripe Connect for
    *  companies in test mode: previews and the AI, see stripe-connect.ts) */
   STRIPE_TEST_SECRET_KEY?: string;

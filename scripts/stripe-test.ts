@@ -3997,6 +3997,10 @@ await test("the pages say what is true now: the plan's price as Stripe has it, V
     assert.equal((await quietly(() => planPriceCheck(env, down, 0)))?.monthlyUsdCents, 5000);
     forgetPlanPrice();
     assert.equal(await quietly(() => planPriceCheck(env, down, 0)), null, "never read: unknown, no amount");
+    // Never read, but PLAN_PRICE_CENTS configured (the key lacks Prices: Read): that price, not ok
+    forgetPlanPrice();
+    assert.deepEqual(await quietly(() => planPriceCheck({ ...env, PLAN_PRICE_CENTS: "5000" } as any, down, 0)), { id: "price_plan", monthlyUsdCents: 5000, taxBehavior: null, ok: false });
+    forgetPlanPrice();
     // Stripe slow: at most PLAN_PRICE_TIMEOUT_MS, then no amount (a cold read never holds a page or a tool)
     forgetPlanPrice();
     const t0 = Date.now();
