@@ -7,7 +7,7 @@ import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE } from 
 import { wrapUntrusted } from "../../platform/cards";
 import { imageSummary, isImageTitle } from "../../capabilities/files/images";
 import { keepEditVersion } from "../mcp-upload";
-import type { Trashed } from "../../platform/trash";
+import { newDeleteBudget, trashDocuments, type Trashed } from "../../platform/trash";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
 export function documentTools(ctx: ToolContext) {
@@ -37,13 +37,13 @@ export function documentTools(ctx: ToolContext) {
 
     writeFile: tool({
       description:
-        "Create or update a document. If id is provided, updates existing. Otherwise creates new.",
+        "Create or update a document. With id, updates that document; without id, updates the document at that path (title) if there is one, else creates it. One document per path: older copies at the same path go to the trash.",
       inputSchema: z.object({
         id: z
           .string()
           .optional()
-          .describe("Document ID to update (omit to create new)"),
-        title: z.string().describe("Document title"),
+          .describe("Document ID to update (omit: the document at this path, or a new one)"),
+        title: z.string().describe("Document title: its path, e.g. apps/site/index.html"),
         content: z.string().describe("Document content")
       }),
       execute: async ({ id, title, content }) => {
@@ -61,6 +61,25 @@ export function documentTools(ctx: ToolContext) {
               : null;
         if (titleBad) return { error: `Not saved: ${titleBad}.` };
         if (!title.trim()) return { error: "Not saved: the title is empty." };
+        // No id: the document already at this path (the newest, the one a
+        // deploy uses), not a second copy beside it
+        const byPath = !id;
+        if (!id) {
+          const at = [...sql.exec("SELECT id FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", title)][0] as { id: string } | undefined;
+          if (at && !isImageTitle(title)) id = String(at.id);
+        }
+        // Other documents at this path (made before writeFile found the
+        // path): to the trash, so the one written is the one deployed
+        const olderCopies = (keep: string) => {
+          const ids = ([...sql.exec("SELECT id FROM document WHERE title = ? AND id != ?", title, keep)] as { id: string }[]).map((r) => String(r.id));
+          if (!ids.length) return {};
+          const budget = newDeleteBudget(sql, ctx.deleteBudgetId);
+          const out = trashDocuments(sql, { ids }, ctx.mcp ? "mcp" : "ai", { name: `${ids.length} older ${ids.length === 1 ? "copy" : "copies"} of ${title}`, max: budget.left("documents") });
+          if ("error" in out) return { olderCopies: { ids, note: `Other documents have this path too (${ids.join(", ")}); a deploy uses the newest. deleteFile them by id when they're not needed.` } };
+          budget.take("documents", out.count);
+          ctx.onDataChange?.("trash");
+          return { olderCopies: { ids, trashed: out.trashed, note: `${ids.length === 1 ? "An older copy" : `${ids.length} older copies`} at this path went to the trash, so this one is the one deployed: restoreFromTrash {id: "${out.trashed[0].id}"} puts ${ids.length === 1 ? "it" : "them"} back.` } };
+        };
         if (id) {
           const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
           if (!existing) return { error: "Document not found" };
@@ -83,11 +102,14 @@ export function documentTools(ctx: ToolContext) {
             id
           );
           if (ctx.mcp) markMcpDocuments(sql, [id]);
+          const copies = olderCopies(id);
           ctx.onDataChange?.("document");
           return {
             id,
             title,
             updated: true,
+            ...(byPath ? { note: "A document already had this path: it was updated (no copy made)." } : {}),
+            ...copies,
             ...(kept
               ? {
                   ...(kept.trashed ? { trashed: kept.trashed } : {}),
