@@ -656,7 +656,11 @@ export class MeetProxy {
     const row = await this.own(meetingId);
     const pid = await this.ownParticipant(row, participantId);
     await this.roomFor(row);
-    return rtkData(await this.rtk()("POST", `/meetings/${row.id}/participants/${pid}/token`, this.tokenWindow()), "A new token");
+    const out = rtkData(await this.rtk()("POST", `/meetings/${row.id}/participants/${pid}/token`, this.tokenWindow()), "A new token");
+    // created_at is when its newest token was made (a deleted company's
+    // meetings with a token of the last day are closed, meet-events.ts)
+    await this.d.db.prepare("UPDATE meet_participant SET created_at = ? WHERE meeting_id = ? AND participant_id = ?").bind(new Date(this.now).toISOString(), row.id, pid).run();
+    return out;
   }
 
   async revokeToken(meetingId: unknown, participantId: unknown, token: unknown) {

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS joined (meeting_id TEXT NOT NULL, participant_id TEXT
 CREATE INDEX IF NOT EXISTS joined_meeting ON joined (meeting_id, created_ms);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))`);
+    if (!this.sql.exec("PRAGMA table_info(joined)").toArray().some((c) => c.name === "custom_id")) this.sql.exec("ALTER TABLE joined ADD COLUMN custom_id TEXT");
   }
 
   async fetch(request) {
@@ -258,6 +259,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
           const here = await this.inCall(meetingId);
           const who = this.sql.exec("SELECT custom_id FROM joined WHERE meeting_id = ? AND participant_id = ?", meetingId, pid).toArray()[0];
           // (the platform knows nobody yet: the ticket is enough)
+          if (!here) console.log(`recording ${meetingId}: nobody known in the call, stopped on a ticket alone`);
           if (here && !(who && here.has(who.custom_id))) return json({ error: TEXT.inCallOnly }, 403);
         }
         // Transcription off first: nothing more is transcribed, whatever happens next

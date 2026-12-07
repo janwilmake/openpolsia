@@ -673,7 +673,7 @@ export async function forgetMeet(env: Env, companyId: string): Promise<void> {
     // meeting ever made: RealtimeKit's API limit is every company's
     const since = new Date(Date.now() - (MEET_LIMITS.tokenHours + 1) * 3600_000).toISOString();
     const meetings = await db
-      .prepare("SELECT DISTINCT meeting_id AS id FROM meet_participant WHERE company_id = ? AND created_at > ? LIMIT 200")
+      .prepare("SELECT DISTINCT meeting_id AS id FROM meet_participant WHERE company_id = ? AND created_at > ? LIMIT 300")
       .bind(companyId, since)
       .all<{ id: string }>()
       .catch(() => ({ results: [] as { id: string }[] }));
