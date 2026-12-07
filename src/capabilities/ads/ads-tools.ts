@@ -92,7 +92,7 @@ export function adsTools(ctx: ToolContext) {
         startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),
         endDate: z.string().optional().describe("draft: YYYY-MM-DD (default: until the cap)"),
         ageMin: z.number().optional().describe("draft: youngest age to show to, 18 or more (default 18)"),
-        category: z.enum(["job", "housing", "credit"]).optional().describe("draft: a job, housing or credit ad (it then reaches all adults, 18+, no other age limit)"),
+        category: z.enum(["job", "housing", "credit", "none"]).optional().describe("draft: a job, housing or credit ad (it then reaches all adults, 18+, no other age limit)"),
         notRestricted: z.boolean().optional().describe("draft: true once you checked it isn't for anything in the list above")
       }),
       execute: async (a) => {

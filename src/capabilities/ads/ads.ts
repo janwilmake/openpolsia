@@ -345,7 +345,8 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   const endDate = line(pick(input.endDate, before?.end_date), 10) || null;
   if ((startDate && (!DATE.test(startDate) || startDate < today)) || (endDate && (!DATE.test(endDate) || endDate < (startDate || today)))) return { ok: false, error: "startDate and endDate: YYYY-MM-DD, from today on, the end after the start (leave out: from launch until the cap)." };
   // A job, housing or credit ad reaches all adults: 18+, no other age limit (research/ads-legal.md)
-  const category = ["job", "housing", "credit"].includes(String(pick(input.category, prev?.category) || "")) ? (String(pick(input.category, prev?.category)) as "job" | "housing" | "credit") : undefined;
+  const cat = String(pick(input.category, prev?.category) || "");
+  const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
   const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
   const identity = await getIdentity(db, company.id);
   const advertiser = line(identity?.organization || identity?.name || "", 100);
@@ -447,13 +448,15 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
   if (!row) return { error: "This campaign doesn't exist any more.", close: true };
   if (row.status !== "proposed" || row.spec_hash !== hash) return { error: "The campaign changed after this card was made (or was handled): nothing was approved. Your agent proposes it again.", close: true };
   // The founder's declarations (and consumer request) on the confirm page, for exactly this version
-  const approval = await approvalFor(env.DB, id, hash, now);
+  const approval = await approvalFor(env.DB, id, hash, now, companyId);
   if (!approval) return { error: "Approve it on its confirm page, with the declarations ticked: nothing was approved." };
   const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
   if (!owner) return { error: "No such company.", close: true };
   if (!(await setRow(env.DB, id, { status: "approved", approved_at: nowIso(now), approved_by: owner.user_id, last_error: null }, ["proposed"], now))) return { error: "It was just handled.", close: true };
-  // The confirmation on a durable medium: the card's lines, the declarations, withdrawal information
-  await sendApprovalEmail(env as any, { approvalId: approval.id, companyId, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch((e) => console.error("ads: approval email failed", String(e).slice(0, 200)));
+  // The confirmation on a durable medium before it starts: the card's lines, the declarations, withdrawal information.
+  // Not sent: it doesn't start; the tick sends it and launches then
+  const sent = await sendApprovalEmail(env as any, { approvalId: approval.id, companyId, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
+  if (!sent) return { result: "Approved. It starts once we could email you the confirmation of this approval (in a few minutes)." };
   const out = await launchCampaign(env, companyId, id, now);
   if (!out.ok) return { result: `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
   return { result: launchText(out.row) };
@@ -851,6 +854,17 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
+  // Approved, its confirmation email not sent yet: sent, then launched (within the approval's 24 hours)
+  const { results: unconfirmed } = await env.DB.prepare(
+    `SELECT a.*, p.id AS approval_id FROM ad_campaign a JOIN ad_approval p ON p.campaign_id = a.id AND p.spec_hash = a.spec_hash
+      WHERE a.status = 'approved' AND a.reserved_micros = 0 AND p.emailed_at IS NULL AND a.approved_at > ? LIMIT 20`
+  )
+    .bind(nowIso(now - ADS.approvalHours * 3600_000))
+    .all<CampaignRow & { approval_id: number }>();
+  for (const row of unconfirmed ?? []) {
+    const sent = await sendApprovalEmail(env as any, { approvalId: row.approval_id, companyId: row.company_id, campaignName: row.name, lines: cardLines(row), capUsd: money(row.total_cap_cents / 100) }).catch(() => false);
+    if (sent) await launchCampaign(env, row.company_id, row.id, now).catch(() => {});
+  }
   // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
   const { results: orphaned } = await env.DB.prepare(
     `SELECT a.*, CASE WHEN p.ended_at IS NOT NULL THEN 'ended' ELSE 'transfer' END AS why FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id

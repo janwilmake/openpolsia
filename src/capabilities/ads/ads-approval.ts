@@ -24,9 +24,11 @@ export const BUSINESS_ONLY_COUNTRIES = ["GB", "CH"];
 export const GOOGLE_THIRD_PARTY_GUIDE = "https://support.google.com/adspolicy/answer/9457109";
 
 /** The declarations, exactly as the founder ticks them (stored with the approval). */
-export function declarationLines(advertiser: string): string[] {
+export function declarationLines(advertiser: string, st?: { consumer: boolean; country: string; registration?: string | null }): string[] {
+  const status = st ? (st.consumer ? `I buy as a consumer${st.country ? `, living in ${st.country}` : ""};` : `I buy for my business, registration number ${st.registration || "?"}${st.country ? `, established in ${st.country}` : ""};`) : null;
   return [
     `this ad is for my business ${advertiser}, and I may act for it;`,
+    ...(status ? [status] : []),
     "everything it says is true, and I can prove it;",
     "I have the rights to its texts, images, brands and any person shown;",
     "it is not political advertising (EU Regulation 2024/900) and not a social-issue ad;",
@@ -39,12 +41,12 @@ export const consumerText = () =>
   `Start now. I ask ${ADS_SELLER.name} to start this campaign now, within my 14-day withdrawal period. If I withdraw while it runs, I pay for what has run until then (the network's charge + ${ADS_FEE_BPS / 100}%). Once the campaign has fully run, I can no longer withdraw.`;
 
 /** Is the company a consumer for ads (no registration number), and may it buy ads at all (UK and Swiss consumers: no)? */
-export async function customerStatus(db: D1Database, companyId: string): Promise<{ consumer: boolean; country: string; refused: string | null }> {
+export async function customerStatus(db: D1Database, companyId: string): Promise<{ consumer: boolean; country: string; registration: string | null; refused: string | null }> {
   const [i, p] = await Promise.all([getIdentity(db, companyId), adProfile(db, companyId)]);
   const country = String(i?.country || "").toUpperCase();
   const consumer = !p?.registration_number;
   const refused = consumer && BUSINESS_ONLY_COUNTRIES.includes(country) ? `In the ${country === "GB" ? "United Kingdom" : "Switzerland"} we sell ads to businesses only: add the business's registration number first (adBalance business).` : null;
-  return { consumer, country, refused };
+  return { consumer, country, registration: p?.registration_number || null, refused };
 }
 
 export interface AdsApprovalView {
@@ -55,6 +57,8 @@ export interface AdsApprovalView {
   advertiser: string;
   capUsd: string;
   consumer: boolean;
+  country: string;
+  registration: string | null;
   refused: string | null;
 }
 
@@ -74,44 +78,59 @@ export async function adsApprovalView(db: D1Database, company: { id: string; nam
   const rows = Object.entries(p)
     .filter(([k]) => !k.startsWith("_"))
     .map(([k, v]) => [k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), String(v ?? "")] as [string, string]);
-  return { companyName: company.name, title: card.title, rows, network: AD_NETWORK_LABEL[row.network] || row.network, advertiser, capUsd: `$${(row.total_cap_cents / 100).toFixed(2)}`, consumer: st.consumer, refused: st.refused };
+  return { companyName: company.name, title: card.title, rows, network: AD_NETWORK_LABEL[row.network] || row.network, advertiser, capUsd: `$${(row.total_cap_cents / 100).toFixed(2)}`, consumer: st.consumer, country: st.country, registration: st.registration, refused: st.refused };
 }
 
-/** The founder's click: the boxes checked (their values from the form), stored with the approval. */
-export async function recordApproval(
-  db: D1Database,
-  o: { companyId: string; campaignId: string; userId: string; form: URLSearchParams; ip: string | null; userAgent: string | null; now?: number }
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const row = await db.prepare(`SELECT spec, spec_hash FROM ad_campaign WHERE id = ? AND company_id = ?`).bind(o.campaignId, o.companyId).first<{ spec: string; spec_hash: string }>();
+type ApprovalInput = { companyId: string; campaignId: string; hash: string; cardId?: string; userId: string; form: URLSearchParams; ip: string | null; userAgent: string | null; now?: number };
+
+/** The founder's click: the campaign still waits as the card shows it, the boxes are ticked. */
+export async function checkApproval(db: D1Database, o: ApprovalInput): Promise<{ ok: true; consumer: boolean; advertiser: string; hash: string } | { ok: false; error: string }> {
+  const row = await db.prepare(`SELECT spec, spec_hash, status FROM ad_campaign WHERE id = ? AND company_id = ?`).bind(o.campaignId, o.companyId).first<{ spec: string; spec_hash: string; status: string }>();
   if (!row) return { ok: false, error: "This campaign doesn't exist any more." };
   const st = await customerStatus(db, o.companyId);
   if (st.refused) return { ok: false, error: st.refused };
+  if (row.status !== "proposed" || row.spec_hash !== o.hash) return { ok: false, error: "The campaign changed after this page was made: nothing was approved. Your agent proposes it again." };
   if (o.form.get("declare") !== "yes") return { ok: false, error: "Tick the declarations to confirm: nothing was approved." };
   if (st.consumer && o.form.get("start_now") !== "yes") return { ok: false, error: "Tick “Start now” to confirm: nothing was approved." };
   let advertiser = "";
   try {
     advertiser = String(JSON.parse(row.spec).advertiser || "");
   } catch {}
+  return { ok: true, consumer: st.consumer, advertiser, hash: row.spec_hash };
+}
+
+/** ... and stored with the approval (after the link was used): what was declared, as shown. */
+export async function recordApproval(db: D1Database, o: ApprovalInput): Promise<{ ok: true } | { ok: false; error: string }> {
+  const c = await checkApproval(db, o);
+  if (!c.ok) return c;
+  const st = await customerStatus(db, o.companyId);
   await db
     .prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, consumer_text, ip, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(o.campaignId, row.spec_hash, o.companyId, o.userId, JSON.stringify(declarationLines(advertiser)), st.consumer ? 1 : 0, st.consumer ? consumerText() : null, o.ip?.slice(0, 64) ?? null, o.userAgent?.slice(0, 300) ?? null, nowIso(o.now))
+    .bind(o.campaignId, c.hash, o.companyId, o.userId, JSON.stringify(declarationLines(c.advertiser, st)), c.consumer ? 1 : 0, c.consumer ? consumerText() : null, o.ip?.slice(0, 64) ?? null, o.userAgent?.slice(0, 300) ?? null, nowIso(o.now))
     .run();
   return { ok: true };
 }
 
-/** The approval record of exactly this campaign version, made in the last 15 minutes (the card's action requires it). */
-export async function approvalFor(db: D1Database, campaignId: string, hash: string, now = Date.now()) {
+/** The approval record of exactly this campaign version, by the company's owner, made in the last 15 minutes (the card's action requires it). */
+export async function approvalFor(db: D1Database, campaignId: string, hash: string, now = Date.now(), companyId?: string) {
   return db
-    .prepare(`SELECT * FROM ad_approval WHERE campaign_id = ? AND spec_hash = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1`)
-    .bind(campaignId, hash, nowIso(now - 15 * 60_000))
+    .prepare(
+      `SELECT a.* FROM ad_approval a JOIN "company" c ON c.id = a.company_id
+        WHERE a.campaign_id = ? AND a.spec_hash = ? AND a.created_at > ? AND a.user_id = c.user_id ${companyId ? "AND a.company_id = ?" : ""}
+        ORDER BY a.created_at DESC LIMIT 1`
+    )
+    .bind(campaignId, hash, nowIso(now - 15 * 60_000), ...(companyId ? [companyId] : []))
     .first<{ id: number; user_id: string; declarations: string; consumer: number; consumer_text: string | null; created_at: string; emailed_at: string | null }>();
 }
 
 /** The confirmation email at approval (once per approval record). */
 export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?: string; BETTER_AUTH_URL?: string }, o: { approvalId: number; companyId: string; campaignName: string; lines: [string, string][]; capUsd: string }): Promise<boolean> {
+  const a0 = await env.DB.prepare(`SELECT emailed_at FROM ad_approval WHERE id = ?`).bind(o.approvalId).first<{ emailed_at: string | null }>();
+  // Sent before: it is confirmed
+  if (a0?.emailed_at) return true;
   if (!env.RESEND_API_KEY) return false;
   const a = await env.DB.prepare(`SELECT * FROM ad_approval WHERE id = ?`).bind(o.approvalId).first<{ declarations: string; consumer: number; consumer_text: string | null; created_at: string; emailed_at: string | null }>();
-  if (!a || a.emailed_at) return false;
+  if (!a) return false;
   const u = await env.DB.prepare(`SELECT u.email, u.name, u.brand, c.name AS company FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ email: string | null; name: string | null; brand: string | null; company: string }>();
   if (!u?.email) return false;
   const brand = brandOf(u.brand);
@@ -122,7 +141,7 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
     ...o.lines.map(([k, v]) => `- ${k}: ${v}`),
     "",
     `Seller: ${seller}.`,
-    `Price: the network's charge + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most ${o.capUsd}; ${o.capUsd} reserved from ${u.company}'s ad balance. You'll get an invoice each month for what ran.`,
+    `Price: the network's charge + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most ${o.capUsd}; ${o.capUsd} is reserved from ${u.company}'s ad balance when the campaign starts. You'll get an invoice each month for what ran.`,
     "",
     "Your declarations: I declare that:",
     ...decl.map((d) => `- ${d}`),
@@ -136,7 +155,7 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
     `Ordered on: ${a.created_at.slice(0, 10)}. Name: ${u.name || ""}. Account email: ${u.email}.`,
     "Date: ____. (Signature, if on paper.)",
     "",
-    `Terms: https://${brand.siteDomain}/terms. Working with a third party on Google Ads: ${GOOGLE_THIRD_PARTY_GUIDE}`
+    `Terms: https://${brand.siteDomain}/terms (as in force on ${a.created_at.slice(0, 10)}). Working with a third party on Google Ads: ${GOOGLE_THIRD_PARTY_GUIDE}`
   ].join("\n");
   const sent = await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject: `Your ad campaign "${o.campaignName}": approved`, text, brand }, `ads-approval-${o.approvalId}`).catch(() => false);
   if (sent) await env.DB.prepare(`UPDATE ad_approval SET emailed_at = ? WHERE id = ?`).bind(nowIso(), o.approvalId).run();
@@ -146,7 +165,7 @@ export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?
 /** The confirm page (CSP allows no script: the browser's own `required` keeps Confirm until the boxes are ticked; the server checks again). */
 export function adsApprovalPageHTML(page: (title: string, body: string) => string, v: AdsApprovalView, action: string): string {
   const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
-  const decl = declarationLines(v.advertiser || v.companyName)
+  const decl = declarationLines(v.advertiser || v.companyName, v)
     .map((d) => `<li>${escapeHtml(d)}</li>`)
     .join("");
   if (v.refused) return page("Not available", `<h1>Not available</h1><p class="muted">${escapeHtml(v.refused)}</p>`);

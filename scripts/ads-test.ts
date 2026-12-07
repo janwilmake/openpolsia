@@ -339,6 +339,7 @@ async function approved(e: any, input: Record<string, unknown> = googleDraft, op
   e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed', card_id = 'card1' WHERE id = ?`).bind(row.id).runNow();
   // The founder's click on the confirm page with the declarations ticked (ads-approval.ts)
   if (opts.click !== false) e.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at) VALUES (?, ?, ?, (SELECT user_id FROM "company" WHERE id = ?), '[]', 0, ?)`).bind(row.id, row.spec_hash, row.company_id, row.company_id, new Date().toISOString()).runNow();
+    e.DB.prepare(`UPDATE ad_approval SET emailed_at = created_at WHERE campaign_id = ?`).bind(row.id).runNow();
   return row;
 }
 
@@ -848,7 +849,7 @@ await test("our shared accounts carry only our own company's ads: another compan
   const g = await draftCampaign(e, beta, googleDraft);
   assert.ok(g.ok);
   e.DB.prepare(`UPDATE ad_campaign SET status = 'proposed' WHERE id = ?`).bind((g as any).row.id).runNow();
-  e.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at) VALUES (?, ?, 'c3', 'u1', '[]', 0, ?)`).bind((g as any).row.id, (g as any).row.spec_hash, new Date().toISOString()).runNow();
+  e.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at, emailed_at) VALUES (?, ?, 'c3', 'u1', '[]', 0, ?, ?)`).bind((g as any).row.id, (g as any).row.spec_hash, new Date().toISOString(), new Date().toISOString()).runNow();
   const out = await approveCampaign(e, "c3", (g as any).row.id, (g as any).row.spec_hash);
   assert.match((out as any).result, /isn't available for this company yet: Google allows one advertiser per ad account/);
   assert.ok(!calls.some((x) => x.url.pathname.includes("6154542647")), "never our shared account");
@@ -1127,7 +1128,7 @@ await test("the confirm page: seller, price with VAT, the ad-library notice, the
   // The card's action without the click's record: nothing approved
   assert.match(((await approveCampaign(e, "c1", row.id, row.spec_hash)) as any).error, /confirm page, with the declarations/);
   // The click: both boxes needed for a consumer
-  const click = (f: string) => recordApproval(e.DB, { companyId: "c1", campaignId: row.id, userId: "u1", form: new URLSearchParams(f), ip: "203.0.113.9", userAgent: "test" });
+  const click = (f: string) => recordApproval(e.DB, { companyId: "c1", campaignId: row.id, hash: row.spec_hash, userId: "u1", form: new URLSearchParams(f), ip: "203.0.113.9", userAgent: "test" });
   assert.match(((await click("decision=approve")) as any).error, /Tick the declarations/);
   assert.match(((await click("decision=approve&declare=yes")) as any).error, /Start now/);
   assert.ok((await click("decision=approve&declare=yes&start_now=yes")).ok);

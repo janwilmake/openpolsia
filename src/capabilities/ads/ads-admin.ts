@@ -96,11 +96,14 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
       const cents = Math.round(Number(b.usd) * 100);
       const reason = String(b.reason || "").trim().slice(0, 200);
-      if (!company || !Number.isFinite(cents) || !cents || Math.abs(cents) > 100000 || !reason) return json({ error: "company, usd (not 0, at most 1000 either way) and reason" }, 400);
-      await env.DB.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at) VALUES (?, ?, 'adjustment', ?, ?, ?, ?)`)
-        .bind(company.id, company.user_id, cents * 10_000, `adjust:${crypto.randomUUID()}`, `${reason} (${actor.label})`, new Date().toISOString())
+      const key = String(b.ref || "");
+      if (!company || !Number.isFinite(cents) || !cents || Math.abs(cents) > 100000 || !reason || !/^[A-Za-z0-9_-]{6,64}$/.test(key)) return json({ error: "company, usd (not 0, at most 1000 either way), reason and ref (your own id for this correction: a retry books it once)" }, 400);
+      const prof = await env.DB.prepare(`SELECT frozen_at, ended_at FROM ad_profile WHERE company_id = ?`).bind(company.id).first<{ frozen_at: string | null; ended_at: string | null }>();
+      if (prof?.frozen_at || prof?.ended_at) return json({ error: "The ad balance is frozen or the service ended" }, 400);
+      const r = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at) VALUES (?, ?, 'adjustment', ?, ?, ?, ?)`)
+        .bind(company.id, company.user_id, cents * 10_000, `adjust:${company.id}:${key}`, `${reason} (${actor.label})`, new Date().toISOString())
         .run();
-      return json({ adjusted: cents / 100 });
+      return json({ adjusted: r.meta?.changes ? cents / 100 : 0, ...(r.meta?.changes ? {} : { note: "booked before with this ref" }) });
     }
     if (action === "invoice") {
       // A company's invoice for a month now (the cron does it in the first days of the next month)
@@ -143,11 +146,11 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         // Our own companies only: the owner is an admin
         const owner = await env.DB.prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(row.company_id).first<{ email: string | null }>();
         if (!owner?.email || !adminEmails(env).includes(owner.email.toLowerCase())) return json({ error: "Only for a company an admin owns: a founder approves their own campaigns." }, 403);
-        await env.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)`)
-          .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString())
-          .run();
         const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = (SELECT user_id FROM "company" WHERE id = ?3), updated_at = ?1 WHERE id = ?2 AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), row.id, row.company_id).run();
         if (!moved.meta?.changes) return json({ error: `It is ${row.status}` }, 400);
+        await env.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at, emailed_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`)
+          .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString(), new Date().toISOString())
+          .run();
         const out = await launchCampaign(e, row.company_id, row.id);
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
