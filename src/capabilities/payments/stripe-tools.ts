@@ -57,7 +57,7 @@ import { moneyText as money } from "./stripe-connect";
 import type { CompanyApps } from "../hosting/apps";
 import type { CompanyStripe } from "./stripe-apps";
 import { DEFAULT_BRAND, companyBrand, linkSite } from "../../platform/brand";
-import { SETUP_LINK_DAYS, cleanClient, clientOf, dropClientSetup, setupRefusal, startClientSetup } from "./stripe-client-setup";
+import { SETUP_LINK_DAYS, cleanClient, clientEmailRefusal, clientOf, prepareOwnName, setupRefusal, startClientSetup } from "./stripe-client-setup";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
@@ -356,7 +356,6 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
         .bind(companyId)
         .first<{ id: string; email: string | null; name: string | null }>()
         .catch(() => null);
-      const row = await getAccount(o.env.DB, companyId, "live");
       // In the client's name (setupPayments for): their link by email, never to the founder
       if (typeof p._for_email === "string" && p._for_email) {
         if (!owner?.email) return { error: "The company's owner isn't known here.", close: true };
@@ -372,14 +371,14 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
         });
         if ("error" in r) return { error: r.error, close: r.status === 409 };
         return {
-          result: `${r.emailed ? `We emailed ${r.to} the link to Stripe's verification` : `The email to ${r.to} didn't go out: setupPayments for them again in a while`} (it works until ${r.expiresAt.slice(0, 10)}). The payments are in their name; you don't see their details. stripeStatus shows when Stripe has them.`
+          result: `${r.emailed ? `We emailed ${r.to} the link to Stripe's verification` : `The email to ${r.to} didn't go out: setupPayments for them again in a while`} (it works until ${r.expiresAt.slice(0, 10)}). The payments are in their name, on a Stripe account made for them${r.replaced ? " (the earlier one, never finished, is closed)" : ""}; you don't see their details. stripeStatus shows when Stripe has them.`
         };
       }
-      // In the founder's own name: not over a client's form they opened or Stripe verified
-      const refusal = setupRefusal(row, null);
-      if (refusal) return { error: refusal, close: true };
-      if (row?.onboarding_for_email) await dropClientSetup(o.env.DB, companyId);
-      const r = await startLiveOnboarding(o.env, companyId, { country: String(p.country || ""), email: owner?.email || undefined, returnUrl: back, refreshUrl: back });
+      // In the founder's own name: read fresh; not over a client's form they
+      // opened or Stripe verified; an account made for a client is replaced
+      const own = await prepareOwnName(o.env, companyId);
+      if ("error" in own) return { error: own.error, close: own.status === 409 };
+      const r = await startLiveOnboarding(o.env, companyId, { country: String(p.country || ""), email: owner?.email || undefined, returnUrl: back, refreshUrl: back, replaces: own.replaces });
       if ("error" in r) return { error: r.error, close: r.status === 403 };
       // The link goes to the founder's browser only (it opens it), never stored
       return { result: "Opened Stripe's verification. The Payments section shows when it's done.", reply: { url: r.url } };
@@ -727,7 +726,11 @@ export function stripeTools(c: StripeToolsContext) {
         country: z.string().describe("Two-letter country of the business (e.g. NL, DE, US): the founder's, or with for the client's; it can't change later. Ask when you don't know it."),
         for: z
           .object({
-            email: z.string().describe("The client's email: the business's owner, who verifies with Stripe and can take the company over later"),
+            email: z
+              .string()
+              .describe(
+                "The client's email: the business's owner, invited to the team first (members invite). Exactly the address of the Google account they will take the company over with (Gmail: with its dots), at a mailbox outside OpenPolsia (their personal or existing work email)"
+              ),
             name: z.string().optional().describe("The client's name, for the email")
           })
           .optional()
@@ -744,6 +747,10 @@ export function stripeTools(c: StripeToolsContext) {
         const refusal = setupRefusal(row, who?.email ?? null);
         if (refusal) return { error: refusal };
         if (who) {
+          // Someone in the team or invited, at a mailbox outside OpenPolsia, not the founder's own
+          const owner = await env.DB.prepare(`SELECT u.email AS email FROM "user" u JOIN "company" c ON c.user_id = u.id WHERE c.id = ?`).bind(c.companyId).first<{ email: string | null }>().catch(() => null);
+          const bad = await clientEmailRefusal(env.DB, c.companyId, who.email, owner?.email ?? null);
+          if (bad) return { error: bad };
           const open = [...c.sql.exec(`SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_ONBOARD_ACTION)][0] as any;
           if (open) return { error: `A payments card is already waiting for the founder (${open.id}): decide or reject it first.` };
           const name = who.name || who.email;

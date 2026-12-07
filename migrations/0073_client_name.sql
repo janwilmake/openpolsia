@@ -10,8 +10,13 @@
 -- Live payments set up through a link emailed to the client (setupPayments
 -- with for): who it was sent to (lowercase), their name, who sent it, when
 -- the client first opened Stripe from it, and, once Stripe reports the
--- details submitted, the address the link went to. We can't verify who
+-- details submitted on the account made for them after they opened our
+-- page, the address the link went to. We can't verify who
 -- filled in Stripe's form beyond that address.
+-- created_for_email: the client a live account was made for (lowercase;
+-- NULL: made for the founder). A client always gets an account made for
+-- them: one made for anyone else is replaced, never reused.
+ALTER TABLE stripe_account ADD COLUMN created_for_email TEXT;
 ALTER TABLE stripe_account ADD COLUMN onboarding_for_email TEXT;
 ALTER TABLE stripe_account ADD COLUMN onboarding_for_name TEXT;
 ALTER TABLE stripe_account ADD COLUMN onboarding_invited_by TEXT;  -- user id

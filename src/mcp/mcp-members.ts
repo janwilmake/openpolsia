@@ -88,6 +88,7 @@ import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 import { domainsHandedOver, emailDomainHandover } from "../capabilities/domains/domain-sales";
+import { retireAccount } from "../capabilities/payments/stripe-connect";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -469,11 +470,17 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
         ...(carries.domains.length
           ? [`${carries.domains.join(", ")}: registered in your name. Renewals go on your card from now on: add one on the domains page before the renewal date.`]
           : []),
-        `${t.from_email || "The old owner"} stays as an admin; you can change that.`
+        `${t.from_email || "The old owner"} stays as an admin to keep helping; to remove them, ask your AI (members remove with their email).`
       ],
       button: { label: `Take over ${t.name}`, action: url.pathname }
     });
   }
+  // A live account nobody finished: dropped by the batch unless it was sent
+  // to the new owner; then it is retired at Stripe too (below)
+  const unfinished = await env.DB.prepare(`SELECT account_id FROM stripe_account WHERE company_id = ? AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0`)
+    .bind(t.company_id)
+    .first<{ account_id: string }>()
+    .catch(() => null);
   // One batch: nothing moved when it fails
   const done = await completeTransfer(env.DB, t.company_id, hash, user.id).catch((e) => {
     console.error("transfer failed", String((e as Error)?.message || e).slice(0, 200));
@@ -482,6 +489,15 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
   if (done === "error") return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   if (!done) return pageOf("Not done", "Something changed in the meantime: open the link again.", 409);
   ctx.waitUntil(afterTransfer(env, t.company_id, t.name, done.fromUser, user));
+  if (unfinished) {
+    ctx.waitUntil(
+      env.DB.prepare(`SELECT 1 AS x FROM stripe_account WHERE account_id = ?`)
+        .bind(unfinished.account_id)
+        .first()
+        .then((kept) => (kept ? null : retireAccount(env, unfinished.account_id)))
+        .catch(() => null)
+    );
+  }
   return pageOf(`${t.name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team.");
 }
 

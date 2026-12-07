@@ -5,20 +5,26 @@
 // the client's name from day 1:
 //
 // - setupPayments with for {email, name} (the owner; a card the owner
-//   approves, like setupPayments in their own name: stripe-tools.ts) makes
-//   or reuses the company's live Express account, prefilled with the
-//   client's email (Stripe's onboarding and the Express dashboard use it),
-//   and emails the client a link to /payments-setup/<token>: our stable
-//   page, no sign-in, 30 days, that makes a fresh Stripe onboarding link on
-//   every click (Stripe's own links are single use and short-lived). The
-//   maker never gets the link nor sees the client's details: the owner's
-//   own onboarding route refuses while a client's setup is open
-//   (worker.ts), and switching to the owner's own name is refused once the
-//   client has opened Stripe.
+//   approves, like setupPayments in their own name: stripe-tools.ts) for
+//   someone in the team or invited, at an address whose mail doesn't come
+//   into OpenPolsia (client-email.ts), not the owner's own. The client always
+//   gets a live Express account made for them (created_for_email): one made
+//   for anyone else (the founder's own try, another client) is replaced and
+//   retired at Stripe, never reused, so nobody's earlier entries (a maker's
+//   bank account) end up as the client's. The account is read fresh from
+//   Stripe first: an own-name onboarding submitted a moment ago is never
+//   taken over. We email the client a link to /payments-setup/<token>: our
+//   stable page, no sign-in, 30 days, that makes a fresh Stripe onboarding
+//   link on every click (Stripe's own links are single use and short-lived).
+//   The maker never gets the link nor sees the client's details: the
+//   owner's own onboarding route refuses on a client's account (worker.ts),
+//   and switching to the owner's own name is refused once the client has
+//   opened Stripe.
 // - The account row (migration 0073) records onboarding_for_email, and when
-//   Stripe reports the details submitted, onboarded_by_email: the address
-//   the link went to. We can't verify who filled in Stripe's form beyond
-//   that address (said so in the docs and terms).
+//   Stripe reports the details submitted on the account made for them after
+//   they opened our page, onboarded_by_email: the address the link went to.
+//   We can't verify who filled in Stripe's form beyond that address (said
+//   so in the docs and terms).
 // - A transfer to the owner whose verified Google email is onboarded_by_email
 //   isn't blocked by live payments (members.ts transferBlockers); nothing
 //   changes at Stripe then.
@@ -26,9 +32,11 @@ import type { Env } from "../../platform/types";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { reserveDailyLimit } from "../../platform/caps";
 import { companyBrand } from "../../platform/brand";
+import { inTeamOrInvited, inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import { sendPlatformEmail } from "../email/mail";
 import { CONSENT_HEADERS, teamPageHTML } from "../../mcp/pages/mcp-consent";
-import { clientColumnsMissing, ensureLiveAccount, getAccount, onboardingLink, platformCall, refreshAccount, type StripeAccountRow } from "./stripe-connect";
+import { FEE_TEXT, flatFeeOn } from "./fee";
+import { clientColumnsMissing, ensureLiveAccount, getAccount, onboardingLink, refreshAccount, retireAccount, type StripeAccountRow } from "./stripe-connect";
 
 export const PAYMENTS_SETUP_PATH = "/payments-setup/";
 const TOKEN = /^opps_[A-Za-z0-9_-]{43}$/;
@@ -36,8 +44,13 @@ const TOKEN = /^opps_[A-Za-z0-9_-]{43}$/;
 export const SETUP_LINK_DAYS = 30;
 /** Client setup emails per company and UTC day */
 export const CLIENT_SETUP_PER_DAY = 5;
-/** Stripe links made from one client link per UTC day */
+/** ... per recipient (all companies): a day, and ever */
+export const CLIENT_SETUP_PER_RECIPIENT_DAY = 3;
+export const CLIENT_SETUP_PER_RECIPIENT = 10;
+/** Stripe links and status reads from one client link per UTC day */
 const CLICKS_PER_DAY = 30;
+/** Back from Stripe: its status is read again at most this often per account */
+const REFRESH_EVERY_MS = 30_000;
 const EMAIL = /^[^\s@<>(),;:"\[\]]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
 const hashOf = (token: string) => sha256Hex("payments-setup:" + token);
 export const NOT_ON = "Payments in the client's name aren't switched on yet. Try again later, or set them up in your own name.";
@@ -46,7 +59,7 @@ export const NOT_ON = "Payments in the client's name aren't switched on yet. Try
 export function cleanClient(v: unknown): { email: string; name: string | null } | { error: string } {
   const o = (v && typeof v === "object" ? v : {}) as { email?: unknown; name?: unknown };
   const email = typeof o.email === "string" ? o.email.trim().toLowerCase() : "";
-  if (!email || email.length > 254 || !EMAIL.test(email)) return { error: "for.email: the client's email address (the business's owner)." };
+  if (!email || email.length > 254 || !EMAIL.test(email)) return { error: "for.email: the client's email address (the business's owner): exactly their Google account's (Gmail: with its dots)." };
   const name = typeof o.name === "string" ? o.name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 100) : "";
   return { email, name: name || null };
 }
@@ -84,9 +97,71 @@ export function setupRefusal(row: StripeAccountRow | null, forEmail: string | nu
   return null;
 }
 
-/** The founder sets up live payments in their own name after all: a
- *  client's setup nobody opened yet goes, with its link (setupRefusal
- *  allowed it). Before migration 0073: nothing to drop. */
+/** Who may receive the client's link: not the owner, someone in the team
+ *  or invited, at a mailbox outside OpenPolsia. The answer's error, or null. */
+export async function clientEmailRefusal(db: D1Database, companyId: string, email: string, ownerEmail: string | null): Promise<string | null> {
+  if (sameMailbox(email, ownerEmail)) return `${email} is your own address: setupPayments without for sets up payments in your own name. For the client, use their own address.`;
+  const inbound = await inboundMailboxRefusal(db, email, companyId);
+  if (inbound) return inbound;
+  if (!(await inTeamOrInvited(db, companyId, email))) {
+    return `Invite them first (members invite with ${email}): the link goes only to someone in the team or invited, at exactly the address of the Google account they will take the company over with (Gmail: with its dots).`;
+  }
+  return null;
+}
+
+/** Read the live account fresh from Stripe (a row behind Stripe would let
+ *  a moment-old submission be taken over). null: no account; an error when
+ *  Stripe can't be read (fails closed). */
+async function freshLive(env: Env, companyId: string): Promise<StripeAccountRow | null | { error: string; status: number }> {
+  const row = await getAccount(env.DB, companyId, "live");
+  if (!row) return null;
+  try {
+    return (await refreshAccount(env, companyId, "live")) ?? null;
+  } catch (e) {
+    console.error("stripe account not read", String((e as Error)?.message || e).slice(0, 160));
+    return { error: "Stripe didn't answer just now: try again in a minute.", status: 503 };
+  }
+}
+
+/** The company's live account is dropped from our side, to be replaced by
+ *  one made for someone else (only while nobody submitted details: the
+ *  fresh row says so, and the statement checks again). The client's links
+ *  stop. true: dropped (then retire the account at Stripe). */
+async function dropLive(db: D1Database, companyId: string, row: StripeAccountRow, now: number): Promise<boolean> {
+  const [gone] = await db.batch([
+    db.prepare(`DELETE FROM stripe_account WHERE company_id = ? AND mode = 'live' AND account_id = ? AND details_submitted = 0 AND charges_enabled = 0`).bind(companyId, row.account_id),
+    db.prepare(`DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = 'live'`).bind(companyId),
+    db.prepare(`UPDATE stripe_setup_link SET revoked_at = ? WHERE company_id = ? AND revoked_at IS NULL`).bind(now, companyId)
+  ]);
+  return Number(gone?.meta?.changes) > 0;
+}
+
+/**
+ * The founder sets up live payments in their own name (setupPayments
+ * without for, the owner's onboarding route): read fresh, refused over a
+ * client's form they opened or Stripe verified; a client's setup nobody
+ * opened goes, and an account made for a client is replaced (retired at
+ * Stripe) by one made for the founder. What to pass on: the replaced
+ * account (the new one's idempotency key), or the refusal.
+ */
+export async function prepareOwnName(env: Env, companyId: string, now = Date.now()): Promise<{ replaces: string | null } | { error: string; status: number }> {
+  const row = await freshLive(env, companyId);
+  if (row && "error" in row) return row;
+  const refusal = setupRefusal(row, null);
+  if (refusal) return { error: refusal, status: 409 };
+  if (!row) return { replaces: null };
+  if (!row.created_for_email) {
+    await dropClientSetup(env.DB, companyId, now);
+    return { replaces: null };
+  }
+  if (!(await dropLive(env.DB, companyId, row, now))) return { error: "The payments account changed just now: try again.", status: 409 };
+  const r = await retireAccount(env, row.account_id);
+  console.log(JSON.stringify({ stripe: "account replaced", retired: r }));
+  return { replaces: row.account_id };
+}
+
+/** A client's setup nobody opened yet stops (its fields and link), the
+ *  account kept. Before migration 0073: nothing to drop. */
 export async function dropClientSetup(db: D1Database, companyId: string, now = Date.now()): Promise<void> {
   await db
     .batch([
@@ -106,7 +181,7 @@ export async function dropClientSetup(db: D1Database, companyId: string, now = D
 /** Migration 0073 is applied (its columns and table answer). */
 async function clientSetupOn(db: D1Database): Promise<boolean> {
   try {
-    await db.prepare(`SELECT onboarding_for_email, onboarded_by_email FROM stripe_account LIMIT 0`).all();
+    await db.prepare(`SELECT created_for_email, onboarding_for_email, onboarded_by_email FROM stripe_account LIMIT 0`).all();
     await db.prepare(`SELECT token_hash FROM stripe_setup_link LIMIT 0`).all();
     return true;
   } catch (e) {
@@ -116,34 +191,41 @@ async function clientSetupOn(db: D1Database): Promise<boolean> {
 }
 
 /**
- * setupPayments for, approved by the owner: the live account (made with the
- * client's email, or the one made before: its email at Stripe becomes the
- * client's while nothing was submitted), the row's client, a new link (the
- * one before revoked) and the email to the client. The link itself is never
- * in the answer: it is the client's.
+ * setupPayments for, approved by the owner: the checks (fresh from Stripe,
+ * who may receive it, the caps), the live account made for this client
+ * (one made for anyone else is replaced and retired), the row's client, a
+ * new link (the one before revoked) and the email to the client. The link
+ * itself is never in the answer: it is the client's.
  */
 export async function startClientSetup(
   env: Env,
   companyId: string,
   o: { country?: string; email: string; name: string | null; invitedBy: { id: string; email: string; name: string | null }; origin: string },
   now = Date.now()
-): Promise<{ emailed: boolean; to: string; expiresAt: string } | { error: string; status: number }> {
+): Promise<{ emailed: boolean; to: string; expiresAt: string; replaced: boolean } | { error: string; status: number }> {
   if (!(await clientSetupOn(env.DB))) return { error: NOT_ON, status: 503 };
-  const before = await getAccount(env.DB, companyId, "live");
-  const refusal = setupRefusal(before, o.email);
+  const before = await freshLive(env, companyId);
+  if (before && "error" in before) return before;
+  const refusal = setupRefusal(before, o.email) || (await clientEmailRefusal(env.DB, companyId, o.email, o.invitedBy.email));
   if (refusal) return { error: refusal, status: 409 };
+  const sentEver = await env.DB.prepare(`SELECT COUNT(*) AS n FROM stripe_setup_link WHERE email = ?`).bind(o.email).first<{ n: number }>();
+  if (Number(sentEver?.n || 0) >= CLIENT_SETUP_PER_RECIPIENT) return { error: `${o.email} got ${CLIENT_SETUP_PER_RECIPIENT} payment set-up emails already: ask support.`, status: 429 };
   if (!(await reserveDailyLimit(env.DB, `payments_client:${companyId}`, CLIENT_SETUP_PER_DAY))) {
     return { error: `Limit: ${CLIENT_SETUP_PER_DAY} payment set-up emails a day per company. Try again tomorrow (UTC).`, status: 429 };
   }
-  const row = await ensureLiveAccount(env, companyId, { country: o.country, email: o.email });
-  if ("error" in row) return row;
-  // An account made before with another address (the founder's own try, or
-  // a client nobody opened it for): Stripe's email is the client's now
-  if (before && !before.details_submitted && lower(before.onboarding_for_email) !== o.email) {
-    await platformCall(env, "live", "POST", `/v1/accounts/${row.account_id}`, { email: o.email }).catch((e) =>
-      console.log("stripe account email not updated", String((e as Error)?.message || e).slice(0, 160))
-    );
+  if (!(await reserveDailyLimit(env.DB, `payments_client_to:${(await sha256Hex(o.email)).slice(0, 32)}`, CLIENT_SETUP_PER_RECIPIENT_DAY))) {
+    return { error: `Limit: ${CLIENT_SETUP_PER_RECIPIENT_DAY} payment set-up emails a day to ${o.email}. Try again tomorrow (UTC).`, status: 429 };
   }
+  // An account made for anyone else (the founder's own, another client's)
+  // is never reused: nobody's earlier entries become the client's
+  let replaces: string | null = null;
+  if (before && lower(before.created_for_email) !== o.email) {
+    if (!(await dropLive(env.DB, companyId, before, now))) return { error: "The payments account changed just now: try again.", status: 409 };
+    replaces = before.account_id;
+  }
+  const row = await ensureLiveAccount(env, companyId, { country: o.country, email: o.email, forEmail: o.email, replaces });
+  if (replaces) console.log(JSON.stringify({ stripe: "account replaced", retired: await retireAccount(env, replaces) }));
+  if ("error" in row) return row;
   const token = "opps_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const at = new Date(now).toISOString();
   const expires = now + SETUP_LINK_DAYS * 86400_000;
@@ -151,7 +233,7 @@ export async function startClientSetup(
     env.DB.prepare(
       `UPDATE stripe_account SET onboarding_for_email = ?1, onboarding_for_name = ?2, onboarding_invited_by = ?3,
          onboarding_opened_at = CASE WHEN lower(COALESCE(onboarding_for_email, '')) = ?1 THEN onboarding_opened_at END
-       WHERE company_id = ?4 AND mode = 'live'`
+       WHERE company_id = ?4 AND mode = 'live' AND lower(created_for_email) = ?1`
     ).bind(o.email, o.name, o.invitedBy.id, companyId),
     env.DB.prepare(`UPDATE stripe_setup_link SET revoked_at = ? WHERE company_id = ? AND revoked_at IS NULL`).bind(now, companyId),
     env.DB.prepare(`INSERT INTO stripe_setup_link (token_hash, company_id, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`).bind(await hashOf(token), companyId, o.email, at, expires)
@@ -160,8 +242,10 @@ export async function startClientSetup(
   const company = c?.name || "the business";
   const who = o.invitedBy.name ? `${o.invitedBy.name} (${o.invitedBy.email})` : o.invitedBy.email;
   const short = o.invitedBy.name || o.invitedBy.email;
-  const url = o.origin.replace(/\/$/, "") + PAYMENTS_SETUP_PATH + token;
+  const base = o.origin.replace(/\/$/, "");
+  const url = base + PAYMENTS_SETUP_PATH + token;
   const first = (o.name || "").split(/\s+/)[0];
+  const fee = flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)";
   const emailed = await sendPlatformEmail(
     env.RESEND_API_KEY,
     {
@@ -170,13 +254,15 @@ export async function startClientSetup(
       text: [
         `Hi${first ? ` ${first}` : ""},`,
         "",
-        `${who} is building ${company} for you on OpenPolsia. For it to take payments from customers, Stripe verifies the business and its owner, you, so the money goes to your bank account.`,
+        `${who} is building ${company} for you on OpenPolsia. For it to take payments from customers, Stripe verifies the business and its owner: you. You become the holder of its Stripe account, and payouts go to your bank account.`,
         "",
-        `It takes about 5 minutes on Stripe's own pages: your name, date of birth, address, phone, bank account and what the business sells. ${short} doesn't see these details.`,
+        `Until ${short} hands the business over to you, ${short} runs it: prices, refunds and the checkout on its website. OpenPolsia keeps a fee of ${fee}.`,
+        "",
+        `Stripe asks for your name, date of birth, address, phone, bank account and what the business sells (about 5 minutes, on Stripe's own pages). ${short} doesn't see these details.`,
         "",
         `Start here: ${url}`,
         "",
-        `The link works ${SETUP_LINK_DAYS} days. Questions: ask ${short}. Don't know them? Ignore this email.`,
+        `The link works ${SETUP_LINK_DAYS} days. How we handle your details: ${base}/privacy. Questions: ask ${short}. Don't know them? Ignore this email.`,
         "",
         "OpenPolsia"
       ].join("\n"),
@@ -184,11 +270,20 @@ export async function startClientSetup(
     },
     `payments-setup:${companyId}:${now}`
   ).catch(() => false);
-  return { emailed, to: o.email, expiresAt: new Date(expires).toISOString() };
+  return { emailed, to: o.email, expiresAt: new Date(expires).toISOString(), replaced: !!replaces };
 }
 
 const pageOf = (title: string, line: string, status = 200, extra: Partial<Parameters<typeof teamPageHTML>[0]> = {}) =>
   new Response(teamPageHTML({ title, line, ...extra }), { status, headers: CONSENT_HEADERS });
+
+const dueOf = (json: string | null | undefined): string[] => {
+  try {
+    const v = JSON.parse(json || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
 
 /** GET and POST /payments-setup/<token>: the client's stable page. GET
  *  says what it is (and, back from Stripe with ?done=1, how it stands);
@@ -208,10 +303,12 @@ export async function handlePaymentsSetupLink(request: Request, env: Env, url: U
     account_id: string | null;
     details_submitted: number | null;
     requirements_due: string | null;
+    updated_at: string | null;
     onboarding_for_email: string | null;
+    created_for_email: string | null;
   };
   const row = await env.DB.prepare(
-    `SELECT l.company_id, l.email, l.expires_at, l.revoked_at, c.name, a.account_id, a.details_submitted, a.requirements_due, a.onboarding_for_email
+    `SELECT l.company_id, l.email, l.expires_at, l.revoked_at, c.name, a.account_id, a.details_submitted, a.requirements_due, a.updated_at, a.onboarding_for_email, a.created_for_email
      FROM stripe_setup_link l JOIN "company" c ON c.id = l.company_id LEFT JOIN stripe_account a ON a.company_id = l.company_id AND a.mode = 'live'
      WHERE l.token_hash = ?`
   )
@@ -219,32 +316,28 @@ export async function handlePaymentsSetupLink(request: Request, env: Env, url: U
     .first<Row>()
     .catch(() => null);
   if (!row) return pageOf("Unknown link", "This link doesn't exist.", 404);
-  if (row.revoked_at) return pageOf("A newer link was sent", "Use the link in the latest email, or ask whoever sent it to send it again.", 410);
+  const theirs = !!row.account_id && lower(row.onboarding_for_email) === row.email && lower(row.created_for_email) === row.email;
+  if (row.revoked_at) {
+    // Done, and Stripe needs nothing more: the link stopped on purpose
+    if (theirs && row.details_submitted && !dueOf(row.requirements_due).length) {
+      return pageOf(`Payments for ${row.name} are set up`, "Stripe has your details and pays out to your bank account. If Stripe needs more later, you get a new link.", 410);
+    }
+    return pageOf("A newer link was sent", "Use the link in the latest email, or ask whoever sent it to send it again.", 410);
+  }
   if (row.expires_at <= now) return pageOf("Link expired", `It worked ${SETUP_LINK_DAYS} days. Ask whoever sent it to send it again.`, 410);
-  if (!row.account_id || lower(row.onboarding_for_email) !== row.email) return pageOf("Not anymore", "This link isn't for these payments anymore. Ask whoever sent it.", 410);
+  if (!theirs) return pageOf("Not anymore", "This link isn't for these payments anymore. Ask whoever sent it.", 410);
   const self = url.origin + url.pathname;
+  const clicks = () => reserveDailyLimit(env.DB, `payments_setup_click:${hash.slice(0, 24)}`, CLICKS_PER_DAY);
   if (request.method === "GET") {
     let submitted = !!row.details_submitted;
-    let due: string[] = (() => {
-      try {
-        const v = JSON.parse(row.requirements_due || "[]");
-        return Array.isArray(v) ? v : [];
-      } catch {
-        return [];
-      }
-    })();
-    // Back from Stripe: how it stands now
-    if (url.searchParams.get("done") === "1") {
+    let due = dueOf(row.requirements_due);
+    // Back from Stripe: how it stands now (read again at most every 30
+    // seconds per account, and counted with the clicks)
+    if (url.searchParams.get("done") === "1" && now - (Date.parse(row.updated_at || "") || 0) >= REFRESH_EVERY_MS && (await clicks())) {
       const fresh = await refreshAccount(env, row.company_id, "live").catch(() => null);
       if (fresh) {
         submitted = !!fresh.details_submitted;
-        due = (() => {
-          try {
-            return JSON.parse(fresh.requirements_due || "[]");
-          } catch {
-            return [];
-          }
-        })();
+        due = dueOf(fresh.requirements_due);
       }
     }
     if (submitted && !due.length) {
@@ -252,23 +345,23 @@ export async function handlePaymentsSetupLink(request: Request, env: Env, url: U
         button: { label: "Update your details with Stripe", action: url.pathname }
       });
     }
-    return pageOf(`Set up payments for ${row.name}`, `Stripe verifies the business and its owner, you, so payments go to your bank account. About 5 minutes.`, 200, {
+    return pageOf(`Set up payments for ${row.name}`, `Stripe verifies the business and its owner, you: you become the holder of its Stripe account, and payouts go to your bank account. About 5 minutes.`, 200, {
       points: [
         "On Stripe's own pages: your name, date of birth, address, phone, bank account and what the business sells.",
-        "Whoever invited you doesn't see these details.",
+        "Whoever invited you doesn't see these details. Until they hand the business over to you, they run it: prices, refunds and the checkout.",
         `The payments account is in your name, with your email (${row.email}).`,
         ...(submitted ? ["Stripe needs a few more details."] : [])
       ],
       button: { label: "Continue with Stripe", action: url.pathname }
     });
   }
-  if (!(await reserveDailyLimit(env.DB, `payments_setup_click:${hash.slice(0, 24)}`, CLICKS_PER_DAY))) return pageOf("Try again tomorrow", "This link was used many times today.", 429);
+  if (!(await clicks())) return pageOf("Try again tomorrow", "This link was used many times today.", 429);
   // The client opened Stripe: from now on the form is theirs (setupRefusal)
-  await env.DB.prepare(`UPDATE stripe_account SET onboarding_opened_at = COALESCE(onboarding_opened_at, ?) WHERE company_id = ? AND mode = 'live' AND lower(onboarding_for_email) = ?`)
-    .bind(new Date(now).toISOString(), row.company_id, row.email)
+  await env.DB.prepare(`UPDATE stripe_account SET onboarding_opened_at = COALESCE(onboarding_opened_at, ?) WHERE company_id = ? AND mode = 'live' AND account_id = ? AND lower(onboarding_for_email) = ?`)
+    .bind(new Date(now).toISOString(), row.company_id, row.account_id, row.email)
     .run();
   try {
-    const link = await onboardingLink(env, row.account_id, { returnUrl: `${self}?done=1`, refreshUrl: self });
+    const link = await onboardingLink(env, row.account_id!, { returnUrl: `${self}?done=1`, refreshUrl: self });
     return Response.redirect(link, 303);
   } catch (e) {
     console.error("payments setup link failed", String((e as Error)?.message || e).slice(0, 200));

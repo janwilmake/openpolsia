@@ -1984,6 +1984,25 @@ await test("registrant: the page asks whose name; 'the client' keeps their email
   // A failed form shows the choice as it was
   const again = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klantbakkerij.nl", registrant: "client", agree: "0" });
   assert.match(await again!.text(), /value="client" checked>/);
+  // The client's own address only: not the founder's (Gmail dots and all, also from details saved as theirs),
+  // not a mailbox whose mail comes into OpenPolsia (the registrar's confirmation must reach the client)
+  cf.prices.set("klant2.nl", { registrable: true, reg: "10.00", ren: "10.00" });
+  db.prepare(`UPDATE "user" SET email = 'ada.lovelace@gmail.com' WHERE id = 'u1'`).run();
+  const ownGmail = await handleDomainSalesRoutes(
+    new Request(ORIGIN + "/api/company/c1/registrations/checkout", { method: "POST", body: new URLSearchParams({ ...FORM, domain: "klant2.nl", registrant: "client", email: "AdaLovelace+x@gmail.com" }).toString(), headers: { "content-type": "application/x-www-form-urlencoded" } }),
+    env,
+    new URL(ORIGIN + "/api/company/c1/registrations/checkout"),
+    authAs("u1", "ada.lovelace@gmail.com")
+  );
+  assert.match(await ownGmail!.text(), /is your own address: for the client as registrant, use their details and their own email/);
+  db.prepare(`UPDATE "user" SET email = 'ada@acme.example' WHERE id = 'u1'`).run();
+  db.prepare(`INSERT INTO mail_domain (domain, company_id, created_at) VALUES ('freeshop.com', 'c2', ?)`).run(new Date().toISOString());
+  for (const email of ["acme@openpolsia.app", "kim@freeshop.com", "kim@klantbakkerij.nl"]) {
+    const r2 = await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "klant2.nl", registrant: "client", email });
+    assert.equal(r2!.status, 400, email);
+    assert.match(await r2!.text(), /use an address the client reads outside OpenPolsia \(e\.g\. their personal or existing work email\)/, email);
+  }
+  assert.equal(reg(db, "klant2.nl"), undefined, "nothing bought");
   // In the founder's own name: no registrant email
   cf.prices.set("mine.com", { registrable: true, reg: "10.00", ren: "10.00" });
   await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "mine.com", registrant: "self" });
@@ -2028,6 +2047,32 @@ await test("handed over: the renewal never charges the maker's card; without the
   assert.equal(mail.to, "bob@free.example", "the new owner");
   assert.match(mail.text, /No card is saved to renew mybakery\.com \(\$14\.00 a year\), so we couldn't charge it\./);
   assert.ok(!emails.some((m) => m.to === "ada@acme.example"), "nothing to the maker");
+});
+
+await test("handed over while the renewal run is under way (after it listed the domain): the row is read again before charging, the maker's card isn't charged", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  await registered(db, envOf(d1), "mybakery.com", 34);
+  // The transfer lands right after the run's list query
+  const racing = {
+    ...d1,
+    prepare: (sql: string) => {
+      const st = d1.prepare(sql);
+      if (!/company_alive/.test(sql)) return st;
+      return {
+        bind: (...a: unknown[]) => {
+          const b = st.bind(...a);
+          return { ...b, all: async () => { const r = await b.all(); handOver(db, "mybakery.com"); return r; } };
+        }
+      } as any;
+    }
+  } as any;
+  assert.deepEqual(await runDomainRenewals(envOf(racing)), { charged: 0, failed: 0 });
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "never the maker's card");
+  assert.equal(reg(db, "mybakery.com")!.renewal_failed_for, null, "not failed either: the next run sees the new owner");
 });
 
 await test("handed over: the new owner adds a card (setup mode, nothing charged); renewals use it; the maker's late payment counts but never saves the maker's card", async () => {

@@ -67,7 +67,7 @@ import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from
 import { companyWithRole } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
-import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, setupRefusal, dropClientSetup } from "./capabilities/payments/stripe-client-setup";
+import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
@@ -580,18 +580,18 @@ export default {
         if (!acct) return Response.redirect(dashboard, 302);
         // Live payments being set up in a client's name (setupPayments for):
         // their form, never the founder's (stripe-client-setup.ts)
-        if (acct.onboarding_for_email || acct.onboarded_by_email) return Response.redirect(`${dashboard}?payments=client`, 302);
+        if (acct.onboarding_for_email || acct.onboarded_by_email || acct.created_for_email) return Response.redirect(`${dashboard}?payments=client`, 302);
         const fresh = await refreshAccount(env, company.id, "live").catch(() => acct);
         if (fresh?.details_submitted) return Response.redirect(`${dashboard}?payments=connected`, 302);
         const r = await startLiveOnboarding(env, company.id, links).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 200), status: 502 }));
         return "url" in r ? Response.redirect(r.url, 302) : Response.redirect(`${dashboard}?payments=error`, 302);
       }
-      // In the founder's own name: not over a client's form they opened or Stripe verified
-      const refusal = setupRefusal(await getAccount(env.DB, company.id, "live"), null);
-      if (refusal) return Response.json({ error: refusal }, { status: 409 });
-      await dropClientSetup(env.DB, company.id);
+      // In the founder's own name: read fresh; not over a client's form they
+      // opened or Stripe verified; an account made for a client is replaced
+      const own = await prepareOwnName(env, company.id);
+      if ("error" in own) return Response.json({ error: own.error }, { status: own.status });
       const body = await request.json<{ country?: unknown }>().catch(() => ({}) as { country?: unknown });
-      const r = await startLiveOnboarding(env, company.id, { ...links, country: typeof body.country === "string" ? body.country : undefined, email: session.user.email || undefined }).catch(
+      const r = await startLiveOnboarding(env, company.id, { ...links, country: typeof body.country === "string" ? body.country : undefined, email: session.user.email || undefined, replaces: own.replaces }).catch(
         (e) => ({ error: `Stripe isn't available right now: ${String((e as Error)?.message || e).slice(0, 200)}`, status: 502 })
       );
       return "url" in r ? Response.json({ url: r.url }) : Response.json({ error: r.error }, { status: r.status });

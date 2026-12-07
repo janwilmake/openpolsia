@@ -61,6 +61,7 @@ import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type 
 import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
+import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import {
   addDns,
   checkDomains,
@@ -746,6 +747,14 @@ export async function startPurchase(
   // is kept as the registrant's, and a transfer to them takes the domain along
   if (o.form.registrant !== undefined && o.form.registrant !== "self" && o.form.registrant !== "client") return { ok: false, error: "Choose whose name the domain is in: yours or the client's." };
   const registrantEmail = o.form.registrant === "client" ? contact.contact.email.trim().toLowerCase() : null;
+  if (registrantEmail) {
+    // The client's own address: not the founder's (also not from details
+    // saved as the founder's), and not a mailbox whose mail comes into
+    // OpenPolsia (the registrar's confirmation must reach the client)
+    if (sameMailbox(registrantEmail, o.userEmail)) return { ok: false, error: `${registrantEmail} is your own address: for the client as registrant, use their details and their own email (or choose "Yours").` };
+    const inbound = await inboundMailboxRefusal(env.DB, registrantEmail, o.companyId);
+    if (inbound) return { ok: false, error: inbound };
+  }
   const app = String(o.form.app || MAIN_APP).slice(0, 63);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(app)) return { ok: false, error: "Unknown app." };
   const sandbox = sandboxOn(env);
@@ -1805,6 +1814,20 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       failed++;
       continue;
     }
+    // Read again right before charging: a handover (members transfer) in the
+    // meantime moved the domain and cleared the old owner's card. Anything
+    // changed: not now (the next run sees the row as it is)
+    const cur = await getReg(env.DB, row.id);
+    if (
+      !cur ||
+      cur.state !== "registered" ||
+      cur.user_id !== row.user_id ||
+      cur.payment_method_id !== row.payment_method_id ||
+      cur.stripe_customer_id !== row.stripe_customer_id ||
+      cur.expires_at !== row.expires_at ||
+      cur.renewal_paid_for === cur.expires_at
+    )
+      continue;
     // Stripe Tax: the VAT on the renewal from the customer's saved billing
     // address (the purchase's Checkout saved it). Can't be calculated: the
     // renewal is still charged, without tax, and the owner told (losing the

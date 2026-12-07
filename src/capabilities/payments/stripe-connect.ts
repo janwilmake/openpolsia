@@ -232,6 +232,8 @@ export interface StripeAccountRow {
   // Live payments in the client's name (migration 0073,
   // stripe-client-setup.ts); undefined before it is applied
   /** setupPayments for: the address the client's link was emailed to (lowercase) */
+  /** The client the account was made for (lowercase); null: the founder */
+  created_for_email?: string | null;
   onboarding_for_email?: string | null;
   onboarding_for_name?: string | null;
   /** The user id who sent it (the owner then) */
@@ -271,12 +273,31 @@ export async function saveAccountStatus(db: D1Database, accountId: string, accou
   // migration 0073 there is no such column: nothing to record
   if (s.details_submitted) {
     await db
-      .prepare("UPDATE stripe_account SET onboarded_by_email = onboarding_for_email WHERE account_id = ? AND onboarding_for_email IS NOT NULL AND onboarded_by_email IS NULL")
+      .prepare(
+        // Only on an account made for that client, after they opened our
+        // page (stripe-client-setup.ts): never details the founder entered
+        `UPDATE stripe_account SET onboarded_by_email = onboarding_for_email
+         WHERE account_id = ? AND onboarding_for_email IS NOT NULL AND onboarded_by_email IS NULL AND onboarding_opened_at IS NOT NULL
+           AND created_for_email IS NOT NULL AND lower(created_for_email) = lower(onboarding_for_email)`
+      )
       .bind(accountId)
       .run()
       .catch((e) => {
         if (!clientColumnsMissing(e)) throw e;
       });
+    // The client is done and Stripe needs nothing more: their link stops
+    // (the owner sends a new one when Stripe asks for more)
+    if (s.requirements_due === "[]") {
+      await db
+        .prepare(
+          `UPDATE stripe_setup_link SET revoked_at = ? WHERE revoked_at IS NULL AND company_id IN (SELECT company_id FROM stripe_account WHERE account_id = ? AND onboarded_by_email IS NOT NULL)`
+        )
+        .bind(Date.now(), accountId)
+        .run()
+        .catch((e) => {
+          if (!clientColumnsMissing(e)) throw e;
+        });
+    }
   }
 }
 
@@ -300,12 +321,20 @@ async function companyInfo(db: D1Database, companyId: string): Promise<CompanyIn
 /** The connected account OpenPolsia made for this company and mode, found
  *  at Stripe by its metadata (the newest accounts first, a few pages): an
  *  account made before its row was saved is found again, never made twice. */
-export async function findAccountAtStripe(env: Env, mode: StripeMode, companyId: string, pages = 5): Promise<any | null> {
+export async function findAccountAtStripe(env: Env, mode: StripeMode, companyId: string, pages = 5, forTag: string | null = null): Promise<any | null> {
   let after: string | undefined;
   for (let i = 0; i < pages; i++) {
     const list = await platformCall(env, mode, "GET", "/v1/accounts", { limit: 100, ...(after ? { starting_after: after } : {}) });
     const data: any[] = Array.isArray(list?.data) ? list.data : [];
-    const hit = data.find((a) => a?.metadata?.openpolsia_company === companyId && a?.metadata?.openpolsia_mode === mode);
+    // The account for this person (a client's tag, or none: the founder's),
+    // never one we rejected when it was replaced
+    const hit = data.find(
+      (a) =>
+        a?.metadata?.openpolsia_company === companyId &&
+        a?.metadata?.openpolsia_mode === mode &&
+        (a?.metadata?.openpolsia_for || null) === forTag &&
+        !String(a?.requirements?.disabled_reason || "").startsWith("rejected")
+    );
     if (hit) return hit;
     if (!list?.has_more || !data.length) return null;
     after = data[data.length - 1].id;
@@ -320,9 +349,9 @@ export async function findAccountAtStripe(env: Env, mode: StripeMode, companyId:
  *  earlier try that never saved its row (stripe_account_attempt), Stripe's
  *  idempotency error (other parameters, or after 24 hours), or a creation
  *  that stays "in progress" (409). */
-async function createAccount(env: Env, mode: StripeMode, companyId: string, params: Record<string, unknown>, idempotencyKey: string): Promise<any> {
+async function createAccount(env: Env, mode: StripeMode, companyId: string, params: Record<string, unknown>, idempotencyKey: string, forTag: string | null = null): Promise<any> {
   const earlier = await env.DB.prepare("SELECT 1 AS x FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(companyId, mode).first();
-  let acct = earlier ? await findAccountAtStripe(env, mode, companyId) : null;
+  let acct = earlier ? await findAccountAtStripe(env, mode, companyId, 5, forTag) : null;
   if (!earlier) {
     await env.DB.prepare("INSERT INTO stripe_account_attempt (company_id, mode, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").bind(companyId, mode, new Date().toISOString()).run();
   }
@@ -336,11 +365,11 @@ async function createAccount(env: Env, mode: StripeMode, companyId: string, para
         continue;
       }
       if (e.body?.error?.type !== "idempotency_error") throw e;
-      acct = await findAccountAtStripe(env, mode, companyId);
+      acct = await findAccountAtStripe(env, mode, companyId, 5, forTag);
       if (!acct) throw e;
     }
   }
-  if (!acct) acct = await findAccountAtStripe(env, mode, companyId);
+  if (!acct) acct = await findAccountAtStripe(env, mode, companyId, 5, forTag);
   if (!acct?.id || typeof acct.id !== "string") throw new Error("Stripe didn't return an account.");
   const now = new Date().toISOString();
   await env.DB.prepare(
@@ -522,7 +551,7 @@ export async function refreshStaleAccounts(env: Env, now = Date.now()): Promise<
 export async function startLiveOnboarding(
   env: Env,
   companyId: string,
-  input: { country?: string; email?: string; returnUrl: string; refreshUrl: string }
+  input: { country?: string; email?: string; returnUrl: string; refreshUrl: string; replaces?: string | null }
 ): Promise<{ url: string } | { error: string; status: number }> {
   const row = await ensureLiveAccount(env, companyId, input);
   if ("error" in row) return row;
@@ -532,9 +561,14 @@ export async function startLiveOnboarding(
 /** The company's live Express account, made on first need (its country,
  *  and prefilled the email Stripe's onboarding and Express dashboard use:
  *  the founder's, or the client's for setupPayments for). */
-export async function ensureLiveAccount(env: Env, companyId: string, input: { country?: string; email?: string }): Promise<StripeAccountRow | { error: string; status: number }> {
+export async function ensureLiveAccount(
+  env: Env,
+  companyId: string,
+  input: { country?: string; email?: string; forEmail?: string | null; replaces?: string | null }
+): Promise<StripeAccountRow | { error: string; status: number }> {
   let row = await getAccount(env.DB, companyId, "live");
   if (!row) {
+    const forTag = input.forEmail ? (await sha256Hex("openpolsia-for:" + input.forEmail)).slice(0, 24) : null;
     const country = String(input.country || "").toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) return { error: "Choose the country of your business first.", status: 400 };
     const c = await companyInfo(env.DB, companyId);
@@ -558,16 +592,44 @@ export async function ensureLiveAccount(env: Env, companyId: string, input: { co
           url: websiteAddress(c.slug, await activeOwnDomains(env.DB, companyId), (await companyBrand(env.DB, companyId)).appsDomain),
           ...(c.description ? { product_description: String(c.description).slice(0, 500) } : {})
         },
-        metadata: { openpolsia_company: companyId, openpolsia_mode: "live" }
+        metadata: { openpolsia_company: companyId, openpolsia_mode: "live", ...(forTag ? { openpolsia_for: forTag } : {}) }
       },
-      `openpolsia-account-${companyId}-live-${country}`
+      // A client's account, and one replacing an account (rejected at
+      // Stripe), each get their own key: Stripe never answers with another
+      `openpolsia-account-${companyId}-live-${country}${forTag ? `-for-${forTag}` : ""}${input.replaces ? `-after-${input.replaces}` : ""}`,
+      forTag
     );
+    // Made for a client: recorded, so it is never reused for anyone else
+    if (input.forEmail) {
+      await env.DB.prepare("UPDATE stripe_account SET created_for_email = ? WHERE company_id = ? AND mode = 'live' AND account_id = ?").bind(input.forEmail, companyId, acct.id).run();
+    }
     await saveAccountStatus(env.DB, acct.id, acct);
     await ensureConnectWebhook(env, "live").catch((e) => console.log("stripe connect webhook setup failed", String(e).slice(0, 200)));
     row = await getAccount(env.DB, companyId, "live");
     if (!row) return { error: "Stripe isn't available right now. Try again in a minute.", status: 503 };
   }
   return row;
+}
+
+/** A live account we no longer use (replaced by one made for someone else,
+ *  or dropped at a transfer): deleted at Stripe, or else rejected, only
+ *  while Stripe says nobody submitted details and it takes no payments
+ *  (read fresh). Best effort, never throws: what happened, in a word. */
+export async function retireAccount(env: Env, accountId: string): Promise<"deleted" | "rejected" | "kept" | "failed"> {
+  try {
+    const a = await platformCall(env, "live", "GET", `/v1/accounts/${accountId}`);
+    if (a?.details_submitted || a?.charges_enabled) return "kept";
+    try {
+      await platformCall(env, "live", "DELETE", `/v1/accounts/${accountId}`);
+      return "deleted";
+    } catch {
+      await platformCall(env, "live", "POST", `/v1/accounts/${accountId}/reject`, { reason: "other" });
+      return "rejected";
+    }
+  } catch (e) {
+    console.error("stripe account not retired", accountId, String((e as Error)?.message || e).slice(0, 160));
+    return "failed";
+  }
 }
 
 /** Stripe's onboarding link of an account: only what is due now (the

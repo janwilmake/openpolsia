@@ -184,7 +184,8 @@ const env: any = {
   BETTER_AUTH_SECRET: SECRET,
   GOOGLE_CLIENT_ID: "google-client",
   GOOGLE_CLIENT_SECRET: "google-secret",
-  RESEND_API_KEY: "re_test"
+  RESEND_API_KEY: "re_test",
+  STRIPE_CONNECT_LIVE_KEY: "sk_live_platform"
 };
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
@@ -197,12 +198,18 @@ async function call(input: string, init: RequestInit = {}): Promise<Response> {
 }
 // Email goes to a fake Resend; nothing else leaves
 const mails: { to: string; subject: string; text: string }[] = [];
+const stripeCalls: string[] = [];
 globalThis.fetch = (async (input: any, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (url === "https://api.resend.com/emails") {
     const b = JSON.parse(String(init?.body));
     mails.push({ to: b.to[0], subject: b.subject, text: b.text });
     return Response.json({ id: "em_" + mails.length });
+  }
+  // Stripe: only retiring an account nobody finished (an unfinished live account a transfer drops)
+  if (url.startsWith("https://api.stripe.com/v1/accounts/")) {
+    stripeCalls.push(`${init?.method || "GET"} ${new URL(url).pathname}`);
+    return Response.json({ id: url.split("/").pop(), object: "account", details_submitted: false, charges_enabled: false, deleted: init?.method === "DELETE" });
   }
   throw new Error("no network in checks: " + url);
 }) as typeof fetch;
@@ -629,6 +636,7 @@ await test("transfer: with a free slot, the click moves it: owner, plan slot, ro
   assert.equal(q(`SELECT COUNT(*) AS n FROM wallet_company WHERE company_id = 'c1'`)[0].n, 0, "the old owner's cap is gone");
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_identity WHERE company_id = 'c1'`)[0].n, 0, "the old owner's details are gone");
   assert.deepEqual(q(`SELECT mode, account_id FROM stripe_account WHERE company_id = 'c1'`), [{ mode: "test", account_id: "acct_test" }], "the unfinished live onboarding went; test mode stays");
+  assert.deepEqual(stripeCalls, ["GET /v1/accounts/acct_unfinished", "DELETE /v1/accounts/acct_unfinished"], "and its account is deleted at Stripe (nobody submitted details: read first)");
   assert.equal(mails[0].to, "owner@example.com");
   assert.equal(mails[0].subject, "Acme is bob@example.com's now");
   assert.ok(notes.some((n) => n.text === "owner@example.com handed the company over to bob@example.com; they are an admin now."));
