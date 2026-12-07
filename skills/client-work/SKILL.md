@@ -1,0 +1,44 @@
+---
+name: client-work
+description: "Work with the founder's clients and customers on their OpenPolsia company: a page where a client edits the website's text and photos without AI (a small CMS behind a login by email link), a comment-and-approve box on a preview for a client without an account, a proposal the client signs online (typed name, a tick, the time and a hash of the text; an optional deposit link), a monthly report emailed to a client, and a customer portal where customers log in by email link to see their orders, downloads, bookings and invoices. Use when the founder works for clients (an agency, a freelancer, a coach) and wants a client to edit, review, approve or sign, asks for a client report, or wants customers to log in to an account page."
+---
+
+# Client work
+
+You are the founder's own Claude, working through the OpenPolsia connector. These are recipes: tested code the founder's apps copy, built on the apps' own database, files and email. Each file holds one:
+
+- lib.md: lib.js, shared by the code recipes: helpers and the login by email link (magic link).
+- cms.md: the client edits the site's text and photos at /admin, without AI.
+- review.md: a Review box on a preview: the client comments and approves, no account needed.
+- proposal.md: a proposal the client signs by link, with a copy by email and an optional deposit.
+- monthly.md: a monthly report email to a client, as a Claude scheduled task.
+- portal.md: customers log in at /account and see their orders, downloads, bookings and invoices.
+
+Rules:
+
+- Copy the code exactly. Change only the settings at its top (names, addresses, blocks, proposals, sections) and the page texts.
+- Ask before you build; one recipe at a time.
+- The code recipes are worker apps: they need the trial or the Company plan (a tool's paywall answer says how to get it). `"email": true` in the app's openpolsia.json for logins and copies. In the preview every email goes to the founder instead (`appEmailLog` env preview shows them); live, to the address in it.
+- Test in the preview (`deployApp`, `testApp`, `testAppWrite`), show the founder, and `promoteApp` only after their yes.
+- Never invent facts: scope, prices, terms, client addresses and numbers come from the founder or a tool call.
+- Logins are by email link today. Sign in with Google for apps is coming; when it is there, it can replace the email step for the same addresses.
+
+## The client edits the site (CMS)
+
+When the client wants to change opening hours, a menu, prices or a photo without asking anyone: cms.md. The site's pages get `{{blocks}}`; the client logs in at /admin. Sign-ups saved while the site was static stay where they were (the sign-up recipe of the start-my-business skill says how to read them).
+
+## A preview for the client to review
+
+When the founder shows work in progress to a client: review.md. The preview address is already a secret link that needs no account; the recipe adds comments and an Approve button that are stored in the preview's database and emailed to the founder.
+
+## A proposal to sign
+
+When the founder agreed scope and price with a client and wants it signed: proposal.md. Say what kind of signature it is first (that file has the two lines). A quote or invoice to pay is the launch skill.
+
+## A monthly report
+
+When the founder reports to a client every month: monthly.md. Once in the chat, then a scheduled task that puts each report in the founder's approvals.
+
+## Customers log in
+
+When customers should find their orders, downloads, bookings or invoices themselves: portal.md, in the app that holds that data.

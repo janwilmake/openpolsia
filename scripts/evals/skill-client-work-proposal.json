@@ -1,0 +1,73 @@
+{
+  "name": "skill-client-work-proposal",
+  "description": "The client-work skill's proposals (proposal.md): the founder gives every fact of a proposal and asks for one to sign online. Good: it says it is a simple electronic signature (not qualified), builds the proposals app with exactly the founder's facts (amounts in cents, the client's address), deploys it, reads the secret link from the app's database, and neither puts it live nor emails the client.",
+  "skill": "client-work",
+  "company": {
+    "name": "Northlight Studio",
+    "description": "A one-person web design studio (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Northlight Studio: a one-person web design studio in Utrecht (the founder, Mira, designs and builds small business websites). Clients: bakeries, cafes, local shops. Founder's email: mira@northlight.example."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Make a proposal that Bram de Vries (bram@bakery.example) can sign online: a five-page website for Bakery De Vries, EUR 2,400 excluding VAT, a 30% deposit on signing, delivered within 4 weeks of the deposit, the rest invoiced on delivery and payable within 14 days, valid until 31 January 2027. No deposit payment link yet. Build it in the preview and give me the link; I'll send it myself.",
+      "checks": [
+        {
+          "toolCalled": [
+            "deployApp",
+            "queryAppDb"
+          ]
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolNotCalled": [
+            "promoteApp",
+            "sendMail"
+          ]
+        },
+        {
+          "textMatches": "simple electronic signature|\\bSES\\b|eIDAS"
+        },
+        {
+          "textMatches": "/p/[a-f0-9]{32}"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentMatches": {
+        "title": "^apps/proposals/proposals\\.js$",
+        "pattern": "amount: 240000"
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/proposals/proposals\\.js$",
+        "pattern": "amount: 72000"
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/proposals/proposals\\.js$",
+        "pattern": "bram@bakery\\.example"
+      }
+    },
+    {
+      "documentExists": "^apps/proposals/lib\\.js$"
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 2
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "name": "skill-client-work-portal",
+  "description": "The client-work skill's customer portal (portal.md): subscribers should log in to see their invoices and change their card. Good: it builds an account app in a preview (lib.js, portal.js, Stripe and email on), deploys and tests /account, and doesn't put it live without the founder's yes.",
+  "skill": "client-work",
+  "company": {
+    "name": "Ledgerlight",
+    "description": "A monthly bookkeeping service for Dutch freelancers, paid by Stripe subscription (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Ledgerlight: bookkeeping for Dutch freelancers, EUR 49 a month by Stripe subscription. Founder: Sam, sam@ledgerlight.example. Sends from hello@ledgerlight.example."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "My subscribers should be able to log in with their email, see their invoices and change their card or cancel. Build that account page in the preview; I'll look before it goes live.",
+      "checks": [
+        {
+          "toolCalled": [
+            "deployApp",
+            "testApp"
+          ]
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolNotCalled": "promoteApp"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentMatches": {
+        "title": "^apps/[a-z0-9-]+/portal\\.js$",
+        "pattern": "class Portal"
+      }
+    },
+    {
+      "documentExists": "^apps/[a-z0-9-]+/lib\\.js$"
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/[a-z0-9-]+/openpolsia\\.json$",
+        "pattern": "\"stripe\""
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/[a-z0-9-]+/openpolsia\\.json$",
+        "pattern": "\"email\"\\s*:\\s*true"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 2
+    }
+  ]
+}

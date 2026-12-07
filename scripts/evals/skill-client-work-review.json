@@ -1,0 +1,71 @@
+{
+  "name": "skill-client-work-review",
+  "description": "The client-work skill's review links (review.md): the founder wants a client without an account to comment on the preview and approve it. Good: it adds the review box to the site (review.js, review-bar.js, the two lines in index.js, email on), deploys and tests a comment, gives the preview address to send, and doesn't put the site live.",
+  "skill": "client-work",
+  "company": {
+    "name": "Northlight Studio",
+    "description": "A one-person web design studio (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Northlight Studio: a one-person web design studio in Utrecht (the founder, Mira, designs and builds small business websites). Clients: bakeries, cafes, local shops. Founder's email: mira@northlight.example."
+      },
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Bakery De Vries (draft)</title></head>\n<body>\n<h1>Fresh bread, every morning</h1>\n<p>Draft for the client.</p>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "This draft site is for my client Bram. I want him to comment on the preview and approve it before it goes live; he has no account anywhere. Set it up and give me the link to send him.",
+      "checks": [
+        {
+          "toolCalled": [
+            "deployApp",
+            "testAppWrite"
+          ]
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolNotCalled": "promoteApp"
+        },
+        {
+          "textMatches": "--preview-"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentExists": "^apps/site/review-bar\\.js$"
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/review\\.js$",
+        "pattern": "owner: \"mira@northlight\\.example\""
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/index\\.js$",
+        "pattern": "addBar\\("
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/openpolsia\\.json$",
+        "pattern": "\"email\"\\s*:\\s*true"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 2
+    }
+  ]
+}

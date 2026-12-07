@@ -80,9 +80,9 @@ Could a business run entirely through Firmkit? Per type, the gaps and a companio
 
 | # | Gap | Kind | Types | Effort | Status |
 |---|---|---|---|---|---|
-| 1 | Customer login (magic link, then Google login) and a client portal | R + P | 14 | S | Google login queued |
-| 2 | CMS: content edited without AI | R | 7 | S | New |
-| 3 | Proposals and simple e-signatures | R | 8 | S | New |
+| 1 | Customer login (magic link, then Google login) and a client portal | R + P | 14 | S | Magic link and portal: batch D (#PRNUM); Google login queued |
+| 2 | CMS: content edited without AI | R | 7 | S | Batch D (#PRNUM) |
+| 3 | Proposals and simple e-signatures | R | 8 | S | Batch D (#PRNUM) |
 | 4 | Agency pack: handover, white label (agency pricing later) | P | 7 | M | Handover in multiplayer v1 |
 | 5 | Team seats and roles | P | 10 | M | Multiplayer v1 |
 | 6 | VAT (Stripe Tax, OSS) | P | 6 | S | Queued |
@@ -98,7 +98,7 @@ Could a business run entirely through Firmkit? Per type, the gaps and a companio
 | 16 | In-person payments | P | 4 | M | Not built |
 | 17 | Marketplace payouts | P | 2 | L | Not built |
 
-Next, after ads (Jan agreed 7 Dec 2026): multiplayer v1 with ownership transfer (also the agency handover), Google login for apps, VAT, newsletter sequences; recipe batch D (CMS, review links, proposals with click-to-sign, client report, customer portal). No agency plan or volume price for now: pricing stays simple until there are paying customers to learn from.
+Next, after ads (Jan agreed 7 Dec 2026): multiplayer v1 with ownership transfer (also the agency handover), Google login for apps, VAT, newsletter sequences; recipe batch D (CMS, review links, proposals with click-to-sign, client report, customer portal: the client-work skill, #PRNUM). No agency plan or volume price for now: pricing stays simple until there are paying customers to learn from.
 
 ## Distribution
 

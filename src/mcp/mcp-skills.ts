@@ -1,7 +1,7 @@
 // Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
 // AI's know-how and voice, as skills the founder's own Claude loads from
 // this server: start-my-business, weekly-review, grow, answer-email,
-// launch, add-booking, setup-routines. Each is a folder skills/<name>/ in the repo
+// launch, add-booking, setup-routines, client-work. Each is a folder skills/<name>/ in the repo
 // (SKILL.md with YAML frontmatter, plus supporting files), bundled into
 // the worker as text (wrangler.json "rules"; md.d.ts).
 //
@@ -45,6 +45,13 @@ import bookingServer from "../../skills/add-booking/template-server.md";
 import bookingLib from "../../skills/add-booking/template-lib.md";
 import routinesSkill from "../../skills/setup-routines/SKILL.md";
 import routinesPrompts from "../../skills/setup-routines/prompts.md";
+import clientSkill from "../../skills/client-work/SKILL.md";
+import clientLib from "../../skills/client-work/lib.md";
+import clientCms from "../../skills/client-work/cms.md";
+import clientReview from "../../skills/client-work/review.md";
+import clientProposal from "../../skills/client-work/proposal.md";
+import clientMonthly from "../../skills/client-work/monthly.md";
+import clientPortal from "../../skills/client-work/portal.md";
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 /** How long a host may treat a listing or a file as current */
@@ -59,7 +66,8 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "answer-email": { "SKILL.md": emailSkill },
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },
-  "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts }
+  "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts },
+  "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal }
 };
 
 export interface SkillFile {
