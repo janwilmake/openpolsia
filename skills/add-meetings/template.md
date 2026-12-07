@@ -69,7 +69,7 @@ button{font:inherit;border:1px solid #d2d2d7;background:#fff;border-radius:10px;
 .primary{background:#1d1d1f;color:#fff;border-color:#1d1d1f;width:100%;padding:12px}.link{border:0;padding:0;background:none;color:#6e6e73;text-decoration:underline}
 .err{color:#b00020}#bar{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px 12px;background:#f2f2f7;font-size:15px}
 #bar.on{background:#c40000;color:#fff;font-weight:600}#bar.on button{background:#fff;color:#c40000;border-color:#fff;font-weight:600}
-#call{position:fixed;top:0;left:0;right:0;bottom:0}#call rtk-meeting{display:block;width:100%;height:100%}`;
+#call{position:fixed;top:0;left:0;right:0;bottom:0}#call rtk-meeting{display:flex;width:100%;height:100%}`;
 
 const shell = (title, body, status = 200) =>
   new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${CSS}</style><body>${body}</body></html>`, {
