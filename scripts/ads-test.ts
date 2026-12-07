@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
-import { startKyc, loadSanctionList, listsReady, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
+import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
@@ -1250,6 +1250,57 @@ await test("KYC before the first campaign (a verified live Stripe Connect accoun
   d.db.exec(`UPDATE "user" SET name = 'Ada' WHERE id = 'u1'; DELETE FROM ad_sanction_hit; UPDATE ad_profile SET frozen_at = NULL; UPDATE company_identity SET country = 'RU'`);
   assert.match(((await screenFounder(e, "u1", "c1")) as any).why, /Russia/);
   assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x" })) as any).error, /Russia/);
+});
+
+await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pushed SDN.CSV (multi-line records), ALT.CSV or SDN.XML loads and screens; only OFAC's lists are pushed; a daily admin alert while OFAC is stale", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  // No OFAC copy at all: launches still pass the gate (EU, UN, UK fresh)
+  d.db.exec(`DELETE FROM ad_sanction_source WHERE source IN ('ofac', 'ofac_alt')`);
+  assert.ok(await listsReady(e.DB));
+  assert.ok((await screenFounder(e, "u1", "c1")).ok);
+  // A required list older than 3 days: nothing launches
+  d.db.exec(`UPDATE ad_sanction_source SET loaded_at = '${new Date(Date.now() - 4 * DAY).toISOString()}' WHERE source = 'uk'`);
+  assert.equal(await listsReady(e.DB), false);
+  assert.match(((await screenFounder(e, "u1", "c1")) as any).why, /aren't loaded yet/);
+  d.db.exec(`UPDATE ad_sanction_source SET loaded_at = '${new Date().toISOString()}' WHERE source = 'uk'`);
+  // OFAC missing: one admin email a day, "OFAC list stale"
+  emails.length = 0;
+  assert.equal((await ofacState(e.DB)).fresh, false);
+  assert.equal(await ofacStaleAlert(e), true);
+  assert.equal(await ofacStaleAlert(e), false, "once a day");
+  assert.equal(emails[0].subject, "Ads: OFAC list stale");
+  assert.match(emails[0].html, /never loaded/);
+  // Pushed: SDN.CSV with a record over two lines (a quoted remark)
+  const rows = Array.from({ length: 249 }, (_, i) => `${i},"PERSON${i}, Bad",individual,-0- ,"SDGT",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- `);
+  rows.push(`999,"NORTHWIND TRADING",-0- ,"RUSSIA-EO14024",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,"a.k.a. 'NW';\nLinked To: SOMEONE."`);
+  assert.equal(await loadSanctionText(e, "ofac", rows.join("\r\n")), 250);
+  assert.equal((await screenName(e.DB, "Northwind Trading LLC"))[0].source, "ofac");
+  assert.equal((await screenName(e.DB, "Bad Person7"))[0].name, "Bad PERSON7");
+  assert.equal((await ofacState(e.DB)).fresh, true);
+  d.db.exec(`DELETE FROM alert_log`);
+  assert.equal(await ofacStaleAlert(e), false, "fresh: no alert");
+  // ALT.CSV
+  assert.equal(await loadSanctionText(e, "ofac_alt", Array.from({ length: 250 }, (_, i) => `${i},${i},"aka","Wagner Group${i}x",-0- `).join("\n")), 250);
+  // SDN.XML: names and aliases, entities decoded
+  const xml = [`<?xml version="1.0" standalone="yes"?>`, `<sdnList xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">`];
+  for (let i = 0; i < 200; i++) xml.push(`<sdnEntry><uid>${i}</uid><firstName>Ivan${i}</firstName><lastName>PETROV</lastName><sdnType>Individual</sdnType>`, `<akaList><aka><uid>${1000 + i}</uid><type>a.k.a.</type><lastName>SMITH &amp; SONS${i}</lastName></aka></akaList></sdnEntry>`);
+  xml.push(`</sdnList>`);
+  assert.equal(await loadSanctionText(e, "ofac", xml.join("\n")), 400);
+  assert.equal((await screenName(e.DB, "Ivan7 Petrov"))[0].source, "ofac");
+  assert.equal((await screenName(e.DB, "Smith & Sons7"))[0].name, "SMITH & SONS7");
+  // Far fewer names than last time: the old copy stays
+  await assert.rejects(loadSanctionText(e, "ofac", rows.join("\n")), /last time 400/);
+  // Only OFAC's lists are pushed
+  await assert.rejects(loadSanctionText(e, "eu", rows.join("\n")), /Only OFAC/);
+  // Stale after 7 days: the alert again, and the old copy still screens
+  d.db.exec(`UPDATE ad_sanction_source SET loaded_at = '${new Date(Date.now() - 8 * DAY).toISOString()}' WHERE source = 'ofac'; DELETE FROM alert_log`);
+  emails.length = 0;
+  assert.equal(await ofacStaleAlert(e), true);
+  assert.match(emails[0].html, /more than 7 days ago/);
+  assert.equal((await screenName(e.DB, "Ivan7 Petrov"))[0].source, "ofac");
+  assert.ok(await listsReady(e.DB));
 });
 
 // ---------- Status and the stubs ----------

@@ -9,6 +9,7 @@
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
 //        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
 //        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
+//        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
 //        stripe-webhook-events
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
@@ -43,7 +44,7 @@ import {
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
 import { bvStripe, createTopUp, invoiceCompany } from "./ads-balance";
-import { loadSanctionLists, redactKyc } from "./ads-kyc";
+import { loadSanctionLists, loadSanctionText, ofacState, redactKyc, screenAll } from "./ads-kyc";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -76,6 +77,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       networks: networksView(e),
       sanctions: {
         lists: (await env.DB.prepare(`SELECT source, names, loaded_at FROM ad_sanction_source`).all()).results,
+        ofac: await ofacState(env.DB),
         open: (await env.DB.prepare(`SELECT id, user_id, company_id, screened, matched, created_at FROM ad_sanction_hit WHERE status = 'open' ORDER BY id DESC LIMIT 50`).all()).results
       },
       kyc: (await env.DB.prepare(`SELECT user_id, status, method, country, reason, verified_at FROM ad_kyc ORDER BY updated_at DESC LIMIT 50`).all()).results,
@@ -92,6 +94,17 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     if (action === "sanctions-load") {
       // The lists now (the cron does it daily)
       return json(await loadSanctionLists(env));
+    }
+    if (action === "sanctions-upload") {
+      // OFAC's file from outside Workers (its servers refuse Cloudflare): loaded like a download, then everyone with ads screened again
+      const text = typeof b.text === "string" ? b.text : "";
+      if (!text || text.length > 40_000_000) return json({ error: "source (ofac: SDN.CSV or SDN.XML; ofac_alt: ALT.CSV) and text (the file, at most 40 MB)" }, 400);
+      try {
+        const names = await loadSanctionText(env, String(b.source || ""), text);
+        return json({ source: b.source, names, screened: await screenAll(env) });
+      } catch (err) {
+        return json({ error: String((err as Error)?.message || err).slice(0, 300) }, 400);
+      }
     }
     if (action === "kyc-decide") {
       // A person's decision on an identity check in review (or a reset to try again)
