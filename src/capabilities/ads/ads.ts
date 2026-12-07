@@ -43,7 +43,8 @@ import type { AdAccountRow, AdExt, AdImage, AdNetwork, AdSpec, AdStats, AdsEnv }
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
-import { microsoftAds, tiktokAds } from "./ads-stubs";
+import { tiktokAds } from "./ads-stubs";
+import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
 
 export const NETWORKS: Record<AdNetworkId, AdNetwork> = { google: googleAds, meta: metaAds, snapchat: snapAds, microsoft: microsoftAds, tiktok: tiktokAds };
