@@ -49,6 +49,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   connectionToken: write("Connection Token Link", false),
   // Only a confirm link: the founder deletes
   deleteCompany: destructive("Delete Company", false),
+  // Emails the founder a download link (never to the agent)
+  exportAccount: write("Export Account Data", false, true),
+  // Only emails the founder a confirm link: the founder deletes
+  deleteAccount: destructive("Delete Account", false, true),
   // The usage wallet (wallet-tools.ts): a Checkout link; a lower cap stops
   // apps at once (a raise is a confirm link); auto-recharge charges the
   // saved card

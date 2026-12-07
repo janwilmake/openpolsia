@@ -809,10 +809,13 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
         `INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref)
          SELECT ?1, ?2, NULL, ?3, ?4, ?5, ?6, ?8
           WHERE (SELECT COUNT(*) FROM mcp_grant WHERE user_id = ?2 AND revoked_at IS NULL) < ?7
+            -- (an account deleted meanwhile: a sign-in cookie cached for minutes made the code; account.ts)
+            AND EXISTS (SELECT 1 FROM "user" WHERE id = ?2)
          RETURNING id`
       )
       .bind(grantId, row.user_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_USER, cleanRef(row.ref))
       .first<{ id: string }>();
+    if (!made && !(await db.prepare(`SELECT 1 AS x FROM "user" WHERE id = ?`).bind(row.user_id).first())) return oauthError("invalid_grant", "This account was deleted.");
     if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one on the dashboard first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     return issueTokens(db, { id: grantId, client_id: row.client_id }, resource);

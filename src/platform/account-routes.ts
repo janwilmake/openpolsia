@@ -1,0 +1,98 @@
+// The account's routes (account.ts): the dashboard's two buttons (signed
+// in, same-origin POSTs: worker.ts isCrossSiteWrite), the export's download
+// link and the deletion's confirm link: both emailed to the account's
+// address, and both opened signed in as that account (the founder's browser
+// session, as deleteCompany's link).
+import { googleSignInRedirect, type Auth } from "./auth";
+import type { Env } from "./types";
+import { brandOfHost } from "./brand";
+import { DELETE_PATH, EXPORT_PATH, deleteAccount, deletionPlan, handleExportDownload, liveDeleteLink, releaseDeleteLink, requestDeleteLink, requestExport, sameEmail, useDeleteLink } from "./account";
+import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
+
+export const ACCOUNT_EXPORT_API = "/api/account/export";
+export const ACCOUNT_DELETE_API = "/api/account/delete-link";
+
+const pageOf = (title: string, message: string, status = 200, headers: Record<string, string> = {}) =>
+  new Response(deleteMessagePageHTML(title, message), { status, headers: { ...CONSENT_HEADERS, ...headers } });
+
+/** The sign-in cookies, cleared (the account is gone; a cached session cookie would linger for minutes). */
+function clearedCookies(url: URL): Headers {
+  const h = new Headers();
+  const secure = url.protocol === "https:";
+  for (const name of ["better-auth.session_token", "better-auth.session_data"]) {
+    for (const n of secure ? [`__Secure-${name}`, name] : [name]) h.append("Set-Cookie", `${n}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
+  }
+  return h;
+}
+
+export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
+  const p = url.pathname;
+  // The export's link: also signed in as that account (the link alone isn't
+  // enough: an agent that reads the founder's mail could use it)
+  if (p.startsWith(EXPORT_PATH)) {
+    if (request.method !== "GET") return pageOf("Not here", "Open the link in your browser.", 405);
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return (await googleSignInRedirect(auth, request, p)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return handleExportDownload(request, env, url, session.user.id);
+  }
+
+  // The dashboard's buttons: the signed-in founder's own account
+  if (p === ACCOUNT_EXPORT_API || p === ACCOUNT_DELETE_API) {
+    if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const r = p === ACCOUNT_EXPORT_API ? await requestExport(env, session.user.id, url.origin) : await requestDeleteLink(env, session.user.id, url.origin);
+    return Response.json(r.ok ? { ok: true, email: r.email } : { ok: false, error: r.error }, { status: r.ok ? 200 : 429, headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (!p.startsWith(DELETE_PATH)) return null;
+  if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
+  const token = p.slice(DELETE_PATH.length);
+  // The founder's own browser, signed in: the emailed link alone isn't
+  // enough (an agent that reads the founder's mail could use it)
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
+    return (await googleSignInRedirect(auth, request, p)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+  }
+  const now = Date.now();
+  const link = await liveDeleteLink(env.DB, token, now);
+  if (!link || link.user_id !== session.user.id) return pageOf("Link expired", "This link was used, expired, is for another account or doesn't exist. Ask for a new one on your dashboard.", 410);
+  const plan = await deletionPlan(env, link.user_id);
+  if (!plan) return pageOf("Already gone", "This account was deleted already.", 410);
+  const view = (wrongEmail = false) =>
+    accountDeletePageHTML({
+      email: plan.email,
+      companies: plan.companies.map((c) => c.name),
+      teams: plan.teams.map((t) => t.name),
+      blockers: plan.blockers,
+      notices: plan.notices,
+      action: p,
+      wrongEmail,
+      brand: brandOfHost(url.hostname)
+    });
+  if (request.method === "GET" || plan.blockers.length) return new Response(view(), { status: plan.blockers.length && request.method === "POST" ? 409 : 200, headers: CONSENT_HEADERS });
+
+  // The click: the address typed (the link stays usable when it is wrong), then the link used, once
+  const body = await request.text().catch(() => "");
+  const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
+  if (!sameEmail(typed, plan.email)) return new Response(view(true), { status: 400, headers: CONSENT_HEADERS });
+  if (!(await useDeleteLink(env.DB, token, link.user_id, now))) return pageOf("Link expired", "This link was used already.", 410);
+  const signedOut = (res: Response) => {
+    for (const c of clearedCookies(url).getSetCookie()) res.headers.append("Set-Cookie", c);
+    return res;
+  };
+  let r;
+  try {
+    r = await deleteAccount(env, link.user_id, (x) => ctx.waitUntil(x));
+  } catch (e) {
+    // Cut off after it started: the hourly cron finishes it
+    console.error("account deletion failed", String((e as Error)?.message || e).slice(0, 200));
+    return signedOut(pageOf("Deleting", "Your account is being deleted. We finish within the hour and email you.", 202));
+  }
+  if (r.ok) return signedOut(pageOf("Account deleted", "Your account and your companies are gone. We emailed you what happens to your plan and credit."));
+  if (r.partial) return signedOut(pageOf("Deleting", r.error || "Your account is being deleted.", 202));
+  // Nothing changed (Stripe didn't answer): the same link works again
+  await releaseDeleteLink(env.DB, token, link.user_id);
+  return pageOf("Not deleted", r.error || "Nothing was deleted. Try again.", 409);
+}

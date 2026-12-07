@@ -58,7 +58,7 @@ import { companyBrand, linkSite } from "../platform/brand";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
-import { companyAccounts, disconnectAccount } from "../capabilities/social/social";
+import { disconnectTheirAccounts } from "../capabilities/social/social";
 import { CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
 import { billingUrl } from "./mcp-chatgpt";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
@@ -148,21 +148,6 @@ async function teamNote(env: Env, companyId: string, text: string): Promise<void
 async function userOf(db: D1Database, id: string): Promise<{ id: string; email: string; name: string | null } | null> {
   const u = await db.prepare(`SELECT id, email, name FROM "user" WHERE id = ?`).bind(id).first<{ id: string; email: string | null; name: string | null }>();
   return u ? { id: u.id, email: String(u.email ?? ""), name: u.name } : null;
-}
-
-/** The social accounts a person connected to the company (through their
- *  own connections) are disconnected when they leave: a personal account
- *  stays with its person. Colleagues' accounts (inviteSocial) stay. */
-async function disconnectTheirAccounts(env: Env, companyId: string, userId: string): Promise<number> {
-  const { results } = await env.DB.prepare(`SELECT id FROM mcp_grant WHERE user_id = ?`).bind(userId).all<{ id: string }>();
-  const theirs = new Set((results ?? []).map((g) => g.id));
-  let n = 0;
-  for (const row of await companyAccounts(env.DB, companyId)) {
-    const grant = (row as unknown as { grant_id?: string | null }).grant_id;
-    if (row.owner_kind !== "founder" || !grant || !theirs.has(grant)) continue;
-    if (await disconnectAccount(env, env.DB, companyId, row).catch(() => false)) n++;
-  }
-  return n;
 }
 
 /** The members tool (mcp-account.ts runs it as an account tool). */
