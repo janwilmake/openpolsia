@@ -20,7 +20,7 @@
 // from eval companies is never sent (evals.ts). Task steps (the old company
 // AI's) are skipped.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,10 +55,11 @@ function adminToken() {
 }
 
 async function admin(method, path, body) {
+  // (every write is JSON: the admin guard refuses others)
   const res = await fetch(BASE + path, {
     method,
-    headers: { authorization: `Bearer ${adminToken()}`, ...(body ? { "content-type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined
+    headers: { authorization: `Bearer ${adminToken()}`, ...(method !== "GET" ? { "content-type": "application/json" } : {}) },
+    body: method !== "GET" ? JSON.stringify(body ?? {}) : undefined
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${JSON.stringify(data).slice(0, 300)}`);
@@ -147,6 +148,7 @@ function claudeTurn({ message, sessionId, resume, mcpConfig, model, cwd, minutes
       }
     });
     child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (e) => run.errors.push(`claude didn't start: ${e.message}`));
     child.on("close", (code) => {
       clearTimeout(timer);
       if (buf.trim()) line(buf);
@@ -193,27 +195,32 @@ async function runScenario(file, o) {
   const started = Date.now();
   const co = await admin("POST", "/admin/api/eval/company", s.company);
   const record = { name: s.name, file: basename(file), company: co, steps: [], checks: [], documents: [] };
+  // The token's file goes whatever happens (the company's delete revokes it)
+  const cwd = mkdtempSync(join(tmpdir(), `op-eval-${s.name}-`));
   try {
     const { token, mcp } = await admin("POST", `/admin/api/eval/company/${co.id}/mcp-token`);
-    const cwd = mkdtempSync(join(tmpdir(), `op-eval-${s.name}-`));
     const mcpConfig = join(cwd, ".mcp-eval.json");
     writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: { type: "http", url: mcp, headers: { Authorization: `Bearer ${token}` } } } }), { mode: 0o600 });
     const sessionId = randomUUID();
     const runs = [];
+    let started = false;
     for (const [i, step] of s.steps.entries()) {
       if (step.kind !== "chat") {
         runs.push({ text: "", toolCalls: [], costUsd: 0, errors: [`step ${i + 1}: task steps aren't run here (the company AI is gone)`] });
         continue;
       }
-      runs.push(await claudeTurn({ message: step.message, sessionId, resume: i > 0, mcpConfig, model: o.model, cwd, minutes: o.stepMinutes }));
+      runs.push(await claudeTurn({ message: step.message, sessionId, resume: started, mcpConfig, model: o.model, cwd, minutes: o.stepMinutes }));
+      started = true;
     }
-    writeFileSync(mcpConfig, "{}");
-    record.documents = await documentsOf(mcp, token).catch((e) => (runs.at(-1).errors.push(`documents: ${String(e).slice(0, 200)}`), []));
+    rmSync(mcpConfig, { force: true });
+    const docErrors = [];
+    record.documents = await documentsOf(mcp, token).catch((e) => (docErrors.push(`documents: ${String(e).slice(0, 200)}`), []));
     for (const [i, step] of s.steps.entries()) {
       record.steps.push({ ...runs[i], checks: evaluateChecks(step.checks, { ...runs[i], documents: record.documents }) });
     }
-    record.checks = evaluateChecks(s.checks, combineRuns(runs, record.documents));
+    record.checks = evaluateChecks(s.checks, { ...combineRuns(runs, record.documents), errors: [...combineRuns(runs).errors, ...docErrors] });
   } finally {
+    rmSync(cwd, { recursive: true, force: true });
     if (!o.keep) await admin("DELETE", `/admin/api/eval/company/${co.id}`).catch((e) => console.error(`${s.name}: delete failed: ${e.message}`));
   }
   record.minutes = Math.round((Date.now() - started) / 6000) / 10;

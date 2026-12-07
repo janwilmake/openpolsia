@@ -698,6 +698,10 @@ export async function createConnectionToken(db: D1Database, userId: string, labe
 
 /** The grant's client_id of an eval run's token (no OAuth client row) */
 export const EVAL_CLIENT_ID = "eval-runner";
+/** An eval run's grant: it works only on the eval company it was made for
+ *  (grant.company_id, which never changes: no switchCompany, createCompany
+ *  or fallback to another company; mcp-account.ts, mcp.ts). */
+export const isEvalGrant = (grant: { client_id: string }) => grant.client_id === EVAL_CLIENT_ID;
 /** An eval run's token lives this long (a scenario takes minutes) */
 export const EVAL_TOKEN_TTL_MS = 3 * 3600_000;
 
