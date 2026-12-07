@@ -16,10 +16,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany, sqlShim } from "./app-fakes";
-import { AppMeet, MEET_LIMITS, MeetProxy, meetingInput, presetBlockReason, parseMeetSettings, presetPrefix, meetSignature, meetWebhookSecret, rtkData, MEET_SIGNATURE_HEADER, type RtkCall } from "../src/capabilities/meet/meet";
+import { AppMeet, MEET_LIMITS, MeetProxy, meetingInput, presetBlockReason, parseMeetSettings, presetPrefix, meetSignature, meetWebhookSecret, rtkData, MEET_SIGNATURE_HEADER, meetDeployNote, type RtkCall } from "../src/capabilities/meet/meet";
 import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, handleMeetWebhook, meetCron, resetMeetKeyCache, transcriptLines, type MeetEventDeps, type MeetNotesInput } from "../src/capabilities/meet/meet-events";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
-import { USAGE_PRICES } from "../src/platform/usage";
+import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL, listCards } from "../src/platform/cards";
@@ -234,11 +234,18 @@ await test("withBindings: env.MEET only for a sandbox whose code asks for it; a 
   assert.equal(not.env.MEET, undefined);
 });
 
-await test("prices: RealtimeKit's list prices, rounded up", () => {
-  assert.equal(USAGE_PRICES.meet_minutes, 0.002);
-  assert.equal(USAGE_PRICES.meet_recording_minutes, 0.01);
-  assert.equal(USAGE_PRICES.meet_transcript_minutes, 0.001);
-  assert.equal(USAGE_PRICES.meet_caption_minutes, 0.01);
+await test("prices: RealtimeKit's list prices, rounded up, + 10% (MEET_MARKUP_BPS); the texts say the same", () => {
+  assert.equal(MEET_MARKUP_BPS, 1000);
+  assert.deepEqual(MEET_LIST_PRICES, { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 });
+  assert.equal(USAGE_PRICES.meet_minutes, 0.0022);
+  assert.equal(USAGE_PRICES.meet_recording_minutes, 0.011);
+  assert.equal(USAGE_PRICES.meet_transcript_minutes, 0.0011);
+  assert.equal(USAGE_PRICES.meet_caption_minutes, 0.011);
+  // Apps' other usage stays at Cloudflare's list prices
+  assert.equal(USAGE_PRICES.requests, 0.3 / 1e6);
+  assert.equal(USAGE_PRICES.ai_neurons, 0.011 / 1000);
+  const note = meetDeployNote({} as any).cost;
+  for (const t of ["$0.0022 per minute per person", "$0.011 per recorded minute", "transcription $0.0011", "live captions $0.011", "+ 10%"]) assert.ok(note.includes(t), t);
 });
 
 // ---------- The proxy: only the company's own ----------

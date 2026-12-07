@@ -19,7 +19,8 @@
 //   monthly fee is charged again when the month is up (phoneTick).
 // - Usage: Twilio's usage records per subaccount and UTC day (less the
 //   numbers' fees), charged daily for the last PHONE.meterDays days as a
-//   compare-and-set (phone_usage_day), at cost (PHONE_MARKUP_BPS).
+//   compare-and-set (phone_usage_day), at Twilio's price + 10%
+//   (PHONE_MARKUP_BPS; the daily cap and the wallet checks count the same).
 // - Stops: today's spend at the daily cap (the usage trigger's callback and
 //   the 15-minute check), or the wallet empty: the subaccount is suspended
 //   (calls and texts stop; numbers stay) and the founder gets an email.
@@ -39,10 +40,13 @@ import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 
-/** Our mark-up on Twilio's prices, in basis points. 0: at cost, as apps'
- *  usage (wallet.ts: Cloudflare's list prices, 1:1) and frontier AI
- *  (app-ai-frontier.ts: at cost). Change it here only. */
-export const PHONE_MARKUP_BPS = 0;
+/** Our mark-up on Twilio's prices, in basis points: 1000 = 10% (Jan, 7 Dec
+ *  2026: every third-party service resold through the platform carries a
+ *  default 10%, as our share on Stripe payments). On everything phone
+ *  charges: numbers' monthly fees, usage (calls, texts, recordings, and
+ *  Twilio's A2P and compliance fees, which come with the usage). Change it
+ *  here only. */
+export const PHONE_MARKUP_BPS = 1000;
 
 export const PHONE = {
   /** The daily spend cap (USD cents) without a setting, and its bounds */
@@ -131,8 +135,11 @@ const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export function priceMicros(usd: unknown): number {
   const n = Number(usd);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.round(n * MICROS * (1 + PHONE_MARKUP_BPS / 10_000));
+  return Math.round((n * MICROS * (10_000 + PHONE_MARKUP_BPS)) / 10_000);
 }
+
+/** Twilio's price (USD) with our mark-up (USD): what the company pays. */
+export const withMarkup = (usd: number): number => (usd * (10_000 + PHONE_MARKUP_BPS)) / 10_000;
 
 // ---------- Setup ----------
 
@@ -453,13 +460,15 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
 }
 
 /** The daily usage trigger at the cap: Twilio calls us when today's spend
- *  reaches it (phone-hook.ts suspends after checking). */
+ *  reaches it (phone-hook.ts suspends after checking). Twilio counts its
+ *  own prices, the cap ours (with the mark-up): the trigger at the cap less
+ *  the mark-up, rounded down to the cent. */
 async function createCapTrigger(env: PhoneEnv, creds: TwilioCreds, companyId: string, capCents: number): Promise<string> {
   const origin = await phoneOrigin(env, companyId);
   const t = await twilio(creds, "POST", `${acct(creds.user)}/Usage/Triggers.json`, {
     UsageCategory: "totalprice",
     TriggerBy: "price",
-    TriggerValue: (capCents / 100).toFixed(2),
+    TriggerValue: (Math.floor((capCents * 10_000) / (10_000 + PHONE_MARKUP_BPS)) / 100).toFixed(2),
     Recurring: "daily",
     CallbackUrl: `${origin}/api/phone/${encodeURIComponent(companyId)}/_trigger`,
     CallbackMethod: "POST",
@@ -667,13 +676,14 @@ const TYPE_PATH: Record<string, string> = { local: "Local", mobile: "Mobile", to
 const PRICE_TYPE: Record<string, string> = { local: "local", mobile: "mobile", tollfree: "toll free" };
 
 /** Twilio's monthly price of a number type in a country (micro-dollars,
- *  with our mark-up), or null when Twilio has none. */
+ *  with our mark-up, rounded to the cent: the price shown is the price
+ *  charged), or null when Twilio has none. */
 export async function numberPrice(creds: TwilioCreds, country: string, type: string): Promise<number | null> {
   const p = await twilio(creds, "GET", `${TWILIO_HOSTS.pricing}/PhoneNumbers/Countries/${country}`);
   if (String(p?.price_unit || "USD").toUpperCase() !== "USD") return null;
   const want = PRICE_TYPE[type];
   const hit = (Array.isArray(p?.phone_number_prices) ? p.phone_number_prices : []).find((x: any) => String(x?.number_type).toLowerCase() === want);
-  const micros = hit ? priceMicros(hit.current_price ?? hit.base_price) : 0;
+  const micros = hit ? Math.round(priceMicros(hit.current_price ?? hit.base_price) / 10_000) * 10_000 : 0;
   return micros || null;
 }
 
@@ -912,13 +922,14 @@ export async function dayCost(creds: TwilioCreds, day: string, main?: TwilioCred
   return priceMicros(Math.max(0, total - numbers));
 }
 
-/** Today's spend so far at Twilio (USD, Twilio's price), less the numbers'
- *  fees (prepaid monthly, so a number bought today doesn't eat the cap). */
+/** Today's spend so far (USD, our price: Twilio's with the mark-up, as it
+ *  will be charged), less the numbers' fees (prepaid monthly, so a number
+ *  bought today doesn't eat the cap). */
 export async function todaySpend(creds: TwilioCreds): Promise<number> {
   const r = await twilio(creds, "GET", `${acct(creds.user)}/Usage/Records/Today.json`, { PageSize: 1000 });
   const recs = Array.isArray(r?.usage_records) ? r.usage_records : [];
   const price = (cat: string) => Number(recs.find((u: any) => u?.category === cat)?.price) || 0;
-  return Math.max(0, price("totalprice") - price("phonenumbers"));
+  return withMarkup(Math.max(0, price("totalprice") - price("phonenumbers")));
 }
 
 /** Charge one company's day: what Twilio counts now, less what was charged
@@ -1075,7 +1086,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     let kept = 0;
     for (const c of legs) {
       if (end.has(c.sid)) continue;
-      const cost = Math.ceil(minutes(c)) * PHONE.inFlightUsdPerMinute;
+      const cost = Math.ceil(minutes(c)) * withMarkup(PHONE.inFlightUsdPerMinute);
       if (kept >= PHONE.maxConcurrentCalls || (rated + inFlight + cost) * 100 >= row.daily_cap_cents) end.add(c.sid);
       else {
         kept++;
@@ -1093,8 +1104,8 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
       await suspendPhone(env, row.company_id, "month", now);
       return;
     }
-    // Today's spend isn't charged yet: the wallet must cover it
-    if (available - spent * (1 + PHONE_MARKUP_BPS / 10_000) < 0) await suspendPhone(env, row.company_id, "wallet", now);
+    // Today's spend isn't charged yet: the wallet must cover it (our price)
+    if (available - spent < 0) await suspendPhone(env, row.company_id, "wallet", now);
     return;
   }
   // Suspended: back when the reason is gone
@@ -1140,7 +1151,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
     return {
       on: false,
       available: !!company && phoneOnFor(env, company),
-      how: 'action "on" turns phone on: a phone account for the company, billed to the usage wallet (at Twilio\'s prices). Then search and buy a number, and an app with "phone": true in openpolsia.json takes its calls and texts (skill add-phone).'
+      how: `action "on" turns phone on: a phone account for the company, billed to the usage wallet (Twilio's price + ${PHONE_MARKUP_BPS / 100}%). Then search and buy a number, and an app with "phone": true in openpolsia.json takes its calls and texts (skill add-phone).`
     };
   }
   const numbers = await liveNumbers(env.DB, companyId);
@@ -1163,7 +1174,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
       paidUntil: n.paid_until.slice(0, 10),
       ...(n.release_after ? { releasedOn: n.release_after.slice(0, 10) } : {})
     })),
-    pricing: PHONE_MARKUP_BPS ? `Twilio's prices + ${PHONE_MARKUP_BPS / 100}%` : "Twilio's prices, at cost",
+    pricing: PHONE_MARKUP_BPS ? `Twilio's price + ${PHONE_MARKUP_BPS / 100}%` : "Twilio's price, at cost",
     dialing: `calls to ordinary numbers in ${PHONE_DIAL_COUNTRIES.join(", ")}; premium and high-risk numbers off`
   };
 }

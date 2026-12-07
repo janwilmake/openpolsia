@@ -15,7 +15,7 @@ export function phoneTools(ctx: ToolContext) {
   return {
     phone: tool({
       description:
-        'The company\'s phone (calls and texts, on Twilio, billed to the usage wallet at cost): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company\'s monthly wallet cap); "rotate" gives the apps a new key; "close" ends it for good and releases every number (only after the founder said yes). Skill add-phone builds the app that takes the calls.',
+        'The company\'s phone (calls and texts, on Twilio, billed to the usage wallet at Twilio\'s price + 10%): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company\'s monthly wallet cap); "rotate" gives the apps a new key; "close" ends it for good and releases every number (only after the founder said yes). Skill add-phone builds the app that takes the calls.',
       inputSchema: z.object({
         action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
         dailyCapUsd: z.number().optional().describe(`cap: the most phone may spend a day (USD, ${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
@@ -47,7 +47,7 @@ export function phoneTools(ctx: ToolContext) {
 
     phoneNumber: tool({
       description:
-        'The company\'s phone numbers. search: numbers to buy (country, type, areaCode or contains) with the monthly price. buy: one of them (the first month is charged to the wallet; app: the app its calls and texts go to). assign: point a number at an app (after the app\'s phone paths change too). release: give a number back (no refund). US local numbers need no paperwork; others may need phoneCompliance first.',
+        'The company\'s phone numbers. search: numbers to buy (country, type, areaCode or contains) with the monthly price (Twilio\'s + 10%). buy: one of them (the first month is charged to the wallet; app: the app its calls and texts go to). assign: point a number at an app (after the app\'s phone paths change too). release: give a number back (no refund). US local numbers need no paperwork; others may need phoneCompliance first.',
       inputSchema: z.object({
         action: z.enum(["search", "buy", "assign", "release"]),
         country: z.string().optional().describe("Two letters, default US"),

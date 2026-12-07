@@ -107,6 +107,27 @@ export const FETCH_CPU_MS = 1;
  *  tail, its real CPU is charged instead. */
 export const CPU_CHARGE_MAX_MS = 50;
 
+/** Our mark-up on calls (env.MEET, RealtimeKit), in basis points: 1000 =
+ *  10% (Jan, 7 Dec 2026: every third-party service resold through the
+ *  platform carries a default 10%, as our share on Stripe payments). On
+ *  every meet_* metric; apps' other usage stays at Cloudflare's list
+ *  prices. Change it here only. */
+export const MEET_MARKUP_BPS = 1000;
+
+/** RealtimeKit's list prices per minute (USD), before the mark-up
+ *  (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
+ *  a participant minute $0.002 (audio and video); a recording minute
+ *  $0.010; post-meeting transcription runs Whisper on Workers AI ($0.0005
+ *  per audio minute, per person) and the summary: $0.001; live captions
+ *  run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01. */
+export const MEET_LIST_PRICES = { meet_minutes: 0.002, meet_recording_minutes: 0.01, meet_transcript_minutes: 0.001, meet_caption_minutes: 0.01 } as const;
+
+/** A call price with the mark-up (USD per unit), exact to the micro-dollar. */
+const meetPrice = (usd: number): number => Math.round((usd * 1e6 * (10_000 + MEET_MARKUP_BPS)) / 10_000) / 1e6;
+
+/** A meet_* price as text, like "$0.0022" (deployApp, appUsage). */
+export const meetPriceText = (m: keyof typeof MEET_LIST_PRICES): string => `$${USAGE_PRICES[m]}`;
+
 /**
  * Cloudflare's list prices (USD), per unit of each metric. Sources:
  * - Workers (requests $0.30/M, CPU $0.02/M ms): https://developers.cloudflare.com/workers/platform/pricing/
@@ -138,16 +159,11 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   // Email from apps (app-mail.ts): Resend's price over the plan is $0.90
   // per 1,000
   emails: 1 / 1000,
-  // Calls (meet.ts), RealtimeKit's list prices
-  // (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
-  // a participant minute $0.002 (audio and video); a recording minute
-  // $0.010; post-meeting transcription runs Whisper on Workers AI ($0.0005
-  // per audio minute, per person) and the summary: $0.001; live captions
-  // run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01
-  meet_minutes: 0.002,
-  meet_recording_minutes: 0.01,
-  meet_transcript_minutes: 0.001,
-  meet_caption_minutes: 0.01
+  // Calls (meet.ts): RealtimeKit's list prices + MEET_MARKUP_BPS
+  meet_minutes: meetPrice(MEET_LIST_PRICES.meet_minutes),
+  meet_recording_minutes: meetPrice(MEET_LIST_PRICES.meet_recording_minutes),
+  meet_transcript_minutes: meetPrice(MEET_LIST_PRICES.meet_transcript_minutes),
+  meet_caption_minutes: meetPrice(MEET_LIST_PRICES.meet_caption_minutes)
 };
 
 /** What the plan includes each month (USD), and when the owner hears about

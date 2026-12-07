@@ -345,7 +345,7 @@ await test("the restricted key's policy: what apps need, never numbers, accounts
     assert.doesNotMatch(p, /phone-numbers\/(?!read)|active-numbers|available-numbers|regulatory|iam\/|sip\.|byoc|trunk|messaging\/services|a2p|webhooks\/|outgoing-caller-ids\/(create|update|delete)|emergency/, p);
   }
   assert.ok(PHONE_KEY_POLICY_CORE.length >= 10 && PHONE_KEY_POLICY_CORE.every((p) => PHONE_KEY_POLICY.includes(p)));
-  assert.equal(PHONE_MARKUP_BPS, 0, "at cost, as apps' usage and frontier AI");
+  assert.equal(PHONE_MARKUP_BPS, 1000, "Twilio's price + 10%, as every resold service");
 });
 
 await test("phone on: paid plan and wallet needed; the subaccount (main key), dialing permissions, the restricted key and the cap's trigger (subaccount credentials); secrets sealed; the company DO told", async () => {
@@ -381,7 +381,7 @@ await test("phone on: paid plan and wallet needed; the subaccount (main key), di
   const trig = callsTo(/Usage\/Triggers\.json/)[0];
   assert.equal(trig.form.get("UsageCategory"), "totalprice");
   assert.equal(trig.form.get("Recurring"), "daily");
-  assert.equal(trig.form.get("TriggerValue"), "10.00");
+  assert.equal(trig.form.get("TriggerValue"), "9.09", "the $10 cap less the mark-up, at Twilio's price, rounded down");
   assert.equal(trig.form.get("CallbackUrl"), "https://openpolsia.com/api/phone/c1/_trigger");
   assert.ok(doCalls.some((c) => c.path === "/phone/changed"));
   // The apps' env, decrypted only for the company DO
@@ -467,7 +467,7 @@ await test("numbers: search with our price; buy charges the first month first, t
   const env = envOf(d1);
   assert.ok((await enablePhone(env, "c1")).ok);
   const s = (await searchNumbers(env, "c1", { country: "US", areaCode: "415" })) as any;
-  assert.equal(s.monthly, "$1.15");
+  assert.equal(s.monthly, "$1.27", "Twilio's $1.15 + 10%, to the cent");
   assert.equal(s.numbers[0].number, "+14155550100");
   assert.equal(s.numbers[0].needs, null);
   assert.equal(callsTo(/AvailablePhoneNumbers\/US\/Local/)[0].form.get("AreaCode"), "415");
@@ -482,7 +482,7 @@ await test("numbers: search with our price; buy charges the first month first, t
   assert.match(((await buyNumber(env, "c1", { number: "+14155550100", app: "phone", routes: null })) as any).error, /doesn't ask for "phone"/);
   const r = await buyNumber(env, "c1", { number: "+14155550100", app: "phone", routes: { voice: "/phone/voice", sms: null } });
   assert.ok(r.ok, JSON.stringify(r));
-  assert.equal(Math.round(balance(db) * 100), 1085);
+  assert.equal(Math.round(balance(db) * 100), 1073);
   const bought = [...tw.numbers.values()][0];
   assert.equal(bought.VoiceUrl, "https://openpolsia.com/api/phone/c1/phone/live/phone/voice");
   assert.equal(bought.SmsUrl, "https://openpolsia.com/api/phone/c1/_none/live/sms", "no SMS path: the platform's");
@@ -492,7 +492,7 @@ await test("numbers: search with our price; buy charges the first month first, t
   // Short: nothing bought
   const n = callsTo(/IncomingPhoneNumbers\.json/, "POST").length;
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', -10000000, 'adj:x', ?)`).run(new Date().toISOString());
-  assert.match(((await buyNumber(env, "c1", { number: "+14155550111" })) as any).error, /first month costs \$1\.15/);
+  assert.match(((await buyNumber(env, "c1", { number: "+14155550111" })) as any).error, /first month costs \$1\.27/);
   assert.equal(callsTo(/IncomingPhoneNumbers\.json/, "POST").length, n);
   // Assign and release
   const a = await assignNumber(env, "c1", { number: "+1 415 555 0100", app: "desk", routes: { voice: "/v", sms: "/s" } });
@@ -516,11 +516,11 @@ await test("metering: each day charged once (less the numbers' fees), later diff
   tw.dayUsage[d1s] = { total: 3.15, numbers: 1.15 };
   tw.dayUsage[d2s] = { total: 1, numbers: 0 };
   const r = await meterPhoneUsage(env, now);
-  assert.equal(r.micros, 3_000_000);
-  assert.equal(balance(db), 17);
+  assert.equal(r.micros, 3_300_000, "Twilio's $3 + 10%");
+  assert.equal(balance(db), 16.7);
   assert.equal((await meterPhoneUsage(env, now)).micros, 0, "a rerun charges nothing");
   tw.dayUsage[d1s] = { total: 3.65, numbers: 1.15 };
-  assert.equal((await meterPhoneUsage(env, now)).micros, 500_000, "the difference");
+  assert.equal((await meterPhoneUsage(env, now)).micros, 550_000, "the difference, + 10%");
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'phone' AND day = ?`, d1s)[0].n, 2);
   // Usage beyond the wallet: booked anyway (it happened), then phone stops
   tw.dayUsage[d2s] = { total: 30, numbers: 0 };
@@ -545,7 +545,7 @@ await test("the 15-minute tick: the cap stops for the day and lifts the next; mo
   assert.ok((await buyNumber(env, "c1", { number: "+14155550100" })).ok);
   const t0 = Date.now();
   // The cap
-  tw.today = 10.5;
+  tw.today = 9.5; // Twilio's $9.50 is $10.45 with the mark-up: the $10 cap counts our price
   await phoneTick(env, t0);
   assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "cap");
   assert.match(emails.at(-1).text, /daily spend cap/);
@@ -560,10 +560,10 @@ await test("the 15-minute tick: the cap stops for the day and lifts the next; mo
   const due = Date.parse(n.paid_until) + 1000;
   const before = balance(db);
   await phoneTick(env, due);
-  assert.equal(Math.round((before - balance(db)) * 100), 115);
+  assert.equal(Math.round((before - balance(db)) * 100), 127, "the month as bought");
   assert.equal((await liveNumbers(d1, "c1"))[0].paid_until, new Date(addMonth(Date.parse(n.paid_until))).toISOString());
   await phoneTick(env, due + 1000);
-  assert.equal(Math.round((before - balance(db)) * 100), 115, "once");
+  assert.equal(Math.round((before - balance(db)) * 100), 127, "once");
   // A month up, unpaid: stopped, numbers up for release
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', ?, 'adj:y', ?)`).run(-Math.round(balance(db) * 1e6), new Date().toISOString());
   const n2 = (await liveNumbers(d1, "c1"))[0];
@@ -614,7 +614,7 @@ await test("the plan: a company that left it is stopped (grace), back when activ
   assert.ok(!(await setDailyCap(env, "c1", 50_000)).ok);
   assert.ok((await setDailyCap(env, "c1", 2500)).ok);
   assert.equal(callsTo(/Usage\/Triggers\/UT/, "DELETE").length, 1);
-  assert.equal(callsTo(/Usage\/Triggers\.json/, "POST").at(-1)!.form.get("TriggerValue"), "25.00");
+  assert.equal(callsTo(/Usage\/Triggers\.json/, "POST").at(-1)!.form.get("TriggerValue"), "22.72");
   assert.equal((await phoneAccount(d1, "c1"))!.daily_cap_cents, 2500);
   // The month: at the company's monthly wallet cap ($50), stopped until next month (not tomorrow)
   db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'phone', -50000000, 'c1', 'phone:test-month', 'test', ?)`).run(new Date().toISOString());
@@ -772,7 +772,7 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   tw.dayUsage[today] = { total: 1.5, numbers: 0 };
   const before = balance(g.db);
   assert.ok((await (await import("../src/capabilities/phone/phone")).closePhone(genv, "c1", "test")));
-  assert.equal(Math.round((before - balance(g.db)) * 100), 150);
+  assert.equal(Math.round((before - balance(g.db)) * 100), 165);
   // A suspended account refuses its own credentials (and a Main key): its usage
   // is read with the main account's token, today too when asked (admin)
   resetTwilio();
@@ -782,7 +782,7 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   tw.accountStatus = "suspended";
   tw.dayUsage[new Date().toISOString().slice(0, 10)] = { total: 0.25, numbers: 0 };
   const m = await meterPhoneUsage(senv, Date.now(), { companyId: "c1", today: true });
-  assert.equal(m.micros, 250_000);
+  assert.equal(m.micros, 275_000);
   assert.ok(callsTo(/Usage\/Records\/Daily\.json/).some((c) => c.user === MAIN.sid), "read with the main account's token");
   // Closing a suspended account: made active for the last charge, then closed
   s.db.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'wallet'`);
@@ -791,7 +791,7 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   assert.ok(await close2(senv, "c1", "test"));
   const statuses = callsTo(/2010-04-01\/Accounts\/AC\w+\.json$/, "POST").map((c) => c.form.get("Status"));
   assert.deepEqual(statuses.slice(-2), ["active", "closed"]);
-  assert.equal(Number(q(s.db, `SELECT charged_micros FROM phone_usage_day`)[0].charged_micros), 750_000, "today charged before the close");
+  assert.equal(Number(q(s.db, `SELECT charged_micros FROM phone_usage_day`)[0].charged_micros), 825_000, "today charged before the close");
   // A buy whose answer timed out, though Twilio bought it: kept and charged
   resetTwilio();
   const h = freshDb(30);
@@ -801,7 +801,7 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   const r = await buyNumber(henv, "c1", { number: "+14155550100" });
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.ok && r.number.sid, "PN" + "7".repeat(32));
-  assert.equal(Math.round(balance(h.db) * 100), 2885);
+  assert.equal(Math.round(balance(h.db) * 100), 2873, "the first month, $1.27");
   // A new key for the apps, the old one deleted
   const { rotateAppKey } = await import("../src/capabilities/phone/phone");
   assert.ok((await rotateAppKey(henv, "c1")).ok);

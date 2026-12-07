@@ -113,6 +113,7 @@ import {
   CompanyUsage,
   USAGE_CAPS,
   USAGE_PRICES,
+  meetPriceText,
   EDGE_CPU_MS,
   budgetReachedPage,
   cleanAmounts,
@@ -1911,10 +1912,10 @@ export class CompanyApps {
       ai_neurons: "$0.011 per 1,000 neurons",
       browser_ms: "$0.09 per browser hour",
       emails: "$1.00 per 1,000 emails",
-      meet_minutes: "$0.002 per minute per person",
-      meet_recording_minutes: "$0.01 per recorded minute",
-      meet_transcript_minutes: "$0.001 per minute per person",
-      meet_caption_minutes: "$0.01 per minute per person"
+      meet_minutes: `${meetPriceText("meet_minutes")} per minute per person`,
+      meet_recording_minutes: `${meetPriceText("meet_recording_minutes")} per recorded minute`,
+      meet_transcript_minutes: `${meetPriceText("meet_transcript_minutes")} per minute per person`,
+      meet_caption_minutes: `${meetPriceText("meet_caption_minutes")} per minute per person`
     };
     const amount = (m: string, n: number) =>
       m === "storage_byte_ms" || m === "r2_byte_ms" ? `${(n / 1e9 / (30 * 86400_000)).toFixed(4)} GB-months` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");

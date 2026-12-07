@@ -396,7 +396,7 @@ async function shaken(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, d
 
 async function walletFor(env: PhoneEnv, row: PhoneAccountRow): Promise<string | null> {
   const have = (await walletNumbers(env.DB, row.user_id)).available / MICROS;
-  return have < PHONE.minWalletA2pUsd ? `Registering for US texting costs Twilio's fees (charged with the usage); the wallet needs ${money(PHONE.minWalletA2pUsd)} available, it has ${money(Math.max(0, have))}. topUpLink, then again.` : null;
+  return have < PHONE.minWalletA2pUsd ? `Registering for US texting costs Twilio's fees + 10% (charged with the usage); the wallet needs ${money(PHONE.minWalletA2pUsd)} available, it has ${money(Math.max(0, have))}. topUpLink, then again.` : null;
 }
 
 async function a2p(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, f: Record<string, string | string[]>) {
