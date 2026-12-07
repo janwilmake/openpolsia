@@ -128,9 +128,9 @@ const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: {
 export const GAPS: Record<string, Gap> = Object.fromEntries(
   [
     // Selling to and serving customers
-    g("customer-login", "Customer login, client portal, member or paywalled pages", "recipe", [], { status: "Google login for apps queued", meanwhile: "a magic-link login the founder's AI builds into the app" }),
-    g("cms", "Content the founder or client edits without the AI (CMS)", "recipe", ["webflow", "wordpress-com"]),
-    g("e-signature", "Proposals and e-signatures", "recipe", ["docusign", "pandadoc"], { meanwhile: "Stripe quotes and invoices" }),
+    g("customer-login", "Customer login, client portal, member or paywalled pages", "recipe", [], { status: "Google login for apps queued", meanwhile: "a magic-link login and account page: the client-work skill (portal.md)" }),
+    g("cms", "Content the founder or client edits without the AI (CMS)", "recipe", ["webflow", "wordpress-com"], { meanwhile: "editable blocks behind a magic-link login: the client-work skill (cms.md)" }),
+    g("e-signature", "Proposals and e-signatures", "recipe", ["docusign", "pandadoc"], { meanwhile: "a proposal with a simple e-signature: the client-work skill (proposal.md); Stripe quotes and invoices" }),
     g("qualified-signature", "Qualified e-signatures", "elsewhere", ["docusign", "pandadoc"]),
     g("shop", "Shop: catalogue, cart, stock, returns", "recipe", ["shopify", "woocommerce"], { status: "recipe batch B" }),
     g("shipping", "Shipping labels", "elsewhere", ["shippo", "sendcloud"]),
@@ -173,8 +173,8 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("handover", "Handing a company to a client (ownership transfer)", "platform", [], { status: "planned (multiplayer)", meanwhile: "the repo clone link" }),
     g("white-label", "White label (a brand per agency)", "platform"),
     g("agency-pricing", "Agency pricing for many companies", "platform", [], { status: "a decision" }),
-    g("review-links", "Client review and approval of previews", "recipe", ["clickup", "asana"]),
-    g("client-report", "A monthly client report", "recipe", ["posthog", "plausible"]),
+    g("review-links", "Client review and approval of previews", "recipe", ["clickup", "asana"], { meanwhile: "comments and approval on the preview: the client-work skill (review.md)" }),
+    g("client-report", "A monthly client report", "recipe", ["posthog", "plausible"], { meanwhile: "a monthly scheduled task: the client-work skill (monthly.md)" }),
     g("client-tools", "Clients' own tools by OAuth (GA4, Search Console, their CRM)", "platform", [], { meanwhile: "API keys by uploadSecretLink; the vendor's own MCP server" }),
     g("crm", "CRM views", "recipe", ["hubspot", "attio"]),
     g("accounting", "Accounting software", "elsewhere", ["moneybird", "xero", "quickbooks"]),

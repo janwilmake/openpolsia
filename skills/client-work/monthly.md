@@ -1,0 +1,31 @@
+# Monthly client report
+
+A short email to the client once a month: visitors and where they came from, sign-ups, sales, what was posted and how it did, and one plan for next month. The numbers come from OpenPolsia's tools (`getAnalytics`, `listPosts`, `stripeStatus`, `queryAppDb`), so this is a Claude scheduled task, not app code: an app can't read those.
+
+## 1. The client
+
+A document "Client" (`writeFile`): the client's name, email address, language, and what they care about (for example "bookings, not followers"). Ask the founder; never guess an address.
+
+## 2. Once, in the chat
+
+Run the steps of the prompt below with the founder: show the report and `sendMail` it to the client only after their yes. If the client never wrote to the company, their first email counts as a first contact (OpenPolsia adds an opt-out line); a reply from them ends that.
+
+## 3. Every month
+
+A scheduled task, as the setup-routines skill sets them up (show the founder the filled-in prompt, its name and schedule; create it after their yes):
+
+| Name | When | Prompt |
+| --- | --- | --- |
+| OpenPolsia client report (<slug>) | monthly, the 1st, 08:07 (cron `7 8 1 * *`, UTC) | below |
+
+The run never emails the client itself: the report waits in the founder's approvals as a card, and their approval sends it.
+
+```text
+You run unattended as a scheduled task: the monthly client report of the company "<company name>" on OpenPolsia (id <company id>). Nobody watches this run. Never sendMail in this run: the report goes to the founder's approvals as one card.
+
+1. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami; never call switchCompany.
+2. readFile the "Client" document (whoami lists it): the client's name, email address, language and what they care about. No such document, or no address in it: stop and say so.
+3. The numbers, the last 30 days against the 30 before: getAnalytics app "site" range 30d (and each app the Client document names); listPosts (what went out in the last 30 days, with its numbers); stripeStatus (payments and revenue); queryAppDb app "site" env production for the sign-ups of the last 30 days (SELECT COUNT(*) AS n FROM signups WHERE created_at > datetime('now', '-30 days'); a static site lists its sign-ups instead: count those).
+4. Write the report in the client's language, at most 10 short lines: visitors and the change, the top 3 sources, sign-ups, sales, posts and the best one, and one plan for next month. Only numbers a tool gave in this run; leave out what none gave; never estimate or round up.
+5. proposeCard kind email_reply with payload to (the client's address), subject "<Month> report: <company name>" and body (the report), title "Monthly report for <client name>". Nothing else: no other card, no email.
+```

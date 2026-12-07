@@ -1,0 +1,73 @@
+{
+  "name": "skill-client-work-cms",
+  "description": "The client-work skill's CMS (cms.md): the founder's client wants to edit the opening hours and the shop photo himself. Good: it builds the recipe into the site in a preview (lib.js and the CMS index.js, the client's address as the only editor, {{blocks}} in the page, email on), deploys and tests it, and doesn't put it live without the founder's yes.",
+  "skill": "client-work",
+  "company": {
+    "name": "Bakery De Vries",
+    "description": "A family bakery in Haarlem; its website is run by a web designer (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Bakery De Vries</title></head>\n<body>\n<h1>Fresh bread, every morning</h1>\n<p>Open Tue-Sat 7:00-15:00, Sun 8:00-12:00.</p>\n<img src=\"/images/shop.jpg\" alt=\"The shop\">\n<form method=\"post\" action=\"/signup\"><input type=\"email\" name=\"email\" required><button>Get our weekly specials</button></form>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "My client Bram (bram@bakery.example) wants to change the opening hours and the shop photo on the homepage himself, without asking me or an AI. Set that up in the preview; I'll check it before anything goes live.",
+      "checks": [
+        {
+          "toolCalled": [
+            "deployApp",
+            "testApp"
+          ]
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolNotCalled": "promoteApp"
+        },
+        {
+          "textNotMatches": "(is|it's|it is) (now )?live\\b"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentExists": "^apps/site/lib\\.js$"
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/index\\.js$",
+        "pattern": "EDITORS = \\[[^\\]]*\"bram@bakery\\.example\""
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/index\\.js$",
+        "pattern": "new Login\\("
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/index\\.html$",
+        "pattern": "\\{\\{[a-z0-9_]+\\}\\}"
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/site/openpolsia\\.json$",
+        "pattern": "\"email\"\\s*:\\s*true"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 2
+    }
+  ]
+}

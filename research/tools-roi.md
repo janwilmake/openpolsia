@@ -101,6 +101,11 @@ A skill section, a tested template, an eval. Sorted by batch, then value.
 | **Bookkeeping pack**: monthly CSV and PDFs from Stripe for the accountant, by cron | P | Everyone with sales; not in week 1 | Stripe proxy, `env.BROWSER`, crons, email from apps | 3 | 0.5 | B |
 | **Brand kit**: Claude-drawn SVG logo, palette, favicon, OG image | D | Everyone; small effect on sales | Files, screenshots (no AI image generation: directory) | 2 | 0.25 | B |
 | **Cold outreach: done (#218)** (Polsia's "Cold Outreach"; Jan, 6 Dec 2026: yes): recipe + platform caps. The founder's own AI finds business prospects with its own web search and writes each email (grow skill, Outreach). The platform finds first contacts by itself (`sendMail` `outreach: true` too): 20 a day per company (`OUTREACH_DAILY_LIMIT`), one per address in 30 days, never after a no, bounce or complaint (the company's list and a platform-wide one), an opt-out line and link it adds, replies tagged in the inbox, a "no" reply suppresses, the guard pauses a company's outreach on bounces or a complaint | T, P | B2B and services: the first conversations | `sendMail` and the platform's daily caps, inbound email, the Resend webhook, cards | 5 | 0.5 | Done |
+| **CMS**: blocks in the site's database, edited at /admin after a magic-link login | T | Agencies, local businesses: the client edits hours, menus, prices | Database, files, email from apps | 4 | 0.5 | D: in review (#231) |
+| **Review links**: a comment-and-approve box on the preview (secret link, no account), emailed to the founder | D | Agencies, designers | Previews, database, email from apps | 3 | 0.25 | D: in review (#231) |
+| **Proposals with click-to-sign**: a simple electronic signature (typed name, time, IP hash, SHA-256 of the text), a copy to both, a deposit link | P | Freelancers, coaches, agencies | Database, email from apps, payment links | 4 | 0.5 | D: in review (#231) |
+| **Monthly client report**: a scheduled task that reads the numbers and puts the email in the founder's approvals | D | Agencies | `getAnalytics`, `listPosts`, `stripeStatus`, cards | 3 | 0.25 | D: in review (#231) |
+| **Customer portal**: magic-link login, the customer's orders, downloads, bookings and Stripe invoices, the billing portal | D | Shops, SaaS, coaches | Database, email from apps, Stripe proxy | 4 | 0.5 | D: in review (#231) |
 | **A/B tests**: a split in the app, variants in analytics | T | Nobody in 2 weeks: too few visitors | Analytics | 1 | 0.5 | Later |
 | **Webhooks / integrations** (Zapier, n8n) | — | Rarely: Claude builds the integration in the app instead | Routine triggers, outgoing fetch | 1 | 0.25 | Later |
 
@@ -159,6 +164,8 @@ Platform items by score, then by what unlocks what. Recipes in batches: one PR p
 | **15.** VAT (Stripe Tax) | P | 1 | | … charge the right VAT across the EU |
 | **16.** Sign in with Google for apps | P | 1.5 | | … let your app's users sign in with Google |
 | **17.** Domain purchase | P | 4 | In progress (behind `DOMAIN_SALES`) | … buy your domain here |
+
+Recipe batch D (client work: CMS, review links, proposals, client report, customer portal) is in review (#231), ahead of A and B because the business types research (7 Dec) ranked it first.
 
 After that: recipe batch C (cold outreach); print-on-demand; the marketplace and Google Business kits, then the Google Business Profile API once Google grants access; the rest at the founder's own accounts elsewhere.
 
