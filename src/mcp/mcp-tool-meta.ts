@@ -201,7 +201,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // Ads (ads-tools.ts): run on our ad accounts, paid from the wallet;
   // stopping ends a campaign, launching reserves money
   ads: destructive("Ads", false, true),
-  adCampaign: destructive("Ad Campaign", false, true)
+  adCampaign: destructive("Ad Campaign", false, true),
+  adBalance: destructive("Ad Balance", false, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the

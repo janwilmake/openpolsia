@@ -5,7 +5,9 @@
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
-//        purge {id}; forget-account {company, network}; suspended {company, network, reason}
+//        purge {id}; forget-account {company, network}; suspended {company, network, reason};
+//        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
+//        probe (Microsoft: the signed-in user, its roles and accounts)
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -36,7 +38,8 @@ import {
   type CampaignRow
 } from "./ads";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
-import { msAuthorizeUrl, msExchangeCode } from "./ads-microsoft";
+import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
+import { markEnded } from "./ads-balance";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -77,6 +80,21 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
   if (path === "/admin/api/ads/campaign" && method === "POST") {
     const b = (await request.json().catch(() => ({}))) as Record<string, any>;
     const action = String(b.action || "");
+    if (action === "probe") {
+      // Microsoft: who the signed-in user is and what it may use (nothing changed)
+      return json(await msProbe(e));
+    }
+    if (action === "end-service") {
+      // We stop the ads service of a company (reason "stopped") or after our error ("error"): campaigns stop, the rest is refunded
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
+      if (!company) return json({ error: "No such company" }, 404);
+      const why = b.reason === "error" ? "error" : "stopped";
+      await markEnded(env.DB, company.id, why);
+      const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved', 'active', 'paused')`).bind(company.id).all<CampaignRow>();
+      let stopped = 0;
+      for (const row of results ?? []) if ((await stopCampaign(e, row, "admin").catch(() => ({ ok: false }))).ok) stopped++;
+      return json({ ended: why, stopped });
+    }
     if (action === "suspended") {
       // A network suspended this company's account: recorded, no new account there for it or its owner
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();

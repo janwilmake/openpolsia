@@ -12,6 +12,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
+import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
 import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
@@ -87,13 +89,14 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
     INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
     INSERT INTO company_identity (company_id, name, organization, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'Acme B.V.', 'NL', '${now}');
   `);
-  if (walletUsd) db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
+  // The company's ad balance at the BV (ads-balance.ts), paid some days ago
+  if (walletUsd) db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', ?, 'topup:cs_test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
   const r2 = new FakeR2();
   r2.objects.set("c1/files/ads/hero.jpg", { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), contentType: "image/jpeg" });
   return { db, d1: fakeD1(db), r2 };
 }
-const balance = (db: DatabaseSync) => Number((db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS b FROM wallet_ledger WHERE user_id = 'u1'`).get() as any).b) / 1e6;
-const ledger = (db: DatabaseSync) => (db.prepare(`SELECT kind, amount_micros, ref FROM wallet_ledger WHERE kind = 'ads' ORDER BY id`).all() as any[]).map((r) => ({ ...r }));
+const balance = (db: DatabaseSync) => Number((db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS b FROM ad_balance_ledger WHERE user_id = 'u1' AND company_id = 'c1'`).get() as any).b) / 1e6;
+const ledger = (db: DatabaseSync) => (db.prepare(`SELECT kind, amount_micros, ref FROM ad_balance_ledger WHERE kind IN ('reserve', 'release') ORDER BY id`).all() as any[]).map((r) => ({ ...r }));
 
 // A real RSA key for the service account (the JWT is signed)
 const kp = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
@@ -126,6 +129,15 @@ interface Call {
   body: string;
 }
 let calls: Call[] = [];
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[] } = { calls: [], refunds: [] };
+/** A Stripe-signed webhook request for the BV's endpoint */
+async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
+  const payload = JSON.stringify(event);
+  const t = Math.floor(Date.now() / 1000);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = Buffer.from(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${t}.${payload}`))).toString("hex");
+  return new Request("https://openpolsia.com/api/webhooks/ads-stripe", { method: "POST", headers: { "stripe-signature": `t=${t},v1=${sig}` }, body: payload });
+}
 const ms: { refreshes: string[]; calls: { method: string; path: string; body: any }[] } = { refreshes: [], calls: [] };
 /** A zip with one deflated file (what Microsoft's reports come as) */
 function zipOf(name: string, text: string): Uint8Array {
@@ -268,6 +280,26 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return new Response('Location Id,Bing Display Name,Location Type,Replaces,Status,AdWords Location Id\n190,United States,Country,,Active,2840\n160,Netherlands,Country,,Active,2528\n9999,"Amsterdam|Noord-Holland|Netherlands",City,,Active,1010543\n');
   }
   if (url.hostname === "bingadsreports.blob.core.windows.net") return new Response(zipOf("report.csv", `\uFEFF"CampaignId","Spend","Impressions","Clicks","Conversions"\n"5551","12.50","300","9","1"\n`));
+  if (url.hostname === "api.stripe.com") {
+    assert.equal(req.headers.get("authorization"), "Bearer sk_test_bv");
+    const f = new URLSearchParams(req.method === "POST" ? body : url.search.slice(1));
+    stripe.calls.push({ method: req.method, path: url.pathname, form: f, key: req.headers.get("idempotency-key") });
+    const p = url.pathname;
+    if (p === "/v1/customers") return Response.json({ id: "cus_bv1" });
+    if (p.startsWith("/v1/customers/") && p.endsWith("/tax_ids")) return Response.json({ id: "txi_1" });
+    if (p === "/v1/checkout/sessions") return Response.json({ id: `cs_${stripe.calls.length}`, url: "https://checkout.stripe.com/c/pay/x" });
+    if (p === "/v1/refunds" && req.method === "POST") {
+      const r = { id: `re_${stripe.refunds.length + 1}`, amount: Number(f.get("amount")), payment_intent: f.get("payment_intent"), status: "succeeded" };
+      stripe.refunds.push(r);
+      return Response.json(r);
+    }
+    if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds });
+    if (p === "/v1/invoices") return Response.json({ id: "in_1" });
+    if (p === "/v1/invoiceitems") return Response.json({ id: `ii_${stripe.calls.length}` });
+    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", total: 1210, tax: 210 });
+    if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid" });
+    return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
+  }
   if (url.hostname === "api.resend.com") return Response.json({ id: "em_1" });
   throw new Error("no internet in tests: " + url.hostname);
 }) as typeof fetch;
@@ -436,7 +468,7 @@ await test("Google, ADS_LIVE off: approval reserves the total cap, makes the cam
   assert.ok(s.ok);
   assert.equal((s as any).row.status, "closed");
   assert.equal(balance(d.db), 500);
-  assert.deepEqual(ledger(d.db).map((l) => [l.amount_micros, l.ref]), [[-110_000_000, `ads:hold:${row.id}`], [110_000_000, `ads:release:${row.id}`]]);
+  assert.deepEqual(ledger(d.db).map((l) => [l.amount_micros, l.ref]), [[-110_000_000, `reserve:${row.id}`], [110_000_000, `release:${row.id}`]]);
   const rm = calls.filter((x) => x.url.pathname.endsWith("/campaigns:mutate")).map((x) => JSON.parse(x.body).operations[0]);
   assert.deepEqual(rm.at(-1), { remove: "customers/6154542647/campaigns/92" });
 });
@@ -447,13 +479,13 @@ await test("the wallet short: nothing reserved or made, approved with the reason
   const e = env(d);
   const row = await approved(e);
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.match((out as any).result, /Approved\. It didn't launch yet: The usage wallet has \$50\.00 available; this campaign reserves \$110\.00/);
+  assert.match((out as any).result, /Approved\. It didn't launch yet: The ad balance has \$50\.00; this campaign reserves \$110\.00/);
   assert.equal(calls.filter((x) => x.url.hostname === "googleads.googleapis.com").length, 0);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "approved");
   assert.equal(c.reserved_micros, 0);
   assert.equal(balance(d.db), 50);
-  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 100000000, 'pi:2', ?)`).run(new Date(Date.now() - 10 * DAY).toISOString());
+  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 100000000, 'topup:cs_2', ?)`).run(new Date(Date.now() - 10 * DAY).toISOString());
   const again = await launchCampaign(e, "c1", row.id);
   assert.ok(again.ok);
   assert.equal(balance(d.db), 40);
@@ -541,8 +573,8 @@ await test("the kill switch and ADS_LIVE off pause running campaigns; a new wall
   await approveCampaign(e, "c1", row.id, row.spec_hash);
   let c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "paused", "credit 1 day old: not live yet");
-  assert.match(((await resumeCampaign(e, c)) as any).error, /Credit added in the last 3 days/);
-  d.db.exec(`UPDATE wallet_ledger SET created_at = '2026-01-01T00:00:00.000Z' WHERE kind = 'topup'`);
+  assert.match(((await resumeCampaign(e, c)) as any).error, /Money added in the last 3 days/);
+  d.db.exec(`UPDATE ad_balance_ledger SET created_at = '2026-01-01T00:00:00.000Z' WHERE kind = 'topup'`);
   assert.ok((await resumeCampaign(e, c)).ok);
   await adsTick(env(d, { ADS_LIVE: "1", ADS_KILL: "1" }));
   c = (await getCampaign(e.DB, "c1", row.id))!;
@@ -555,7 +587,7 @@ await test("the kill switch and ADS_LIVE off pause running campaigns; a new wall
   c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.pause_reason, "waiting", "ADS_LIVE turned off: paused");
   assert.ok((await resumeCampaign(e, c)).ok);
-  d.db.exec(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'dispute', -900000000, 'dispute:x', '2026-12-01')`);
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'dispute', -900000000, 'dispute:x', '2026-12-01')`);
   await adsTick(e);
   c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.pause_reason, "wallet");
@@ -660,17 +692,17 @@ await test("an approval is for the owner who gave it and lasts 24 hours; a trans
   const e = env(d);
   // Approved, launch failed (wallet short), a day later: proposed again
   const row = await approved(e);
-  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 50000000`);
+  d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 50000000 WHERE kind = 'topup'`);
   await approveCampaign(e, "c1", row.id, row.spec_hash);
-  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 500000000`);
+  d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 500000000 WHERE kind = 'topup'`);
   d.db.prepare(`UPDATE ad_campaign SET approved_at = ? WHERE id = ?`).run(new Date(Date.now() - 25 * 3600_000).toISOString(), row.id);
   assert.match(((await launchCampaign(e, "c1", row.id)) as any).error, /more than 24 hours old/);
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "draft");
   // Approved by Ada, then the company is Bob's: not launched on Bob's wallet
   const r2 = await approved(e);
-  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 50000000`);
+  d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 50000000 WHERE kind = 'topup'`);
   await approveCampaign(e, "c1", r2.id, r2.spec_hash);
-  d.db.exec(`UPDATE wallet_ledger SET amount_micros = 500000000; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
+  d.db.exec(`UPDATE ad_balance_ledger SET amount_micros = 500000000 WHERE kind = 'topup'; UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'; INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
   assert.match(((await launchCampaign(e, "c1", r2.id)) as any).error, /from another owner/);
   d.db.exec(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`);
   // Running on Ada's money, the company moves: stopped, all back to Ada
@@ -694,7 +726,7 @@ await test("an approval is for the owner who gave it and lasts 24 hours; a trans
 await test("cleared funds: credit from the last 3 days doesn't put ads live, whatever older credit there is", async () => {
   reset();
   const d = fresh(5, 30);
-  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 500000000, 'pi:new', ?)`).run(new Date().toISOString());
+  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 500000000, 'topup:cs_new', ?)`).run(new Date().toISOString());
   const e = env(d, { ADS_LIVE: "1" });
   const row = await approved(e);
   await approveCampaign(e, "c1", row.id, row.spec_hash);
@@ -740,7 +772,7 @@ await test("a hold booked without its row is found and released; a paused campai
   const e = env(d);
   const row = await approved(e);
   d.db.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?, approved_by = 'u1' WHERE id = ?`).run(new Date(Date.now() - 30 * 3600_000).toISOString(), row.id);
-  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'ads', -110000000, 'c1', ?, 'x', ?)`).run(`ads:hold:${row.id}`, new Date().toISOString());
+  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, note, created_at) VALUES ('c1', 'u1', 'reserve', -110000000, ?, 'x', ?)`).run(`reserve:${row.id}`, new Date().toISOString());
   assert.equal(balance(d.db), 390);
   // The approval is old, but money is held: not a draft, its hold found; stop gives it back
   await launchCampaign(e, "c1", row.id);
@@ -787,6 +819,7 @@ await test("our shared accounts carry only our own company's ads: another compan
   const now = new Date().toISOString();
   d.db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Beta', 'beta', 'manual', '${now}', 1);
     INSERT INTO company_identity (company_id, organization, country, updated_at) VALUES ('c3', 'Beta B.V.', 'NL', '${now}');
+    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c3', 'u1', 'topup', 500000000, 'topup:cs_c3', '2026-01-01T00:00:00.000Z');
     UPDATE user_billing SET subscribed_company_count = 2 WHERE user_id = 'u1'`);
   const e = env(d);
   const beta = { id: "c3", slug: "beta" };
@@ -876,6 +909,123 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   assert.deepEqual(csvLine('"a,b","c""d",e'), ["a,b", 'c"d', "e"]);
   assert.equal(await unzipOne(zipOf("x.csv", "hello")), "hello");
   setRatesForTests(null);
+});
+
+// ---------- The ad balance (the BV's Stripe) ----------
+
+await test("the ad balance: a top-up by the BV's Checkout (a deposit, no VAT), credited once from the signed webhook; the $5,000 cap per founder; refunds within 14 days to the card, booked once; a dispute freezes and pauses; ending refunds the rest; a former owner's balance goes back", async () => {
+  reset();
+  stripe.calls = [];
+  stripe.refunds = [];
+  const d = fresh(0);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1" });
+  // Only the owner, within the cap
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u2", usd: 100, returnOrigin: "https://openpolsia.com" })) as any).error, /Only the company's owner/);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 5 })) as any).error, /amountUsd: 10 to 2000/);
+  const t = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "https://openpolsia.com" });
+  assert.ok(t.ok, (t as any).error);
+  const cs = stripe.calls.find((x) => x.path === "/v1/checkout/sessions")!.form;
+  assert.equal(cs.get("line_items[0][price_data][unit_amount]"), "20000");
+  assert.equal(cs.get("line_items[0][price_data][currency]"), "usd");
+  assert.equal(cs.get("metadata[ads_topup]"), "1");
+  assert.match(String(cs.get("payment_intent_data[description]")), /VAT is invoiced monthly on use/);
+  assert.equal(cs.get("customer"), "cus_bv1");
+  const sid = (d.db.prepare(`SELECT id FROM ad_topup`).get() as any).id;
+  // The cap counts open top-ups too
+  d.db.prepare(`UPDATE ad_topup SET amount_cents = 490000 WHERE id = ?`).run(sid);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "x" })) as any).error, /At most \$5000/);
+  d.db.prepare(`UPDATE ad_topup SET amount_cents = 20000 WHERE id = ?`).run(sid);
+  // A forged webhook does nothing; the signed one credits once
+  assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: sid, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 20000, payment_intent: "pi_1" } } }, "whsec_wrong"), e)).status, 400);
+  assert.equal(balance(d.db), 0);
+  const paid = { type: "checkout.session.completed", data: { object: { id: sid, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 20000, payment_intent: "pi_1" } } };
+  assert.equal((await handleAdsStripeWebhook(await stripeHook(paid), e)).status, 200);
+  await handleAdsStripeWebhook(await stripeHook(paid), e);
+  assert.equal(balance(d.db), 200);
+  // Fresh money doesn't run ads at once (cleared funds), but reserves
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.funding, "balance");
+  assert.equal(c.pause_reason, "waiting");
+  assert.equal(balance(d.db), 90);
+  // Refund within 14 days: only what is unused, to the card, booked once (the webhook sees the same refund)
+  const r = await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true });
+  assert.equal(r.refundedUsd, 90);
+  assert.equal(stripe.refunds[0].payment_intent, "pi_1");
+  assert.equal(stripe.refunds[0].amount, 9000);
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_1", payment_intent: "pi_1" } } }), e);
+  assert.equal(balance(d.db), 0, "one debit per refund");
+  // Older than 14 days: nothing now (only when the service ends)
+  d.db.prepare(`UPDATE ad_topup SET paid_at = '2026-01-01T00:00:00.000Z'`).run();
+  d.db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'adjustment', 50000000, 'adj:1', '2026-01-01')`).run();
+  assert.equal((await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true })).refundedUsd, 0);
+  // A dispute: debited, frozen, running campaigns paused, nothing launches or refunds
+  d.db.prepare(`UPDATE ad_campaign SET status = 'active', live = 1, pause_reason = NULL WHERE id = ?`).run(row.id);
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_1", payment_intent: "pi_1", amount: 20000 } } }), e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "frozen");
+  await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "ended", recentOnly: false }), /frozen/);
+  // Won: credited back, unfrozen by a person (here: the test)
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.closed", data: { object: { id: "dp_1", payment_intent: "pi_1", status: "won" } } }), e);
+  d.db.exec(`UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
+  // Ending: every campaign stops; once closed, the rest goes back to the top-ups (any age)
+  await markEnded(e.DB, "c1", "ended by the founder");
+  await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder");
+  await adsTick(e, Date.now() + 4 * DAY);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "closed");
+  // The top-up's unrefunded $110 went back to its card; the $50 admin adjustment has no card to go to
+  assert.equal(balance(d.db), 50);
+  assert.deepEqual(stripe.refunds.map((x) => x.amount), [9000, 11000]);
+  assert.ok(stripe.refunds.length >= 2);
+  // A new campaign can't reserve after the end
+  const r2 = await approved(e);
+  assert.match(((await approveCampaign(e, "c1", r2.id, r2.spec_hash)) as any).result, /ended or its ad balance is frozen/);
+  // A former owner's balance (the company changed owner): back to their card, never the new owner's to spend
+  reset();
+  stripe.refunds = [];
+  const d2 = fresh(0);
+  const e2 = env(d2, { ADS_STRIPE_SECRET_KEY: "sk_test_bv" });
+  d2.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_old', 'c1', 'u1', 30000, 'usd', 'paid', 'pi_old', '2026-01-01', '2026-01-01');
+    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', 300000000, 'topup:cs_old', '2026-01-01');
+    UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  await adsTick(e2);
+  assert.deepEqual(stripe.refunds.map((x) => [x.payment_intent, x.amount]), [["pi_old", 30000]]);
+  assert.equal(balance(d2.db), 0);
+});
+
+await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with a VAT number 0, outside the EU 0), charged with it; the monthly invoice has media and fee lines with the ads tax code, Stripe Tax on, paid out of band, once", async () => {
+  reset();
+  stripe.calls = [];
+  const d = fresh(500);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_TAX: "1" });
+  assert.equal(await vatBpsFor(e, "c1"), 2100);
+  d.db.exec(`UPDATE company_identity SET country = 'DE' WHERE company_id = 'c1'`);
+  assert.equal(await vatBpsFor(e, "c1"), 2100, "an EU consumer: Dutch VAT");
+  assert.ok((await setBusinessNumbers(e.DB, "c1", { vatNumber: "de 123456789", registrationNumber: "HRB 1234" })).ok);
+  assert.equal(await vatBpsFor(e, "c1"), 0, "reverse charge");
+  d.db.exec(`UPDATE company_identity SET country = 'US' WHERE company_id = 'c1'`);
+  assert.equal(await vatBpsFor(e, "c1"), 0);
+  assert.equal(await vatBpsFor(env(d), "c1"), 0, "no Stripe Tax: no VAT");
+  d.db.exec(`UPDATE company_identity SET country = 'NL' WHERE company_id = 'c1'; DELETE FROM ad_profile`);
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  d.db.prepare(`UPDATE ad_campaign SET live = 1 WHERE id = ?`).run(row.id);
+  net.googleSpend = 10_000_000;
+  await adsTick(e);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.vat_bps, 2100);
+  assert.equal(c.charged_micros, Math.round(10_000_000 * 1.1 * 1.21));
+  const inv = await invoiceCompany(e, "c1", "2026-12");
+  assert.deepEqual(inv, { invoice: "in_1", mediaUsd: 10, feeUsd: 1 });
+  const create = stripe.calls.find((x) => x.path === "/v1/invoices")!.form;
+  assert.equal(create.get("automatic_tax[enabled]"), "true");
+  assert.equal(create.get("collection_method"), "send_invoice");
+  const items = stripe.calls.filter((x) => x.path === "/v1/invoiceitems").map((x) => x.form);
+  assert.deepEqual(items.map((f) => f.get("amount")), ["1000", "100"]);
+  assert.ok(items.every((f) => f.get("tax_code") === "txcd_10701000" && f.get("tax_behavior") === "exclusive"));
+  assert.equal(stripe.calls.find((x) => x.path === "/v1/invoices/in_1/pay")!.form.get("paid_out_of_band"), "true");
+  assert.equal(await invoiceCompany(e, "c1", "2026-12"), null, "invoiced once");
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.invoiced_micros, 10_000_000);
 });
 
 // ---------- Status and the stubs ----------

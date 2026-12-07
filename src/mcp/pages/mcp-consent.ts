@@ -271,9 +271,9 @@ export function adsApprovalPageHTML(v: { companyName: string; title: string; row
   return page(
     "Approve an ad campaign",
     `<h1>${escapeHtml(v.title)}</h1>
-<p class="muted">Your agent made it for ${escapeHtml(v.companyName)}. We run it on our own ad account and pay the network; your usage wallet pays us network spend + our fee, never more than the total cap.</p>
+<p class="muted">Your agent made it for ${escapeHtml(v.companyName)}. Wilmake B.V. runs it on its own ad account and pays the network; your company's ad balance pays network spend + our fee + VAT where it applies, never more than the total cap.</p>
 <ul class="gone">${v.rows.map(([k, val]) => row(k, val)).join("")}</ul>
-<div class="box">Confirm reserves the total cap from your usage wallet and starts the campaign. It never costs more than that cap; you can pause or stop it any time, and what it doesn't use goes back to the wallet. You are the advertiser: the ad is yours and must be true. By confirming you ask us to start the service now, so the right of withdrawal ends once it starts.</div>
+<div class="box">Confirm reserves the total cap from your company's ad balance and starts the campaign. It never costs more than that cap; you can pause or stop it any time, and what it doesn't use goes back to the ad balance. You are the advertiser: the ad is yours and must be true. By confirming you ask us to start the service now, so the right of withdrawal ends once it starts.</div>
 <form method="post" action="${escapeHtml(action)}">
 <div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
 </form>`

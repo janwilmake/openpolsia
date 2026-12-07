@@ -232,7 +232,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   phoneCompliance: "owner",
   // Ads (ads-tools.ts): the wallet pays; reads by toolRole
   ads: "owner",
-  adCampaign: "owner"
+  adCampaign: "owner",
+  adBalance: "owner"
 };
 
 /** The least role one call needs: by tool, and for two tools by what it
@@ -248,6 +249,7 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   // Ads: looking and drafting are for members, pausing and stopping for admins; proposing, launching and resuming (money) the owner's
   if (name === "ads") return args.action === undefined || args.action === "status" || args.action === "report" ? "member" : args.action === "pause" || args.action === "stop" ? "admin" : "owner";
   if (name === "adCampaign") return args.action === "draft" || args.action === "discard" ? "member" : "owner";
+  if (name === "adBalance") return args.action === undefined || args.action === "status" ? "member" : "owner";
   // The company's details (company-identity.ts) are often the owner's own
   // name, phone and address, and the registrant of domains they buy
   if (name === "updateCompany" && (args.identity !== undefined || args.clearIdentity !== undefined)) return "owner";

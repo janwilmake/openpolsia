@@ -11,7 +11,8 @@ import { makeApprovalLink } from "../payments/stripe-approval-link";
 import { docImage } from "../social/social-meta";
 import { linkSite } from "../../platform/brand";
 import { money } from "../payments/wallet";
-import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS } from "./ads-const";
+import { ADS_CAMPAIGN_ACTION, AD_NETWORKS, AD_NETWORK_LABEL, ADS_FEE_BPS, ADS_SELLER, AD_BALANCE } from "./ads-const";
+import { balanceView, createTopUp, markEnded, refundTopUps, setBusinessNumbers, type BalanceEnv } from "./ads-balance";
 import type { AdsEnv } from "./ad-network";
 import {
   adsReport,
@@ -27,7 +28,8 @@ import {
   markProposed,
   pauseCampaign,
   resumeCampaign,
-  stopCampaign
+  stopCampaign,
+  type CampaignRow
 } from "./ads";
 
 const noEnv = { error: "Ads aren't available here." };
@@ -47,7 +49,7 @@ export function adsTools(ctx: ToolContext) {
   return {
     ads: tool({
       description:
-        `Paid ads for the company, run by us on our own ad accounts (Google, Meta, Snapchat; Microsoft and TikTok later), paid from the usage wallet: network spend + ${ADS_FEE_BPS / 100}%. status: the networks, whether ads are live, and the campaigns. report: spend (network cost and fee apart), impressions, clicks, conversions (one campaign or all). pause, resume, stop: one campaign (stop ends it; what it didn't use goes back to the wallet once the network's numbers are final). Skill run-ads.`,
+        `Paid ads for the company, run by ${ADS_SELLER.name} on its own ad accounts (Google, Meta, Snapchat, Microsoft; TikTok later), paid from the company's ad balance (adBalance): network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies. status: the networks, whether ads are live, and the campaigns. report: spend (network cost and fee apart), impressions, clicks, conversions (one campaign or all). pause, resume, stop: one campaign (stop ends it; what it didn't use goes back to the ad balance once the network's numbers are final). Skill run-ads.`,
       inputSchema: z.object({
         action: z.enum(["status", "report", "pause", "resume", "stop"]).optional().describe("Default status"),
         campaign: z.string().optional().describe("report (optional), pause, resume, stop: the campaign's id (adc_...)")
@@ -73,7 +75,7 @@ export function adsTools(ctx: ToolContext) {
 
     adCampaign: tool({
       description:
-        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), image from the company's files (Meta, Snapchat), daily budget at the network, total cap (fee included; reserved from the wallet at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
+        "Make an ad campaign for the founder's approval. draft: a new one, or change one (campaign id) before it is approved: network, name, countries, landing page, texts, keywords (Google), image from the company's files (Meta, Snapchat), daily budget at the network, total cap (fee and VAT included; reserved from the company's ad balance at launch). propose: a card for the founder and a confirm link to give them; their confirmation approves it and launches it. launch: again, when the launch after approval didn't go through. discard: a draft or proposal. Never for gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads. Write the texts from the company's site and documents; never claim what the business doesn't offer.",
       inputSchema: z.object({
         action: z.enum(["draft", "propose", "launch", "discard"]),
         campaign: z.string().optional().describe("draft (to change one), propose, launch, discard: the campaign's id"),
@@ -85,8 +87,8 @@ export function adsTools(ctx: ToolContext) {
         descriptions: z.array(z.string()).optional().describe("draft: Google 2 to 4 of up to 90 characters; Meta the ad's text (the first shows, up to 500); Snapchat none or 1"),
         keywords: z.array(z.string()).optional().describe("draft, Google: 1 to 50 phrases people search for"),
         image: z.string().optional().describe("draft, Meta and Snapchat: a JPEG or PNG, a company file (listFiles) or an uploaded image (uploadLink); Snapchat 1080x1920"),
-        dailyBudgetUsd: z.number().optional().describe("draft: what the network may spend a day (USD); the wallet pays network spend + ${ADS_FEE_BPS / 100}%"),
-        totalCapUsd: z.number().optional().describe("draft: the most the wallet pays for the campaign, fee included (USD); reserved at launch, the unused part goes back"),
+        dailyBudgetUsd: z.number().optional().describe(`draft: what the network may spend a day (USD); the company pays network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies`),
+        totalCapUsd: z.number().optional().describe("draft: the most the campaign costs in total, fee and VAT included (USD); reserved from the ad balance at launch, the unused part goes back"),
         startDate: z.string().optional().describe("draft: YYYY-MM-DD (default: at launch)"),
         endDate: z.string().optional().describe("draft: YYYY-MM-DD (default: until the cap)"),
         ageMin: z.number().optional().describe("draft: youngest age to show to, 18 or more (default 18)"),
@@ -130,7 +132,7 @@ export function adsTools(ctx: ToolContext) {
           {
             kind: "decision",
             title: `Ad campaign: ${r.name} on ${AD_NETWORK_LABEL[r.network]}`.slice(0, 120),
-            body: `Confirm on ${host} to reserve ${money(r.total_cap_cents / 100)} from the usage wallet and launch it; it stops at that cap. You can pause or stop it any time; what it doesn't use goes back to the wallet.`,
+            body: `Confirm on ${host} to reserve ${money(r.total_cap_cents / 100)} from the company's ad balance and launch it; it stops at that cap. You can pause or stop it any time; what it doesn't use goes back to the ad balance.`,
             payload: { ...Object.fromEntries(lines.map(([k, v]) => [k.toLowerCase().replace(/\s+/g, "_"), v])), _action: ADS_CAMPAIGN_ACTION, _campaign: r.id, _hash: r.spec_hash }
           },
           "mcp",
@@ -152,6 +154,54 @@ export function adsTools(ctx: ToolContext) {
             ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url} They open it signed in, check the campaign and click Confirm; it is then approved and launched. Until then nothing is reserved or made.`
             : "The card waits in pendingApprovals; approving it there gives the founder a confirm link."
         };
+      }
+    }),
+
+    adBalance: tool({
+      description:
+        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the card. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer).`,
+      inputSchema: z.object({
+        action: z.enum(["status", "topup", "refund", "end", "business"]).optional().describe("Default status"),
+        amountUsd: z.number().optional().describe(`topup: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}`),
+        confirm: z.boolean().optional().describe("end: true, once the founder said yes"),
+        registrationNumber: z.string().optional().describe("business: the business register number, as the founder gives it"),
+        vatNumber: z.string().optional().describe("business: the VAT number with its country code, as the founder gives it")
+      }),
+      execute: async (a) => {
+        const e = env() as BalanceEnv | null;
+        if (!e) return noEnv;
+        const owner = await e.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>();
+        if (!owner) return noEnv;
+        const action = a.action || "status";
+        if (action === "topup") {
+          const r = await createTopUp(e, { companyId: ctx.companyId, userId: owner.user_id, usd: Number(a.amountUsd), returnOrigin: ctx.mcp?.origin || "https://openpolsia.com" });
+          if (!r.ok) return { error: r.error };
+          return { url: r.url, amountUsd: r.amountUsd, next: `Give the founder this payment page (${ADS_SELLER.name}, by card). The balance shows the money once it is paid.` };
+        }
+        if (action === "refund") {
+          try {
+            const r = await refundTopUps(e, ctx.companyId, owner.user_id, { reason: "within14days", recentOnly: true });
+            return r.refundedUsd ? { refundedUsd: r.refundedUsd, leftUsd: r.left, note: "Back to the card it came from, within a few days." } : { error: `Nothing to refund: only unused money from top-ups of the last ${AD_BALANCE.refundDays} days goes back now (the rest when the ads service ends: action end).` };
+          } catch (err) {
+            return { error: String((err as Error)?.message || err).slice(0, 300) };
+          }
+        }
+        if (action === "end") {
+          if (a.confirm !== true) return { error: "Ending stops every campaign of the company and refunds the rest of the ad balance; it can't run ads afterwards. Ask the founder; with their yes, confirm: true." };
+          await markEnded(e.DB, ctx.companyId, "ended by the founder");
+          const { results } = await e.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('draft', 'proposed', 'approved', 'active', 'paused')`).bind(ctx.companyId).all<CampaignRow>();
+          for (const row of results ?? []) {
+            await stopCampaign(e, row, "founder").catch(() => {});
+            closeCard(row.card_id, "Closed: the ads service ended.");
+          }
+          ctx.onDataChange?.("ads");
+          return { ended: true, note: "Every campaign stops; what isn't used is refunded to the cards it came from once they are closed (a few days)." };
+        }
+        if (action === "business") {
+          const r = await setBusinessNumbers(e.DB, ctx.companyId, a);
+          if (!r.ok) return { error: r.error };
+        }
+        return balanceView(e, ctx.companyId, owner.user_id);
       }
     })
   };

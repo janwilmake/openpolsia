@@ -16,6 +16,28 @@ export const ADS_FEE_BPS = 1000;
  *  behalf") is the founder's business, from the company's identity. */
 export const ADS_PAYOR = "Wilmake B.V.";
 
+/** The seller of the ads (research/ads-legal.md): the BV, as on its
+ *  business register. vat: empty until known (the line is left out). */
+export const ADS_SELLER = {
+  name: ADS_PAYOR,
+  kvk: "42216559",
+  vat: "",
+  address: "Herengracht 161, 1015 BJ Amsterdam, Netherlands",
+  support: "support@firmkit.cc"
+} as const;
+
+/** The ad balance (ads-balance.ts): one top-up (USD), and the most held per
+ *  founder account across its companies; refundable this many days after a
+ *  top-up (else only when the service ends, when we stop it, or our error). */
+export const AD_BALANCE = {
+  topUpMinUsd: 10,
+  topUpMaxUsd: 2000,
+  capPerFounderUsd: 5000,
+  refundDays: 14,
+  /** Stripe's product tax code for advertising services */
+  taxCode: "txcd_10701000"
+} as const;
+
 export const ADS = {
   /** A campaign's daily budget at the network (USD) */
   minDailyUsd: 1,

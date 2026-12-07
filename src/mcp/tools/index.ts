@@ -118,7 +118,8 @@ export const MCP_TOOL_NAMES = [
   "phoneNumber",
   "phoneCompliance",
   "ads",
-  "adCampaign"
+  "adCampaign",
+  "adBalance"
 ] as const;
 
 /** Every company tool, in the order tools/list shows them. */

@@ -207,6 +207,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // Ads (ads-tools.ts): what costs money or changes what runs
   ads: (a, out) => (out?.campaign && ["pause", "resume", "stop"].includes(a.action) ? `${a.action === "stop" ? "stopped" : a.action === "pause" ? "paused" : "resumed"} the ad campaign ${q(out.campaign.name, 60)}` : null),
   adCampaign: (a, out) => (out?.approvalUrl || out?.card ? `proposed an ad campaign for your approval (card ${q(out.card, 40)})` : a.action === "launch" && out?.campaign ? `launched the ad campaign ${q(out.campaign.name, 60)}` : out?.discarded ? "discarded an ad campaign draft" : null),
+  adBalance: (a, out) => (out?.url ? `made a payment link to add $${Number(a.amountUsd) || 0} to the company's ad balance` : out?.refundedUsd ? `refunded $${out.refundedUsd} of the ad balance` : out?.ended ? "ended the company's ads service (campaigns stop, the rest is refunded)" : a.action === "business" && !out?.error ? "saved the business's registration and VAT numbers for ads" : null),
   phoneCompliance: (a) => (a.action === "status" || a.action === "requirements" ? null : `filed a phone paperwork step (${q(a.action, 12)}) at Twilio`)
 };
 

@@ -6,6 +6,15 @@ The build of first-party ads, 8 December 2026. The research, the legal points an
 
 The founder's AI drafts a campaign, and the founder confirms it by a link. On confirmation we reserve the total cap from the founder's usage wallet and make the campaign at the network, in our own ad account. Every 15 minutes we read the network's numbers. The campaign stops at its cap or end date. After it stops, the part of the reservation it didn't use goes back to the wallet. The founder never signs up at a network.
 
+## The ad balance (since PR A)
+
+Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balance.ts`, migration `0083_ads_balance.sql`, tool `adBalance`:
+- **Top-up**: Checkout on the BV's own Stripe (`ADS_STRIPE_SECRET_KEY`), a deposit without VAT, credited only from its signed webhook (`/api/webhooks/ads-stripe`, `ADS_STRIPE_WEBHOOK_SECRET`). At most $5,000 held per founder account.
+- **Per company and owner**: a new owner never spends the old owner's money; the old owner's is refunded.
+- **Reserve and release**: a campaign reserves its total cap (spend + 10% + VAT at the rate Stripe Tax will charge) at launch; the unused part goes back at close.
+- **Monthly invoice**: on the BV's Stripe, media and fee lines (`txcd_10701000`), VAT by Stripe Tax with `ADS_STRIPE_TAX`, paid out of band.
+- **Refunds** only within 14 days of a top-up, when the ads service ends (`adBalance end`), when we stop it or after our error (admin `end-service`); always to the card; none while frozen. A dispute freezes the balance and pauses the campaigns.
+
 ## Flow
 
 1. `adCampaign` draft: network, countries, landing page (only the company's own pages: its live addresses here or its own domains), texts, keywords (Google), image (Meta, Snapchat; its SHA-256 is kept, and a file changed later isn't launched), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.
