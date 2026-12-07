@@ -163,6 +163,20 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   assert.equal(markdownToMail("a <script>\n\n- b & c").html.includes("<script>"), false);
 });
 
+await test("the draft in research/notice-mailer.md renders for every variant; its open dates are reported as unfilled", () => {
+  const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
+  const draft = doc.slice(doc.indexOf("## Draft: the combined notice"));
+  const subject = draft.match(/Subject: `([^`]+)`/)![1];
+  const body = draft.match(/```\n([\s\S]*?)\n```/)![1];
+  for (const r of [rec(), rec({ plan: "paid_many", planCompanies: 3, brand: BRANDS.openpolsia }), rec({ plan: "free", planCompanies: 0 })]) {
+    const out = renderNotice({ subject, body }, r);
+    assert.ok(!("error" in out), "error" in out ? out.error : "");
+    if ("error" in out) continue;
+    assert.ok(out.unfilled.includes("[new terms link]"));
+    assert.doesNotMatch(out.text, /\{\{|\}\}/);
+  }
+});
+
 const hashOf = (a: string) => addressHash(env.OUTREACH_HASH_KEY, a);
 main.prepare(`INSERT INTO mail_suppression (address_hash, reason, at, expires_at) VALUES (?, 'bounced', ?, NULL)`).run((await hashOf("gone@example.com"))!, iso(NOW));
 
