@@ -77,6 +77,8 @@ import { withFirstTouch } from "./platform/signup-source";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
+/** /call on the brand sites: book a call with Jan (the Firmkit company's booking app) */
+const CALL_URL = "https://book--firmkit.openpolsia.app/";
 import mcpPageHTML from "../public/mcp.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
@@ -653,6 +655,9 @@ export default {
     // --- The old "start a company" page: companies start in Claude now
     // (createCompany and the start-my-business skill) ---
     if (url.pathname === "/new" || url.pathname === "/new.html") return Response.redirect(url.origin + "/", 302);
+    // A 20-minute call with Jan: the booking app of the Firmkit company
+    // (apps/book, made with the add-booking skill), on both brands
+    if (url.pathname === "/call") return Response.redirect(CALL_URL, 302);
     // The About page is gone: the landing page says it
     if (url.pathname === "/about" || url.pathname === "/about.html") return Response.redirect(url.origin + "/", 301);
 
