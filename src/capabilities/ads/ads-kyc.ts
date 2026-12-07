@@ -193,7 +193,8 @@ async function* linesOf(url: string): AsyncGenerator<string> {
 /** Where each list is and how its names are read. */
 export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: AsyncGenerator<string>) => AsyncGenerator<string> }> = {
   ofac: {
-    url: "https://www.treasury.gov/ofac/downloads/sdn.csv",
+    // OFAC's Sanctions List Service (treasury.gov refuses Cloudflare's connections: 525)
+    url: "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV",
     async *names(lines) {
       for await (const l of lines) {
         const c = splitCsv(l);
@@ -202,7 +203,7 @@ export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: Asyn
     }
   },
   ofac_alt: {
-    url: "https://www.treasury.gov/ofac/downloads/alt.csv",
+    url: "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ALT.CSV",
     async *names(lines) {
       for await (const l of lines) {
         const c = splitCsv(l);
