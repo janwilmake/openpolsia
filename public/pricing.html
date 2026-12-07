@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pricing — Open Polsia</title>
-  <meta name="description" content="Open Polsia pricing: start free, or US${{PLAN_USD}} per month per company with a 3-day free trial. 10% of sales (at least €0.30 a payment), Stripe's fees included." />
+  <meta name="description" content="Open Polsia pricing: start free, or US${{PLAN_USD}} per month per company with a 3-day free trial. A fee on sales: {{FEE_SALES}}." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
@@ -181,7 +181,7 @@
         <div class="note">3-day free trial &middot; card required at checkout</div>
         <ul>
           <li>Up to 10 apps besides the website, with code, a database and scheduled jobs; up to 5,000 sign-ups</li>
-          <li>Payments with Stripe in your apps: 10% of each sale (at least €0.30), Stripe's fees included</li>
+          <li>Payments with Stripe in your apps: {{FEE_SALES}}</li>
           <li>Your own domain, like www.yourbusiness.com, with free SSL, and email from it</li>
           <li>25 Git repos</li>
           <li>Apps' use: $10 a month included per company, then from your prepaid wallet up to a cap you set; 1 GB of files</li>
@@ -219,7 +219,7 @@
       <dd>Each company is US${{PLAN_USD}} per month. Pick the number of companies at checkout; Claude gives you a link to change it later.</dd>
 
       <dt>What does Open Polsia take of my sales?</dt>
-      <dd>10% of each payment, at least €0.30 (never more than the payment), Stripe's own fees included: nothing else comes off. Stripe takes it when the customer pays. When you refund a payment, or lose a dispute, the fee on that part comes back to you. See the <a href="/terms">terms</a>.</dd>
+      <dd><!--if:brackets-->A fee by your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000 and 5% above. €150 in a month costs €25. Stripe takes 20% of each payment; the difference comes back early the next month. Stripe's own fees are included. See the <a href="/terms">terms</a>.<!--/if:brackets--><!--if:flat-->10% of each payment, at least €0.30 (never more than the payment), Stripe's own fees included: nothing else comes off. Stripe takes it when the customer pays. When you refund a payment, or lose a dispute, the fee on that part comes back to you. See the <a href="/terms">terms</a>.<!--/if:flat--></dd>
 
       <dt>Selling more than $10,000 a month?</dt>
       <dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.</dd>

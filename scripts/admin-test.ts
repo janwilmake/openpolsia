@@ -202,7 +202,9 @@ async function main() {
     const p50 = { id: "price_50", product: "prod_plan", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 };
     let p20 = { id: "price_20", product: "prod_plan", unitAmount: 2000, currency: "usd", interval: "month", intervalCount: 1 };
     const sub = (id: string, status: string, quantity: number, price = p50): PlanSubscription => ({ id, customer: `cus_${id}`, status, item: { id: `si_${id}`, quantity, price } });
-    const subs = [sub("sub_1", "active", 1), sub("sub_2", "trialing", 3), sub("sub_3", "past_due", 1), sub("sub_4", "active", 2, p20 as any)];
+    const p19 = { ...p50, id: "price_19", unitAmount: 1900 };
+    const pYear = { ...p50, id: "price_year", unitAmount: 50000, interval: "year" };
+    const subs = [sub("sub_1", "active", 1), sub("sub_2", "trialing", 3), sub("sub_3", "past_due", 1), sub("sub_4", "active", 2, p20 as any), sub("sub_5", "active", 1, p20 as any), sub("sub_6", "active", 1, p19 as any), sub("sub_7", "active", 1, pYear as any)];
     const updates: any[] = [];
     planMoveStripe.price = async () => p20;
     planMoveStripe.subscriptions = async (_env, product, statuses) => (ok(product === "prod_plan" && statuses.includes("past_due"), "plan move: the plan's product, past-due ones read too"), subs);
@@ -223,6 +225,9 @@ async function main() {
     ok(by("sub_2").to.quantity === 3 && by("sub_2").to.monthly === 6000 && by("sub_2").monthlyChange === -9000, "plan move: 3 companies keep their count at $20 each");
     ok(by("sub_3").action === "skip" && /past_due/.test(by("sub_3").flag) && by("sub_3").to.quantity === 2, "plan move: past-due listed and flagged, not moved by default");
     ok(by("sub_4").action === "nothing to do", "plan move: already on $20 with 2 companies: nothing to do");
+    ok(by("sub_5").action === "nothing to do" && by("sub_5").to.quantity === 1 && by("sub_5").to.monthly === 2000 && by("sub_5").monthlyChange === 0, "plan move: $20 × 1 (started at $20) stays 1 company: nobody gets a second one they didn't ask for", by("sub_5"));
+    ok(by("sub_6").action === "nothing to do" && by("sub_6").to.quantity === 1, "plan move: a lower price a company stays as it is");
+    ok(by("sub_7").action === "skip" && /not a monthly USD price/.test(by("sub_7").flag), "plan move: a yearly price is left alone, flagged", by("sub_7"));
     ok(dry.data.totals.toMove === 2 && dry.data.totals.monthlyChange === -10000, "plan move: totals", dry.data.totals);
     // Not before STRIPE_PRICE_COMPANY is the $20 price
     p20 = { ...p20, unitAmount: 5000 };
@@ -232,7 +237,9 @@ async function main() {
     // Apply: active and trialing; our slots follow, so the second company is active at once
     const applied = await call("POST", "/admin/api/billing/plan-move", { body: { apply: true } });
     ok(applied.status === 200 && JSON.stringify(updates) === JSON.stringify([{ subscription: "sub_1", item: "si_sub_1", price: "price_20", quantity: 2 }, { subscription: "sub_2", item: "si_sub_2", price: "price_20", quantity: 3 }]), "plan move: the item's price and quantity at Stripe", updates);
-    const moved = main.prepare(`SELECT subscribed_company_count AS n, plan_unit_cents AS unit FROM user_billing WHERE user_id = 'u9'`).get() as any;
+    const moved = main.prepare(`SELECT subscribed_company_count AS n, plan_unit_cents AS unit, plan_legacy_until AS until FROM user_billing WHERE user_id = 'u9'`).get() as any;
+    const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString();
+    ok(moved.until === nextMonth, "plan move: the old $50 included usage runs to the end of this month", moved);
     ok(moved.n === 2 && moved.unit === 2000, "plan move: our record has 2 slots and the $20 price (its included usage: $10)", moved);
     ok((main.prepare(`SELECT active FROM "company" WHERE id = 'pm2'`).get() as any).active === 1, "plan move: the second company is active");
     ok(applied.data.moves.filter((m: any) => m.done).length === 2 && !applied.data.moves.some((m: any) => m.error), "plan move: done, no errors", applied.data.moves);

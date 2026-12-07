@@ -332,7 +332,7 @@ const vsPolsia = comparePage({
       <tr><th></th><th>Polsia</th><th>OpenPolsia</th></tr>
       <tr><td>Who does the work</td><td>Polsia's own AI, also on schedules (ads, outbound email)</td><td>Your own AI assistant, when you ask, or your Claude routines on company events. We run no AI</td></tr>
       <tr><td>Start</td><td>Free to start, no card</td><td>Free plan; Company plan US$20 per company per month (<a href="/pricing">pricing</a>)</td></tr>
-      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td>10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? <a href="mailto:support@firmkit.cc">Talk to us</a> for a lower rate</td></tr>
+      <tr><td>Fee on sales</td><td>3% of customer payments, plus Stripe's fees</td><td>{{FEE_SALES}}. Selling more than $10,000 a month? <a href="mailto:support@firmkit.cc">Talk to us</a> for a lower rate</td></tr>
       <tr><td>Payouts</td><td>To a Stripe Connect Express account, after a 31-day settlement period</td><td>Each company has its own Stripe account in your name; Stripe pays out to your bank</td></tr>
       <tr><td>Ads</td><td>Runs ads from a shared account; 20% fee on ad spend. Meta Ads: campaigns, budgets, creatives</td><td>No ads</td></tr>
       <tr><td>Website</td><td>yourcompany.polsia.app</td><td>name.openpolsia.app, or your own domain</td></tr>

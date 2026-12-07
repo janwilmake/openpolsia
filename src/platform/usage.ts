@@ -151,9 +151,13 @@ export const LEGACY_PLAN_CENTS = 5000;
 /** A paid company's included amount (USD) by its subscription's price per
  *  company (user_billing.plan_unit_cents): $10 on the $20 price (or a lower
  *  one), $50 on the old $50 price, and while it isn't known (every
- *  subscription before the change was $50). */
-export const includedForPrice = (unitCents: number | null | undefined): number =>
-  typeof unitCents === "number" && Number.isFinite(unitCents) && unitCents < LEGACY_PLAN_CENTS ? USAGE_CAPS.paid : USAGE_CAPS.legacyPaid;
+ *  subscription before the change was $50). `legacyUntil`
+ *  (user_billing.plan_legacy_until, set by the plan move): the old amount
+ *  until then, the end of the calendar month of the move. */
+export const includedForPrice = (unitCents: number | null | undefined, legacyUntil?: string | null, nowMs = Date.now()): number =>
+  typeof unitCents === "number" && Number.isFinite(unitCents) && unitCents < LEGACY_PLAN_CENTS && !(legacyUntil && Date.parse(legacyUntil) > nowMs)
+    ? USAGE_CAPS.paid
+    : USAGE_CAPS.legacyPaid;
 
 /** The wallet's part of a company's month, as the company DO last saw it
  *  (wallet.ts CompanyWallet): what the budget may add above the included

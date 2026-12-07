@@ -75,7 +75,7 @@
 import type { Env } from "../../platform/types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
 import { bracketFee, bracketMonths, checkedMonth, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
-import { FEE_BPS, companyFeeBps, feeFlatFrom, paymentFee } from "./fee";
+import { FEE_BPS, companyFeeBps, feeCurrencyKnown, feeFlatFrom, paymentFee } from "./fee";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
  *  in a run: Stripe calls; how long a check may take; the wait after a
@@ -116,6 +116,11 @@ export interface MonthFee {
   remaining: number;
   /** amount_refunded as read */
   refunded: number;
+  /** A payment from the flat start: its own fee (the company's rate and
+   *  minimum, fee.ts paymentFee) on what wasn't refunded, in the fee's
+   *  currency; unset when it can't be said (another currency, one without
+   *  a known minimum) */
+  due?: number;
 }
 
 export interface PlanCurrency {
@@ -198,6 +203,22 @@ export function planMonth(input: {
   for (const f of fees) line(f.currency).kept += f.remaining;
   const currencies = [...cur.values()].sort((a, b) => (a.currency < b.currency ? -1 : 1));
   for (const l of currencies) l.target = l.kept;
+  if (input.ceiling === false) {
+    // After the bracket months each payment by its own fee: what is left of
+    // a fee above its due comes back, less one unit of rounding per payment
+    // (Stripe rounds its own way); a fee without a due is left as it is
+    for (const f of fees) {
+      if (f.due === undefined || !Number.isFinite(f.due)) continue;
+      const owed = Math.max(0, f.remaining - Math.ceil(f.due - 1e-9) - 1);
+      if (!(owed > 0)) continue;
+      const l = line(f.currency);
+      l.owed += owed;
+      l.refunds.push({ fee: f.id, charge: f.charge, amount: owed, refundedBefore: f.refunded });
+    }
+    for (const l of currencies) l.target = l.kept - l.owed;
+    const eur = (pick: (l: PlanCurrency) => number) => Math.floor(currencies.reduce((n, l) => n + pick(l) * (l.eurPerUnit || 0), 0) + 1e-9);
+    return { revenueEur: eur((l) => l.revenue), flatRevenueEur: eur((l) => l.flatRevenue), keptEur: eur((l) => l.kept), targetEur: eur((l) => l.target), currencies };
+  }
   const missing = currencies.filter((l) => l.eurPerUnit === null && (l.revenue > 0 || l.kept > 0));
   // Without a rate a currency's revenue can't join the month. Leaving it out
   // is safe only when it keeps the most it can add: each unit of revenue
@@ -213,12 +234,9 @@ export function planMonth(input: {
   const flatRevenueEur = Math.max(0, Math.min(revenueEur, Math.ceil(rated.reduce((n, l) => n + l.flatRevenue * (l.eurPerUnit || 0), 0) - 1e-9)));
   const keptEur = rated.reduce((n, l) => n + l.kept * (l.eurPerUnit || 0), 0);
   const flatFeeEur = rated.reduce((n, l) => n + l.flatFee * (l.eurPerUnit || 0), 0);
-  const targetEur = monthTarget(revenueEur, flatRevenueEur, flatFeeEur, input.ceiling !== false);
+  const targetEur = monthTarget(revenueEur, flatRevenueEur, flatFeeEur, true);
   const plan: MonthPlan = { revenueEur, flatRevenueEur, keptEur: Math.floor(keptEur + 1e-9), targetEur, currencies };
-  // After the bracket months a cent of rounding per payment is no refund (each
-  // refund already got its share back at once; Stripe rounds its own way)
-  const tolerance = input.ceiling === false ? input.payments.filter((p) => p.flat).length : 0;
-  if (!(keptEur > targetEur + tolerance)) return plan;
+  if (!(keptEur > targetEur)) return plan;
   const share = targetEur / keptEur;
   for (const l of rated) {
     l.target = Math.min(l.kept, Math.ceil(l.kept * share - 1e-9));
@@ -437,7 +455,9 @@ export async function rebateMonth(
     }
     const stripePending = hold ? Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours)) : 0;
     if (Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours)) > 1) result.pending = true;
-    fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded });
+    // Its due: the payment's own fee, when it is in the fee's currency and that currency's minimum is known (fee.ts FEE_MIN)
+    const due = ownFee !== undefined && feeCur === chCur && feeCurrencyKnown(chCur) ? ownFee : undefined;
+    fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded, ...(due !== undefined ? { due } : {}) });
     feeObjects.set(String(fee.id), fee);
     // The rate to euros: what OpenPolsia's fee became in its euro balance
     if (feeCur !== "eur") {

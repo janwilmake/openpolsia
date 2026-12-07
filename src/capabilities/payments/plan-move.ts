@@ -16,7 +16,11 @@
 // activateCompany allows the second company without waiting for Stripe's
 // customer.subscription.updated event (which sets the same), and the
 // price per company (plan_unit_cents): the apps' included usage becomes
-// $10 a company from then on (usage.ts includedForPrice; $50 before).
+// $10 a company from the next calendar month (plan_legacy_until: the
+// old $50 runs to the end of the month of the move; usage.ts
+// includedForPrice). Only subscriptions on a monthly price above the new
+// one move: one already at $20 (or less) a company stays as it is, whatever
+// its quantity; a price that isn't monthly in USD is left alone.
 //
 // What is moved is read from Stripe every time: a subscription already on
 // the new price with enough companies is "nothing to do", so running it
@@ -75,23 +79,36 @@ export function monthlyOf(p: PlanPrice, quantity: number): number | null {
   return per === null ? null : Math.round(per * quantity);
 }
 
-/** One subscription's move (pure). */
+/** The start of the next calendar month (UTC), ISO: the old included usage runs until then */
+export const nextMonthStartIso = (nowMs: number) => new Date(Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth() + 1, 1)).toISOString();
+
+/** One subscription's move (pure). Only subscriptions on a monthly price
+ *  above the new one move: one already on the new price, or on any price
+ *  per company at or below it (a subscriber who started at $20 with one
+ *  company), is "nothing to do" whatever its quantity (nobody gets a second
+ *  company they didn't ask for); a price that isn't monthly in USD is left
+ *  alone (flagged). */
 export function planMoveOf(sub: PlanSubscription, to: PlanPrice, opts: { includePastDue?: boolean } = {}): PlanMove {
-  const quantity = Math.max(sub.item.quantity || 1, PLAN_MOVE_MIN_COMPANIES);
-  const from = { price: sub.item.price.id, unitAmount: sub.item.price.unitAmount, currency: sub.item.price.currency, quantity: sub.item.quantity || 1, monthly: monthlyOf(sub.item.price, sub.item.quantity || 1) };
-  const toMonthly = monthlyOf(to, quantity) ?? 0;
+  const p = sub.item.price;
+  const have = sub.item.quantity || 1;
+  const from = { price: p.id, unitAmount: p.unitAmount, currency: p.currency, quantity: have, monthly: monthlyOf(p, have) };
+  const monthlyUsd = p.currency === "usd" && p.interval === "month" && (p.intervalCount || 1) === 1 ? p.unitAmount : null;
   const flagged = FLAG_STATUSES.includes(sub.status);
-  const same = sub.item.price.id === to.id && from.quantity >= PLAN_MOVE_MIN_COMPANIES;
+  const notMonthly = monthlyUsd === null;
+  const already = !notMonthly && (p.id === to.id || (monthlyUsd as number) <= (to.unitAmount ?? 0));
+  const stays = notMonthly || already;
+  const quantity = stays ? have : Math.max(have, PLAN_MOVE_MIN_COMPANIES);
+  const toMonthly = stays ? (from.monthly ?? 0) : (monthlyOf(to, quantity) ?? 0);
   const movable = MOVE_STATUSES.includes(sub.status) || (flagged && opts.includePastDue === true);
   return {
     subscription: sub.id,
     customer: sub.customer,
     status: sub.status,
     from,
-    to: { price: to.id, unitAmount: to.unitAmount ?? 0, currency: to.currency, quantity, monthly: toMonthly },
-    monthlyChange: from.monthly === null ? null : toMonthly - from.monthly,
-    ...(flagged ? { flag: `${sub.status}: moved only with includePastDue` } : {}),
-    action: same ? "nothing to do" : movable ? "move" : "skip"
+    to: stays ? { price: p.id, unitAmount: p.unitAmount ?? 0, currency: p.currency, quantity, monthly: toMonthly } : { price: to.id, unitAmount: to.unitAmount ?? 0, currency: to.currency, quantity, monthly: toMonthly },
+    monthlyChange: stays ? 0 : from.monthly === null ? null : toMonthly - from.monthly,
+    ...(notMonthly ? { flag: "not a monthly USD price: left alone" } : flagged ? { flag: `${sub.status}: moved only with includePastDue` } : {}),
+    action: notMonthly ? "skip" : already ? "nothing to do" : movable ? "move" : "skip"
   };
 }
 
@@ -134,8 +151,9 @@ export const planMoveStripe = {
 /** The dry run, or with `apply` the moves (one failure doesn't stop the others). */
 export async function planMove(
   env: Env,
-  opts: { apply?: boolean; includePastDue?: boolean } = {}
+  opts: { apply?: boolean; includePastDue?: boolean; nowMs?: number } = {}
 ): Promise<{ apply: boolean; price: PlanPrice; moves: PlanMove[]; totals: { subscriptions: number; toMove: number; monthlyChange: number }; error?: string }> {
+  const nowMs = opts.nowMs ?? Date.now();
   const to = await planMoveStripe.price(env, env.STRIPE_PRICE_COMPANY);
   const subs = await planMoveStripe.subscriptions(env, to.product, [...MOVE_STATUSES, ...FLAG_STATUSES]);
   const moves = subs.map((s) => planMoveOf(s, to, opts)).sort((a, b) => (a.status < b.status ? -1 : a.status > b.status ? 1 : a.subscription < b.subscription ? -1 : 1));
@@ -158,8 +176,8 @@ export async function planMove(
     }
     // Our records at once: the slots, and the companies that fit them
     try {
-      await env.DB.prepare(`UPDATE user_billing SET subscribed_company_count = MAX(COALESCE(subscribed_company_count, 0), ?), plan_unit_cents = ? WHERE stripe_subscription_id = ?`)
-        .bind(m.to.quantity, m.to.unitAmount, m.subscription)
+      await env.DB.prepare(`UPDATE user_billing SET subscribed_company_count = MAX(COALESCE(subscribed_company_count, 0), ?), plan_unit_cents = ?, plan_legacy_until = ? WHERE stripe_subscription_id = ?`)
+        .bind(m.to.quantity, m.to.unitAmount, nextMonthStartIso(nowMs), m.subscription)
         .run();
       const owner = await env.DB.prepare(`SELECT user_id, subscription_status FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(m.subscription)

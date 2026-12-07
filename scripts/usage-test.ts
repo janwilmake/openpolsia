@@ -311,6 +311,11 @@ await test("the included amount follows the plan's price: $50 while the subscrip
   assert.equal(includedForPrice(5000), 50);
   assert.equal(includedForPrice(2000), 10);
   assert.equal(includedForPrice(1500), 10, "a lower price by agreement: the new plan's");
+  // Moved mid-month: the old $50 to the end of that month, then $10
+  const now0 = Date.UTC(2027, 0, 20);
+  assert.equal(includedForPrice(2000, "2027-02-01T00:00:00.000Z", now0), 50, "moved on 20 Jan: $50 to the end of January");
+  assert.equal(includedForPrice(2000, "2027-02-01T00:00:00.000Z", Date.UTC(2027, 1, 1)), 10, "from 1 February: $10");
+  assert.equal(includedForPrice(5000, "2027-02-01T00:00:00.000Z", Date.UTC(2027, 1, 2)), 50, "still on $50: $50");
   // The budget's arithmetic with the old plan's amount
   const u = usage();
   const now = at("2026-12-10T10:00:00Z");

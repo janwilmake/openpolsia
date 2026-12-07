@@ -1424,10 +1424,10 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       const companyId = (await this.ctx.storage.get("companyId")) as string;
       if (!companyId) return includedForPrice(null);
-      const row = await this.env.DB.prepare(`SELECT b.plan_unit_cents FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
+      const row = await this.env.DB.prepare(`SELECT b.plan_unit_cents, b.plan_legacy_until FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
         .bind(companyId)
-        .first<{ plan_unit_cents: number | null }>();
-      return includedForPrice(row?.plan_unit_cents ?? null);
+        .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>();
+      return includedForPrice(row?.plan_unit_cents ?? null, row?.plan_legacy_until ?? null);
     } catch {
       // Before migration 0069: every subscription is on the old price
       return includedForPrice(null);

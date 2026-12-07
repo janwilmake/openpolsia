@@ -68,6 +68,7 @@ import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
 import { USAGE_CAPS } from "../platform/usage";
+import { planPriceText } from "../capabilities/payments/stripe";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -551,7 +552,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       try {
         // An unclaimed agent trial (mcp-trial.ts): its claim link instead,
         // and no funnel hit for its placeholder user
-        const x = await expandPaywall(answer, { db: env.DB, userId: grant.user_id, companyId: companyId || null, origin: issuer, chatgpt, ...(trialInfo ? { claimUrl: trialInfo.claimUrl } : {}) });
+        const x = await expandPaywall(answer, { db: env.DB, userId: grant.user_id, companyId: companyId || null, origin: issuer, chatgpt, price: () => planPriceText(env), ...(trialInfo ? { claimUrl: trialInfo.claimUrl } : {}) });
         answer = x.answer;
         if (x.feature && !trial) ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "paywall", { feature: x.feature, companyId }));
       } catch (e) {

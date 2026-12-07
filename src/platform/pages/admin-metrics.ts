@@ -8,7 +8,7 @@ import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../../capabilities/payments/stripe-connect";
 import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/payments/stripe-fee-rebates";
-import { feeFlatFrom, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
+import { feeFlatFrom, feeFlatFromProblem, feeOverRate, percentText, FEE_BPS, type FeeOverRate } from "../../capabilities/payments/fee";
 import { mcpMetrics } from "../../mcp/mcp";
 import { trialMetrics, trialOn } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
@@ -68,21 +68,22 @@ export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
   return `<div class="warn"><p><strong>Fees returned for refunds that didn't go through</strong> (not taken back by themselves):</p><ul>${items}</ul></div>`;
 }
 
-/** Payments from the flat fee's start where Stripe took more than the
- *  company's rate (fee.ts feeOverRate): Stripe's Platform pricing rule, or
- *  a deal's rule for that account, isn't set right. */
 /** The pricing switch's preconditions (TODO.md): the $20 price behind
- *  STRIPE_PRICE_COMPANY (exclusive of tax), and the flat fee's start. */
-export function pricingWarningsHTML(o: { price: PlanPriceCheck | null; priceConfigured: boolean; flatFrom: number; tax: boolean }): string {
+ *  STRIPE_PRICE_COMPANY (exclusive of tax), and FEE_FLAT_FROM when set. */
+export function pricingWarningsHTML(o: { price: PlanPriceCheck | null; priceConfigured: boolean; flatProblem: string | null; tax: boolean }): string {
   const lines: string[] = [];
   if (o.priceConfigured && !o.price) lines.push("The Company plan's price (STRIPE_PRICE_COMPANY) couldn't be read from Stripe.");
   if (o.price && o.price.monthlyUsdCents !== PLAN_UNIT_CENTS)
-    lines.push(`STRIPE_PRICE_COMPANY (${esc(o.price.id)}) is ${o.price.monthlyUsdCents === null ? "not a monthly USD price" : esc(usd(o.price.monthlyUsdCents / 100))} a month, not $20: checkouts charge that, and /pricing shows it.`);
-  if (o.price && o.price.taxBehavior !== "exclusive") lines.push(`STRIPE_PRICE_COMPANY's tax behavior is ${esc(o.price.taxBehavior || "unspecified")}, not exclusive${o.tax ? ": Checkout with STRIPE_TAX on refuses it" : " (needed before STRIPE_TAX goes on)"}.`);
-  if (!Number.isFinite(o.flatFrom)) lines.push("The flat fee has no start (no FEE_FLAT_FROM, migration 0069 not applied): the brackets still apply, while the pages say 10%.");
+    lines.push(`STRIPE_PRICE_COMPANY (${esc(o.price.id)}) is ${o.price.monthlyUsdCents === null ? "not a monthly USD price" : esc(usd(o.price.monthlyUsdCents / 100))} a month, not $20: checkouts charge that, and /pricing and the AI say it.`);
+  if (o.price && o.price.taxBehavior !== "exclusive")
+    lines.push(`STRIPE_PRICE_COMPANY's tax behavior is ${esc(o.price.taxBehavior || "unspecified")}, not exclusive${o.tax ? ": the plan's Checkout goes without VAT until it is" : " (needed before STRIPE_TAX goes on)"}.`);
+  if (o.flatProblem) lines.push(`${esc(o.flatProblem)}: the brackets still apply, and the pages say them.`);
   return lines.length ? `<div class="warn"><p><strong>Pricing switch</strong>:</p><ul>${lines.map((l) => `<li>${l}</li>`).join("")}</ul></div>` : "";
 }
 
+/** Payments from the flat fee's start where Stripe took more than the
+ *  company's rate (fee.ts feeOverRate): Stripe's Platform pricing rule, or
+ *  a deal's rule for that account, isn't set right. */
 export function feeOverRateWarningsHTML(rows: FeeOverRate[]): string {
   if (!rows.length) return "";
   const items = rows
@@ -414,8 +415,8 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   const feeProblems = await feeReturnProblems(db).catch(() => [] as FeeReturnProblem[]);
   const rebateProblems = await feeRebateProblems(db).catch(() => [] as FeeMonthProblem[]);
   const flatFrom = await feeFlatFrom(env);
-  const pricingHtml = pricingWarningsHTML({ price: await planPriceCheck(env).catch(() => null), priceConfigured: !!(env.STRIPE_SECRET_KEY && env.STRIPE_PRICE_COMPANY), flatFrom, tax: stripeTaxOn(env) });
-  const overRate = (await feeOverRate(db, flatFrom).catch(() => [] as FeeOverRate[])).filter((r) => String(r.last) >= new Date(Date.now() - 30 * 86400_000).toISOString());
+  const pricingHtml = pricingWarningsHTML({ price: await planPriceCheck(env).catch(() => null), priceConfigured: !!(env.STRIPE_SECRET_KEY && env.STRIPE_PRICE_COMPANY), flatProblem: feeFlatFromProblem(env), tax: stripeTaxOn(env) });
+  const overRate = await feeOverRate(db, flatFrom, Date.now() - 30 * 86400_000).catch(() => [] as FeeOverRate[]);
   const reconcile = await reconcileReport(db).catch((e) => {
     console.error("reconcile report failed", String(e).slice(0, 200));
     return null;

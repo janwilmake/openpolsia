@@ -6,7 +6,7 @@ import { releaseUserMailDomains } from "../email/mail-domain";
 import { planActive, wakeCompany } from "../../platform/plan";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
 import { handleDomainSaleEvent } from "../domains/domain-sales";
-import { recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
+import { PLAN_PRICE, recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
 import { alertOwner } from "../../platform/owner-alert";
 import type { StripeSubscriptionLite } from "../../platform/trial-funnel";
 
@@ -123,6 +123,15 @@ export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIP
   return value;
 }
 
+/** The plan's price in words for the founder and the AI ("$20 a month per
+ *  company"): the price Stripe charges (STRIPE_PRICE_COMPANY), else, when it
+ *  can't be read, PLAN_PRICE. */
+export async function planPriceText(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">): Promise<string> {
+  const c = await planPriceCheck(env).catch(() => null);
+  const cents = c?.monthlyUsdCents;
+  return typeof cents === "number" && cents > 0 ? `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100} a month per company` : PLAN_PRICE;
+}
+
 /** The Checkout Session parameters for VAT (none while STRIPE_TAX is off). */
 export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
   automatic_tax?: { enabled: true };
@@ -140,13 +149,14 @@ export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
 }
 
 /** The Company plan's Checkout Session (without the customer's URLs). */
-export function planCheckoutParams(env: Pick<Env, "STRIPE_PRICE_COMPANY" | "STRIPE_TAX">, customerId: string, quantity: number, returnUrl: string, opts: { trial?: boolean } = {}) {
+export function planCheckoutParams(env: Pick<Env, "STRIPE_PRICE_COMPANY" | "STRIPE_TAX">, customerId: string, quantity: number, returnUrl: string, opts: { trial?: boolean; priceTaxExclusive?: boolean } = {}) {
   return {
     customer: customerId,
     mode: "subscription" as const,
     line_items: [{ price: env.STRIPE_PRICE_COMPANY, quantity }],
     ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
-    ...checkoutTaxParams(env),
+    // VAT only on a price that says it is exclusive of tax (Checkout refuses automatic tax otherwise)
+    ...(opts.priceTaxExclusive === false ? {} : checkoutTaxParams(env)),
     success_url: `${returnUrl}?billing=success`,
     cancel_url: `${returnUrl}?billing=cancelled`
   };
@@ -165,7 +175,8 @@ export async function createCheckoutSession(
   opts: { trial?: boolean } = {}
 ): Promise<string> {
   const stripe = getStripe(env);
-  const session = await stripe.checkout.sessions.create(planCheckoutParams(env, customerId, quantity, returnUrl, opts));
+  const check = stripeTaxOn(env) ? await planPriceCheck(env) : null;
+  const session = await stripe.checkout.sessions.create(planCheckoutParams(env, customerId, quantity, returnUrl, { ...opts, priceTaxExclusive: !stripeTaxOn(env) || check?.taxBehavior === "exclusive" }));
   return session.url!;
 }
 

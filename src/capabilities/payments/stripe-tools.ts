@@ -47,8 +47,8 @@ import {
   type PaymentsSummary,
   type FeeMonthLine
 } from "./stripe-connect";
-import { BIG_VOLUME_TEXT, FEE_BPS, FEE_TEXT, feeText } from "./fee";
-import { bracketNote } from "./fee-tiers";
+import { BIG_VOLUME_TEXT, FEE_BPS, FEE_TEXT, flatFeeOn, feeText } from "./fee";
+import { BRACKETS_TEXT, bracketNote } from "./fee-tiers";
 import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "../files/images";
 import { filePathError } from "../files/files";
@@ -638,13 +638,15 @@ export function stripeTools(c: StripeToolsContext) {
         const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000, timeoutMs: 5_000 });
         const s = await paymentsSummary(env, c.companyId);
         const note = await bracketNote(env);
+        // Before the switch (no FEE_FLAT_FROM): the brackets are the fee
+        const flat = flatFeeOn(env);
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: liveModeText(s),
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
-          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes and after the month (what Stripe took above the fee); net is what goes to the founder. OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}`,
+          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else an estimate), less what went back on refunds and lost disputes and after the month (what Stripe took above the fee); net is what goes to the founder. ${flat ? `OpenPolsia's fee: ${feeText(s.feeBps)}, taken by Stripe from each payment.${s.feeBps === FEE_BPS ? ` ${BIG_VOLUME_TEXT}.` : ""}${note ? ` ${note}` : ""}` : `OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${BRACKETS_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`}`,
           ...(s.pastMonths.live.length || s.pastMonths.test.length
             ? { feeLastMonths: [...s.pastMonths.live.map((l) => pastMonthText("live", l)), ...s.pastMonths.test.map((l) => pastMonthText("test", l))] }
             : {}),
@@ -684,7 +686,7 @@ export function stripeTools(c: StripeToolsContext) {
           {
             kind: "decision",
             title: `Take payments: verify with Stripe (about ${ONBOARDING_MINUTES} minutes)`,
-            body: `Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${FEE_TEXT}; the rest goes to your bank.`,
+            body: `Stripe needs a few details once before customers can pay you for real: your name, date of birth, address, phone, bank account, what you sell and a support phone. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}; the rest goes to your bank.`,
             payload: { country: cc, _action: STRIPE_ONBOARD_ACTION }
           },
           "operator",

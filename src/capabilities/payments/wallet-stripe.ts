@@ -455,7 +455,8 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
       // so a partial dispute debits its share of the credit
       const ours = await env.DB.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE ref = ?`).bind(`pi:${pi}`).first();
       if (!ours) return false;
-      const paid = Number((await walletStripe.payment(env, pi)).amount_received) || 0;
+      // (only with VAT on: without it the payment is the credit; a failed read debits as before)
+      const paid = stripeTaxOn(env) ? Number((await walletStripe.payment(env, pi).catch(() => null))?.amount_received) || 0 : 0;
       const r = await debitDispute(env.DB, { paymentIntent: pi, dispute: String(o.id), cents: Number(o.amount) || 0, paidCents: paid });
       if (r) await notifyCompanies(env, r.userId);
       return !!r;

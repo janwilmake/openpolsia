@@ -558,6 +558,8 @@ await test("STRIPE_TAX on: the plan's and top-ups' Checkout add VAT (billing add
   const taxParams = { automatic_tax: { enabled: true }, billing_address_collection: "required", tax_id_collection: { enabled: true }, customer_update: { address: "auto", name: "auto" } };
   assert.deepEqual(checkoutTaxParams(on), taxParams);
   const plan = planCheckoutParams({ ...on, STRIPE_PRICE_COMPANY: "price_company20" }, "cus_ada", 1, "https://firmkit.cc/billing");
+  const notExclusive = planCheckoutParams({ ...on, STRIPE_PRICE_COMPANY: "price_company50" }, "cus_ada", 1, "https://firmkit.cc/billing", { priceTaxExclusive: false });
+  assert.equal((notExclusive as any).automatic_tax, undefined, "a price without tax behavior exclusive: no automatic tax (Checkout would refuse it)");
   assert.deepEqual({ ...plan, success_url: undefined, cancel_url: undefined }, { customer: "cus_ada", mode: "subscription", line_items: [{ price: "price_company20", quantity: 1 }], ...taxParams, success_url: undefined, cancel_url: undefined });
   const top = topUpSessionParams(on, { customer: "cus_ada", cents: 2500, userId: "u1", saveCard: true, returnUrl: "https://firmkit.cc/dashboard", brand });
   assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit", tax_code: "txcd_10103001" }, tax_behavior: "exclusive" });

@@ -353,16 +353,20 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.ok(!pricing.includes("{{"), "no marker left");
   assert.match(pricing, /<dt>Which currency\?<\/dt>\s*<dd>All prices are in US dollars\.<\/dd>/);
   assert.match(pricing, /3-day free trial/);
-  assert.match(pricing, /10% of each payment, at least €0\.30 \(never more than the payment\), Stripe's own fees included/);
+  // Before the switch (no FEE_FLAT_FROM here): the brackets, as before; the flat fee only once it starts
+  assert.match(pricing, /A fee by your company's revenue in a calendar month: 20% of the first €100/);
+  assert.match(pricing, /Payments with Stripe in your apps: 20% of the first €100 a month/);
+  assert.ok(!pricing.includes("<!--if:") && !/at least €0\.30/.test(pricing), "no flat fee before the switch");
   assert.match(pricing, /Selling more than \$10,000 a month\?<\/dt>\s*<dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
-  assert.ok(!/20% of the first €100/.test(pricing), "no brackets");
+  assert.ok(!pricing.includes("{{"), "no marker left");
   assert.match(pricing, /up to \$1 a month/);
   assert.match(pricing, /\$10 a month included per company, then from your prepaid wallet/);
   // The terms name the flat fee's start (here no migration 0069: not known yet), never a placeholder
   const termsHtml = await (await call("/terms")).text();
   assert.ok(!termsHtml.includes("{{"), "no placeholder left");
   assert.match(termsHtml, /We don't charge VAT on our prices yet\./, "VAT only once STRIPE_TAX is on");
-  assert.match(termsHtml, /10% of each payment a company takes, at least €0\.30 \(or about the same in\s+the payment's currency\) and never more than the payment, for payments made from the date we announce by email/);
+  assert.match(termsHtml, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month/, "the brackets until the switch");
+  assert.ok(!termsHtml.includes("<!--if:") && !/at least €0\.30/.test(termsHtml));
   // The landing page and pricing: the same GitHub pill in the menu
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
   assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));

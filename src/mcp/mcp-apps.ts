@@ -66,6 +66,7 @@ import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
 import { analyticsSummary } from "../capabilities/analytics/analytics";
 import { appRules, changeAppRule, paymentsSummary, type RevenueLine } from "../capabilities/payments/stripe-connect";
+import { planPriceText } from "../capabilities/payments/stripe";
 import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
 import { getPlan, isInactive } from "../platform/plan";
@@ -1103,17 +1104,18 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
     usage: inDo.usage
   };
-  return answer(overviewText(data), data);
+  // While trialing: the price Stripe charges after it (stripe.ts planPriceText)
+  return answer(overviewText(data, trialEndsAt && x.env ? await planPriceText(x.env) : PLAN_PRICE), data);
 }
 
 const money = (lines: { currency: string; gross: number; fee: number; net: number; payments: number }[]) =>
   lines.map((r) => `${moneyText(r.gross, r.currency)} from ${r.payments} payment${r.payments === 1 ? "" : "s"} (fee ${moneyText(r.fee, r.currency)}, net ${moneyText(r.net, r.currency)})`).join("; ");
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 
-function overviewText(d: any): string {
+function overviewText(d: any, price = PLAN_PRICE): string {
   const ends = trialEndsIn(d.plan.trialEndsAt);
   const plan = d.plan.subscribed
-    ? `${ends ? `on the trial (${ends}; then ${PLAN_PRICE}, or back to the free plan: apps with code pause, the own domain goes)` : "subscribed"} (covers ${d.plan.companiesCovered} compan${d.plan.companiesCovered === 1 ? "y" : "ies"}), this one ${d.plan.active ? "active" : "inactive: activateCompany"}`
+    ? `${ends ? `on the trial (${ends}; then ${price}, or back to the free plan: apps with code pause, the own domain goes)` : "subscribed"} (covers ${d.plan.companiesCovered} compan${d.plan.companiesCovered === 1 ? "y" : "ies"}), this one ${d.plan.active ? "active" : "inactive: activateCompany"}`
     : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
   const lines = [`${d.company.name} (${d.company.slug}) · ${plan}`, "", "Apps (last 7 days):"];
   for (const a of d.apps as AppLine[]) {

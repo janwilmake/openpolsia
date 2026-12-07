@@ -33,9 +33,9 @@ import { alertOwner } from "../../platform/owner-alert";
 /** The daily check (worker.ts): new payments (the last 2 days) where Stripe
  *  took more than the fee email the owner, at most once a day. The monthly
  *  check gives the difference back after the month either way. */
-export async function feeOverRateAlert(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY" | "FEE_FLAT_FROM">, nowMs = Date.now()): Promise<boolean> {
+export async function feeOverRateAlert(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY" | "FEE_FLAT_FROM" | "FEE_TIERS_FROM">, nowMs = Date.now()): Promise<boolean> {
   const since = new Date(nowMs - 2 * 86400_000).toISOString();
-  const rows = (await feeOverRate(env.DB, await feeFlatFrom(env))).filter((r) => String(r.last) >= since);
+  const rows = await feeOverRate(env.DB, await feeFlatFrom(env), Date.parse(since));
   if (!rows.length) return false;
   const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const items = rows
@@ -64,6 +64,11 @@ export const FEE_TEXT = "10% of each payment (at least €0.30), Stripe's fees i
 
 /** The least fee on one payment in this currency (smallest unit; 0: none) */
 export const feeMinOf = (currency: string) => FEE_MIN[String(currency || "").toLowerCase()] ?? 0;
+/** A currency whose minimum is known (FEE_MIN): only its payments are checked
+ *  against their own fee (the monthly check, /admin/metrics); another one
+ *  could have a minimum in Stripe's rule we don't know, so nothing is refunded
+ *  or flagged for it on a guess. */
+export const feeCurrencyKnown = (currency: string) => Object.prototype.hasOwnProperty.call(FEE_MIN, String(currency || "").toLowerCase());
 
 /** OpenPolsia's fee on one payment of `amount` (smallest unit): `bps` of
  *  it rounded up, at least the currency's minimum, never more than the
@@ -80,28 +85,34 @@ export const FEE_NOTICE_DAYS = 30;
 /** "10%", "7.5%" */
 export const percentText = (bps: number) => `${Math.round(bps) / 100}%`;
 
-let flatStartCache: number | null = null;
-/** For the tests: read the start again. */
-export const forgetFeeFlatFrom = () => (flatStartCache = null);
+/** What is wrong with FEE_FLAT_FROM, or null (unset is fine: no switch yet).
+ *  Not a time, or before the first bracket month (FEE_TIERS_FROM): it
+ *  counts as unset, and /admin/metrics says so. */
+export function feeFlatFromProblem(env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FROM">): string | null {
+  const raw = String(env.FEE_FLAT_FROM || "").trim();
+  if (!raw) return null;
+  const v = Date.parse(raw);
+  if (!Number.isFinite(v)) return `FEE_FLAT_FROM (${raw.slice(0, 40)}) isn't a time: the flat fee hasn't started`;
+  const tiers = String(env.FEE_TIERS_FROM || "").trim();
+  const tiersStart = /^\d{4}-\d{2}$/.test(tiers) ? Date.parse(`${tiers}-01T00:00:00Z`) : NaN;
+  if (Number.isFinite(tiersStart) && v < tiersStart) return `FEE_FLAT_FROM (${raw.slice(0, 40)}) is before FEE_TIERS_FROM (${tiers}): the flat fee hasn't started`;
+  return null;
+}
 
 /** From when (unix seconds) the flat fee applies: the FEE_FLAT_FROM var (an
- *  ISO time: when Stripe's Platform pricing rule became 10%), else the time
- *  migration 0069 ran. When neither can be read: never (Infinity), so the
- *  brackets go on as before. */
-export async function feeFlatFrom(env: Pick<Env, "DB" | "FEE_FLAT_FROM">): Promise<number> {
-  const v = Date.parse(env.FEE_FLAT_FROM || "");
-  if (Number.isFinite(v)) return v / 1000;
-  if (flatStartCache !== null) return flatStartCache;
-  try {
-    const row = await env.DB.prepare("SELECT at FROM stripe_fee_flat_start WHERE id = 1").first<{ at: string }>();
-    const at = Date.parse(row?.at || "");
-    if (!Number.isFinite(at)) throw new Error("no start time");
-    return (flatStartCache = at / 1000);
-  } catch (e) {
-    console.error("stripe flat fee: no start time (migration 0069?); the brackets go on", String(e).slice(0, 200));
-    return Infinity;
-  }
+ *  ISO time: the minute Stripe's Platform pricing rule changed, set in the
+ *  deploy). Unset, not a time, or before FEE_TIERS_FROM: never (Infinity),
+ *  so the brackets go on and the pages keep saying them. */
+export function flatStartOf(env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FROM">): number {
+  if (!String(env.FEE_FLAT_FROM || "").trim() || feeFlatFromProblem(env)) return Infinity;
+  return Date.parse(String(env.FEE_FLAT_FROM).trim()) / 1000;
 }
+/** flatStartOf, for the callers that await it */
+export async function feeFlatFrom(env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FROM">): Promise<number> {
+  return flatStartOf(env);
+}
+/** The flat fee is what founders are told now: its start is set and has come. */
+export const flatFeeOn = (env: Pick<Env, "FEE_FLAT_FROM" | "FEE_TIERS_FROM">, nowMs = Date.now()) => flatStartOf(env) * 1000 <= nowMs;
 
 /** A company's own rate (basis points) when the owner set one, else null. */
 export async function companyFeeOverride(db: D1Database, companyId: string): Promise<number | null> {
@@ -137,7 +148,7 @@ export interface FeeOverRate {
  *  that account) isn't set as it should be. For /admin/metrics. In the
  *  bracket months the monthly check gives back what was taken above the
  *  month's fee; after them nothing does by itself. */
-export async function feeOverRate(db: D1Database, flatFrom: number): Promise<FeeOverRate[]> {
+export async function feeOverRate(db: D1Database, flatFrom: number, sinceMs = 0): Promise<FeeOverRate[]> {
   if (!Number.isFinite(flatFrom)) return [];
   // paymentFee in SQL: the rate rounded up, at least the currency's minimum, at most the payment
   const min = `(CASE lower(s.currency) ${Object.entries(FEE_MIN)
@@ -149,10 +160,10 @@ export async function feeOverRate(db: D1Database, flatFrom: number): Promise<Fee
     .prepare(
       `SELECT s.company_id, s.mode, s.currency, COUNT(*) AS payments, SUM(s.fee - ${due}) AS over, MAX(s.created_at) AS last
        FROM stripe_charge s LEFT JOIN "company" c ON c.id = s.company_id
-       WHERE s.created_at >= ?1 AND s.fee IS NOT NULL AND s.captured > 0 AND s.fee > ${due} + 1
+       WHERE s.created_at >= ?1 AND lower(s.currency) IN (${Object.keys(FEE_MIN).map((c) => `'${c.replace(/[^a-z]/g, "")}'`).join(", ")}) AND s.fee IS NOT NULL AND s.captured > 0 AND s.fee > ${due} + 1
        GROUP BY s.company_id, s.mode, s.currency ORDER BY last DESC LIMIT 50`
     )
-    .bind(new Date(flatFrom * 1000).toISOString())
+    .bind(new Date(Math.max(flatFrom * 1000, sinceMs)).toISOString())
     .all<FeeOverRate>();
   return results || [];
 }
