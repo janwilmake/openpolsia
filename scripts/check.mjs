@@ -46,6 +46,7 @@ const TESTS = {
   trash: ["trash-test"],
   usage: ["usage-test"],
   wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts)
   "weekly-review": ["weekly-review-test"], // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"] // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard

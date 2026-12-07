@@ -1,3 +1,4 @@
+import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, googleSignInRedirect } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
@@ -332,6 +333,8 @@ export default {
       // Agent trials not claimed in time: deleted, hourly, in batches within
       // a time budget (mcp-trial.ts)
       ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
+      // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
+      ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
   },
 

@@ -1,0 +1,73 @@
+// The welcome email: a founder connected (their first MCP connection ever)
+// and made no call in the first hour. In Claude a new connector waits for
+// the founder to type; half of new connections never did (7 Dec 2026). One
+// email per founder, ever, with a first message to paste. Text approved by
+// Jan on 7 Dec 2026. Hourly cron; not for agent trials or connection
+// tokens, eval companies' founders, placeholder addresses, or founders who
+// stopped our reminders (weekly_review_stop). Replies go to a person.
+import { brandOf } from "./brand";
+import { reserveDailyLimit } from "./caps";
+import { sendPlatformEmail } from "../capabilities/email/mail";
+import type { Env } from "./types";
+
+/** No call for this long after connecting: the email */
+export const WELCOME_AFTER_MS = 60 * 60_000;
+/** Connections older than this are left alone (the feature's start, and a missed run) */
+export const WELCOME_WINDOW_MS = 6 * 3600_000;
+/** At most this many a run and a day */
+const PER_RUN = 50;
+const PER_DAY = 300;
+export const WELCOME_REPLY_TO = "jan@firmkit.cc";
+
+/** A client's name as the text shows it: plain, short; else "your AI". */
+export function clientLabel(name: string | null | undefined): string {
+  const s = String(name || "").replace(/[^\p{L}\p{N} ._()&+-]/gu, "").trim().slice(0, 40);
+  return s || "your AI";
+}
+
+export function welcomeEmail(brandName: string, client: string): { subject: string; text: string } {
+  return {
+    subject: "You're connected: here's your first message",
+    text: `You added ${brandName} to ${client}. Paste this into a new chat to start:
+
+"Start a company for my idea: [your idea]. Put a landing page live."
+
+In a few minutes you'll have a name, a website and a sign-up form. Stuck? Just reply to this email.
+`
+  };
+}
+
+export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY">, now = Date.now()): Promise<number> {
+  if (!env.RESEND_API_KEY) return 0;
+  const rows =
+    (
+      await env.DB.prepare(
+        `SELECT g.id, g.user_id, g.client_name, u.email, u.brand
+           FROM mcp_grant g JOIN "user" u ON u.id = g.user_id
+          WHERE g.created_at <= ?1 AND g.created_at >= ?2
+            AND g.client_id NOT IN ('agent-trial', 'connection-token')
+            AND g.created_at = (SELECT MIN(created_at) FROM mcp_grant x WHERE x.user_id = g.user_id)
+            AND NOT EXISTS (SELECT 1 FROM mcp_call m JOIN mcp_grant y ON y.id = m.grant_id WHERE y.user_id = g.user_id)
+            AND NOT EXISTS (SELECT 1 FROM connect_welcome w WHERE w.user_id = g.user_id)
+            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = g.user_id)
+            AND NOT EXISTS (SELECT 1 FROM "company" c JOIN eval_company e ON e.id = c.id WHERE c.user_id = g.user_id)
+            AND u.email IS NOT NULL AND u.email NOT LIKE '%@trial.invalid'
+          LIMIT ${PER_RUN}`
+      )
+        .bind(new Date(now - WELCOME_AFTER_MS).toISOString(), new Date(now - WELCOME_WINDOW_MS).toISOString())
+        .all<{ id: string; user_id: string; client_name: string | null; email: string; brand: string | null }>()
+    ).results ?? [];
+  let sent = 0;
+  for (const r of rows) {
+    if (!(await reserveDailyLimit(env.DB, "connect_welcome_email", PER_DAY))) break;
+    // Claimed first: a second run never sends it again
+    const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO connect_welcome (user_id, grant_id, sent_at) VALUES (?, ?, ?) RETURNING user_id`)
+      .bind(r.user_id, r.id, new Date(now).toISOString())
+      .first();
+    if (!claimed) continue;
+    const brand = brandOf(r.brand);
+    const mail = welcomeEmail(brand.name, clientLabel(r.client_name));
+    if (await sendPlatformEmail(env.RESEND_API_KEY, { to: r.email, ...mail, brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `connect-welcome:${r.user_id}`)) sent++;
+  }
+  return sent;
+}
