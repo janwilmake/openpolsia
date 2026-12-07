@@ -2,24 +2,31 @@
 
 What waits on whom. Updated by Claude at the end of every work session; last update 8 Dec 2026 (recipe batch D; Sign in with Google for apps; multiplayer step 1; pricing merged, inert until the switch; the handover recipe; the agency model: payments and domains in the client's name).
 
-## ADS (top priority, Jan)
+## ADS (top priority, Jan): Google, Microsoft, Snapchat, Meta and TikTok live this month (by 31 Dec 2026)
 
-First-party paid ads: the founder's AI runs ads on **our** ad accounts (the BV resells an "ad management service"), paid from the Firmkit wallet, each campaign approved on a card, with caps and a kill switch. The founder never signs up at an ad network. Research, sources and the legal points: [`research/ads.md`](research/ads.md). In order:
+First-party paid ads: the founder's AI runs ads on **our** ad accounts (the BV resells an "ad management service"), paid from the Firmkit wallet (network spend + 10%), each campaign approved on a card, with caps and a kill switch. The founder never signs up at an ad network. Research: [`research/ads.md`](research/ads.md); the build: [`research/ads-build.md`](research/ads-build.md).
 
-1. [ ] **Entity**: decide with the accountant: W (the existing BV) or a new BV; also the VAT on ad resale and on wallet top-ups. Open **every ad account in the BV's name** from day one (moving verified ad accounts later is painful).
-2. [ ] **TikTok**: API for Business access; ask the account manager for the Business Center's ad-account limit (unpublished) and the prepaid balance.
-3. [ ] **Snapchat**: ask Snap for the Public Profile API allowlist (or whether one shared Firmkit profile is fine) and the ad-account cap.
-4. [ ] **Meta**: Business Verification of the BV (a new Business portfolio with a clean admin profile, **not** your restricted personal account), then ask the Meta rep for 2-tier access, a credit line and Page creation.
-5. [ ] **Microsoft**: ask for the Aggregator role, and whether client identity verification can be done by the client (a link) or inherited.
-6. [ ] **Google**: create the manager account (MCC) now so spend history builds (client-account creation needs >$1,000 spend); the rest later.
-7. [ ] **Fee**: confirm 10% of ad spend (the same as the sales fee).
+**December goal = launch mode**: every network runs real campaigns for paying companies, on our own accounts (a shared account per network where per-company accounts aren't open to us yet), small caps per company, our own identity where the network needs one (Meta Page, Snap Public Profile). Scaling to thousands (a client account per company, credit lines, 2-tier, Aggregator) follows in Q1 as the networks grant it.
 
-The rule: ads must scale programmatically to thousands of founders on our accounts; a step the founder can do is fine, a step only we can do by hand is not ([`research/ads.md`](research/ads.md), "Scale to thousands"). Dropped: Reddit, LinkedIn, X, Pinterest. Later: Paved.
+Decided (7 Dec): **the BV runs ads** (all ad accounts, payment methods and invoices in its name). No accountant: Claude researches VAT, payments law, consumer law, the networks' terms and fraud rules, and drafts the terms (running). Note: the current terms name W, a sole proprietorship, as the contracting party, so the ads (or the whole platform) need the BV as the seller, and its wallet money in the BV's hands.
 
-**Built (8 Dec, Claude)**: the core and the Google, Meta and Snapchat adapters (Microsoft and TikTok as stubs), tools `ads` and `adCampaign`, skill `run-ads`, a confirm link per campaign, the wallet reservation and release, network spend + 10%, caps, kill switch (`ADS_KILL`), real spend only with `ADS_LIVE` (off). Open to the Firmkit company only (`ADS`). What it does and how: [`research/ads-build.md`](research/ads-build.md). Waits on:
+Where each network is, and what's left:
 
-- [ ] **Jan**: our Facebook Page for ads (`META_ADS_PAGE_ID`); billing on the Google client account(s); Snap's Public Profile allowlist (then `SNAP_ADS_PROFILE_ID`); confirm the 10% fee; the lawyer on the DSA "payor"; then `ADS_LIVE` = `1` and `ADS` wider.
-- [ ] **Claude**: TikTok's adapter once its review passes; Microsoft once there is an Azure directory; the company identity's documents section for networks that need them.
+| Network | Access now | Left for December |
+|---|---|---|
+| Google | MCC 634-655-5786, API Explorer, Basic applied (brand verified 7 Dec), shared client account 615-454-2647, adapter built | billing on 615-454-2647 (Jan); Google advertiser verification of the BV when asked |
+| Microsoft | account 189418403, developer token, Entra app "Firmkit Ads" | adapter + admin OAuth (Claude, follow-up PR); consent click; billing (Jan). Aggregator role later |
+| Meta | system user token, ad account 377489783302502, adapter built | Business Verification of the BV; our Page (`META_ADS_PAGE_ID`); billing (Jan). 2-tier + credit line later |
+| Snapchat | org + OAuth app, adapter built | consent click (refresh token); Public Profile allowlist via the Ads Manager chat, else one shared Firmkit profile; billing (Jan) |
+| TikTok | Business Center; developer profile in review; sales contacted | Marketing API app once the review passes, adapter (Claude); prepaid balance. The riskiest: depends on TikTok's review speed |
+
+In order:
+
+1. [ ] **This week** (due 13 Dec): PR #265 merged and live (Claude); Microsoft adapter (Claude); Snap and Microsoft consent clicks (Jan + Claude); payment methods on all four accounts, in the BV's name with its VAT number (Jan); Meta Business Verification and the Page (Jan); the legal, VAT and network-terms research done and the terms drafted (Claude).
+2. [ ] **Next week** (due 20 Dec): the terms with the BV as the seller of ads live (Jan approves); the BV collects the ad money (its own Stripe account or the platform moves to the BV, per the research); the fraud rules in the product; `ADS_LIVE` on for the Firmkit company, one small real campaign per network (about $50 each) end to end.
+3. [ ] **Before 31 Dec**: `ADS` open to every paid company with low caps for new companies; TikTok as soon as its access comes.
+
+**Built (8 Dec, Claude)**: the core and the Google, Meta and Snapchat adapters (Microsoft and TikTok as stubs), tools `ads` and `adCampaign`, skill `run-ads`, a confirm link per campaign, the wallet reservation and release, network spend + 10%, caps, kill switch (`ADS_KILL`), real spend only with `ADS_LIVE` (off). Open to the Firmkit company only (`ADS`). Dropped networks: Reddit, LinkedIn, X, Pinterest. Later: Paved.
 
 ## URGENT (Jan)
 
