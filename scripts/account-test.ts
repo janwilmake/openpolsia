@@ -427,6 +427,8 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   // Another address that ends in hers, another case, and a company she wasn't in
   run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u2', 'dave@example.com', 'Claude', 'sendMail', 'to jolive@example.com, cc OLIVE@example.com', 1)`, nowIso);
   run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'cz', 'mcp', 'u9', 'zed@example.com', 'Claude', 'sendMail', 'to olive@example.com', 1)`, nowIso);
+  run(`INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, at, updated_at) VALUES ('n1', 'u1', 'olive@example.com', 'openpolsia', 'a', 'delivered', ?, ?)`, nowIso, nowIso);
+  run(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u1', 'tv1', 'accepted', 'consent', ?)`, nowIso);
   const res = await call(deleteLink, form(cookie, "confirm=+olive%40example.com+"));
   const html = await res.text();
   assert.equal(res.status, 200, html);
@@ -454,6 +456,8 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   assert.equal(q(`SELECT detail FROM company_audit WHERE company_id = 'cz'`)[0].detail, "to olive@example.com", "a company she wasn't in: untouched");
   assert.equal(q(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = 'u1'`)[0].n, 4, "bookkeeping kept");
   assert.equal(q(`SELECT COUNT(*) AS n FROM user_billing WHERE user_id = 'u1'`)[0].n, 1);
+  assert.equal(q(`SELECT email FROM notice_send WHERE user_id = 'u1'`)[0].email, "deleted account", "the notice's record stays, without the address");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM user_terms WHERE user_id = 'u1'`)[0].n, 1, "which terms they accepted stays");
   const log = q(`SELECT * FROM account_deletion WHERE user_id = 'u1'`)[0];
   assert.ok(log.done_at);
   assert.equal(log.companies, 2);
