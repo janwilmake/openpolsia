@@ -418,6 +418,17 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
   if (extra.length) return fail(`Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`);
+  // An eval run's grant stays on its eval company: a company made here
+  // wouldn't be an eval company (its mail would really go out), and a
+  // company named in the call must be its own
+  if (isEvalGrant(state.grant)) {
+    if (name === "switchCompany" || name === "createCompany") return fail("This is an eval run's connection: it works only on its eval company.");
+    for (const ref of [a.company, a.replace]) {
+      if (ref === undefined || ref === null) continue;
+      const c = await findCompany(db, userId, ref);
+      if (!c || c.id !== state.grant.company_id) return notFound(ref);
+    }
+  }
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
@@ -438,11 +449,6 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     );
   }
 
-  // An eval run's grant stays on its eval company: a company made here
-  // wouldn't be an eval company (its mail would really go out)
-  if (isEvalGrant(state.grant) && (name === "switchCompany" || name === "createCompany")) {
-    return fail("This is an eval run's connection: it works only on its eval company.");
-  }
   switch (name) {
     case "listCompanies": {
       const plan = await getPlan(env, userId);

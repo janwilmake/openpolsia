@@ -2925,6 +2925,10 @@ await test("an eval run's token (admin API) stays on its eval company: no switch
   assert.deepEqual(l.json.companies.map((c: any) => c.slug), ["alpha"], "lists only its company");
   const other = await sessionTool(token, s, "listMail", { company: "beta" });
   assert.equal(other.isError, true, "another company by argument: refused");
+  for (const [tool, args] of [["members", { action: "list", company: "beta" }], ["wallet", { company: "beta" }], ["activateCompany", { company: "beta" }], ["deleteCompany", { company: "beta" }]] as const) {
+    const r = await sessionTool(token, s, tool, args);
+    assert.equal(r.isError, true, `${tool} on another company: refused`);
+  }
   assert.equal(await workingOn(token, s), "a1");
   await revokeEvalGrants(DB, "a1");
   assert.equal((await rpc(token, ping, { "mcp-session-id": s })).status, 401, "revoked with its company");

@@ -17,7 +17,8 @@
 // the eval owner, pinned to the company), then one `claude -p` per chat
 // step (the later steps resume the session) in an empty folder, with no
 // built-in tools, skills, settings or CLAUDE.md: only the connector. Mail
-// from eval companies is never sent (evals.ts). Task steps (the old company
+// from eval companies is never sent (evals.ts; member invites and handovers
+// of an eval token neither, mcp-members.ts). Task steps (the old company
 // AI's) are skipped.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -203,14 +204,14 @@ async function runScenario(file, o) {
     writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: { type: "http", url: mcp, headers: { Authorization: `Bearer ${token}` } } } }), { mode: 0o600 });
     const sessionId = randomUUID();
     const runs = [];
-    let started = false;
+    let chatStarted = false;
     for (const [i, step] of s.steps.entries()) {
       if (step.kind !== "chat") {
         runs.push({ text: "", toolCalls: [], costUsd: 0, errors: [`step ${i + 1}: task steps aren't run here (the company AI is gone)`] });
         continue;
       }
-      runs.push(await claudeTurn({ message: step.message, sessionId, resume: started, mcpConfig, model: o.model, cwd, minutes: o.stepMinutes }));
-      started = true;
+      runs.push(await claudeTurn({ message: step.message, sessionId, resume: chatStarted, mcpConfig, model: o.model, cwd, minutes: o.stepMinutes }));
+      chatStarted = true;
     }
     rmSync(mcpConfig, { force: true });
     const docErrors = [];
