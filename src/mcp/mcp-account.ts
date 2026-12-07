@@ -613,7 +613,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
 
     case "connectionToken": {
-      const label = typeof a.label === "string" ? a.label.replace(/[\u0000-\u001f\u007f<>"]/g, "").trim().slice(0, 40) : "";
+      const label = typeof a.label === "string" ? a.label.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>"]/g, "").trim().slice(0, 40) : "";
       if (!label) return fail("label: the app the token is for, e.g. Genspark.");
       if (!(await reserveDailyLimit(db, `mcp_token_link:${state.grant.id}`, TOKEN_LINKS_PER_DAY))) {
         return fail(`Limit: ${TOKEN_LINKS_PER_DAY} token links a day. Try again tomorrow (UTC).`);
@@ -753,7 +753,11 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
   // The same issuer as /mcp on this host (the token is for that resource)
   const issuer = issuerOf(env, url);
   const made = await createConnectionToken(env.DB, userId, used.label, issuer);
-  if (!made) return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, revokeConnection), then ask for a new link.", 409);
+  if (!made) {
+    // Not used up: the founder revokes one and opens the same link again
+    await env.DB.prepare(`UPDATE mcp_token_link SET used_at = NULL WHERE token_hash = ? AND user_id = ?`).bind(hash, userId).run();
+    return pageOf("Too many connections", "Your account has the most connections it can have. Revoke one (listConnections, revokeConnection), then open this link again.", 409);
+  }
   return new Response(tokenShownPageHTML(used.label, made.token, resourceOf(issuer)), { headers: CONSENT_HEADERS });
 }
 
