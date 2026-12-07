@@ -529,8 +529,11 @@ async function readText(d: MeetEventDeps, meeting: MeetingRow, name: string): Pr
 }
 
 /** RealtimeKit's transcript CSV ("start ms","peer","user","custom","name","text") as lines. */
-export function transcriptLines(csv: string): string[] {
+export function transcriptLines(csv: string, sessionStartMs?: number): string[] {
   const out: string[] = [];
+  // RealtimeKit writes the start as a time (epoch ms), the docs as an
+  // offset: either way, minutes and seconds from the call's start
+  let base: number | null = null;
   for (const line of csv.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const cells: string[] = [];
@@ -548,7 +551,9 @@ export function transcriptLines(csv: string): string[] {
     }
     cells.push(cur);
     if (cells.length < 6) continue;
-    const ms = Number(cells[0]);
+    const raw = Number(cells[0]);
+    if (base === null && Number.isFinite(raw)) base = raw > 1e11 ? (sessionStartMs && sessionStartMs <= raw ? sessionStartMs : raw) : 0;
+    const ms = Number.isFinite(raw) ? Math.max(0, raw - (base || 0)) : NaN;
     const t = Number.isFinite(ms) ? `${String(Math.floor(ms / 60000)).padStart(2, "0")}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, "0")}` : "";
     const text = cells.slice(5).join(",").replace(/\s+/g, " ").trim();
     if (text) out.push(`**${cells[4].replace(/[*_`\[\]]/g, "").slice(0, 60) || "Someone"}**${t ? ` (${t})` : ""}: ${text}`);
@@ -586,7 +591,7 @@ async function writeNotes(d: MeetEventDeps, meeting: MeetingRow, sessionId: stri
     startedAt: s?.started_at || null,
     minutes: Math.round(ms / 60_000),
     people: names,
-    transcript: transcript ? transcriptLines(transcript).join("\n\n") : null,
+    transcript: transcript ? transcriptLines(transcript, Date.parse(s?.started_at || "") || undefined).join("\n\n") : null,
     summary,
     // The follow-up draft is made from the summary, once
     followUp: summary && !s?.follow_up_done ? followUp : null,

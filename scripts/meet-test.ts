@@ -648,6 +648,10 @@ await test("notes: transcript and summary kept in the company's files; the notes
 
 await test("transcriptLines: RealtimeKit's CSV, quotes and commas in the text", () => {
   assert.deepEqual(transcriptLines('"0","p","u","c","A*n_n","x, y"\n\nbad line\n'), ["**Ann** (00:00): x, y"]);
+  // As RealtimeKit really writes it (seen live): epoch ms, from the session's start
+  const start = Date.parse("2026-12-07T20:53:50.484Z");
+  assert.deepEqual(transcriptLines(`"${start + 46_000}","p","u","c","Bot","You"\n"${start + 125_000}","p","u","c","Bot","Bye"`, start), ["**Bot** (00:46): You", "**Bot** (02:05): Bye"]);
+  assert.deepEqual(transcriptLines(`"${start + 46_000}","p","u","c","Bot","You"`), ["**Bot** (00:00): You"], "without the start: from the first line");
 });
 
 await test("delivery: to the app that made the meeting; a failure is tried again by the cron, then given up; an app that takes no events is left alone", async () => {
