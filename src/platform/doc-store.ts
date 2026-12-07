@@ -145,6 +145,8 @@ export const DOC_REV_SQL = `
 /** The source of a document an outside agent wrote or uploaded (MCP):
  *  readFile gives it between untrusted markers, like a download. */
 export const MCP_DOC_SOURCE = "mcp";
+/** The source of a call's notes (meet-notes.ts): the guests' words, untrusted. */
+export const MEET_DOC_SOURCE = "meeting";
 
 /** Mark documents as written by an outside agent (after the write: any
  *  other write clears the mark, see the trigger). */

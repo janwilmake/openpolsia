@@ -15,7 +15,7 @@ import type { ToolContext } from "./context";
 export function readSkillTool(ctx: ToolContext) {
   return tool({
     description:
-      "The know-how for the founder's work, as step-by-step instructions to follow: start-my-business, grow, launch, add-booking, add-phone, weekly-review, answer-email, setup-routines, client-work. Use it when your client doesn't load this server's skills itself. Without skill: what each one is for; with skill: its instructions (SKILL.md) and its other files; with file: one of those files.",
+      "The know-how for the founder's work, as step-by-step instructions to follow: start-my-business, grow, launch, add-booking, add-meetings, add-phone, weekly-review, answer-email, setup-routines, client-work. Use it when your client doesn't load this server's skills itself. Without skill: what each one is for; with skill: its instructions (SKILL.md) and its other files; with file: one of those files.",
     inputSchema: z.object({
       skill: z.enum(SKILL_NAMES).optional().describe("Which skill (whoami's nextSkill says which fits now)"),
       file: z.string().optional().describe("One of the skill's other files, as its SKILL.md names it (e.g. landing-page.md)")

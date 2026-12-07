@@ -505,7 +505,7 @@ export interface CardView {
   tag: string;
   title: string;
   body: string;
-  from: "OpenPolsia" | "customer email" | "connected agent";
+  from: "OpenPolsia" | "customer email" | "connected agent" | "a call";
   /** sending: being sent or run now (no buttons) */
   status: string;
   approve: { label: string; does: string };
@@ -598,8 +598,9 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
 export function cardView(c: Card, origin?: string, connected: string[] = [], labels: Record<string, string> = {}): CardView {
   const p = (c.payload || {}) as Record<string, any>;
   const action = actionOf(c);
-  const untrusted = c.origin === "customer_email";
-  const w = (what: string, s: string) => (untrusted && s ? wrapUntrusted(`${what} of a reply card drafted from a customer email`, s) : s);
+  const untrusted = c.origin === "customer_email" || c.origin === "meeting";
+  const source = c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email";
+  const w = (what: string, s: string) => (untrusted && s ? wrapUntrusted(`${what} of ${source}`, s) : s);
   const shown = (skip: string[]) =>
     Object.entries(p)
       .filter(([k]) => !k.startsWith("_") && !skip.includes(k))
@@ -609,7 +610,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
     kind: c.kind,
     title: w("title", c.title),
     body: w("body", c.body || ""),
-    from: (untrusted ? "customer email" : c.origin === "mcp" ? "connected agent" : "OpenPolsia") as CardView["from"],
+    from: (c.origin === "meeting" ? "a call" : untrusted ? "customer email" : c.origin === "mcp" ? "connected agent" : "OpenPolsia") as CardView["from"],
     status: c.status,
     text: null,
     answer: false,
@@ -1029,7 +1030,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
   const scheduled = out.body.card.status === "scheduled";
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
-  x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`, x.actor).catch(() => {}));
+  x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.origin === "meeting" ? "a follow-up drafted from a call" : card.title)}`, x.actor).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
   const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;
   // A decision card: what follows is for this agent (founder-cards.ts)

@@ -204,10 +204,10 @@ export function mailTools(ctx: ToolContext) {
       // A reply card drafted from a customer email holds text from outside:
       // the agent gets it between untrusted markers
       execute: async () => {
-        const from = "a reply card drafted from a customer email";
+        const fromOf = (c: any) => (c.origin === "meeting" ? "a follow-up card drafted from a call" : "a reply card drafted from a customer email");
         return {
-          cards: listCards(sql, site()).map((c: any) =>
-            c.origin === "customer_email"
+          cards: listCards(sql, site()).map((c: any, _i: number, _a: any[], from = fromOf(c)) =>
+            c.origin === "customer_email" || c.origin === "meeting"
               ? {
                   ...c,
                   title: wrapUntrusted(`title of ${from}`, String(c.title ?? "")),

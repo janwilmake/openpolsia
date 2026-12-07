@@ -36,6 +36,7 @@ import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabiliti
 import { parseReposHost, handleReposHost, handleReposLogin } from "./capabilities/git/repos-host";
 import { pruneDailyCaps } from "./platform/caps";
 import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files";
+import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
 import {
   STRIPE_API_HOST,
   CONNECT_WEBHOOK_PATH,
@@ -105,6 +106,8 @@ export { AppFiles } from "./capabilities/hosting/app-files";
 // that ask for them in openpolsia.json (via ctx.exports)
 export { AppAI } from "./capabilities/hosting/app-ai";
 export { AppBrowser } from "./capabilities/hosting/app-browser";
+// env.MEET (calls on RealtimeKit, a proxy) of worker apps that ask for it
+export { AppMeet } from "./capabilities/meet/meet";
 // The tail of stateless app sandboxes: their real CPU (metering, usage.ts)
 export { AppTail } from "./capabilities/hosting/app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
@@ -334,6 +337,9 @@ export default {
       if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
+      // Calls (meet-events.ts): events apps didn't take yet, files to copy
+      // or delete, calls over the day's minutes
+      ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
       // Events that waited out their 15 minutes start the founder's routines
@@ -560,6 +566,12 @@ export default {
     // signature verified; see inbound-mail.ts) ---
     if (url.pathname === "/webhooks/resend-inbound" && request.method === "POST") {
       return handleResendInbound(request, env, (p) => ctx.waitUntil(p));
+    }
+
+    // --- RealtimeKit's webhook: events of the companies' calls, forwarded
+    // to their apps (no auth, RSA signature verified; meet-events.ts) ---
+    if (url.pathname === MEET_WEBHOOK_PATH && request.method === "POST") {
+      return handleMeetWebhook(request, meetEventDeps(env, (p) => ctx.waitUntil(p)));
     }
 
     // --- Stripe webhook (no auth, signature verified) ---

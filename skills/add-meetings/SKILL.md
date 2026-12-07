@@ -1,0 +1,62 @@
+---
+name: add-meetings
+description: "Add video calls to the founder's OpenPolsia company: a call room at /meet on their own domain, a waiting room where the founder lets guests in, recording only when the founder turns it on (everyone sees it and can stop it), and notes with a follow-up draft after a recorded call. Use when the founder wants to meet clients or leads by video, asks for a meeting link, a call room or a Zoom or Google Meet of their own, or wants a room for each booking."
+---
+
+# Add meetings
+
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a video call room: the app "meet", from a tested template in this skill. template.md (config.js, openpolsia.json, page.js) and template-server.md (index.js) are its four files. Copy them exactly; change config.js, and the texts in page.js when the site isn't in English. Don't rewrite the rest: it keeps hosts and guests apart, signs each join, and ties transcription to recording.
+
+Rules:
+
+- Ask before you build, and show the founder the preview before anything goes live.
+- Only the founder's facts: the room's name, the hosts' addresses. Don't promise guests anything the founder didn't say.
+- Recording stays off until a host turns it on; while it records, everyone sees "This call is being recorded" and anyone in the call can stop it. Never change that, and never make a meeting that records from the start.
+- Worker apps need the Company plan (`whoami` shows the plan). On the free plan, offer the 3-day trial (or, once the founder's trial is used, the plan) with the link `deployApp` answers with (paywall).
+
+## 1. The facts
+
+Ask in one message, with defaults: the room's name ("Call with <business>"), who hosts (the founder's address from `whoami`; colleagues too?), and whether the website gets /meet.
+
+## 2. Build and test
+
+1. Write the four files to apps/meet/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js: `business`, `title`, `hosts` (lowercase addresses).
+2. `deployApp` "meet". `testApp` "/" (the join form). `testAppWrite` POST /api/join with contentType application/json and body `{"name":"Test"}`: a 200 with a token (a guest, who would wait in the waiting room). `appLogs` when something fails.
+3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google or an email link; `appEmailLog` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop. A preview call holds 3 people.
+4. With their yes: `promoteApp` "meet". It answers with the live address: that is the room.
+
+## /meet on the website
+
+A page in the website that sends visitors on to the room, keeping the query (/meet?r=<meeting id> opens that meeting). Write it to apps/site/meet/index.html with the live address in the three places, then `deployApp` "site", `testApp` "/meet", and `promoteApp` "site" with the founder's yes. /meet and /meet/ both find it, on a static site and on a worker site whose index.js serves its files; a worker site that doesn't, gets a route in index.js that redirects /meet to the same address (with the query).
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Call</title>
+<meta http-equiv="refresh" content="0; url=https://meet--your-company.openpolsia.app/">
+<script>location.replace("https://meet--your-company.openpolsia.app/" + location.search);</script>
+<p><a href="https://meet--your-company.openpolsia.app/">Join the call</a></p>
+```
+
+## A room per booking
+
+With the booking page (the add-booking skill): its config.js `meet: { url: "<the meet app's live address>" }` and "meet": true in its openpolsia.json. Each confirmed booking gets its own meeting; the link /r/<meeting id> is in the invite, the emails and the booking's page.
+
+## After a call
+
+Only a recorded call has notes (transcription goes with the recording):
+
+- the document meetings/<date>-<title>.md (summary, then transcript; `readFile`), and a line in the company's timeline document when it keeps one;
+- a follow-up email draft to the guest who gave an address, in `pendingApprovals` (nothing is sent until the founder approves it);
+- the recording, transcript and summary in the company's files under meetings/<meeting id>/ (`listFiles`, `fileLink`); audio and video are deleted after 30 days.
+
+Who joined: `queryAppDb` env production, `SELECT name, email, host, datetime(created_ms / 1000, 'unixepoch') AS at FROM joined ORDER BY created_ms DESC LIMIT 50`.
+
+## Costs and limits
+
+Billed to the company's monthly budget (`appUsage`): $0.002 per person per minute, $0.01 per recorded minute, transcription $0.001 per person per minute. At most 10 people in a call (3 in a preview) and 1,000 person-minutes a day per company; a guest who can't join sees why.
+
+Add a line to the privacy text (the launch skill's legal pages): calls run on Cloudflare RealtimeKit; a call is recorded and transcribed only when the host turns it on, which everyone in it sees; recordings are kept 30 days, transcripts and summaries in the company's files.
+
+To add or remove a host: edit `hosts` in config.js, `deployApp`, `promoteApp` with the founder's yes (a removed host is out at once). A lost laptop: `setAppEnabled` app "meet", enabled true, signOutUsers "production".

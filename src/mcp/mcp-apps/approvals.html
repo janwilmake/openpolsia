@@ -295,7 +295,7 @@
   function postBody(card, c, networks) {
     var head = el("div", "nets");
     (networks || c.post.networks || []).forEach(function (n) { head.appendChild(chip(n)); });
-    if (c.from === "customer email" || c.from === "connected agent") head.appendChild(el("span", "from", "from " + c.from));
+    if (c.from === "customer email" || c.from === "connected agent" || c.from === "a call") head.appendChild(el("span", "from", "from " + c.from));
     card.appendChild(head);
     if (editing && !networks) textBox(card, c);
     else card.appendChild(el("div", "caption", texts[c.id] != null ? texts[c.id] : editable(c)));
@@ -358,7 +358,7 @@
     else {
       var head = el("div");
       head.appendChild(el("span", "tag", c.tag));
-      if (c.from === "customer email" || c.from === "connected agent") head.appendChild(el("span", "from", "from " + c.from));
+      if (c.from === "customer email" || c.from === "connected agent" || c.from === "a call") head.appendChild(el("span", "from", "from " + c.from));
       card.appendChild(head);
       card.appendChild(el("h2", null, plain(c.title)));
       if (c.body) card.appendChild(el("p", "body", plain(c.body)));

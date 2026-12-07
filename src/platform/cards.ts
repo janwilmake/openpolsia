@@ -160,8 +160,10 @@ export const tiktokConsent = (t: TikTokSettings) =>
 /** Who made the card. customer_email cards come from a run that read
  *  untrusted email: they can only be email replies to that email. mcp:
  *  an outside agent the founder connected (proposeCard over MCP); only the
- *  founder decides those, and deciding one starts no task. */
-export type CardOrigin = "operator" | "customer_email" | "mcp";
+ *  founder decides those, and deciding one starts no task. meeting: a
+ *  follow-up drafted by the platform from a call's summary (meet-notes.ts):
+ *  the guests' words, shown as untrusted like customer email. */
+export type CardOrigin = "operator" | "customer_email" | "mcp" | "meeting";
 
 /** Cards still waiting for the founder ('sending' = an approved reply being sent). */
 const OPEN = "status IN ('pending', 'sending')";

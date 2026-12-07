@@ -36,6 +36,10 @@
 // - browser_ms: env.BROWSER of apps and the agent's screenshotPage
 //   (app-browser.ts), Browser Rendering's own measure of each render
 //   (X-Browser-Ms-Used).
+// - meet_minutes, meet_recording_minutes, meet_transcript_minutes,
+//   meet_caption_minutes: calls in apps (env.MEET, meet-events.ts), from
+//   RealtimeKit's signed webhooks: each person's minutes when they leave,
+//   a recording's minutes when it is uploaded.
 //
 // Kept in the company DO (usage_month: month, app, metric; usage_day: the
 // same per UTC day for the company as a whole), which also decides the
@@ -76,7 +80,11 @@ export const USAGE_METRICS = {
   r2_class_b: "File reads",
   ai_neurons: "AI (Workers AI neurons)",
   browser_ms: "Screenshots and PDFs (browser ms)",
-  emails: "Emails your apps sent"
+  emails: "Emails your apps sent",
+  meet_minutes: "Call minutes (per person)",
+  meet_recording_minutes: "Call recording minutes",
+  meet_transcript_minutes: "Call transcription (minutes per person)",
+  meet_caption_minutes: "Live captions in calls (minutes per person)"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
 export const METRIC_NAMES = Object.keys(USAGE_METRICS) as UsageMetric[];
@@ -129,7 +137,17 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   browser_ms: 0.09 / 3_600_000,
   // Email from apps (app-mail.ts): Resend's price over the plan is $0.90
   // per 1,000
-  emails: 1 / 1000
+  emails: 1 / 1000,
+  // Calls (meet.ts), RealtimeKit's list prices
+  // (https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/):
+  // a participant minute $0.002 (audio and video); a recording minute
+  // $0.010; post-meeting transcription runs Whisper on Workers AI ($0.0005
+  // per audio minute, per person) and the summary: $0.001; live captions
+  // run Nova-3 over WebSocket ($0.0092 per audio minute): $0.01
+  meet_minutes: 0.002,
+  meet_recording_minutes: 0.01,
+  meet_transcript_minutes: 0.001,
+  meet_caption_minutes: 0.01
 };
 
 /** What the plan includes each month (USD), and when the owner hears about

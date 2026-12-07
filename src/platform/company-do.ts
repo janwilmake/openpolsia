@@ -61,6 +61,8 @@ import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../c
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachStatus, outreachSuppress, pauseOutreach, recordContact, unpauseOutreach, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner } from "./owner-alert";
+import { writeMeetNotes } from "../capabilities/meet/meet-notes";
+import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 
 export class CompanyDO extends DurableObject<Env> {
@@ -719,6 +721,25 @@ export class CompanyDO extends DurableObject<Env> {
   async mcpAccountNote(what: string, actor?: string): Promise<void> {
     await this.ensureInit();
     mcpNote({ sql: this.ctx.storage.sql, onDataChange: (type) => this.onTaskData(type), mcp: { actor: typeof actor === "string" ? actor.slice(0, 320) : undefined } }, String(what).slice(0, 300));
+  }
+
+  // --- Calls (meet-events.ts): RealtimeKit's events for an app, and a
+  // call's notes document ---
+
+  /** Hand one RealtimeKit event to the app that made the meeting. */
+  async meetDeliver(app: string, env: AppEnv, payload: string, eventId?: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
+    await this.ensureInit();
+    return this.apps.deliverMeetEvent(String(app), env === "preview" ? "preview" : "production", String(payload), await this.storedSlug(), typeof eventId === "string" ? eventId.slice(0, 100) : undefined);
+  }
+
+  /** Write a call's notes document (and its follow-up draft card). */
+  async meetNotes(input: MeetNotesInput): Promise<{ title?: string; card?: string; error?: string }> {
+    await this.ensureInit();
+    const slug = await this.storedSlug();
+    const companyName = ((await this.ctx.storage.get("companyName")) as string) || slug;
+    const site: SiteRef = { slug, domain: (await this.apps.ownDomains())[MAIN_APP]?.production || null, sitesDomain: this.apps.sitesDomain() };
+    const out = writeMeetNotes({ sql: this.ctx.storage.sql, site, companyName }, input);
+    return out;
   }
 
   /** A note about the team (mcp-members.ts: someone joined, a transfer),
