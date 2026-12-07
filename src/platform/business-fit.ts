@@ -171,7 +171,6 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("display-ads", "Display ads on the site", "elsewhere"),
     g("linkedin-messages", "LinkedIn messages", "elsewhere"),
     // Running the company
-    g("seats", "Team seats and roles", "platform", ["clickup", "asana"], { status: "planned (multiplayer)" }),
     g("white-label", "White label (a brand per agency)", "platform"),
     g("agency-pricing", "Agency pricing for many companies", "platform", [], { status: "a decision" }),
     g("review-links", "Client review and approval of previews", "recipe", ["clickup", "asana"], { meanwhile: "comments and approval on the preview: the client-work skill (review.md)" }),
@@ -213,11 +212,12 @@ export const COVERED: Record<string, string> = {
   ai: "AI models, PDFs and screenshots in apps",
   analytics: "Cookie-free analytics per channel, SEO basics",
   routines: "Weekly review, routines, approval cards",
+  team: "Team: invite members and admins by email, roles, ownership transfer (members)",
   handover: "Start a company for a client, then hand it over: members invite, then transfer (the start-my-business skill, for-someone-else.md)"
 };
 
 /** Every type gets these. */
-const BASE = ["site", "domain", "inbox", "payments", "analytics", "routines"];
+const BASE = ["site", "domain", "inbox", "payments", "analytics", "routines", "team"];
 
 export interface BusinessType {
   id: string;
@@ -248,7 +248,7 @@ const nonprofit = t("Nonprofits and associations");
 
 /** The 57 types (research/business-types.md, 7 Dec 2026), and "other". */
 export const BUSINESS_TYPES: BusinessType[] = [
-  agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email", "handover"], ["cms", "agency-pricing", "white-label", "seats"]),
+  agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email", "handover"], ["cms", "agency-pricing", "white-label"]),
   agency("agency-ai", "AI and automation agency", "yellow", ["ai", "invoices", "handover"], ["client-tools", "queues", "vector-index", "document-processing"]),
   agency("agency-social", "Social media agency", "yellow", ["posting", "invoices"], ["social-networks", "media-generation", "content-calendar"], "red for B2C brands that live on Instagram and TikTok"),
   agency("agency-ads", "Performance and ads agency", "red", ["invoices"], ["ads", "client-report"]),
@@ -279,15 +279,15 @@ export const BUSINESS_TYPES: BusinessType[] = [
 
   local("salon", "Salon, barber", "yellow", ["booking", "app-email"], ["sms", "google-business", "social-networks", "staff-scheduling", "in-person-payments"]),
   local("trades", "Trades (plumber, electrician)", "yellow", ["booking", "invoices"], ["google-business", "ads", "phone", "staff-scheduling"]),
-  local("home-services", "Cleaning, home services", "yellow", ["booking", "invoices"], ["staff-scheduling", "seats", "sms"]),
+  local("home-services", "Cleaning, home services", "yellow", ["booking", "invoices"], ["staff-scheduling", "sms"]),
   local("fitness", "Fitness or yoga studio", "yellow", ["booking", "app-email"], ["classes", "customer-login", "social-networks"]),
   local("photographer", "Photographer, wedding services", "green", ["booking", "invoices"], ["galleries", "e-signature"]),
   local("clinic", "Clinic, therapist", "red", ["booking"], ["data-rules", "sms", "health-records"]),
 
   pro("coach", "Coach, consultant", "green", ["booking", "invoices", "outreach", "posting", "downloads"], ["video-room", "customer-login", "e-signature"]),
   pro("freelancer", "Freelancer (design, dev, writing)", "green", ["invoices", "outreach", "posting"], ["e-signature", "time-tracking"]),
-  pro("accountant", "Accountant, bookkeeper", "yellow", ["booking", "invoices"], ["customer-login", "document-processing", "seats", "accounting"]),
-  pro("lawyer", "Lawyer, notary", "red", ["booking", "invoices"], ["data-rules", "qualified-signature", "seats"]),
+  pro("accountant", "Accountant, bookkeeper", "yellow", ["booking", "invoices"], ["customer-login", "document-processing", "accounting"]),
+  pro("lawyer", "Lawyer, notary", "red", ["booking", "invoices"], ["data-rules", "qualified-signature"]),
   pro("recruiter", "Recruiter, staffing", "yellow", ["outreach", "invoices"], ["document-processing", "crm", "linkedin-messages"]),
 
   food("restaurant", "Restaurant, café", "yellow", ["booking"], ["cms", "reservations", "shop", "delivery-platforms", "in-person-payments", "google-business", "social-networks"]),
@@ -298,7 +298,7 @@ export const BUSINESS_TYPES: BusinessType[] = [
   events("conferences", "Conferences", "yellow", ["app-email", "invoices"], ["tickets", "vat"]),
   events("tutor", "Tutor, lessons", "green", ["booking"], ["classes", "video-room"]),
   events("online-school", "Cohort or online school", "yellow", ["booking", "newsletter"], ["customer-login", "video-hosting", "video-room", "course"]),
-  events("school", "School or academy with staff", "red", ["booking"], ["seats", "customer-login", "data-rules"]),
+  events("school", "School or academy with staff", "red", ["booking"], ["customer-login", "data-rules"]),
 
   market("marketplace", "Two-sided marketplace with payouts", "red", ["app-email"], ["payouts"]),
   market("directory", "Directory with paid listings", "green", ["app-email"], []),
@@ -312,7 +312,7 @@ export const BUSINESS_TYPES: BusinessType[] = [
   media("podcast", "Podcast", "yellow", ["ai", "posting"], ["podcast"]),
 
   nonprofit("charity", "Small charity, donations", "yellow", ["app-email", "ai"], ["donation-receipts", "nonprofit-fee"]),
-  nonprofit("association", "Association or club with dues", "yellow", ["newsletter", "app-email"], ["customer-login", "seats", "sequences"]),
+  nonprofit("association", "Association or club with dues", "yellow", ["newsletter", "app-email"], ["customer-login", "sequences"]),
   nonprofit("volunteers", "Volunteer organisation", "yellow", ["newsletter", "app-email"], ["shifts", "sms"]),
   nonprofit("oss-funding", "Open-source or community funding", "green", [], [])
 ];
