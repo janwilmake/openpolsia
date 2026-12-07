@@ -5,7 +5,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
-import { siteOf } from "../../mcp/tools/context";
+import { siteOf, ownDomainsOf } from "../../mcp/tools/context";
 import { createCard, CARD_REJECTED, type CardActions } from "../../platform/cards";
 import { makeApprovalLink } from "../payments/stripe-approval-link";
 import { linkSite } from "../../platform/brand";
@@ -94,7 +94,9 @@ export function adsTools(ctx: ToolContext) {
         const e = env();
         if (!e) return noEnv;
         if (a.action === "draft") {
-          const out = await draftCampaign(e, company(), a, a.campaign || undefined);
+          // Ads land on the company's own pages (its addresses here, its own domains)
+          const own = Object.values(ownDomainsOf(ctx)).flatMap((d: any) => [d?.production].filter((h): h is string => typeof h === "string"));
+          const out = await draftCampaign(e, company(), a, a.campaign || undefined, Date.now(), own);
           if (!out.ok) return { error: out.error };
           if (out.row.status === "draft" && out.row.card_id) closeCard(out.row.card_id, "Replaced: the campaign changed. A new card asks again.");
           return { campaign: campaignView(out.row), next: "Show the founder what it says, then adCampaign propose." };

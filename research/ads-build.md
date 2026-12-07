@@ -8,10 +8,10 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
 
 ## Flow
 
-1. `adCampaign` draft: network, countries, landing page, texts, keywords (Google), image (Meta, Snapchat), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.
+1. `adCampaign` draft: network, countries, landing page (only the company's own pages: its live addresses here or its own domains), texts, keywords (Google), image (Meta, Snapchat; its SHA-256 is kept, and a file changed later isn't launched), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.
 2. `adCampaign` propose: a card and a confirm link (one use, 15 minutes).
    - Only the founder's click approves it, never a tool call. The link is in `LINK_ONLY_ACTIONS`, and the card is owner-only.
-   - The click approves exactly what the card said (the spec hash).
+   - The click approves exactly what the card said (the spec hash), for the owner who clicked, for 24 hours: a launch after that, or for another owner, makes it a draft again.
 3. The click launches the campaign:
    - It reserves the total cap from the wallet, as one ledger row (`ads`, `ads:hold:<id>`), only when the available balance covers it.
    - It makes the account and the campaign at the network, every object PAUSED.
@@ -20,13 +20,14 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
    - It reads lifetime cost, impressions, clicks and conversions.
    - It records what the campaign used of the reservation: network cost + 10%, never more than reserved. What the network spends past that is ours (`overage_micros`).
    - It stops a campaign at its cap (6 hours of budget early, because networks report late) or at its end date.
-   - It pauses campaigns when the kill switch is on, when `ADS_LIVE` is off, or when the wallet goes below zero (after a refund or dispute).
+   - It pauses campaigns when the kill switch is on, when `ADS_LIVE` is off, when the wallet goes below zero (after a refund or dispute), or when the network's numbers couldn't be read for 2 hours (nothing else would stop the spend).
+   - A company that changed owner: what the old owner paid for stops, and the rest goes back to them (also right away, in the transfer).
 5. Stop: the campaign is switched off at the network. Three days later it is closed: the unused reservation goes back (`ads:release:<id>`) and the campaign is removed at the network. A campaign that never ran closes at once.
 6. `ads` report: network cost and fee shown apart, the results, and the network's account id.
 
 ## Switches and numbers
 
-- `ADS`: who may launch (`1`, or company ids or slugs). Prod: `firmkit` only.
+- `ADS`: who may launch (`1`, or company ids or slugs). Prod: the Firmkit company's id only.
 - `ADS_LIVE`: real spend. Off by default.
 - `ADS_KILL`: the kill switch.
 - `ADS_FEE_BPS` = 1000: network spend + 10% (`ads-const.ts`). Each campaign keeps the fee it was approved with.
@@ -34,7 +35,7 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
   - per campaign: $1 to $200 a day, a total cap of $10 to $2,000;
   - per company: $2,000 reserved at once, 5 open campaigns, 10 launches a day;
   - platform-wide: $25,000 reserved at once, 10 new ad accounts a day;
-  - before an ad goes live, the wallet's first credit must be 3 days old (cleared funds).
+  - before an ad goes live, the wallet must cover it without credit added in the last 3 days (cleared funds).
 
 ## Legal (from ads.md)
 

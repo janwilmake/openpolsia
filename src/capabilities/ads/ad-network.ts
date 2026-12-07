@@ -54,6 +54,8 @@ export interface AdSpec {
   keywords: string[];
   /** A company file (JPEG or PNG) for Meta and Snap */
   image?: string;
+  /** Its bytes' SHA-256 when drafted: a file changed since isn't launched */
+  imageSha256?: string;
   /** The business the ads are for (DSA "on whose behalf"), from the company's identity */
   advertiser: string;
   /** Lowest age to show to (18 or more) */

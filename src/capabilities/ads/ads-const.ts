@@ -32,8 +32,12 @@ export const ADS = {
   /** Launches per company and UTC day; new ad accounts at all networks a day */
   launchesPerDay: 10,
   accountsPerDay: 10,
-  /** The first credit in the wallet at least this old before an ad goes live (fraud: cleared funds) */
+  /** Credit added this recently doesn't pay for ads going live (fraud: cleared funds) */
   holdDays: 3,
+  /** An approval not launched within this many hours is proposed again */
+  approvalHours: 24,
+  /** A running campaign whose numbers couldn't be read for this long is paused (its spend can't be checked) */
+  staleHours: 2,
   /** After a stop, the networks' numbers settle this long before the rest of the reservation goes back */
   settleDays: 3,
   /** Stopped at the cap this many hours of the daily budget early (the networks report late) */

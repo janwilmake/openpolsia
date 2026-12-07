@@ -85,7 +85,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         // Our own companies only: the owner is an admin
         const owner = await env.DB.prepare(`SELECT u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(row.company_id).first<{ email: string | null }>();
         if (!owner?.email || !adminEmails(env).includes(owner.email.toLowerCase())) return json({ error: "Only for a company an admin owns: a founder approves their own campaigns." }, 403);
-        const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?, updated_at = ? WHERE id = ? AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), new Date().toISOString(), row.id).run();
+        const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = (SELECT user_id FROM "company" WHERE id = ?3), updated_at = ?1 WHERE id = ?2 AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), row.id, row.company_id).run();
         if (!moved.meta?.changes) return json({ error: `It is ${row.status}` }, 400);
         const out = await launchCampaign(e, row.company_id, row.id);
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);

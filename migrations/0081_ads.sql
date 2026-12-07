@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS ad_campaign (
   last_error TEXT,
   synced_at TEXT,
   approved_at TEXT,
+  approved_by TEXT,                  -- the owner who confirmed it (a launch for another owner is refused)
+  numbers_at TEXT,                   -- the network's numbers last read (too old: paused)
   launched_at TEXT,
   stopped_at TEXT,
   closed_at TEXT,

@@ -43,13 +43,12 @@ async function meta(env: AdsEnv, method: "GET" | "POST" | "DELETE", path: string
   const token = String(env.META_ADS_SYSTEM_TOKEN || "");
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) p.set(k, typeof v === "string" ? v : JSON.stringify(v));
-  p.set("access_token", token);
   const proof = await appsecretProof(env, token);
   if (proof) p.set("appsecret_proof", proof);
   const url = `${graph(env)}/${path}`;
   return method === "GET" || method === "DELETE"
-    ? adFetch("Meta", `${url}?${p.toString()}`, { method })
-    : adFetch("Meta", url, { method, headers: { "content-type": "application/x-www-form-urlencoded" }, body: p.toString(), timeoutMs: 60_000 });
+    ? adFetch("Meta", `${url}?${p.toString()}`, { method, headers: { authorization: `Bearer ${token}` } })
+    : adFetch("Meta", url, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" }, body: p.toString(), timeoutMs: 60_000 });
 }
 
 const idOf = (v: string | undefined, what: string) => {

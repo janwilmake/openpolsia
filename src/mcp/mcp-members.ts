@@ -88,6 +88,7 @@ import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
+import { stopForTransfer } from "../capabilities/ads/ads";
 import { domainsHandedOver, emailDomainHandover } from "../capabilities/domains/domain-sales";
 import { retireAccount } from "../capabilities/payments/stripe-connect";
 
@@ -527,6 +528,8 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   };
   await step("the company's owner address", () => stub.teamOwner(to.email, to.name || ""));
   await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards([...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION], "Closed: the company changed owner. The new owner asks again if they want it."));
+  // Ads the old owner confirmed or paid for stop (what they didn't use goes back to them)
+  await step("stopping the old owner's ad campaigns", () => stopForTransfer(env as any, companyId));
   const booked = await step("booking the wallet's month", () => stub.appWalletFinal());
   const closed = booked && (await step("closing the wallet's month", () => closeCompanyWalletStatement(db, companyId).run()));
   // The cap only once the month is closed: else the company's next draws

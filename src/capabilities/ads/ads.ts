@@ -34,6 +34,7 @@ import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
 import { brandOf } from "../../platform/brand";
 import { sha256Hex } from "../../platform/encode";
 import { getIdentity } from "../../platform/company-identity";
+import { SITES_DOMAINS } from "../../platform/hosts";
 import { sendPlatformEmail } from "../email/mail";
 import { ScopedFiles } from "../files/files";
 import { chargeWallet, walletNumbers, MICROS, money } from "../payments/wallet";
@@ -94,6 +95,8 @@ export interface CampaignRow {
   last_error: string | null;
   synced_at: string | null;
   approved_at: string | null;
+  approved_by: string | null;
+  numbers_at: string | null;
   launched_at: string | null;
   stopped_at: string | null;
   closed_at: string | null;
@@ -181,7 +184,9 @@ const PAUSE_TEXT: Record<string, string> = {
   end: "its end date passed",
   start: "it starts on its start date",
   admin: "stopped by support",
-  plan: "the company isn't on the Company plan"
+  plan: "the company isn't on the Company plan",
+  stale: "its numbers couldn't be read from the network for a while, so it was switched off; resume it",
+  transfer: "the company changed owner"
 };
 
 export async function listCampaigns(db: D1Database, companyId: string, all = false): Promise<CampaignRow[]> {
@@ -257,7 +262,17 @@ const TEXT_RULES: Record<AdNetworkId, { headlines: [number, number, number]; des
 
 /** A new draft, or a draft changed (id). Checks everything a network
  *  needs, so a proposed card can be launched as it is. */
-export async function draftCampaign(env: AdsEnv, company: { id: string; slug: string }, input: DraftInput, id?: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
+/** The company's own pages: its addresses on the apps domains (live apps,
+ *  never a preview) and its own domains. Ads run on our shared accounts, so
+ *  they land only there. */
+export function ownLanding(host: string, slug: string, ownHosts: string[]): boolean {
+  const h = host.toLowerCase();
+  if (ownHosts.map((x) => x.toLowerCase()).includes(h)) return true;
+  return SITES_DOMAINS.some((d) => h === `${slug}.${d}` || (h.endsWith(`--${slug}.${d}`) && !h.includes("--preview-")));
+}
+
+/** landing: the company's own hosts (the tools; ownLanding), or null: any https page (the admin's tests). */
+export async function draftCampaign(env: AdsEnv, company: { id: string; slug: string }, input: DraftInput, id?: string, now = Date.now(), landing: string[] | null = null): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
   const db = env.DB;
   let before: CampaignRow | null = null;
   if (id) {
@@ -288,6 +303,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     url = new URL(landingUrl);
   } catch {}
   if (!url || url.protocol !== "https:" || url.username || url.password || landingUrl.length > 500) return { ok: false, error: "landingUrl: an https address, up to 500 characters (the company's site or a page of it)." };
+  if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: assignDomain)." };
   const r = TEXT_RULES[network];
   const headlines = lines(pick(input.headlines, prev?.headlines), r.headlines[1], r.headlines[2]);
   const descriptions = lines(pick(input.descriptions, prev?.descriptions), r.descriptions[1], r.descriptions[2]);
@@ -297,10 +313,13 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   const bad = count(headlines, r.headlines, "headlines") || count(descriptions, r.descriptions, "descriptions") || (r.keywords && (keywords.length < 1 || keywords.length > 50 || keywords.some((k) => k.length > 80)) ? "keywords: 1 to 50 search terms (at most 80 characters each) people type when they look for this." : null);
   if (bad) return { ok: false, error: bad };
   const image = line(pick(input.image, prev?.image), 300) || undefined;
+  let imageSha256: string | undefined;
   if (r.image && !image) return { ok: false, error: `image: a JPEG or PNG in the company's files (listFiles; uploadLink to add one) for ${AD_NETWORK_LABEL[network]}. Snapchat: 1080x1920 (portrait); Meta: 1080x1080 or 1200x628.` };
   if (image) {
     const got = await loadImage(env, company.id, image);
     if ("error" in got) return { ok: false, error: `image: ${got.error}` };
+    // The approval is for these bytes: a file changed later isn't launched
+    imageSha256 = await sha256Hex(got.bytes);
   }
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
@@ -317,7 +336,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (!advertiser || !identity?.country) {
     return { ok: false, error: "The company's identity first (updateCompany identity: the business's legal name as organization, and its country): every ad says whose it is (EU Digital Services Act)." };
   }
-  const spec: AdSpec = { objective: "traffic", countries, landingUrl, headlines, descriptions, keywords, ...(image ? { image } : {}), advertiser, ageMin };
+  const spec: AdSpec = { objective: "traffic", countries, landingUrl, headlines, descriptions, keywords, ...(image ? { image, imageSha256 } : {}), advertiser, ageMin };
   const hash = await sha256Hex(JSON.stringify({ network, name, spec, daily, total, startDate, endDate, fee: ADS_FEE_BPS }));
   if (before) {
     // A changed proposal is a draft again: its card no longer matches
@@ -368,7 +387,7 @@ export function cardLines(row: CampaignRow): [string, string][] {
   ];
   if (s.descriptions.length) out.push(["Text", s.descriptions.join(" | ")]);
   if (s.keywords.length) out.push(["Keywords", s.keywords.join(", ")]);
-  if (s.image) out.push(["Image", s.image]);
+  if (s.image) out.push(["Image", `${s.image} (sha256 ${String(s.imageSha256 || "").slice(0, 16)})`]);
   out.push(["Advertiser", `${s.advertiser} (shown as who the ad is for); paid by ${ADS_PAYOR}`]);
   return out;
 }
@@ -399,7 +418,9 @@ export async function approveCampaign(env: AdsEnv, companyId: string, id: string
   const row = await getCampaign(env.DB, companyId, id);
   if (!row) return { error: "This campaign doesn't exist any more.", close: true };
   if (row.status !== "proposed" || row.spec_hash !== hash) return { error: "The campaign changed after this card was made (or was handled): nothing was approved. Your agent proposes it again.", close: true };
-  if (!(await setRow(env.DB, id, { status: "approved", approved_at: nowIso(now), last_error: null }, ["proposed"], now))) return { error: "It was just handled.", close: true };
+  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
+  if (!owner) return { error: "No such company.", close: true };
+  if (!(await setRow(env.DB, id, { status: "approved", approved_at: nowIso(now), approved_by: owner.user_id, last_error: null }, ["proposed"], now))) return { error: "It was just handled.", close: true };
   const out = await launchCampaign(env, companyId, id, now);
   if (!out.ok) return { result: `Approved. It didn't launch yet: ${out.error} Your agent launches it (adCampaign launch) once that is fixed.` };
   return { result: launchText(out.row) };
@@ -417,10 +438,15 @@ async function openReserved(db: D1Database, where: string, bind: unknown[]): Pro
   return Number(r?.n) || 0;
 }
 
-/** The wallet's first credit is old enough for an ad to go live (cleared funds). */
+/** Cleared funds: the wallet covers what is reserved and spent without the
+ *  credit added in the last ADS.holdDays (a stolen card's top-up can't pay
+ *  for ads that go live at once). */
 async function walletSeasoned(db: D1Database, userId: string, now: number): Promise<boolean> {
-  const r = await db.prepare(`SELECT MIN(created_at) AS at FROM wallet_ledger WHERE user_id = ? AND amount_micros > 0 AND kind IN ('topup', 'recharge', 'adjustment')`).bind(userId).first<{ at: string | null }>();
-  return !!r?.at && Date.parse(r.at) <= now - ADS.holdDays * DAY_MS;
+  const r = await db
+    .prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE user_id = ? AND amount_micros > 0 AND kind IN ('topup', 'recharge', 'adjustment', 'dispute_won') AND created_at > ?`)
+    .bind(userId, nowIso(now - ADS.holdDays * DAY_MS))
+    .first<{ n: number }>();
+  return (await walletNumbers(db, userId)).available - (Number(r?.n) || 0) >= 0;
 }
 
 /** The company's account at a network: the one we have, or a new one. */
@@ -454,6 +480,11 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   if (!ok.ok) return ok;
   const company = ok.company;
   const total = row.total_cap_cents * CENT_MICROS;
+  // Only for the owner who confirmed it, and only soon after: else it is proposed again
+  if (row.reserved_micros ? row.user_id !== company.user_id : row.approved_by !== company.user_id || Date.parse(row.approved_at || "") < now - ADS.approvalHours * 3600_000) {
+    if (!row.reserved_micros) await setRow(db, id, { status: "draft", card_id: null, approved_at: null, approved_by: null }, ["approved"], now);
+    return { ok: false, error: row.reserved_micros ? "The company changed owner since it was approved: stop it (ads action stop)." : `The approval is more than ${ADS.approvalHours} hours old or from another owner: it is a draft again; propose it again.` };
+  }
   if (!row.reserved_micros) {
     if (!(await reserveDailyLimit(db, `ads_launch:${companyId}`, ADS.launchesPerDay))) return { ok: false, error: `${ADS.launchesPerDay} launches today, the most a day for one company.` };
     const open = await db.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE company_id = ? AND status IN ${OPEN}`).bind(companyId).first<{ n: number }>();
@@ -504,7 +535,13 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       },
       ext,
       save,
-      () => (spec.image ? loadImage(env, companyId, spec.image).then((x) => ("error" in x ? null : x)) : Promise.resolve(null))
+      async () => {
+        if (!spec.image) return null;
+        const x = await loadImage(env, companyId, spec.image);
+        if ("error" in x) return null;
+        if (spec.imageSha256 && (await sha256Hex(x.bytes)) !== spec.imageSha256) throw new Error(`The image ${spec.image} changed after the founder approved it: propose the campaign again.`);
+        return x;
+      }
     );
     await save(made.ext);
     const notes = made.notes.join(" ");
@@ -546,13 +583,20 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   const ok = await eligible(env, row.company_id);
   if (!ok.ok) return ok;
   if (row.user_id && (await walletNumbers(env.DB, row.user_id)).available < 0) return { ok: false, error: "The usage wallet is below zero: add credit first (topUpLink)." };
-  if (row.user_id && !(await walletSeasoned(env.DB, row.user_id, now))) return { ok: false, error: `The wallet's first credit must be ${ADS.holdDays} days old before ads run (cleared funds); try again then.` };
+  if (row.user_id && row.user_id !== ok.company.user_id) return { ok: false, error: "The company changed owner since it was approved: stop it." };
+  if (row.user_id && !(await walletSeasoned(env.DB, row.user_id, now))) return { ok: false, error: `Credit added in the last ${ADS.holdDays} days doesn't pay for ads yet (cleared funds); try again then.` };
   if (withFee(row.spent_micros, row.fee_bps) >= capLine(row)) return { ok: false, error: "It has used its total cap; stop it." };
   const account = await accountOf(env.DB, row);
   if (!account || !extOf(row).campaign) return { ok: false, error: "It isn't made at the network; nothing to resume." };
   if (!extOf(row).ad) return { ok: false, error: `Its ad isn't made yet: ${NETWORKS[row.network].notes(env).slice(1).join(" ") || "the network's setup isn't finished"}` };
-  await NETWORKS[row.network].setStatus(env, account, extOf(row), true);
-  await setRow(env.DB, row.id, { status: "active", pause_reason: null, live: 1 }, ["paused"], now);
+  // Claimed first: a stop meanwhile finds it active and switches it off again
+  if (!(await setRow(env.DB, row.id, { status: "active", pause_reason: null, live: 1 }, ["paused"], now))) return { ok: false, error: "It changed just now; read it again." };
+  try {
+    await NETWORKS[row.network].setStatus(env, account, extOf(row), true);
+  } catch (e) {
+    await setRow(env.DB, row.id, { status: "paused", pause_reason: row.pause_reason }, ["active"]);
+    throw e;
+  }
   return { ok: true };
 }
 
@@ -615,9 +659,9 @@ async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow,
   const charged = Math.min(cost, row.reserved_micros);
   const overage = Math.max(0, cost - row.reserved_micros);
   await env.DB.prepare(
-    `UPDATE ad_campaign SET spent_micros = MAX(spent_micros, ?), charged_micros = MAX(charged_micros, ?), overage_micros = MAX(overage_micros, ?), impressions = ?, clicks = ?, conversions = ?, synced_at = ?, updated_at = ? WHERE id = ?`
+    `UPDATE ad_campaign SET spent_micros = MAX(spent_micros, ?), charged_micros = MAX(charged_micros, ?), overage_micros = MAX(overage_micros, ?), impressions = ?, clicks = ?, conversions = ?, synced_at = ?, numbers_at = ?, updated_at = ? WHERE id = ?`
   )
-    .bind(Math.max(s.spendMicros, row.spent_micros), charged, overage, s.impressions, s.clicks, s.conversions, nowIso(now), nowIso(now), row.id)
+    .bind(Math.max(s.spendMicros, row.spent_micros), charged, overage, s.impressions, s.clicks, s.conversions, nowIso(now), nowIso(now), nowIso(now), row.id)
     .run();
   if (overage > 0 && row.overage_micros === 0) console.error("ads: network spent past the reservation", row.id, overage);
   return s;
@@ -640,6 +684,11 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     if (!on.ok) await setRow(env.DB, r.id, { pause_reason: "waiting", last_error: on.error.slice(0, 300) }, ["paused"], now);
     return;
   }
+  // The company changed owner: what the old owner paid for stops (the rest goes back to them)
+  if ((r.status === "active" || r.status === "paused") && r.user_id) {
+    const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(r.company_id).first<{ user_id: string }>();
+    if (owner && owner.user_id !== r.user_id) return void (await stopCampaign(env, r, "transfer", now));
+  }
   if (r.status !== "active") return;
   if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
   if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
@@ -652,6 +701,17 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     await pauseCampaign(env, r, "wallet", now);
     return tell(env, r, "Your ads are paused", [`The campaign "${r.name}" is paused: your usage wallet went below zero (a refund or dispute took credit back). Add credit, then ask your AI to resume it.`]);
   }
+}
+
+/** An ownership transfer (mcp-members.ts): every campaign the old owner
+ *  confirmed or paid for stops (the rest of its reservation back to them),
+ *  and approvals not launched are drafts again. */
+export async function stopForTransfer(env: AdsEnv, companyId: string, now = Date.now()): Promise<number> {
+  await env.DB.prepare(`UPDATE ad_campaign SET status = 'draft', card_id = NULL, approved_at = NULL, approved_by = NULL, updated_at = ? WHERE company_id = ? AND status IN ('proposed', 'approved') AND reserved_micros = 0`).bind(nowIso(now), companyId).run();
+  const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('active', 'paused', 'approved')`).bind(companyId).all<CampaignRow>();
+  let n = 0;
+  for (const row of results ?? []) if ((await stopCampaign(env, row, "transfer", now)).ok) n++;
+  return n;
 }
 
 /** Every 15 minutes (worker.ts): the open campaigns, least recently read first. */
@@ -672,6 +732,11 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
       const msg = String((e as Error)?.message || e).slice(0, 400);
       await env.DB.prepare(`UPDATE ad_campaign SET last_error = ?, synced_at = ?, updated_at = ? WHERE id = ?`).bind(msg, nowIso(now), nowIso(now), row.id).run();
       console.error("ads: check failed", row.id, msg);
+      // Running, and its spend unread for too long: off, since nothing else would stop it
+      const seen = Date.parse(row.numbers_at || row.launched_at || "") || 0;
+      if (row.status === "active" && row.live && seen < now - ADS.staleHours * 3600_000) {
+        await pauseCampaign(env, row, "stale", now).catch((err) => console.error("ads: stale campaign not paused", row.id, String((err as Error)?.message || err).slice(0, 200)));
+      }
     }
   }
   return { checked, failed };
