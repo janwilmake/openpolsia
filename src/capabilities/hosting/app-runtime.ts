@@ -1376,7 +1376,9 @@ export async function handleSignup(request, sql) {
  * the user signed with AUTH_SECRET (no database needed). Apps on the apps
  * domains are same-site to each other, so getUser answers null for a
  * request that changes something (not GET or HEAD) unless it comes from
- * this app's own pages (Sec-Fetch-Site same-origin, or its Origin).
+ * this app's own pages (Sec-Fetch-Site same-origin, or its Origin), and
+ * for a WebSocket upgrade unless its Origin is the app's own. User ids are
+ * the platform's per company (g_ Google, e_ email) and survive signOutUsers.
  */
 export const AUTH_HELPER_JS = String.raw`
 // ---------- Sign-in: handleAuth and getUser (openpolsia.json "auth") ----------
@@ -1456,7 +1458,10 @@ async function mayUse(opts, email) {
  *  A request that changes something counts only from this site's own pages. */
 export async function getUser(request, env) {
   if (!env || !env.AUTH_SECRET) return null;
-  if (request.method !== "GET" && request.method !== "HEAD" && !fromThisSite(request)) return null;
+  // A WebSocket is a GET another site's page can open with the cookie: only from this app's own origin
+  if ((request.headers.get("upgrade") || "").toLowerCase() === "websocket") {
+    if (request.headers.get("origin") !== new URL(request.url).origin) return null;
+  } else if (request.method !== "GET" && request.method !== "HEAD" && !fromThisSite(request)) return null;
   const s = await unseal(env, "session", readCookie(request, AUTH_COOKIE));
   return s && s.user && typeof s.user.email === "string" ? s.user : null;
 }
@@ -1556,11 +1561,11 @@ export async function handleAuth(request, env, opts) {
     if (typeof fields.t === "string" && fields.t) {
       const link = await unseal(env, "link", fields.t);
       if (!link || typeof link.jti !== "string") return reply(400, "This sign-in link expired or isn't valid. Please ask for a new one.", false);
-      const taken = await authApi("/consume", { jti: link.jti, exp: link.exp });
+      const taken = await authApi("/consume", { jti: link.jti, exp: link.exp, email: link.email });
       if (!taken.ok) return reply(400, taken.status === 503 ? "Sign-in is unavailable right now. Please try again in a minute." : "This sign-in link was already used. Please ask for a new one.", false);
       if (!(await mayUse(opts, link.email))) return reply(403, link.email + " has no access here.", false);
-      const id = "e_" + b64u(new Uint8Array(await crypto.subtle.sign("HMAC", await authHmac(env), authEnc.encode("user|" + link.email)))).slice(0, 24);
-      return signIn(request, env, { id: id, email: link.email, name: null, picture: null, via: "email" }, link.next);
+      // The id: the platform's per-company one (it stays when everyone is signed out)
+      return signIn(request, env, { id: String(taken.id), email: link.email, name: null, picture: null, via: "email" }, link.next);
     }
     const email = String(fields.email || "").trim().toLowerCase();
     if (!validEmail(email)) return reply(400, "Please enter a valid email address.", false);

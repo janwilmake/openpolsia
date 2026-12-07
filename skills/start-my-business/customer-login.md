@@ -75,4 +75,4 @@ Add a line to the app's privacy text (the launch skill, legal.md): customers sig
 
 ## Limits
 
-2,000 Google sign-ins and 1,000 email links per app per day; 10 links per visitor a day. Email links also count toward the company's app email limits. Preview and live have separate sessions: a customer signs in on each.
+2,000 Google sign-ins per app per day; email links up to half the company's app email a day (250 on the Company plan), and 10 per visitor a day. Email links also count toward the company's app email limits. Preview and live have separate sessions: a customer signs in on each.

@@ -29,6 +29,8 @@ import {
   parseReturnAddress,
   isLocalPath,
   pseudonymousId,
+  emailUserId,
+  linksPerAppPerDay,
   signAppAuthToken,
   verifyAppAuthToken,
   type AppAuthClaims,
@@ -503,26 +505,35 @@ await test("gateway: the user once, for this app environment only; expired and f
     // /consume: an email link's id once, per app environment; bounded expiry
     const jti = b64url(crypto.getRandomValues(new Uint8Array(16)));
     const exp = Date.now() + 10 * 60_000;
-    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti, exp })).status, 200);
-    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti, exp })).status, 400, "once");
-    assert.equal((await api(t.gateway("portal", "production"), "/consume", { jti, exp })).status, 200, "the live app's ids are its own");
-    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti: "x", exp })).status, 400);
-    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti: b64url(new Uint8Array(16)), exp: Date.now() + 86400_000 })).status, 400, "no far-off expiry");
+    const first = await api(t.gateway("portal", "preview"), "/consume", { jti, exp, email: "Ada@Example.com" });
+    assert.equal(first.status, 200);
+    assert.equal(((await first.json()) as any).id, await emailUserId(t.env.BETTER_AUTH_SECRET, "c1", "ada@example.com"));
+    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti: b64url(crypto.getRandomValues(new Uint8Array(16))), exp })).status, 400, "no email");
+    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti, exp, email: "ada@example.com" })).status, 400, "once");
+    assert.equal((await api(t.gateway("portal", "production"), "/consume", { jti, exp, email: "ada@example.com" })).status, 200, "the live app's ids are its own");
+    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti: "x", exp, email: "ada@example.com" })).status, 400);
+    assert.equal((await api(t.gateway("portal", "preview"), "/consume", { jti: b64url(new Uint8Array(16)), exp: Date.now() + 86400_000, email: "ada@example.com" })).status, 400, "no far-off expiry");
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("gateway: /link throttles email sign-in links per visitor and per app", async () => {
+await test("gateway: /link throttles email sign-in links per visitor (IPv4, IPv6 /64) and per app (half the company's app email a day)", async () => {
   const t = await setup();
   try {
     const gw = t.gateway("portal", "preview");
     for (let i = 0; i < APP_AUTH_LIMITS.linksPerIpPerDay; i++) assert.equal((await api(gw, "/link", { ip: "198.51.100.7" })).status, 200);
     assert.equal((await api(gw, "/link", { ip: "198.51.100.7" })).status, 429, "this visitor's day is used up");
     assert.equal((await api(gw, "/link", { ip: "198.51.100.8" })).status, 200, "another visitor");
-    assert.ok(!t.db.prepare("SELECT kind FROM daily_cap").all().some((r: any) => String(r.kind).includes("198.51")), "no IP address stored");
+    // IPv6: one /64 is one visitor (a connection gets a whole /64)
+    for (let i = 0; i < APP_AUTH_LIMITS.linksPerIpPerDay; i++) assert.equal((await api(gw, "/link", { ip: `2001:db8:1:2::${(i + 1).toString(16)}` })).status, 200);
+    assert.equal((await api(gw, "/link", { ip: "2001:db8:1:2:ffff:1:2:3" })).status, 429, "another address in the same /64");
+    assert.equal((await api(gw, "/link", { ip: "2001:db8:1:3::1" })).status, 200, "another /64");
+    assert.ok(!t.db.prepare("SELECT kind FROM daily_cap").all().some((r: any) => /198\.51|2001/.test(String(r.kind))), "no IP address stored");
+    assert.equal(linksPerAppPerDay("paid"), 250);
+    assert.equal(linksPerAppPerDay("free"), 25);
     const day = new Date().toISOString().slice(0, 10);
-    t.db.prepare(`UPDATE daily_cap SET n = ? WHERE day = ? AND kind = 'app_auth_link:c1:portal'`).run(APP_AUTH_LIMITS.linksPerAppPerDay, day);
+    t.db.prepare(`UPDATE daily_cap SET n = ? WHERE day = ? AND kind = 'app_auth_link:c1:portal'`).run(linksPerAppPerDay("paid"), day);
     assert.equal((await api(gw, "/link", { ip: "198.51.100.9" })).status, 429, "the app's day is used up");
   } finally {
     t.c.cleanup();
@@ -604,6 +615,11 @@ await test("end to end: cross-app CSRF: a session counts for a changing request 
     assert.equal(await me({ method: "POST", headers: { cookie, origin: "https://other--acme.openpolsia.app" } }), null);
     assert.equal(await me({ method: "POST", headers: { cookie, "sec-fetch-site": "none" } }), null);
     assert.ok(await me({ headers: { cookie, "sec-fetch-site": "same-site" } }), "a GET (a link from anywhere) reads the session");
+    // A WebSocket upgrade (a GET another site's page can open): only from the app's own origin
+    const ws = (extra: Record<string, string>) => me({ headers: { cookie, upgrade: "websocket", ...extra } });
+    assert.ok(await ws({ origin }), "its own origin");
+    assert.equal(await ws({ origin: "https://other--acme.openpolsia.app" }), null, "another app's page");
+    assert.equal(await ws({ "sec-fetch-site": "same-origin" }), null, "no Origin: refused");
     // Sign out: GET only shows a button; another app's POST doesn't sign out
     const page = await serve(t, "preview", `${origin}/auth/logout?next=%2F`);
     assert.equal(page.status, 200);
@@ -675,10 +691,21 @@ await test("end to end: signOutUsers signs everyone out of one app environment (
     const tval = new URL(resend[0].body.text.match(/https:\S+/)[0]).searchParams.get("t")!;
     const me = async () => (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie: "__Host-op_session=" + session } })).json()).user;
     assert.ok(await me());
+    const idBefore = (await me()).id;
     assert.deepEqual(t.c.apps.signOutUsers("portal", "preview"), { signedOut: "preview" });
     assert.equal(await me(), null, "signed out");
     assert.equal((await serve(t, "preview", `${origin}/auth/email`, formPost({ t: tval }))).status, 400, "the old link too");
-    assert.equal((await googleSignIn(t, origin)).back.status, 303, "a new sign-in works");
+    const again = await googleSignIn(t, origin);
+    assert.equal(again.back.status, 303, "a new sign-in works");
+    const after = (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie: "__Host-op_session=" + again.session } })).json()).user;
+    assert.equal(after.id, idBefore, "the Google user id stays");
+    // An email user's id stays too
+    resend.length = 0;
+    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "grace@example.com" }));
+    const t2 = new URL(resend[0].body.text.match(/https:\S+/)[0]).searchParams.get("t")!;
+    const viaEmail = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: t2 }));
+    const grace = (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie: "__Host-op_session=" + cookiesOf(viaEmail)["__Host-op_session"] } })).json()).user;
+    assert.equal(grace.id, await emailUserId(t.env.BETTER_AUTH_SECRET, "c1", "grace@example.com"), "the email user id stays");
     assert.match(String(t.c.apps.signOutUsers("nope", "preview").error), /No app named/);
   } finally {
     t.c.cleanup();
@@ -724,7 +751,7 @@ await test("email links: same-origin form only; a link from the company address;
     const me = await (await serve(t, "preview", `${origin}/me`, { headers: { cookie: "__Host-op_session=" + session } })).json();
     assert.equal(me.user.email, "grace@example.com");
     assert.equal(me.user.via, "email");
-    assert.match(me.user.id, /^e_/);
+    assert.equal(me.user.id, await emailUserId(t.env.BETTER_AUTH_SECRET, "c1", "grace@example.com"), "the platform's per-company id");
     // Once
     const again = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: tval }));
     assert.equal(again.status, 400);

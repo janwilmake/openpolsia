@@ -585,7 +585,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isAppAuthApiRequest(request)) {
       log("auth");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
-      return handleAppAuthApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
+      return handleAppAuthApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier: props.tier === "paid" ? "paid" : "free" });
     }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)

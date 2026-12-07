@@ -56,7 +56,9 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "../../platform/encode";
 import { brandOfHost, companyBrand, DEFAULT_BRAND, type Brand } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
-import type { AppEnv, AppTarget } from "./app-serve";
+import type { AppEnv, AppTarget, Tier } from "./app-serve";
+import { APP_MAIL_LIMITS } from "../email/app-mail";
+import { visitorNet } from "./static-signups";
 
 /** The broker's start, on each brand's site */
 export const APP_AUTH_START_PATH = "/app-auth/google";
@@ -83,8 +85,10 @@ export const APP_AUTH_LIMITS = {
   stateMs: 600_000,
   /** Google sign-ins per app per UTC day (each one a token) */
   perAppPerDay: 2000,
-  /** Email sign-in links per app per UTC day, and per visitor (IP) per app */
-  linksPerAppPerDay: 1000,
+  /** Email sign-in links per app per UTC day: this share of the company's
+   *  app email a day (APP_MAIL_LIMITS.daily, by plan), so links can't eat
+   *  all of it; and per visitor (IPv4 address, IPv6 /64) per app */
+  linksMailShare: 0.5,
   linksPerIpPerDay: 10,
   /** How long an email link lives (the helper's LINK_MINUTES), with slack */
   linkMs: 16 * 60_000
@@ -179,6 +183,20 @@ export interface AppAuthClaims {
 
 const TOKEN_PURPOSE = "app-auth-token";
 const STATE_PURPOSE = "app-auth-state";
+
+/** Email sign-in links an app may send a day, by the company's plan. */
+export function linksPerAppPerDay(tier: Tier): number {
+  return Math.max(1, Math.floor(APP_MAIL_LIMITS.daily[tier === "paid" ? "paid" : "free"] * APP_AUTH_LIMITS.linksMailShare));
+}
+
+/** The id an app sees for an email sign-in: per company, like the Google
+ *  ids, and not tied to the session epoch (signing everyone out keeps it). */
+export async function emailUserId(secret: string, companyId: string, email: string): Promise<string> {
+  const key = await derive(secret, "user-id");
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(`${companyId}|email:${email.trim().toLowerCase()}`)));
+  return "e_" + b64url(mac.slice(0, 18));
+}
 
 export const audienceOf = (companyId: string, app: string, env: AppEnv) => `${companyId}/${app}/${env}`;
 
@@ -530,8 +548,9 @@ export function isAppAuthApiRequest(request: Request): boolean {
  *  - POST /verify {token}: the broker's token, once: the user and the state hash;
  *  - POST /link {ip}: may this visitor get an email sign-in link now (the
  *    app's and the visitor's daily throttle);
- *  - POST /consume {jti, exp}: an email link's id, once. */
-export async function handleAppAuthApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv }): Promise<Response> {
+ *  - POST /consume {jti, exp, email}: an email link's id, once, and the
+ *    user id of that address (emailUserId). */
+export async function handleAppAuthApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv; tier?: Tier }): Promise<Response> {
   const u = new URL(request.url);
   const routes = ["/verify", "/link", "/consume"];
   if (request.method !== "POST" || !routes.includes(u.pathname)) return Response.json({ error: "Only POST /verify, /link and /consume (the helper's handleAuth does it)." }, { status: 404 });
@@ -555,11 +574,12 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
   };
 
   if (u.pathname === "/link") {
-    const ip = typeof j.ip === "string" ? j.ip.slice(0, 64) : "";
-    const ipKey = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(env.BETTER_AUTH_SECRET, "link-ip"), enc.encode(`${new Date().toISOString().slice(0, 10)}|${ip}`))).slice(0, 12));
+    // The visitor: an IPv4 address, an IPv6 /64 (one connection gets a whole /64)
+    const net = visitorNet(typeof j.ip === "string" ? j.ip.slice(0, 64) : "");
+    const ipKey = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(env.BETTER_AUTH_SECRET, "link-ip"), enc.encode(`${new Date().toISOString().slice(0, 10)}|${net}`))).slice(0, 12));
     const ok =
       (await reserveDailyLimit(env.DB, `app_auth_link_ip:${p.companyId}:${p.app}:${ipKey}`, APP_AUTH_LIMITS.linksPerIpPerDay)) &&
-      (await reserveDailyLimit(env.DB, `app_auth_link:${p.companyId}:${p.app}`, APP_AUTH_LIMITS.linksPerAppPerDay));
+      (await reserveDailyLimit(env.DB, `app_auth_link:${p.companyId}:${p.app}`, linksPerAppPerDay(p.tier === "paid" ? "paid" : "free")));
     if (!ok) console.log(JSON.stringify({ app_auth: "link_limit", company: p.companyId, app: p.app }));
     return ok ? Response.json({ ok: true }) : Response.json({ error: "Too many sign-in links asked for today. Please try again tomorrow." }, { status: 429 });
   }
@@ -568,7 +588,9 @@ export async function handleAppAuthApi(request: Request, env: Env, p: { companyI
     const jti = typeof j.jti === "string" ? j.jti : "";
     const exp = Number(j.exp);
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(jti) || !(exp > Date.now()) || exp > Date.now() + APP_AUTH_LIMITS.linkMs) return Response.json({ error: "expired" }, { status: 400 });
-    return (await takeOnce(`${aud}|link:${jti}`, exp)) || Response.json({ ok: true });
+    const email = typeof j.email === "string" ? j.email.trim().toLowerCase() : "";
+    if (!email || email.length > 254 || !email.includes("@")) return Response.json({ error: "no email" }, { status: 400 });
+    return (await takeOnce(`${aud}|link:${jti}`, exp)) || Response.json({ ok: true, id: await emailUserId(env.BETTER_AUTH_SECRET, p.companyId, email) });
   }
 
   const c = await verifyAppAuthToken(env.BETTER_AUTH_SECRET, typeof j.token === "string" ? j.token : "");

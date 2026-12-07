@@ -10,7 +10,7 @@ Each app has its own database, so the portal goes into the app that holds the cu
 2. index.js: the two marked lines into the app's own (or the whole file below for a new app). openpolsia.json: `"email": true` and `"auth": {"google": true}`; the Stripe part ("stripe": true, or the webhook the app has) for invoices and the billing portal.
 3. Stripe's billing portal needs its settings once per mode: `stripeWrite` POST /v1/billing_portal/configurations with business_profile[headline], features[invoice_history][enabled]=true, features[payment_method_update][enabled]=true and, for subscriptions, features[subscription_cancel][enabled]=true (test first; the live one waits for the founder's click).
 4. `deployApp`, then `testApp` "/account" (a 303 to /auth/login) and `testAppWrite` POST /auth/email, contentType application/x-www-form-urlencoded, body email=<a customer's address from the preview's data>: the link reaches the founder (`appEmailLog` env preview). The founder opens it and sees that customer's page.
-5. `promoteApp` with the founder's yes. A link to /account (My account) on the website and in the app's emails.
+5. `promoteApp` with the founder's yes. To sign every customer out (a leaked session, a lost laptop): `setAppEnabled` with enabled true and signOutUsers "production". A link to /account (My account) on the website and in the app's emails.
 
 ## apps/<app>/index.js
 

@@ -69,8 +69,9 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
 
   async admin(request, url) {
     if (request.method === "POST" && !sameSite(request, url)) return page("Edit", "<p>Please use the form on this site.</p>", 403);
+    // Checked on every request: an address taken out of EDITORS is out at once
     const user = (await getUser(request, this.env))?.email;
-    if (!user) return Response.redirect(url.origin + "/auth/login?next=%2Fadmin", 303);
+    if (!user || !EDITORS.includes(user)) return Response.redirect(url.origin + "/auth/login?next=%2Fadmin", 303);
     if (request.method === "POST") {
       const form = await request.formData();
       for (const [key, b] of Object.entries(BLOCKS)) {
@@ -116,3 +117,4 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
 - A new block: add it to `BLOCKS` and the page, deploy, promote. A block taken out of `BLOCKS` keeps its rows but no longer shows.
 - What changed: `queryAppDb` app "site" env production, `SELECT key, value, at, by FROM cms_history ORDER BY id DESC LIMIT 20`. To put an old text back: a scripts/undo.sql with an `UPDATE cms_block SET value = ... WHERE key = ...` and `runAppScript` (preview first, then production).
 - Another editor: add the address to `EDITORS`, deploy, promote.
+- An editor leaves: take the address out of `EDITORS`, deploy, promote (they are out at the next request). A lost laptop or a shared session: `setAppEnabled` app "site", enabled true, signOutUsers "production" signs every editor out; they sign in again.

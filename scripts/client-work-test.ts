@@ -295,6 +295,16 @@ await test("cms: the sign-in link works once and for 15 minutes; a session for 3
     const page = await t.req("/admin", { cookie });
     assert.equal(page.status, 200);
     assert.match(await page.text(), /Signed in as owner@bakery\.example/);
+    // Taken out of EDITORS: out at the next request, with the same session
+    t.c.write("apps/site/index.js", swap(CMS["index.js"], 'const EDITORS = ["owner@bakery.example"];', 'const EDITORS = ["new@bakery.example"];'));
+    assert.equal((await t.c.apps.deploy({ name: "site" }, "acme")).error, undefined);
+    const gone = await t.req("/admin", { cookie });
+    assert.equal(gone.status, 303);
+    assert.match(gone.headers.get("location") || "", /\/auth\/login\?next=%2Fadmin$/);
+    t.c.write("apps/site/index.js", CMS["index.js"]);
+    assert.equal((await t.c.apps.deploy({ name: "site" }, "acme")).error, undefined);
+    assert.equal((await t.req("/admin", { cookie })).status, 200, "back in the list: in again");
+    assert.match(md("cms.md"), /signOutUsers "production" signs every editor out/);
     // A new link: 16 minutes later it has expired; within 15 it works, once
     emails.length = 0;
     await t.req("/auth/email", form({ email: "owner@bakery.example" }));
