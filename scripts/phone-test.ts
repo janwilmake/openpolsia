@@ -115,8 +115,9 @@ let tw: {
   numbers: Map<string, any>;
   countries: { iso_code: string; low_risk_numbers_enabled: boolean; high_risk_special_numbers_enabled: boolean; high_risk_tollfraud_numbers_enabled: boolean }[];
   failStep: string | null;
-  running: { sid: string; status: string; start_time: string }[];
+  running: { sid: string; status: string; start_time: string; direction?: string; parent_call_sid?: string }[];
   buyTimeout: boolean;
+  lostAccount?: boolean;
 };
 function resetTwilio() {
   tw = {
@@ -159,6 +160,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const isSub = user === SUB && pass === SUB_TOKEN;
   const isKey = user === "SK" + "c".repeat(32) && pass === "restricted-key-secret-xyz";
   if (url.hostname === "api.twilio.com") {
+    if (p === "/2010-04-01/Accounts.json" && req.method === "GET") return Response.json({ accounts: tw.lostAccount ? [{ sid: SUB, friendly_name: form.get("FriendlyName"), status: "active" }] : [] });
     if (p === "/2010-04-01/Accounts.json" && req.method === "POST") {
       if (!isMain) return bad(401, "auth");
       if (tw.failStep === "account") return bad(500, "down");
@@ -393,6 +395,21 @@ await test("phone on: a setup that stopped continues where it stopped; a key pol
   const keys = callsTo(/iam\.twilio\.com/);
   assert.equal(keys.length, 2);
   assert.deepEqual(JSON.parse(keys[1].form.get("Policy")!), { allow: PHONE_KEY_POLICY_CORE });
+  // A subaccount made before whose answer was lost: found by its name, not made again
+  resetTwilio();
+  tw.lostAccount = true;
+  const lost = freshDb();
+  assert.ok((await enablePhone(envOf(lost.d1), "c1")).ok);
+  assert.equal(callsTo(/Accounts\.json$/, "POST").length, 0);
+  assert.equal((await phoneAccount(lost.d1, "c1"))!.account_sid, SUB);
+  // Twilio down at the first step: the claim is let go, so a retry may make it
+  resetTwilio();
+  tw.failStep = "account";
+  const down = freshDb();
+  assert.ok(!(await enablePhone(envOf(down.d1), "c1")).ok);
+  assert.equal((await phoneAccount(down.d1, "c1"))!.account_sid, null);
+  tw.failStep = null;
+  assert.ok((await enablePhone(envOf(down.d1), "c1")).ok);
   // The wallet
   resetTwilio();
   const poor = freshDb(5);
@@ -555,6 +572,14 @@ await test("the plan: a company that left it is stopped (grace), back when activ
   assert.equal(callsTo(/Usage\/Triggers\/UT/, "DELETE").length, 1);
   assert.equal(callsTo(/Usage\/Triggers\.json/, "POST").at(-1)!.form.get("TriggerValue"), "25.00");
   assert.equal((await phoneAccount(d1, "c1"))!.daily_cap_cents, 2500);
+  // The month: at the company's monthly wallet cap ($50), stopped until next month (not tomorrow)
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'phone', -50000000, 'c1', 'phone:test-month', 'test', ?)`).run(new Date().toISOString());
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 60000000, 'pi:month', ?)`).run(new Date().toISOString());
+  await phoneTick(env);
+  assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "month");
+  await phoneTick(env, Date.now() + DAY);
+  const r = (await phoneAccount(d1, "c1"))!;
+  assert.equal(r.status, new Date(Date.now() + DAY).getUTCMonth() === new Date().getUTCMonth() ? "suspended" : "active", "back only in a new month");
 });
 
 await test("the hook: Twilio's signature with the subaccount's token, the account checked, forwarded to the company DO, the app's TwiML back; the trigger only checks; numbers without an app", async () => {
@@ -657,8 +682,8 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   // Calls still running: 30 minutes of 2 calls at the in-flight rate reach a $10 cap
   const start = new Date(Date.now() - 30 * 60_000).toUTCString();
   tw.running = [
-    { sid: "CA" + "1".repeat(32), status: "in-progress", start_time: start },
-    { sid: "CA" + "2".repeat(32), status: "in-progress", start_time: start }
+    { sid: "CA" + "1".repeat(32), status: "in-progress", start_time: start, direction: "outbound-api" },
+    { sid: "CA" + "2".repeat(32), status: "in-progress", start_time: start, direction: "outbound-api" }
   ];
   await phoneTick(env);
   assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "cap");
@@ -672,6 +697,22 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   await setDailyCap(genv, "c1", 5000);
   await phoneTick(genv);
   assert.ok(callsTo(/Calls\/CA3+\.json/, "POST").some((c) => c.form.get("Status") === "completed"));
+  // Strangers calling in (and the forwarded legs) never stop the line; the
+  // apps' own calls beyond the limit: the newest ended, no stop
+  const old = new Date(Date.now() - 90_000).toUTCString();
+  const fresh = new Date(Date.now() - 10_000).toUTCString();
+  tw.running = [
+    ...Array.from({ length: 30 }, (_, i) => ({ sid: "CA" + String(i).padStart(32, "a"), status: "in-progress", start_time: old, direction: "inbound" })),
+    ...Array.from({ length: 30 }, (_, i) => ({ sid: "CA" + String(i).padStart(32, "b"), status: "in-progress", start_time: old, direction: "outbound-dial", parent_call_sid: "CA" + String(i).padStart(32, "a") })),
+    ...Array.from({ length: PHONE.maxConcurrentCalls + 2 }, (_, i) => ({ sid: "CA" + String(i).padStart(32, "c"), status: "in-progress", start_time: i < PHONE.maxConcurrentCalls ? old : fresh, direction: "outbound-api" }))
+  ];
+  tw.calls.length = 0;
+  await setDailyCap(genv, "c1", 5000);
+  await phoneTick(genv, Date.now() + 1000);
+  const ended = callsTo(/Calls\/CA\w+\.json/, "POST").map((c) => c.url.pathname.split("/").pop()!.slice(0, -5));
+  assert.deepEqual(ended.sort(), ["CA" + "0".padStart(32, "c"), "CA" + "1".padStart(32, "c")].map((s, i) => "CA" + String(PHONE.maxConcurrentCalls + i).padStart(32, "c")).sort(), "only the 2 newest app calls");
+  assert.equal((await phoneAccount(g.d1, "c1"))!.status, "active");
+  tw.running = [];
   // The daily cap: not above the company's monthly wallet cap ($50 by default)
   assert.match(((await setDailyCap(genv, "c1", 6000)) as any).error, /monthly wallet cap/);
   g.db.exec(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 2000, '${new Date().toISOString()}')`);
