@@ -1883,6 +1883,7 @@ await test("writeFile: without an id it updates the document at that path (no se
   const older = toolJson(await callTool(build.access_token, "writeFile", { id: made.id, title: "apps/astro/worker.js", content: "c" }));
   assert.equal(older.updated, true);
   assert.deepEqual(older.olderCopies?.ids, ["dup-new"], JSON.stringify(older));
+  assert.ok(older.trashed.some((t: any) => t.id === older.olderCopies.trashed[0].id), "the copy's trash entry is in trashed (the chat's Undo line)");
   assert.match(older.olderCopies.note, /went to the trash.*restoreFromTrash/);
   assert.deepEqual(docsAt("apps/astro/worker.js").map((d) => d.content), ["c"], "the one written is the only one left");
   const back = await callTool(build.access_token, "restoreFromTrash", { id: older.olderCopies.trashed[0].id });

@@ -176,7 +176,7 @@ export async function keepEditVersion(
   )][0] as { id: string } | undefined;
   if (open) return { trashId: String(open.id) };
   if (!(await reserveDailyAmount(db, `mcp_versions:${grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
-    return { error: `the earlier version would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day (UTC). Try again tomorrow, or create a new document.` };
+    return { error: `the earlier version would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day (UTC). Try again tomorrow, or write it under a new path.` };
   }
   const t = trashReplaced(sql, { moved: [], versions: [existing], added: [String(existing.id)] }, "mcp", `an outside agent's edit of ${String(existing.title).slice(0, 200)}`, {
     editOf: String(existing.id),

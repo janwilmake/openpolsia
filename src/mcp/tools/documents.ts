@@ -66,7 +66,7 @@ export function documentTools(ctx: ToolContext) {
         const byPath = !id;
         if (!id) {
           const at = [...sql.exec("SELECT id FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", title)][0] as { id: string } | undefined;
-          if (at && !isImageTitle(title)) id = String(at.id);
+          if (at) id = String(at.id);
         }
         // Other documents at this path (made before writeFile found the
         // path): to the trash, so the one written is the one deployed
@@ -95,6 +95,16 @@ export function documentTools(ctx: ToolContext) {
             kept = k;
             if (k.trashed) ctx.onDataChange?.("trash");
           }
+          // keepEditVersion awaited D1: another call may have changed this
+          // document or this path meanwhile. Check again, with no await
+          // between the check and the write.
+          if (![...sql.exec("SELECT 1 FROM document WHERE id = ?", id)][0]) {
+            return { error: "Not saved: the document was deleted while this edit ran. Write it again." };
+          }
+          if (byPath) {
+            const newest = [...sql.exec("SELECT id FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", title)][0] as { id: string } | undefined;
+            if (newest && String(newest.id) !== id) return { error: "Not saved: another write to this path happened at the same time. Read it and write again." };
+          }
           sql.exec(
             "UPDATE document SET title = ?, content = ? WHERE id = ?",
             title,
@@ -110,9 +120,10 @@ export function documentTools(ctx: ToolContext) {
             updated: true,
             ...(byPath ? { note: "A document already had this path: it was updated (no copy made)." } : {}),
             ...copies,
+            // Every trash entry this write made, for the chat's Undo line
+            ...(kept?.trashed || copies.olderCopies?.trashed ? { trashed: [...(kept?.trashed || []), ...(copies.olderCopies?.trashed || [])] } : {}),
             ...(kept
               ? {
-                  ...(kept.trashed ? { trashed: kept.trashed } : {}),
                   undoNote: kept.trashed
                     ? `The earlier version is in the trash: restoreFromTrash {id: "${kept.trashId}"} puts it back.`
                     : `The version from before your first edit of it in the last hour is in the trash: restoreFromTrash {id: "${kept.trashId}"} puts it back.`
