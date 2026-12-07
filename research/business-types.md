@@ -164,9 +164,9 @@ Ranked by business types unlocked (counted from the tables above) against effort
 
 | # | Gap | Kind | Types | Effort | Status | Use meanwhile |
 |---|---|---|---|---|---|---|
-| 1 | **Customer login** (magic link now, Google login next) and a client portal | R + P | 14 | S | Magic link and portal: batch D (#PRNUM); Google login queued (wave 16) | — |
-| 2 | **CMS**: content the client or founder edits without AI | R | 7 | S | Batch D (#PRNUM) | Webflow, WordPress.com |
-| 3 | **Proposals and simple e-signatures** | R | 8 | S | Batch D (#PRNUM) | Docusign, PandaDoc |
+| 1 | **Customer login** (magic link now, Google login next) and a client portal | R + P | 14 | S | Magic link and portal: batch D (#231); Google login queued (wave 16) | — |
+| 2 | **CMS**: content the client or founder edits without AI | R | 7 | S | Batch D (#231) | Webflow, WordPress.com |
+| 3 | **Proposals and simple e-signatures** | R | 8 | S | Batch D (#231) | Docusign, PandaDoc |
 | 4 | **Agency pack**: handover, agency pricing, white label | P | 7 | M | New (handover is in multiplayer step 1) | — |
 | 5 | **Team seats and roles** | P | 10 | M | Planned (multiplayer v1) | ClickUp, Asana |
 | 6 | **VAT** (Stripe Tax, OSS) | P | 6 | S | Queued (wave 15) | Moneybird, Xero, QuickBooks |
@@ -260,4 +260,4 @@ Not yet: B2C brands that live on Instagram and TikTok (Meta, TikTok reviews), ph
 
 Start the slow approvals now: Twilio ISV (SMS), Google Business Profile (applied), Meta and TikTok reviews (running).
 
-**Recipe batch D** (one PR, half a day each): CMS template, review links on previews, proposals with click-to-sign, monthly client report, customer portal with magic-link login. In review: the client-work skill (#PRNUM). Previews were already open to anyone with their secret link, so review links needed no platform change; what's missing is a way to give a preview a new address.
+**Recipe batch D** (one PR, half a day each): CMS template, review links on previews, proposals with click-to-sign, monthly client report, customer portal with magic-link login. In review: the client-work skill (#231). Previews were already open to anyone with their secret link, so review links needed no platform change; what's missing is a way to give a preview a new address.
