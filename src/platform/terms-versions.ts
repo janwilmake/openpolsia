@@ -1,0 +1,186 @@
+// Terms versions (research/notice-mailer.md): which text of /terms and
+// /privacy a user agreed to, and which one they were told about.
+//
+// - terms_version: each published version, its id (a date like
+//   2027-02-01), when it takes effect, and a SHA-256 of each page as
+//   rendered for OpenPolsia when it was published (the live pages, or a
+//   text given for a version that isn't live yet). The admin publishes one
+//   (POST /admin/api/terms); nothing publishes by itself, so GET
+//   /admin/api/terms says when the live pages no longer match the newest
+//   published hashes.
+// - user_terms, per user and version:
+//   - accepted, how "consent": Allow on the MCP consent page, under "By
+//     allowing, you agree to the Terms and the Privacy policy" (mcp-oauth.ts):
+//     the version in force at that moment. Signing in to the dashboard
+//     alone records nothing: no agreement is shown there.
+//   - accepted, how "accept": OK on the dashboard's one line about new
+//     terms (POST /api/terms/accept), shown after a notice until the
+//     version takes effect.
+//   - notified, how "notice": the notice email about that version was
+//     sent to them (notices.ts). Existing users never accepted a recorded
+//     version: the notice is what the record holds for them, and terms §16
+//     ("If you keep using the service after that, you accept the new
+//     terms") makes continued use after effective_at their acceptance.
+//     The report counts those (a connected agent used after the date);
+//     nothing is written for it.
+//   An accepted row is never turned back into notified.
+import termsPageHTML from "../../public/terms.html";
+import privacyPageHTML from "../../public/privacy.html";
+import { renderPricePage } from "./pages/price-pages";
+import { sha256Hex } from "./encode";
+import type { Env } from "./types";
+
+export interface TermsVersion {
+  id: string;
+  effective_at: string;
+  terms_hash: string;
+  privacy_hash: string;
+  note: string | null;
+  url: string | null;
+  published_at: string;
+  published_by: string | null;
+}
+
+/** A version id: a date, optionally with a suffix (2027-02-01, 2027-02-01-b). */
+export const VERSION_ID = /^\d{4}-\d{2}-\d{2}(?:-[a-z0-9]{1,20})?$/;
+
+/** The SHA-256 of the live /terms and /privacy as OpenPolsia renders them
+ *  now (price-pages.ts fills the plan's price and the fee's blocks). */
+export async function liveTermsHashes(env: Env): Promise<{ terms: string; privacy: string }> {
+  const [terms, privacy] = await Promise.all([renderPricePage("/terms", termsPageHTML, env), renderPricePage("/privacy", privacyPageHTML, env)]);
+  return { terms: await sha256Hex(terms), privacy: await sha256Hex(privacy) };
+}
+
+export async function listVersions(db: D1Database): Promise<TermsVersion[]> {
+  return ((await db.prepare(`SELECT * FROM terms_version ORDER BY effective_at DESC, id DESC`).all<TermsVersion>()).results ?? []) as TermsVersion[];
+}
+
+export async function getVersion(db: D1Database, id: string): Promise<TermsVersion | null> {
+  return (await db.prepare(`SELECT * FROM terms_version WHERE id = ?`).bind(id).first<TermsVersion>()) ?? null;
+}
+
+/** The version in force at `now`: the newest that took effect. */
+export async function versionInForce(db: D1Database, now = Date.now()): Promise<TermsVersion | null> {
+  return (
+    (await db
+      .prepare(`SELECT * FROM terms_version WHERE effective_at <= ? ORDER BY effective_at DESC, id DESC LIMIT 1`)
+      .bind(new Date(now).toISOString())
+      .first<TermsVersion>()) ?? null
+  );
+}
+
+/** Publish a version. effectiveAt: an ISO time. texts: the version's own
+ *  terms and privacy text when it isn't live yet; else the live pages are
+ *  hashed. url: where its text can be read (a path on the site such as
+ *  /terms, or an https link). */
+export async function publishVersion(
+  env: Env,
+  v: { id?: unknown; effectiveAt?: unknown; note?: unknown; url?: unknown; texts?: unknown },
+  by: string,
+  now = Date.now()
+): Promise<{ version: TermsVersion } | { error: string; status: number }> {
+  const id = typeof v.id === "string" ? v.id.trim() : "";
+  if (!VERSION_ID.test(id)) return { error: "id: a date like 2027-02-01 (optionally -suffix)", status: 400 };
+  const eff = typeof v.effectiveAt === "string" ? Date.parse(v.effectiveAt) : NaN;
+  if (!Number.isFinite(eff)) return { error: "effectiveAt: an ISO time, e.g. 2027-02-01T00:00:00Z", status: 400 };
+  const note = typeof v.note === "string" ? v.note.trim().slice(0, 500) : null;
+  const url = typeof v.url === "string" && v.url.trim() ? v.url.trim() : null;
+  if (url && !(/^\/[A-Za-z0-9/_.#-]{0,200}$/.test(url) || /^https:\/\/[^\s"'<>]{1,300}$/.test(url))) return { error: "url: a path on the site (/terms) or an https link", status: 400 };
+  let hashes: { terms: string; privacy: string };
+  if (v.texts !== undefined) {
+    const t = v.texts as { terms?: unknown; privacy?: unknown } | null;
+    if (!t || typeof t.terms !== "string" || typeof t.privacy !== "string" || !t.terms.trim() || !t.privacy.trim()) return { error: "texts: {terms, privacy}, both the full text", status: 400 };
+    hashes = { terms: await sha256Hex(t.terms), privacy: await sha256Hex(t.privacy) };
+  } else {
+    hashes = await liveTermsHashes(env);
+  }
+  const row = await env.DB.prepare(
+    `INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, note, url, published_at, published_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO NOTHING RETURNING *`
+  )
+    .bind(id, new Date(eff).toISOString(), hashes.terms, hashes.privacy, note, url, new Date(now).toISOString(), by)
+    .first<TermsVersion>();
+  if (!row) return { error: `Version ${id} is already published (versions never change: publish a new id)`, status: 409 };
+  return { version: row };
+}
+
+/** Accepted: the version in force (consent) or a given published version
+ *  (the dashboard's OK). A notified row becomes accepted; an accepted one
+ *  stays as it was. Returns the version id, or null when there is none. */
+export async function recordAccepted(db: D1Database, userId: string, how: "consent" | "accept", versionId?: string, now = Date.now()): Promise<string | null> {
+  const v = versionId ? await getVersion(db, versionId) : await versionInForce(db, now);
+  if (!v || !userId) return null;
+  await db
+    .prepare(
+      `INSERT INTO user_terms (user_id, version_id, status, how, notice_id, at) VALUES (?, ?, 'accepted', ?, NULL, ?)
+       ON CONFLICT(user_id, version_id) DO UPDATE SET status = 'accepted', how = excluded.how, at = excluded.at WHERE user_terms.status <> 'accepted'`
+    )
+    .bind(userId, v.id, how, new Date(now).toISOString())
+    .run();
+  return v.id;
+}
+
+/** Notified: the notice about this version went out to them. Never
+ *  overwrites a row (an accepted one stays accepted). */
+export async function recordNotified(db: D1Database, userId: string, versionId: string, noticeId: string, now = Date.now()): Promise<void> {
+  await db
+    .prepare(`INSERT INTO user_terms (user_id, version_id, status, how, notice_id, at) VALUES (?, ?, 'notified', 'notice', ?, ?) ON CONFLICT(user_id, version_id) DO NOTHING`)
+    .bind(userId, versionId, noticeId, new Date(now).toISOString())
+    .run();
+}
+
+/** For the dashboard: the newest version this user was notified of and
+ *  hasn't accepted, while it hasn't taken effect yet (after that, using the
+ *  service is the acceptance). */
+export async function pendingTerms(db: D1Database, userId: string, now = Date.now()): Promise<{ id: string; effectiveAt: string; url: string | null } | null> {
+  const row = await db
+    .prepare(
+      `SELECT v.id, v.effective_at, v.url FROM user_terms t JOIN terms_version v ON v.id = t.version_id
+        WHERE t.user_id = ? AND t.status = 'notified' AND v.effective_at > ? ORDER BY v.effective_at DESC LIMIT 1`
+    )
+    .bind(userId, new Date(now).toISOString())
+    .first<{ id: string; effective_at: string; url: string | null }>()
+    .catch(() => null);
+  return row ? { id: row.id, effectiveAt: row.effective_at, url: row.url } : null;
+}
+
+/** POST /api/terms/accept {version}: the signed-in user's OK (worker.ts
+ *  checks the session and that the request is same-origin). Only a
+ *  version they were notified of. */
+export async function acceptTerms(db: D1Database, userId: string, body: unknown, now = Date.now()): Promise<{ ok: true; version: string } | { error: string; status: number }> {
+  const version = body && typeof body === "object" && typeof (body as any).version === "string" ? String((body as any).version) : "";
+  if (!VERSION_ID.test(version)) return { error: "version", status: 400 };
+  const mine = await db.prepare(`SELECT status FROM user_terms WHERE user_id = ? AND version_id = ?`).bind(userId, version).first<{ status: string }>();
+  if (!mine) return { error: "Not a version you were asked about", status: 404 };
+  await recordAccepted(db, userId, "accept", version, now);
+  return { ok: true, version };
+}
+
+/** GET /admin/api/terms: the versions with their counts, the version in
+ *  force, and whether the live pages still match the newest published
+ *  version that took effect. usedAfter: notified users with a connected
+ *  agent used on or after the effective date (accepted by continued use,
+ *  terms §16). */
+export async function termsReport(env: Env, now = Date.now()): Promise<Record<string, unknown>> {
+  const versions = await listVersions(env.DB);
+  const counts = ((
+    await env.DB.prepare(
+      `SELECT t.version_id,
+              SUM(CASE WHEN t.status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
+              SUM(CASE WHEN t.status = 'notified' THEN 1 ELSE 0 END) AS notified,
+              SUM(CASE WHEN t.status = 'notified' AND EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = t.user_id AND g.last_used_at >= v.effective_at) THEN 1 ELSE 0 END) AS used_after
+         FROM user_terms t JOIN terms_version v ON v.id = t.version_id GROUP BY t.version_id`
+    ).all<{ version_id: string; accepted: number; notified: number; used_after: number }>()
+  ).results ?? []) as { version_id: string; accepted: number; notified: number; used_after: number }[];
+  const byId = new Map(counts.map((c) => [c.version_id, c]));
+  const inForce = await versionInForce(env.DB, now);
+  const live = await liveTermsHashes(env).catch(() => null);
+  return {
+    inForce: inForce?.id ?? null,
+    live: live ? { ...live, matchesInForce: inForce ? inForce.terms_hash === live.terms && inForce.privacy_hash === live.privacy : null } : null,
+    versions: versions.map((v) => {
+      const c = byId.get(v.id);
+      return { ...v, accepted: Number(c?.accepted) || 0, notified: Number(c?.notified) || 0, usedAfter: v.effective_at <= new Date(now).toISOString() ? Number(c?.used_after) || 0 : null };
+    })
+  };
+}

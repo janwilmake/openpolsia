@@ -49,7 +49,17 @@ function agentRows(grants: GrantListItem[]): string {
 
 /** brand: the host's (brand.ts); only the page's own text is in it, the
  *  founder's name and agents are shown as they are. */
-export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice?: string | null; brand?: Brand }): string {
+/** "New terms from 1 Feb 2027. Read · OK": a notice about new terms went
+ *  out to this founder and they haven't OK'd it (terms-versions.ts
+ *  pendingTerms). url: a path on the site or an https link, else /terms. */
+export function termsLine(t: { id: string; effectiveAt: string; url: string | null }): string {
+  const d = new Date(t.effectiveAt);
+  const date = Number.isFinite(d.getTime()) ? `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}` : "";
+  const href = t.url && (/^\/[A-Za-z0-9/_.#-]*$/.test(t.url) || /^https:\/\/[^\s"'<>]+$/.test(t.url)) ? t.url : "/terms";
+  return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> <button type="button" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button></p>`;
+}
+
+export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice?: string | null; brand?: Brand; terms?: { id: string; effectiveAt: string; url: string | null } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const t = brandTemplate(brand);
   return t`<!DOCTYPE html>
@@ -83,6 +93,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
     h1 { font-size: clamp(36px, 5vw, 56px); line-height: 1.1; letter-spacing: -1.2px; font-weight: 700; }
     h1 em { font-style: italic; color: var(--forest); }
     .notice { font-family: var(--sans); font-size: 15px; margin-top: 20px; color: var(--forest); }
+    .terms { font-family: var(--sans); font-size: 15px; margin-top: 20px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .act { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-top: 36px; }
     .cta { display: inline-flex; align-items: center; gap: 10px; font-family: var(--sans); font-size: 18px; font-weight: 600; color: var(--paper); background: var(--ink); border-radius: 999px; padding: 16px 30px; text-decoration: none; }
     .cta svg { width: 18px; height: 18px; }
@@ -107,7 +118,8 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
   </div>
   <main class="wrap">
     <h1>OpenPolsia moved to <em>Claude</em></h1>${i.notice ? `
-    <p class="notice">${escapeHtml(i.notice)}</p>` : ""}
+    <p class="notice">${escapeHtml(i.notice)}</p>` : ""}${i.terms ? `
+    ${termsLine(i.terms)}` : ""}
     <div class="act">
       <a class="cta" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add to Claude</a>
       <span class="hint">Then ask Claude in a chat or in the Code tab.</span>
@@ -140,6 +152,12 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
         .then(function(r) { return r.json(); })
         .then(function(d) { if (d && d.url) location.href = d.url; else a.textContent = 'Billing'; })
         .catch(function() { a.textContent = 'Billing'; });
+    }
+    function acceptTerms(btn) {
+      btn.disabled = true;
+      fetch('/api/terms/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ version: btn.getAttribute('data-version') }) })
+        .then(function(r) { if (r.ok) document.getElementById('terms').remove(); else btn.disabled = false; })
+        .catch(function() { btn.disabled = false; });
     }
     function signOut() {
       fetch('/api/auth/sign-out', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: '{}' })

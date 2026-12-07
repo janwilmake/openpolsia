@@ -7,6 +7,7 @@ import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capab
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
+import { acceptTerms, pendingTerms } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
@@ -659,6 +660,16 @@ export default {
     // plan with Subscribe (signed in; mcp-account.ts) ---
     if (url.pathname === BILLING_PATH) return handleBillingPage(request, env, url, auth);
 
+    // --- New terms: the dashboard's OK (terms-versions.ts). Signed in,
+    // same-origin (isCrossSiteWrite above), only a version the founder was
+    // notified of ---
+    if (url.pathname === "/api/terms/accept" && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const out = await acceptTerms(env.DB, session.user.id, await request.json().catch(() => null));
+      return "error" in out ? Response.json({ error: out.error }, { status: out.status }) : Response.json(out);
+    }
+
     // --- Billing: Stripe's portal (the moved screen's Billing link;
     // subscribing goes through the billing tool over MCP) ---
     if (url.pathname.startsWith("/api/billing")) {
@@ -696,8 +707,10 @@ export default {
         return domainPage(env, url, session.user, company);
       }
       const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
+      // New terms they were notified of and haven't OK'd (terms-versions.ts)
+      const terms = await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
-      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname) }), {
+      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }
       });
     }
