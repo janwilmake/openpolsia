@@ -1,6 +1,6 @@
 # CMS: the client edits the site without AI
 
-The website's text and photos that change often (headline, opening hours, menu, prices, a photo) become blocks in the site's own database. The client logs in at /admin with a link by email and edits them in a plain form; the site shows the new text at once. Everything else on the site stays the AI's work.
+The website's text and photos that change often (headline, opening hours, menu, prices, a photo) become blocks in the site's own database. The client signs in at /admin (with Google, or a link by email) and edits them in a plain form; the site shows the new text at once. Everything else on the site stays the AI's work.
 
 The site becomes a worker app (the trial or the Company plan). Sign-ups keep working.
 
@@ -11,19 +11,19 @@ With the founder: who may edit (their email addresses), and which blocks: a shor
 ## 2. Build it
 
 1. In each page, put `{{name}}` where a block goes: `<h1>{{headline}}</h1>`, `<p>{{hours}}</p>`, `<img src="{{photo}}" alt="The shop">`. Text is shown as typed (no HTML; line breaks kept).
-2. apps/site/lib.js from lib.md, apps/site/index.js below (change only the lines above `IMAGE_TYPES`), and `{"email": true}` in apps/site/openpolsia.json (keep what is already there).
-3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /login), `testAppWrite` POST /login with an editor's address: the login email reaches the founder (in the preview every email does; `appEmailLog` env preview).
+2. apps/site/lib.js from lib.md, apps/site/index.js below (change only the lines above `IMAGE_TYPES`), and `"email": true` and `"auth": {"google": true}` in apps/site/openpolsia.json (keep what is already there).
+3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /auth/login), `testAppWrite` POST /auth/email with an editor's address: the sign-in email reaches the founder (in the preview every email does; `appEmailLog` env preview).
 4. Show the founder the preview; `promoteApp` "site" after their yes. Tell them: the client edits at <site>/admin; edits in the preview stay in the preview.
 
 ## apps/site/index.js
 
 ```js
 import { DurableObject } from "cloudflare:workers";
-import { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";
-import { Login, page, esc, sameSite } from "./lib.js";
+import { serveFiles, isSignup, handleSignup, handleAuth, getUser } from "./__openpolsia.js";
+import { page, esc, sameSite } from "./lib.js";
 
 const SITE = "Bakery De Vries";
-const FROM = "Bakery De Vries <hello@bakery.example>"; // the name and address the login email comes from
+const FROM = "Bakery De Vries <hello@bakery.example>"; // the name and address the sign-in email comes from
 const EDITORS = ["owner@bakery.example"]; // who may edit, lowercase
 // {{name}} in any .html page shows the block
 const BLOCKS = {
@@ -41,13 +41,13 @@ export class App extends DurableObject {
     this.sql = ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS cms_block (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NULL, value TEXT NOT NULL, at TEXT NOT NULL, by TEXT NOT NULL)`);
-    this.login = new Login(this.sql, env, { name: SITE, from: FROM, home: "/admin", allowed: async (email) => EDITORS.includes(email) });
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     if (isSignup(request)) return handleSignup(request, this.sql);
-    const auth = await this.login.handle(request, url);
+    // Sign in (Google or an email link, the platform's): the editors only
+    const auth = await handleAuth(request, this.env, { name: SITE, from: FROM, allowed: async (email) => EDITORS.includes(email) });
     if (auth) return auth;
     if (url.pathname === "/admin") return this.admin(request, url);
     if (url.pathname.startsWith("/cms/")) return this.image(url.pathname.slice(5));
@@ -68,10 +68,11 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
   }
 
   async admin(request, url) {
-    const user = await this.login.user(request);
-    if (!user) return Response.redirect(url.origin + "/login", 303);
+    if (request.method === "POST" && !sameSite(request, url)) return page("Edit", "<p>Please use the form on this site.</p>", 403);
+    // Checked on every request: an address taken out of EDITORS is out at once
+    const user = (await getUser(request, this.env))?.email;
+    if (!user || !EDITORS.includes(user)) return Response.redirect(url.origin + "/auth/login?next=%2Fadmin", 303);
     if (request.method === "POST") {
-      if (!sameSite(request, url)) return page("Edit", "<p>Please use the form on this site.</p>", 403);
       const form = await request.formData();
       for (const [key, b] of Object.entries(BLOCKS)) {
         let value = null;
@@ -94,7 +95,7 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
       return `<p><label>${esc(b.label)}<br>${input}</label></p>`;
     });
     const saved = url.searchParams.has("saved") ? `<p><b>Saved.</b> <a href="/">See the site</a></p>` : "";
-    return page("Edit " + SITE, `<h1>Edit ${esc(SITE)}</h1>${saved}<form method="post" enctype="multipart/form-data">${fields.join("")}<p><button>Save</button></p></form><form method="post" action="/logout"><p>Logged in as ${esc(user)}. <button>Log out</button></p></form>`);
+    return page("Edit " + SITE, `<h1>Edit ${esc(SITE)}</h1>${saved}<form method="post" enctype="multipart/form-data">${fields.join("")}<p><button>Save</button></p></form><form method="post" action="/auth/logout"><p>Signed in as ${esc(user)}. <button>Sign out</button></p></form>`);
   }
 
   save(key, value, by) {
@@ -116,3 +117,4 @@ CREATE TABLE IF NOT EXISTS cms_history (id INTEGER PRIMARY KEY, key TEXT NOT NUL
 - A new block: add it to `BLOCKS` and the page, deploy, promote. A block taken out of `BLOCKS` keeps its rows but no longer shows.
 - What changed: `queryAppDb` app "site" env production, `SELECT key, value, at, by FROM cms_history ORDER BY id DESC LIMIT 20`. To put an old text back: a scripts/undo.sql with an `UPDATE cms_block SET value = ... WHERE key = ...` and `runAppScript` (preview first, then production).
 - Another editor: add the address to `EDITORS`, deploy, promote.
+- An editor leaves: take the address out of `EDITORS`, deploy, promote (they are out at the next request). A lost laptop or a shared session: `setAppEnabled` app "site", enabled true, signOutUsers "production" signs every editor out; they sign in again.

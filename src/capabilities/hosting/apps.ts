@@ -82,6 +82,11 @@
 // company's address, within the limits there. Preview email goes to the
 // founder only; appEmailLog shows what went out.
 //
+// Sign-in (app-auth.ts): openpolsia.json "auth": {"google": true} gives a
+// worker app env.AUTH_SECRET (its session key) and env.AUTH_URL (the
+// login broker on our site, our Google client); the helper module's
+// handleAuth and getUser do the rest, with email sign-in links beside it.
+//
 // AI, screenshots and PDFs: openpolsia.json "ai": true gives a worker app
 // env.AI (Workers AI, app-ai.ts), "browser": true env.BROWSER (Browser
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
@@ -249,6 +254,7 @@ import { sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
+import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -574,6 +580,13 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
       return handleListApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
+    // Sign-in with Google (app-auth.ts): the broker's token checked here,
+    // only for this app environment, and taken once. Not an outgoing request
+    if (isAppAuthApiRequest(request)) {
+      log("auth");
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      return handleAppAuthApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview", tier: props.tier === "paid" ? "paid" : "free" });
+    }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)
     if (isImageTransformUrl(request.url)) {
@@ -683,6 +696,10 @@ export function ensureAppTables(sql: any) {
     // the app name: apps renamed by the earlier website move kept their data
     // under the old name (see freeFacetKey)
     ["app", "facet_key", "TEXT"],
+    // Sign-in's session epoch per environment (app-auth.ts): raised to sign
+    // everyone out (setAppEnabled signOutUsers)
+    ["app", "auth_epoch_preview", "INTEGER NOT NULL DEFAULT 0"],
+    ["app", "auth_epoch_production", "INTEGER NOT NULL DEFAULT 0"],
     // The object a script ran on ("Class/name"; NULL: App/main)
     ["app_script_run", "obj", "TEXT"]
   ];
@@ -762,6 +779,8 @@ interface AppRow {
   db_bytes_preview: number;
   db_bytes_production: number;
   facet_key: string | null;
+  auth_epoch_preview?: number;
+  auth_epoch_production?: number;
 }
 /** Why a turned-off app refuses: who turned it off, in one line. */
 function offLine(a: Pick<AppRow, "name" | "disabled_by" | "disabled_reason">): string {
@@ -846,15 +865,16 @@ export function missingImports(files: { path: string; content: string }[]): { fi
 /** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
 /** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
  *  [{"name", "schedule"}], "stripe": ..., "email": true, "ai": true,
- *  "browser": true, "sitemap": ["/path", ...]} (the secrets the app gets in
- *  its env, its scheduled jobs, see app-crons.ts, payments, see
- *  stripe-apps.ts, email, see app-mail.ts, env.AI, see app-ai.ts,
+ *  "browser": true, "auth": {"google": true}, "sitemap": ["/path", ...]}
+ *  (the secrets the app gets in its env, its scheduled jobs, see
+ *  app-crons.ts, payments, see stripe-apps.ts, email, see app-mail.ts,
+ *  sign-in, see app-auth.ts, env.AI, see app-ai.ts,
  *  env.BROWSER, see app-browser.ts, and pages for sitemap.xml besides its
  *  HTML files, see app-seo.ts). Only these keys are read; anything else is
  *  refused, so a typo doesn't pass silently. */
 export function parseAppSettings(
   content: string
-): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; sitemap?: string[] } | { error: string } {
+): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: { google: boolean }; sitemap?: string[] } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -863,8 +883,8 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "sitemap"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser" and "sitemap" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth" and "sitemap" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -893,34 +913,64 @@ export function parseAppSettings(
     if (names.includes(env)) return { error: `${APP_SETTINGS_FILE} asks for "${key}", which sets env.${env} itself: remove ${env} from "secrets".` };
     platform[key] = true;
   }
+  // Sign-in (app-auth.ts): env.AUTH_SECRET and env.AUTH_URL
+  const rawAuth = (j as { auth?: unknown }).auth;
+  let auth: { auth?: { google: boolean } } = {};
+  if (rawAuth !== undefined) {
+    const parsedAuth = parseAuthSetting(rawAuth, APP_SETTINGS_FILE);
+    if ("error" in parsedAuth) return parsedAuth;
+    const clash = names.filter((n) => AUTH_ENV_NAMES.includes(n));
+    if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "auth", which sets ${AUTH_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
+    auth = { auth: parsedAuth };
+  }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...sitemap };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...sitemap };
   const stripe = parseStripeSettings(rawStripe, APP_SETTINGS_FILE);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email, ...platform, ...sitemap };
+  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...sitemap };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
 export const MAIL_ENV_NAME = "RESEND_KEY";
 
+/** deployApp's note for an app with "auth" (app-auth.ts). */
+function authDeployNote(auth: { google: boolean }, email: boolean): Record<string, unknown> {
+  return {
+    env: auth.google ? ["AUTH_SECRET", "AUTH_URL"] : ["AUTH_SECRET"],
+    how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env) (null, or {id, email, name, picture, via}). Only some people may sign in: add allowed: async (email) => true or false. Key your users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
+    routes: [
+      "/auth/login?next=/account: a ready sign-in page (send signed-out visitors there)",
+      ...(auth.google ? ["/auth/google?next=/account: Sign in with Google, for a page of your own"] : []),
+      `POST /auth/email (form field email, from this site): emails a sign-in link from the company address, once, valid 15 minutes${email ? "" : ' (needs "email": true too)'}`,
+      "POST /auth/logout?next=/: signs out (a form button)"
+    ],
+    signOutEveryone: 'setAppEnabled with signOutUsers "production" or "preview"',
+    ...(auth.google ? { google: "Google's screen names our brand (the sign-in service); our page before it says \"Sign in to <company>\". Only the email address, name and picture are asked for." } : {}),
+    recipe: "skill start-my-business, customer-login.md",
+    check: auth.google
+      ? "testApp /auth/google answers 302 to the broker; sign in yourself on the preview address to try the whole flow."
+      : "testAppWrite POST /auth/email with email=<the founder's address>; appEmailLog shows the link (preview email goes to the founder)."
+  };
+}
+
 /** openpolsia.json of a deployed version, read leniently: what is valid
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; sitemap: string[] } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: { google: boolean } | null; sitemap: string[] } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, sitemap: [] };
+    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [] };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, sitemap: [] };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [] };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
   const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}) };
-  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses, sitemap: lenientSitemap(j.sitemap) };
+  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses, auth: lenientAuthSetting(j.auth), sitemap: lenientSitemap(j.sitemap) };
 }
 
 /** Every string in a value (an object, an array, a string) passed through
@@ -1663,6 +1713,51 @@ export class CompanyApps {
     return f ? runtimeSettings(f.content).email : false;
   }
 
+  /** Whether a version asks for sign-in, and with Google (worker apps
+   *  only; app-auth.ts). Null: no "auth". */
+  private authOf(v: VersionRow): { google: boolean } | null {
+    if (v.kind !== "worker") return null;
+    const f = this.file(v, APP_SETTINGS_FILE);
+    return f ? runtimeSettings(f.content).auth : null;
+  }
+
+  /** The login broker's check (app-auth.ts): does this app environment
+   *  sign in with Google? A preview reached on its app host must bring
+   *  its token. Turned-off apps and missing versions don't. */
+  authInfo(name: string, env: AppEnv, previewToken: string | null): { google: boolean } | { error: string } {
+    const a = this.app(String(name || ""));
+    if (!a) return { error: "no such app" };
+    if (a.disabled_at) return { error: "turned off" };
+    if (env === "preview" && previewToken !== null && !(a.preview_token && previewToken === a.preview_token)) return { error: "no such app" };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v) return { error: "not deployed" };
+    return { google: this.authOf(v)?.google === true };
+  }
+
+  /** The session epoch of an app environment (0 until raised). */
+  private authEpoch(name: string, env: AppEnv): number {
+    const a = this.app(name);
+    return Number((env === "preview" ? a?.auth_epoch_preview : a?.auth_epoch_production) || 0);
+  }
+
+  /** Sign everyone out of an app environment (setAppEnabled signOutUsers):
+   *  its AUTH_SECRET changes, so every session cookie and email link it
+   *  made stops working; the new sandbox has the new key at once. */
+  signOutUsers(name: string, env: AppEnv): Record<string, unknown> {
+    const a = this.app(name);
+    if (!a) return { error: `No app named "${name}".` };
+    const col = env === "preview" ? "auth_epoch_preview" : "auth_epoch_production";
+    this.sql.exec(`UPDATE app SET ${col} = ${col} + 1 WHERE name = ?`, name);
+    this.changed();
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    return { signedOut: env, ...(v && this.authOf(v) ? {} : { note: `The ${env} version of ${name} has no "auth" in its openpolsia.json: nobody was signed in through it.` }) };
+  }
+
+  /** A sign-in token's single-use id, taken once (app-auth.ts). */
+  authConsume(jti: string, exp: number): boolean {
+    return consumeAppAuthJti(this.sql, String(jti), Number(exp));
+  }
+
   /** The "sitemap" paths of a version (app-seo.ts; any app). */
   private sitemapOf(v: VersionRow): string[] {
     const f = this.file(v, APP_SETTINGS_FILE);
@@ -2128,6 +2223,7 @@ export class CompanyApps {
     let appStripe: StripeAppSettings | null = null;
     let appUses: SandboxUses = {};
     let appEmail = false;
+    let appAuth: { google: boolean } | null = null;
     const settings = byPath.get(APP_SETTINGS_FILE);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings);
@@ -2138,6 +2234,10 @@ export class CompanyApps {
       appEmail = parsed.email === true;
       if (appEmail && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} asks for "email", but only worker apps (index.js) send email: a static app's files are public. Make it a worker app, or remove "email".` };
+      }
+      appAuth = parsed.auth || null;
+      if (appAuth && kind !== "worker") {
+        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "auth", but only worker apps (index.js) sign people in: a static app has no server to keep a session. Make it a worker app, or remove "auth".` };
       }
       appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}) };
       const asked = Object.keys(appUses);
@@ -2306,6 +2406,7 @@ export class CompanyApps {
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
+      ...(appAuth ? { auth: authDeployNote(appAuth, appEmail) } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...(appUses.ai
         ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
@@ -2842,7 +2943,10 @@ export class CompanyApps {
     const paymentsTag = this.stripeOf(v) ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
     // Its objects' mode is fixed in env.OBJECTS: a new sandbox when it changes
     const fullTag = this.metaOf(v).classes.length && this.objectsFull(tier) ? ":full" : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${script ? `:script:${script.hash}` : ""}`;
+    // Sign-in's session epoch: a new AUTH_SECRET, so a new sandbox
+    const epoch = this.authOf(v) ? this.authEpoch(name, env) : 0;
+    const epochTag = epoch ? `:e${epoch}` : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${epochTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** A version's sandbox without its bindings: its modules (behind the
@@ -2879,10 +2983,14 @@ export class CompanyApps {
     // Email: the placeholder only AppGateway takes (app-mail.ts; a secret of
     // that name can't be listed with "email": deployApp refuses it)
     const mailEnv: Record<string, string> = this.emailOf(v) ? { [MAIL_ENV_NAME]: APP_MAIL_KEY } : {};
+    // Sign-in: the app environment's session key and the broker's address
+    // (app-auth.ts; derived, so the sandbox id needs nothing of it)
+    const auth = this.authOf(v);
+    const authEnv = auth ? await appAuthEnv(this.o.env, companyId, name, env, auth.google, this.authEpoch(name, env)) : {};
     // env.AI and env.BROWSER (the caller's sandboxBindings makes them);
     // asked for in openpolsia.json, so part of the version's hash
     const uses = this.usesOf(v);
-    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv }, ...(uses.ai || uses.browser ? { uses } : {}) };
+    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv }, ...(uses.ai || uses.browser ? { uses } : {}) };
   }
 
   /** Built records per app environment, with what they were built from

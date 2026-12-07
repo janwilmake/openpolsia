@@ -164,7 +164,7 @@ Ranked by business types unlocked (counted from the tables above) against effort
 
 | # | Gap | Kind | Types | Effort | Status | Use meanwhile |
 |---|---|---|---|---|---|---|
-| 1 | **Customer login** (magic link now, Google login next) and a client portal | R + P | 14 | S | Magic link and portal: batch D (#231); Google login queued (wave 16) | — |
+| 1 | **Customer login** (Google login and email links) and a client portal | R + P | 14 | S | Portal: batch D (#231); Google login and email links: #230, in review | — |
 | 2 | **CMS**: content the client or founder edits without AI | R | 7 | S | Batch D (#231) | Webflow, WordPress.com |
 | 3 | **Proposals and simple e-signatures** | R | 8 | S | Batch D (#231) | Docusign, PandaDoc |
 | 4 | **Agency pack**: handover, agency pricing, white label | P | 7 | M | New (handover is in multiplayer step 1) | — |
