@@ -78,7 +78,7 @@ import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
 import { adsTick } from "./capabilities/ads/ads";
-import { handleSnapCallback, SNAP_CALLBACK_PATH } from "./capabilities/ads/ads-admin";
+import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -519,8 +519,8 @@ export default {
       return auth.handler(request);
     }
 
-    // --- Snap's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
-    if (url.pathname === SNAP_CALLBACK_PATH) return handleSnapCallback(request, env, url, auth);
+    // --- Snap's and Microsoft's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
+    if (ADS_OAUTH_PATHS.includes(url.pathname)) return (await handleAdsOAuthCallback(request, env, url, auth))!;
 
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
     const adminRes = await handleAdmin(request, env, auth, url);

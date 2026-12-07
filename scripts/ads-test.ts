@@ -17,6 +17,8 @@ import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 import { snapExchangeCode } from "../src/capabilities/ads/ads-snap";
+import { msExchangeCode, unzipOne, csvLine } from "../src/capabilities/ads/ads-microsoft";
+import { deflateRawSync } from "node:zlib";
 import { googleCountryId } from "../src/capabilities/ads/ads-google";
 import { CARD_REJECTED } from "../src/platform/cards";
 import { LINK_ONLY_ACTIONS } from "../src/capabilities/payments/stripe-approval-link";
@@ -124,6 +126,22 @@ interface Call {
   body: string;
 }
 let calls: Call[] = [];
+const ms: { refreshes: string[]; calls: { method: string; path: string; body: any }[] } = { refreshes: [], calls: [] };
+/** A zip with one deflated file (what Microsoft's reports come as) */
+function zipOf(name: string, text: string): Uint8Array {
+  const data = Buffer.from(text);
+  const comp = deflateRawSync(data);
+  const n = Buffer.from(name);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6); local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(0, 14); local.writeUInt32LE(comp.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(n.length, 26); local.writeUInt16LE(0, 28);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(8, 10); central.writeUInt32LE(comp.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(n.length, 28);
+  const cdOffset = 30 + n.length + comp.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
+  return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
+}
 let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
 const reset = () => {
   calls = [];
@@ -218,6 +236,38 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === `campaigns/${SNAP_IDS.campaign}` && req.method === "DELETE") return Response.json({ request_status: "SUCCESS" });
     return Response.json({ request_status: "ERROR", debug_message: "unknown " + p }, { status: 400 });
   }
+  if (url.hostname === "login.microsoftonline.com") {
+    const f = new URLSearchParams(body);
+    assert.equal(f.get("scope"), "https://ads.microsoft.com/msads.manage offline_access");
+    if (f.get("grant_type") === "authorization_code") return Response.json({ access_token: "m-access-0", refresh_token: "ms-refresh-1", expires_in: 1 });
+    ms.refreshes.push(String(f.get("refresh_token")));
+    // Microsoft rolls the refresh token on every refresh
+    return Response.json({ access_token: "m-access", refresh_token: `ms-refresh-${ms.refreshes.length + 1}`, expires_in: 3600 });
+  }
+  if (url.hostname.endsWith(".api.bingads.microsoft.com")) {
+    assert.match(String(req.headers.get("authorization")), /^Bearer m-access/);
+    assert.equal(req.headers.get("DeveloperToken"), "ms-dev-token");
+    assert.equal(req.headers.get("CustomerId"), "255200947");
+    assert.equal(req.headers.get("CustomerAccountId"), "189418403");
+    const j = body ? JSON.parse(body) : {};
+    const p = url.pathname;
+    ms.calls.push({ method: req.method, path: p, body: j });
+    if (p.endsWith("/Account/Query")) return Response.json({ Account: { Id: "189418403", CurrencyCode: "EUR" } });
+    if (p.endsWith("/GeoLocationsFileUrl/Query")) return Response.json({ FileUrl: "https://geo.example/locations.csv" });
+    if (p.endsWith("/Campaigns") && req.method === "POST") return Response.json({ CampaignIds: ["5551"], PartialErrors: [] });
+    if (p.endsWith("/CampaignCriterions")) return Response.json({ CampaignCriterionIds: ["1"], PartialErrors: [] });
+    if (p.endsWith("/AdGroups")) return Response.json({ AdGroupIds: ["5552"], PartialErrors: [] });
+    if (p.endsWith("/Keywords")) return Response.json({ KeywordIds: ["1", "2"], PartialErrors: [] });
+    if (p.endsWith("/Ads")) return Response.json({ AdIds: ["5553"], PartialErrors: [] });
+    if (p.endsWith("/Campaigns") && (req.method === "PUT" || req.method === "DELETE")) return Response.json({ PartialErrors: [] });
+    if (p.endsWith("/GenerateReport/Submit")) return Response.json({ ReportRequestId: "r1" });
+    if (p.endsWith("/GenerateReport/Poll")) return Response.json({ ReportRequestStatus: { Status: "Success", ReportDownloadUrl: "https://report.example/r1.zip" } });
+    return Response.json({ PartialErrors: [{ Message: "unknown " + p }] }, { status: 400 });
+  }
+  if (url.hostname === "geo.example") {
+    return new Response('Location Id,Bing Display Name,Location Type,Replaces,Status,AdWords Location Id\n190,United States,Country,,Active,2840\n160,Netherlands,Country,,Active,2528\n9999,"Amsterdam|Noord-Holland|Netherlands",City,,Active,1010543\n');
+  }
+  if (url.hostname === "report.example") return new Response(zipOf("report.csv", `\uFEFF"CampaignId","Spend","Impressions","Clicks","Conversions"\n"5551","12.50","300","9","1"\n`));
   if (url.hostname === "api.resend.com") return Response.json({ id: "em_1" });
   throw new Error("no internet in tests: " + url.hostname);
 }) as typeof fetch;
@@ -770,6 +820,62 @@ await test("our shared accounts carry only our own company's ads: another compan
   assert.equal(balance(d.db) <= 500, true);
 });
 
+// ---------- Microsoft Advertising ----------
+
+await test("Microsoft: the admin's code gives a refresh token stored sealed, rolled at each refresh; our account for our own company only; campaign PAUSED with countries from the geo file, ad group, keywords, responsive search ad; numbers from the zipped report; pause and delete", async () => {
+  reset();
+  setRatesForTests({ USD: 1.25 });
+  const d = fresh(500);
+  const e = env(d, { MSADS_CLIENT_ID: "ms-app", MSADS_CLIENT_SECRET: "ms-secret", MSADS_DEVELOPER_TOKEN: "ms-dev-token" });
+  assert.equal((await adsStatus(env(d), company)).networks.find((n) => n.network === "microsoft")!.available, false);
+  await msExchangeCode(e, "the-code", "https://openpolsia.com/api/ads/microsoft/callback");
+  const sealed = (d.db.prepare(`SELECT sealed FROM ad_network_token WHERE network = 'microsoft'`).get() as any).sealed;
+  assert.ok(sealed && !sealed.includes("ms-refresh"), "sealed");
+  // Another company: not on our account
+  d.db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c4', 'u1', 'Gamma', 'gamma', 'manual', '2026-12-01', 1); INSERT INTO company_identity (company_id, organization, country, updated_at) VALUES ('c4', 'Gamma B.V.', 'NL', 'x')`);
+  assert.match(((await draftCampaign(e, { id: "c4", slug: "gamma" }, { ...googleDraft, network: "microsoft" })) as any).error, /Aggregator/);
+  const row = await approved(e, { ...googleDraft, network: "microsoft", countries: ["NL", "US"] });
+  // The first access token expired at once: a refresh with the stored token, which rolls
+  await new Promise((r) => setTimeout(r, 1100));
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /reserved/, JSON.stringify(out));
+  assert.deepEqual(ms.refreshes.slice(0, 1), ["ms-refresh-1"]);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual(JSON.parse(c.ext), { account: "189418403", campaign: "5551", adGroup: "5552", ad: "5553" });
+  const camp = ms.calls.find((x) => x.path.endsWith("/Campaigns") && x.method === "POST")!.body;
+  assert.equal(camp.Campaigns[0].Status, "Paused");
+  assert.equal(camp.Campaigns[0].DailyBudget, 8, "$10 a day at 1.25 dollars a euro");
+  assert.match(camp.Campaigns[0].Name, /^fk:acme /);
+  const crit = ms.calls.find((x) => x.path.endsWith("/CampaignCriterions"))!.body;
+  assert.deepEqual(crit.CampaignCriterions.map((x: any) => x.Criterion.LocationId), ["160", "190"]);
+  const ad = ms.calls.find((x) => x.path.endsWith("/Ads"))!.body.Ads[0];
+  assert.equal(ad.Type, "ResponsiveSearch");
+  assert.equal(ad.Headlines.length, 3);
+  assert.equal(ms.calls.find((x) => x.path.endsWith("/Keywords"))!.body.Keywords[0].MatchType, "Phrase");
+  // Numbers: the summary report (12.50 euros = 15.63 dollars)
+  d.db.prepare(`UPDATE ad_campaign SET live = 1 WHERE id = ?`).run(row.id);
+  await adsTick(e);
+  const n = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(n.spent_micros, 15_625_000);
+  assert.equal(n.clicks, 9);
+  const rep = ms.calls.find((x) => x.path.endsWith("/GenerateReport/Submit"))!.body.ReportRequest;
+  assert.equal(rep.Aggregation, "Summary");
+  assert.deepEqual(rep.Scope.Campaigns, [{ AccountId: "189418403", CampaignId: "5551" }]);
+  // Pause and stop (removed after the settle wait)
+  assert.ok((await pauseCampaign(e, n, "founder")).ok);
+  assert.deepEqual(ms.calls.filter((x) => x.method === "PUT").at(-1)!.body.Campaigns, [{ Id: "5551", Status: "Paused" }]);
+  const st = await stopCampaign(e, (await getCampaign(e.DB, "c1", row.id))!, "founder");
+  assert.ok(st.ok);
+  await adsTick(e, Date.now() + 4 * DAY);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "closed");
+  assert.ok(ms.calls.some((x) => x.method === "DELETE" && x.body.CampaignIds[0] === "5551"));
+  // The rolled refresh token is the one kept
+  assert.notEqual((d.db.prepare(`SELECT sealed FROM ad_network_token WHERE network = 'microsoft'`).get() as any).sealed, sealed);
+  assert.deepEqual(csvLine('"a,b","c""d",e'), ["a,b", 'c"d', "e"]);
+  assert.equal(await unzipOne(zipOf("x.csv", "hello")), "hello");
+  setRatesForTests(null);
+});
+
 // ---------- Status and the stubs ----------
 
 await test("status: networks with why not, the fee, the switches; Microsoft and TikTok are stubs that refuse; country ids", async () => {
@@ -781,7 +887,7 @@ await test("status: networks with why not, the fee, the switches; Microsoft and 
   const by = Object.fromEntries(s.networks.map((n) => [n.network, n]));
   assert.equal(by.google.available, true);
   assert.equal(by.snapchat.available, false);
-  assert.match(String(by.microsoft.why), /not available yet/);
+  assert.match(String(by.microsoft.why), /Microsoft keys pending/);
   await assert.rejects(NETWORKS.tiktok.stats({} as any, {} as any, {}), /isn't available yet/);
   assert.equal(googleCountryId("US"), 2840);
   assert.equal(googleCountryId("nl"), 2528);

@@ -43,6 +43,9 @@ export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
       | "SNAP_ADS_PROFILE_ID"
       | "MSADS_DEVELOPER_TOKEN"
       | "MSADS_CLIENT_ID"
+      | "MSADS_CLIENT_SECRET"
+      | "MSADS_CUSTOMER_ID"
+      | "MSADS_ACCOUNT_ID"
       | "MSADS_REFRESH_TOKEN"
     >
   >;

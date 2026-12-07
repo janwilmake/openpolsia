@@ -6,8 +6,8 @@
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason}
-//   GET  /admin/api/ads/snapchat/connect    Snap's sign-in (302; with a bearer token: {url})
-//   GET  /api/ads/snapchat/callback         back from Snap: the refresh token stored sealed
+//   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
+//   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
 // approve is the admin's own test path: only for a company whose owner is
 // an admin (our own companies), never a founder's. close skips the
@@ -36,10 +36,17 @@ import {
   type CampaignRow
 } from "./ads";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
+import { msAuthorizeUrl, msExchangeCode } from "./ads-microsoft";
 
-export const SNAP_CALLBACK_PATH = "/api/ads/snapchat/callback";
-/** Snap's registered redirect URIs: only these origins */
-const SNAP_ORIGINS = ["https://firmkit.cc", "https://openpolsia.com"];
+/** The networks whose token comes from an admin's sign-in: their
+ *  registered redirect URIs (only these origins and paths). */
+type OAuthNetwork = "snapchat" | "microsoft";
+const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: string; ready: (e: AdsEnv) => boolean; authorize: (e: AdsEnv, redirect: string, state: string) => string; exchange: (e: AdsEnv, code: string, redirect: string) => Promise<void> }> = {
+  snapchat: { label: "Snapchat", origins: ["https://firmkit.cc", "https://openpolsia.com"], callback: "/api/ads/snapchat/callback", ready: (e) => !!e.SNAP_ADS_CLIENT_ID && !!e.SNAP_ADS_CLIENT_SECRET, authorize: snapAuthorizeUrl, exchange: snapExchangeCode },
+  microsoft: { label: "Microsoft Advertising", origins: ["https://openpolsia.com"], callback: "/api/ads/microsoft/callback", ready: (e) => !!e.MSADS_CLIENT_ID && !!e.MSADS_CLIENT_SECRET, authorize: msAuthorizeUrl, exchange: msExchangeCode }
+};
+/** The callbacks' paths (worker.ts) */
+export const ADS_OAUTH_PATHS = ["/api/ads/snapchat/callback", "/api/ads/microsoft/callback"];
 const STATE_MS = 10 * 60_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
@@ -58,6 +65,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       kill: adsKilled(e),
       open: String(env.ADS || ""),
       snapSignedIn: !!env.SNAP_ADS_REFRESH_TOKEN || !!snap,
+      microsoftSignedIn: !!(await env.DB.prepare(`SELECT 1 AS x FROM ad_network_token WHERE network = 'microsoft'`).first()) || !!env.MSADS_REFRESH_TOKEN,
       networks: networksView(e),
       campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
       accounts
@@ -130,16 +138,18 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     return json({ campaign: after ? { ...campaignView(after), ext: JSON.parse(after.ext || "{}") } : null });
   }
 
-  if (path === "/admin/api/ads/snapchat/connect" && method === "GET") {
-    if (!env.SNAP_ADS_CLIENT_ID || !env.SNAP_ADS_CLIENT_SECRET) return json({ error: "SNAP_ADS_CLIENT_ID and SNAP_ADS_CLIENT_SECRET first" }, 400);
-    const origin = SNAP_ORIGINS.includes(url.origin) ? url.origin : "https://openpolsia.com";
-    const redirect = origin + SNAP_CALLBACK_PATH;
+  const connect = path.match(/^\/admin\/api\/ads\/(snapchat|microsoft)\/connect$/);
+  if (connect && method === "GET") {
+    const o = OAUTH[connect[1] as OAuthNetwork];
+    if (!o.ready(e)) return json({ error: `${o.label}: its app keys first` }, 400);
+    const origin = o.origins.includes(url.origin) ? url.origin : o.origins[o.origins.length - 1];
+    const redirect = origin + o.callback;
     const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
     await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE expires_at < ?`).bind(Date.now()).run();
-    await env.DB.prepare(`INSERT INTO ad_oauth_state (state_hash, network, user_id, redirect_uri, expires_at) VALUES (?, 'snapchat', ?, ?, ?)`)
-      .bind(await sha256Hex("ads-oauth:" + state), actor.userId, redirect, Date.now() + STATE_MS)
+    await env.DB.prepare(`INSERT INTO ad_oauth_state (state_hash, network, user_id, redirect_uri, expires_at) VALUES (?, ?, ?, ?, ?)`)
+      .bind(await sha256Hex("ads-oauth:" + state), connect[1], actor.userId, redirect, Date.now() + STATE_MS)
       .run();
-    const to = snapAuthorizeUrl(e, redirect, state);
+    const to = o.authorize(e, redirect, state);
     if (actor.label.startsWith("token:")) return json({ url: to, note: `Open it in a browser signed in to ${origin} as this admin, within 10 minutes.` });
     return Response.redirect(to, 302);
   }
@@ -152,30 +162,33 @@ const page = (title: string, msg: string, status = 200) =>
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" }
   });
 
-/** Back from Snap's sign-in: only for the admin who started it (one-use
- *  state, 10 minutes, the same signed-in admin), on a registered origin.
- *  The refresh token is stored sealed and never shown. */
-export async function handleSnapCallback(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+/** Back from a network's sign-in: only for the admin who started it
+ *  (one-use state, 10 minutes, the same signed-in admin), on a registered
+ *  origin. The refresh token is stored sealed and never shown. */
+export async function handleAdsOAuthCallback(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
+  const network = (Object.keys(OAUTH) as OAuthNetwork[]).find((n) => OAUTH[n].callback === url.pathname);
+  if (!network) return null;
+  const o = OAUTH[network];
   if (request.method !== "GET") return page("Not here", "Open it in your browser.", 405);
-  if (!SNAP_ORIGINS.includes(url.origin)) return page("Not here", "Wrong address.", 404);
+  if (!o.origins.includes(url.origin)) return page("Not here", "Wrong address.", 404);
   const state = url.searchParams.get("state") || "";
   const row = state
-    ? await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE state_hash = ? AND network = 'snapchat' RETURNING user_id, redirect_uri, expires_at`)
-        .bind(await sha256Hex("ads-oauth:" + state))
+    ? await env.DB.prepare(`DELETE FROM ad_oauth_state WHERE state_hash = ? AND network = ? RETURNING user_id, redirect_uri, expires_at`)
+        .bind(await sha256Hex("ads-oauth:" + state), network)
         .first<{ user_id: string; redirect_uri: string; expires_at: number }>()
     : null;
-  if (!row || row.expires_at < Date.now() || row.redirect_uri !== url.origin + SNAP_CALLBACK_PATH) return page("Link expired", "Start again from the admin (connect Snapchat).", 400);
+  if (!row || row.expires_at < Date.now() || row.redirect_uri !== url.origin + o.callback) return page("Link expired", `Start again from the admin (connect ${o.label}).`, 400);
   const session = await auth.api.getSession({ headers: request.headers });
   const email = (session?.user?.email || "").toLowerCase();
   if (!session || session.user.id !== row.user_id || !adminEmails(env).includes(email)) return page("Not allowed", "Sign in as the admin who started this, then start again.", 403);
   const err = url.searchParams.get("error");
   const code = url.searchParams.get("code") || "";
-  if (err || !code) return page("Not connected", `Snap said: ${String(err || "no code").slice(0, 100)}`, 400);
+  if (err || !code) return page("Not connected", `${o.label} said: ${String(err || "no code").slice(0, 100)}`, 400);
   try {
-    await snapExchangeCode(env as unknown as AdsEnv, code, row.redirect_uri);
+    await o.exchange(env as unknown as AdsEnv, code, row.redirect_uri);
   } catch (e) {
-    console.error("ads: snap token exchange failed", String((e as Error)?.message || e).slice(0, 200));
-    return page("Not connected", "Snap refused the code. Start again.", 502);
+    console.error(`ads: ${network} token exchange failed`, String((e as Error)?.message || e).slice(0, 200));
+    return page("Not connected", `${o.label} refused the code. Start again.`, 502);
   }
-  return page("Snapchat connected", `Ads can use our Snap organization now. The token is stored sealed; it isn't shown. (Accounts made a day: ${ADS.accountsPerDay}.)`);
+  return page(`${o.label} connected`, `Ads can use our ${o.label} account now. The token is stored sealed; it isn't shown. (New ad accounts a day: ${ADS.accountsPerDay}.)`);
 }

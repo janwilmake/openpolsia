@@ -58,7 +58,8 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
 | Google Ads (`ads-google.ts`, API v26) | A client account per company under manager 634-655-5786 (`CreateCustomerClient`). While the Cloud project has Explorer access, Google refuses that, and the shared client account `GOOGLE_ADS_CUSTOMER_ID` is used, with campaigns named `fk:<slug>`. | A service account (`GOOGLE_ADS_SA_JSON`); no developer token (retired Sep 2026). Search campaign, keywords, a responsive search ad. A new client account has no billing until it is set up. |
 | Meta (`ads-meta.ts`, v27.0) | Our ad account `act_377489783302502` (EUR), campaigns named `fk:<slug>`. | A system user token. Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
 | Snapchat (`ads-snap.ts`) | An ad account per company in our organization, as an agency for its client, in USD. | Our OAuth app; the refresh token comes from an admin's one-time sign-in (below). Without our Public Profile (`SNAP_ADS_PROFILE_ID`, allowlist pending), only the campaign and ad squad are made. |
-| Microsoft, TikTok (`ads-stubs.ts`) | — | **Not available yet**: stubs that refuse. Microsoft needs an Azure directory and the Aggregator role; TikTok's developer review is pending. |
+| Microsoft (`ads-microsoft.ts`, REST v13) | Our account 189418403 (customer 255200947), for our own company only. An account per company needs Microsoft's Aggregator role. | An Entra app and a developer token. The refresh token comes from an admin's one-time sign-in (`/admin/api/ads/microsoft/connect`, back at `/api/ads/microsoft/callback`) and rolls on each refresh. A Search campaign, with countries from Microsoft's geo file. Numbers come from a summary report (a zipped CSV). |
+| TikTok (`ads-stubs.ts`) | — | **Not available yet**: a stub that refuses. TikTok's developer review is pending. |
 
 An account in another currency (Meta's EUR) gets budgets sent in its currency and spend read back in dollars, at the ECB's rate of the day (`ads-fx.ts`, no margin on the rate).
 
@@ -71,7 +72,7 @@ The Marketing API makes at most 5 ad accounts per business, so for now every com
 - `GET /admin/api/ads`: everything at a glance.
 - `POST /admin/api/ads/tick`: run the tick now.
 - `POST /admin/api/ads/campaign`: tests on our own companies only. Actions: draft, approve (only for a company an admin owns), launch, pause, resume, stop, sync, close (without the 3-day wait), purge (a closed test row).
-- Snap's sign-in, once: open `/admin/api/ads/snapchat/connect` on openpolsia.com, signed in as the admin with the passkey; with a bearer token, it answers the link. It goes to Snap and comes back at `/api/ads/snapchat/callback`. The refresh token is stored sealed in `ad_network_token` and never shown.
+- Snap's and Microsoft's sign-in, once: open `/admin/api/ads/snapchat/connect` (or `/microsoft/connect`) on openpolsia.com, signed in as the admin with the passkey; with a bearer token, it answers the link. It goes to Snap and comes back at `/api/ads/snapchat/callback`. The refresh token is stored sealed in `ad_network_token` and never shown.
 
 ## Open
 

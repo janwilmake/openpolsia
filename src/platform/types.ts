@@ -176,10 +176,16 @@ export interface Env {
   SNAP_ADS_REFRESH_TOKEN?: string;
   SNAP_ADS_ORG_ID?: string;
   SNAP_ADS_PROFILE_ID?: string;
-  /** Microsoft Advertising (not available yet, ads-stubs.ts) */
+  /** Microsoft Advertising (ads-microsoft.ts): the developer token and the
+   *  Entra app (secrets), our customer and account (defaults in
+   *  ads-microsoft.ts). The refresh token comes from an admin's sign-in
+   *  (ads-admin.ts) and rolls; MSADS_REFRESH_TOKEN only starts it. */
   MSADS_DEVELOPER_TOKEN?: string;
   MSADS_CLIENT_ID?: string;
+  MSADS_CLIENT_SECRET?: string;
   MSADS_REFRESH_TOKEN?: string;
+  MSADS_CUSTOMER_ID?: string;
+  MSADS_ACCOUNT_ID?: string;
   /** First-party social posting (social.ts): each network's developer app.
    *  Unset: that network answers "Not available yet: <network> app pending
    *  approval" (Bluesky needs no app). The redirect URIs to register:
