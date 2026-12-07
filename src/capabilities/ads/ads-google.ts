@@ -118,6 +118,7 @@ export const googleAds: AdNetwork = {
   },
   async account(env, company) {
     const shared = sharedAccount(env);
+    let refused = "";
     if (perCompany(env) && !(explorerUntil > Date.now() && shared)) {
       try {
         const r = await gads(env, `customers/${manager(env)}:createCustomerClient`, {
@@ -131,12 +132,15 @@ export const googleAds: AdNetwork = {
         // our shared account, and no new try for an hour
         if (!shared || !(e instanceof AdNetworkError) || !ACCESS_REFUSED.test(e.message)) throw e;
         explorerUntil = Date.now() + 3600_000;
+        refused = e.message;
         console.log("ads: google client accounts refused, shared account used", e.message.slice(0, 200));
       }
     }
     if (!shared) throw new Error("Google Ads: no shared account (GOOGLE_ADS_CUSTOMER_ID) and client accounts are off");
     if (!/^\d{10}$/.test(shared)) throw new Error("Google Ads: GOOGLE_ADS_CUSTOMER_ID isn't a 10-digit account id");
-    const r = await gads(env, `customers/${shared}/googleAds:search`, { query: "SELECT customer.currency_code FROM customer" });
+    const r = await gads(env, `customers/${shared}/googleAds:search`, { query: "SELECT customer.currency_code FROM customer" }).catch((e) => {
+      throw new Error(`${String((e as Error)?.message || e)}${refused ? ` (shared account ${shared}; a client account of our own was refused first: ${refused})` : ` (shared account ${shared})`}`);
+    });
     return { externalId: shared, shared: true, currency: String(r?.results?.[0]?.customer?.currencyCode || "USD") };
   },
   async create(env, account, c, ext) {

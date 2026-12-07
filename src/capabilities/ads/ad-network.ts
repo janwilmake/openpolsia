@@ -8,11 +8,18 @@
 import type { Env } from "../../platform/types";
 import type { AdNetworkId } from "./ads-const";
 
-export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> &
+/** An image document of the company (social-meta.ts docImage), read in its DO. */
+export type AdsDocReader = (path: string) => { contentType: string; base64: string } | null;
+
+export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
+  /** In the company DO: its image documents read directly (elsewhere the DO is asked) */
+  adsDocs?: AdsDocReader;
+} &
   Partial<
     Pick<
       Env,
       | "FILES"
+      | "COMPANY_DO"
       | "RESEND_API_KEY"
       | "ADMIN_EMAILS"
       | "ADS"
