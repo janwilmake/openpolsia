@@ -33,7 +33,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
   - [ ] Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`. Not before the $20 exclusive price.
 - [ ] **Domain sales** ([#216](https://github.com/janwilmake/openpolsia/pull/216), [#223](https://github.com/janwilmake/openpolsia/pull/223); sandbox purchase works): remove `DOMAIN_SALES_SANDBOX`, buy one cheap real domain, check www + bare domain go live, the registrant email, the expiry. Keep the "Firmkit AI" account free of our own zones (the registrar token edits all of them). Optional: ask Cloudflare's registrar team whether reselling is covered.
 - [ ] **Resend**: set `RESEND_DOMAIN_LIMIT` to the plan's number; upgrade to Scale before announcing several domains per company ([#213](https://github.com/janwilmake/openpolsia/pull/213)).
-- [ ] **Decide** (each in its PR): refused sender names and forward rules ([#213](https://github.com/janwilmake/openpolsia/pull/213)); outreach: bookings and form sign-ups count as unknown, app email without first-contact rules, the public suffix list ([#218](https://github.com/janwilmake/openpolsia/pull/218)); is the Stripe-link email enough proof of the client in the agency model ([#237](https://github.com/janwilmake/openpolsia/pull/237)).
+- [x] Decided 8 Dec (Jan): refused sender names and forward rules as built (#213); outreach rules as built (#218); the Stripe-link email is enough proof of the client, said in the terms (#237). Delete this line once the PRs' texts say so.
 - [ ] **Sign in with Google for apps** ([#230](https://github.com/janwilmake/openpolsia/pull/230)): check both callback URIs are listed on the OAuth client (the consent screen is in production since 7 Dec).
 - [ ] **Day-1 trial emails**: OK the texts ([#212](https://github.com/janwilmake/openpolsia/pull/212)), then Claude builds them.
 - [ ] **X images** ([#217](https://github.com/janwilmake/openpolsia/pull/217)): check the X app is "Read and write" (for `media.write`); one test post with an image on X, LinkedIn and Bluesky.
@@ -63,7 +63,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] Recipe batches A (support, waitlist, short links + QR, forms) and B (customer list, shop, bookkeeping, brand kit) ([tools-roi.md](research/tools-roi.md)).
 - [ ] VAT for founders' sales (Stripe Tax, OSS report); newsletter sequences ([business-types.md](research/business-types.md)).
 - [ ] Before 2 Jan: test one month of fee refunds in Stripe test mode, with one lost test dispute. Later: a sweep for lost disputes whose webhook never came.
-- [ ] After 13 Dec, with Jan's OK: drop `mail_domain_v1` and `social_account_v1`.
+- [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Split `src/capabilities/hosting/apps.ts` (5,000+ lines).
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
