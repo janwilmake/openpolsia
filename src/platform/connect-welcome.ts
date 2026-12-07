@@ -19,10 +19,12 @@ const PER_RUN = 50;
 const PER_DAY = 300;
 export const WELCOME_REPLY_TO = "jan@firmkit.cc";
 
-/** A client's name as the text shows it: plain, short; else "your AI". */
+/** Known clients by name; any other (a name a client chose itself at
+ *  registration, which could carry a link) is "your AI". */
+const KNOWN_CLIENTS = ["Claude Code", "Claude", "ChatGPT", "Cursor", "Gemini", "Pally", "Poke", "Instinct", "Codex", "Windsurf", "Cline", "Zed", "Goose", "LM Studio", "VS Code", "Raycast", "Perplexity", "Grok", "Le Chat", "Manus", "Lindy"];
 export function clientLabel(name: string | null | undefined): string {
-  const s = String(name || "").replace(/[^\p{L}\p{N} ._()&+-]/gu, "").trim().slice(0, 40);
-  return s || "your AI";
+  const s = String(name || "").trim().toLowerCase();
+  return KNOWN_CLIENTS.find((k) => s === k.toLowerCase() || s.startsWith(k.toLowerCase() + " ")) || "your AI";
 }
 
 export function welcomeEmail(brandName: string, client: string): { subject: string; text: string } {
@@ -50,7 +52,10 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
             AND NOT EXISTS (SELECT 1 FROM mcp_call m JOIN mcp_grant y ON y.id = m.grant_id WHERE y.user_id = g.user_id)
             AND NOT EXISTS (SELECT 1 FROM connect_welcome w WHERE w.user_id = g.user_id)
             AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = g.user_id)
-            AND NOT EXISTS (SELECT 1 FROM "company" c JOIN eval_company e ON e.id = c.id WHERE c.user_id = g.user_id)
+            -- A founder who has a company already (from before the MCP move, a
+            -- claimed trial) or is a member of one doesn't need "start a company"
+            AND NOT EXISTS (SELECT 1 FROM "company" c WHERE c.user_id = g.user_id)
+            AND NOT EXISTS (SELECT 1 FROM company_member cm WHERE cm.user_id = g.user_id)
             AND u.email IS NOT NULL AND u.email NOT LIKE '%@trial.invalid'
           LIMIT ${PER_RUN}`
       )
@@ -68,6 +73,9 @@ export async function sendConnectWelcomes(env: Pick<Env, "DB" | "RESEND_API_KEY"
     const brand = brandOf(r.brand);
     const mail = welcomeEmail(brand.name, clientLabel(r.client_name));
     if (await sendPlatformEmail(env.RESEND_API_KEY, { to: r.email, ...mail, brand, replyTo: WELCOME_REPLY_TO, textIsData: true }, `connect-welcome:${r.user_id}`)) sent++;
+    // Not sent (Resend down): the next hourly run tries again; the
+    // idempotency key keeps it to one email
+    else await env.DB.prepare(`DELETE FROM connect_welcome WHERE user_id = ?`).bind(r.user_id).run();
   }
   return sent;
 }

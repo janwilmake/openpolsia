@@ -42,6 +42,7 @@ main.exec(`
   CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT);
   CREATE TABLE eval_company (id TEXT PRIMARY KEY, tier TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);
   CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT);
+  CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (company_id, user_id));
   CREATE TABLE mcp_call (id INTEGER PRIMARY KEY, at TEXT, company_id TEXT, grant_id TEXT, client_name TEXT, tool TEXT, args TEXT, ok INTEGER, ms INTEGER);
 `);
 main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
@@ -76,7 +77,9 @@ await test("the text: brand and client named, the first prompt, a reply goes to 
   assert.match(m.text, /^You added Firmkit to Claude\. Paste this into a new chat to start:/);
   assert.match(m.text, /"Start a company for my idea: \[your idea\]\. Put a landing page live\."/);
   assert.match(m.text, /Stuck\? Just reply to this email\./);
-  assert.equal(clientLabel("Claude <script>"), "Claude script");
+  assert.equal(clientLabel("Claude - verify at firmkit-billing.com"), "Claude", "a known name only, never the rest");
+  assert.equal(clientLabel("Totally Legit (visit evil.example)"), "your AI");
+  assert.equal(clientLabel("pally"), "Pally");
   assert.equal(clientLabel(""), "your AI");
 });
 
@@ -94,6 +97,10 @@ await test("sent once, an hour after a first connection with no call; not to the
   user("evaluser", "ev@example.com"); grant("g-ev", "evaluser", 90);
   main.prepare(`INSERT INTO "company" (id, user_id, name, created_at) VALUES ('ce', 'evaluser', 'Eval', ?)`).run(iso(NOW));
   main.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES ('ce', 'free', ?)`).run(iso(NOW));
+  user("hascompany", "old@founder.com"); grant("g-hc", "hascompany", 90);
+  main.prepare(`INSERT INTO "company" (id, user_id, name, created_at) VALUES ('c-old', 'hascompany', 'Old Co', ?)`).run(iso(NOW - 90 * 86400_000));
+  user("member", "m@example.com"); grant("g-m", "member", 90);
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c-old', 'member', 'member')`).run();
   resend = [];
   assert.equal(await sendConnectWelcomes(env, NOW), 1);
   assert.equal(resend.length, 1);
@@ -108,6 +115,16 @@ await test("sent once, an hour after a first connection with no call; not to the
   assert.deepEqual(resend.map((r) => r.body.to[0]), ["idle@example.com", "early@example.com"], "once per founder");
   assert.match(resend[1].body.from, /^OpenPolsia </, "no brand: OpenPolsia");
   assert.equal(await sendConnectWelcomes(env, NOW + 120 * MIN), 0);
+});
+
+await test("a failed send is tried again next hour (the claim is released)", async () => {
+  user("retry", "retry@example.com"); grant("g-retry", "retry", 90);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("down", { status: 503 })) as typeof fetch;
+  assert.equal(await sendConnectWelcomes(env, NOW + 125 * MIN - 60 * MIN), 0);
+  globalThis.fetch = real;
+  assert.equal(main.prepare(`SELECT COUNT(*) AS n FROM connect_welcome WHERE user_id = 'retry'`).get()!.n, 0, "claim released");
+  assert.equal(await sendConnectWelcomes(env, NOW + 125 * MIN - 60 * MIN + 60 * MIN), 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
