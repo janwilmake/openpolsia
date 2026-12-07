@@ -80,8 +80,31 @@ CREATE TABLE IF NOT EXISTS ad_invoice (
 ALTER TABLE ad_campaign ADD COLUMN funding TEXT NOT NULL DEFAULT 'wallet';
 ALTER TABLE ad_campaign ADD COLUMN vat_bps INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ad_campaign ADD COLUMN invoiced_micros INTEGER NOT NULL DEFAULT 0;
--- What it may be invoiced for up to the end of a month (the network cost
--- its charge covers, never the overage that is ours), kept at the first
--- reading of the next month and at its close.
-ALTER TABLE ad_campaign ADD COLUMN period TEXT;
-ALTER TABLE ad_campaign ADD COLUMN period_spent_micros INTEGER NOT NULL DEFAULT 0;
+
+-- What a campaign may be invoiced for up to the end of a month (the
+-- network cost its charge covers, never the overage that is ours): kept at
+-- its first reading of the next month and at its close. A month's invoice
+-- bills each campaign's latest snapshot of that month or before.
+CREATE TABLE IF NOT EXISTS ad_campaign_period (
+  campaign_id TEXT NOT NULL,
+  period TEXT NOT NULL,              -- YYYY-MM
+  billable_micros INTEGER NOT NULL,
+  PRIMARY KEY (campaign_id, period)
+);
+
+-- A month's invoice's lines, fixed when it is claimed (a retry bills
+-- exactly these): per campaign the media and the fee, its owner and VAT rate.
+CREATE TABLE IF NOT EXISTS ad_invoice_line (
+  company_id TEXT NOT NULL,
+  period TEXT NOT NULL,
+  campaign_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  network TEXT NOT NULL,
+  name TEXT NOT NULL,
+  media_cents INTEGER NOT NULL,
+  fee_cents INTEGER NOT NULL,
+  fee_bps INTEGER NOT NULL,
+  vat_bps INTEGER NOT NULL,
+  upto_micros INTEGER NOT NULL,      -- invoiced_micros once this line is paid
+  PRIMARY KEY (company_id, period, campaign_id)
+);

@@ -101,8 +101,6 @@ export interface CampaignRow {
   funding: "wallet" | "balance";
   vat_bps: number;
   invoiced_micros: number;
-  period: string | null;
-  period_spent_micros: number;
   synced_at: string | null;
   approved_at: string | null;
   approved_by: string | null;
@@ -688,7 +686,8 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   }
   // Its last numbers are what the next invoice bills (for this month)
   const final = (await getCampaign(env.DB, fresh.company_id, fresh.id))!;
-  await setRow(env.DB, fresh.id, { status: "closed", closed_at: nowIso(now), last_error: err, period: monthOfIso(nowIso(now)), period_spent_micros: Math.max(final.period_spent_micros || 0, billable(final)) }, ["stopped"], now);
+  await snapshot(env.DB, final, monthOfIso(nowIso(now))!);
+  await setRow(env.DB, fresh.id, { status: "closed", closed_at: nowIso(now), last_error: err }, ["stopped"], now);
 }
 
 // ---------- The numbers (cron) ----------
@@ -697,13 +696,21 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
 export const billable = (row: { spent_micros: number; charged_micros: number; fee_bps: number; vat_bps?: number }) =>
   Math.min(row.spent_micros, Math.floor(row.charged_micros / ((1 + row.fee_bps / 10_000) * (1 + (row.vat_bps || 0) / 10_000))));
 const monthOfIso = (iso: string | null) => (iso ? iso.slice(0, 7) : null);
+/** What a campaign may be invoiced for up to the end of a month (never lowered). */
+async function snapshot(db: D1Database, row: CampaignRow, period: string): Promise<void> {
+  if (row.funding !== "balance") return;
+  await db
+    .prepare(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros) VALUES (?1, ?2, ?3) ON CONFLICT(campaign_id, period) DO UPDATE SET billable_micros = MAX(billable_micros, ?3)`)
+    .bind(row.id, period, billable(row))
+    .run();
+}
 
 /** Read a campaign's lifetime numbers and settle what it used of its reservation. */
 async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow, now: number): Promise<AdStats> {
   // A new month: what it may be invoiced for up to the last one, as last read in it
   const last = monthOfIso(row.synced_at);
   if (last && last < monthOfIso(nowIso(now))! && row.funding === "balance") {
-    await env.DB.prepare(`UPDATE ad_campaign SET period = ?, period_spent_micros = MAX(period_spent_micros, ?) WHERE id = ?`).bind(last, billable(row), row.id).run();
+    await snapshot(env.DB, row, last);
   }
   const raw = await NETWORKS[row.network].stats(env, account, extOf(row));
   // The account's currency in dollars (ads-fx.ts)
@@ -799,8 +806,8 @@ export async function endCompanyAds(env: AdsEnv, companyId: string, reason: stri
     try {
       if ((await stopCampaign(env, row, "ended", now)).ok) n++;
     } catch (e) {
-      await setRow(env.DB, row.id, { status: "stopped", pause_reason: "ended", stopped_at: nowIso(now), last_error: String((e as Error)?.message || e).slice(0, 300) }, ["active", "paused"], now);
-      n++;
+      // The network didn't take the stop: it stays as it is (paused for "ended"), and the tick tries again
+      await setRow(env.DB, row.id, { pause_reason: "ended", last_error: String((e as Error)?.message || e).slice(0, 300) }, ["active", "paused"], now);
     }
   }
   return n;
@@ -837,12 +844,12 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
     .run();
   // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
   const { results: orphaned } = await env.DB.prepare(
-    `SELECT a.* FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id
+    `SELECT a.*, CASE WHEN p.ended_at IS NOT NULL THEN 'ended' ELSE 'transfer' END AS why FROM ad_campaign a LEFT JOIN "company" c ON c.id = a.company_id LEFT JOIN ad_profile p ON p.company_id = a.company_id
       WHERE (a.status = 'approved' AND a.reserved_micros > 0 AND a.user_id IS NOT NULL AND (c.user_id IS NULL OR a.user_id != c.user_id))
          OR (p.ended_at IS NOT NULL AND a.status IN ('approved', 'active', 'paused'))
       LIMIT 50`
-  ).all<CampaignRow>();
-  for (const row of orphaned ?? []) await stopCampaign(env, row, "transfer", now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
+  ).all<CampaignRow & { why: string }>();
+  for (const row of orphaned ?? []) await stopCampaign(env, row, row.why, now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped') ORDER BY COALESCE(synced_at, '') LIMIT ?`).bind(ADS.perTick).all<CampaignRow>();
   let checked = 0;
   let failed = 0;
