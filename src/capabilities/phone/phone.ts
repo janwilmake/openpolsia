@@ -315,6 +315,7 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
       // can't be opened after a rotated platform secret: the account read
       // again, then the list (which carries it)
       let a = await twilio(main, "GET", `${acct(row.account_sid!)}.json`).catch(() => null);
+      console.log("phone: account fetch token", typeof a?.auth_token, String(a?.auth_token ?? "").length);
       if (!a?.auth_token) a = (await findSubaccount(main, companyId, row.account_sid!)) || a;
       if (!a?.auth_token) {
         console.error("phone: no subaccount auth token in Twilio's answers", companyId, Object.keys(a || {}).join(","));
@@ -352,13 +353,22 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
  *  name it was made with under any brand ("<brand> company <id>"); the
  *  list's entries carry the auth token. */
 async function findSubaccount(main: TwilioCreds, companyId: string, sid?: string): Promise<any | null> {
+  let found: any = null;
   for (const brand of ALL_BRANDS) {
     const name = `${brand.name} company ${companyId}`.slice(0, 64);
     const list = await twilioList(main, `${TWILIO_HOSTS.api}/Accounts.json`, "accounts", { FriendlyName: name, PageSize: 20 }, 20);
     const hit = list.find((x) => x?.status !== "closed" && (sid ? x?.sid === sid : x?.friendly_name === name));
-    if (hit?.sid) return hit;
+    if (hit?.sid) {
+      found = hit;
+      break;
+    }
   }
-  return null;
+  if (!found || found.auth_token) return found;
+  // A filtered list may leave the token out: the whole list, by SID
+  const all = await twilioList(main, `${TWILIO_HOSTS.api}/Accounts.json`, "accounts", { PageSize: 1000 }, 5000);
+  const hit = all.find((x) => x?.sid === found.sid);
+  console.log("phone: subaccount token", typeof found.auth_token, typeof hit?.auth_token, String(hit?.auth_token ?? "").length);
+  return hit?.auth_token ? hit : found;
 }
 
 /** Inheritance off; our countries' ordinary numbers on, every high-risk
