@@ -64,7 +64,7 @@ Visits
 Our hosting provider counts visits without cookies: daily totals of pages, referring sites and countries, using a hash of your IP address and browser that changes every day. No IP address or browser details are stored. Totals are deleted after 90 days; server logs after 7 days. Basis: our legitimate interest in running and improving the site.
 
 {If there is a sign-up form} Sign-ups
-Your email {and name} and where you found us, to send you what you signed up for. Basis: your consent; withdraw it any time by replying "unsubscribe" or emailing {email}. Kept until you unsubscribe.
+Your email {and name} and where you found us, to send you what you signed up for. Basis: your consent; withdraw it any time with the unsubscribe link in our emails, or by emailing {email}. Kept until you unsubscribe.
 
 {If there are payments} Purchases
 Your name, email, {billing address,} what you bought and what you paid, to deliver your order and keep the books. Basis: the contract, and our legal duty to keep records ({N} years under {country}'s tax law [CONFIRM]). Payments are processed by Stripe, which also uses payment data for its own purposes (such as fraud prevention) as a separate controller: https://stripe.com/privacy.
@@ -73,7 +73,7 @@ Email
 When you email us we keep the conversation to answer you, for {period} [CONFIRM].
 
 Who processes it for us
-- OpenPolsia (W, Groningen, the Netherlands): hosting of this site, visit counts and our email. It uses Cloudflare (hosting, receiving email) and Resend (sending email).
+- OpenPolsia (W, Groningen, the Netherlands): hosting of this site, visit counts and our email. It uses Cloudflare (hosting, databases, receiving email{, calls and their recordings}) and Resend (sending email){; Google for "Sign in with Google"}{; Anthropic, OpenAI or Google for the AI features}{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses: "meet", "auth", "ai", "phone".)
 - {If payments} Stripe: payments.
 - {Each other provider found in the site's code, and what it receives} [CONFIRM]
 Some of them process data outside the EU, under the EU Standard Contractual Clauses or the EU-US Data Privacy Framework.

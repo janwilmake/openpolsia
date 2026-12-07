@@ -140,6 +140,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
+import { pruneSessions } from "../src/platform/auth";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
 import { PAYWALL_WHY, PLAN_PRICE, TRIAL_UNLOCKS } from "../src/platform/paywall";
@@ -720,6 +721,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="primary">Allow<\/button>/);
+  assert.match(html, /By allowing, you agree to the <a href="\/terms">Terms<\/a> and the <a href="\/privacy">Privacy policy<\/a>, and confirm you are 18 or older\./, "the terms, privacy and age under the buttons");
   assert.match(html, /For all your companies, it can:<\/p><ul><li>Start companies and switch between them<\/li>/);
   assert.match(html, /<li>Take payments with Stripe, and refund them<\/li>/);
   assert.match(html, /Live payments and refunds wait for your approval\. Paying OpenPolsia, changing your plan and deleting a company always take your click\./);
@@ -2932,6 +2934,20 @@ await test("an eval run's token (admin API) stays on its eval company: no switch
   assert.equal(await workingOn(token, s), "a1");
   await revokeEvalGrants(DB, "a1");
   assert.equal((await rpc(token, ping, { "mcp-session-id": s })).status, 401, "revoked with its company");
+});
+
+await test("pruneSessions: sign-in sessions a week past their end are deleted, others stay", async () => {
+  const day = 86400_000;
+  const add = (id: string, endsIn: number) =>
+    main.prepare(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES (?, ?, ?, ?, ?, 'u1')`).run(id, new Date(Date.now() + endsIn).toISOString(), "tok_" + id, now, now);
+  add("ps_old", -8 * day);
+  add("ps_recent", -2 * day);
+  add("ps_live", 3 * day);
+  const n = await pruneSessions(DB);
+  const left = (main.prepare(`SELECT id FROM session WHERE id LIKE 'ps_%' ORDER BY id`).all() as any[]).map((r) => r.id);
+  assert.deepEqual(left, ["ps_live", "ps_recent"]);
+  assert.ok(n >= 1);
+  main.prepare(`DELETE FROM session WHERE id LIKE 'ps_%'`).run();
 });
 
 await test("migration 0042 revokes every grant made before it (consented for one company): tokens and unused codes go", () => {

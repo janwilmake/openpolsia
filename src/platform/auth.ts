@@ -113,3 +113,15 @@ export async function googleSignInRedirect(auth: Auth, request: Request, callbac
   for (const cookie of headers.getSetCookie()) res.headers.append("Set-Cookie", cookie);
   return res;
 }
+
+/** Days a sign-in session row stays after it expired (better-auth leaves
+ *  them; they hold the IP address and browser, privacy page) */
+export const SESSION_KEEP_EXPIRED_DAYS = 7;
+
+/** Expired sign-in sessions past SESSION_KEEP_EXPIRED_DAYS: deleted (the
+ *  daily cron). expiresAt is an ISO time (better-auth on D1). */
+export async function pruneSessions(db: D1Database, now = Date.now()): Promise<number> {
+  const cut = new Date(now - SESSION_KEEP_EXPIRED_DAYS * 86400_000).toISOString();
+  const r = await db.prepare(`DELETE FROM "session" WHERE "expiresAt" < ?`).bind(cut).run();
+  return Number(r.meta?.changes ?? 0);
+}
