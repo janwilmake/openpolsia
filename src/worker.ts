@@ -75,6 +75,8 @@ import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabili
 import { expireCredits } from "./capabilities/payments/wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
 import { withFirstTouch } from "./platform/signup-source";
+import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
+import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -310,6 +312,8 @@ export default {
             .catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
+      // Phone (phone.ts): the last days' calls and texts charged to the wallets
+      if (phoneConfigured(env)) ctx.waitUntil(meterPhoneUsage(env).then((r) => { if (r.micros) console.log("phone usage charged", r.companies, r.micros); }).catch((e) => console.log("phone metering failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
       ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
@@ -329,6 +333,8 @@ export default {
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
       ctx.waitUntil(feeOverRateAlert(env).catch((e) => console.log("fee over rate check failed", String(e).slice(0, 120))));
+      // Phone (phone.ts): numbers' months, today's spend against the caps and wallets, stops lifted, grace ended
+      if (phoneConfigured(env)) ctx.waitUntil(phoneTick(env).catch((e) => console.log("phone tick failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
@@ -410,6 +416,10 @@ export default {
     if (url.pathname === IMAGE_TRANSFORM_PATH) return publicImageTransformResponse();
     // The files API (files.ts) likewise: for the AI's bash only
     if (url.pathname === FILES_API_PATH || url.pathname.startsWith(FILES_API_PATH + "/")) return publicFilesResponse();
+
+    // Twilio's requests for companies' phones (phone-hook.ts): server to
+    // server, Twilio's signature is the proof
+    if (url.pathname.startsWith(PHONE_HOOK_PREFIX)) return handlePhoneHook(request, env, (p) => ctx.waitUntil(p));
 
     // Main host from here on: no state-changing requests from other sites
     if (isCrossSiteWrite(request, url)) {

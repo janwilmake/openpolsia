@@ -5,7 +5,7 @@
 //
 // No imports, so the company tools don't pull in the skill files.
 
-export const SKILL_NAMES = ["start-my-business", "weekly-review", "grow", "answer-email", "launch", "add-booking", "add-meetings", "setup-routines", "client-work"] as const;
+export const SKILL_NAMES = ["start-my-business", "weekly-review", "grow", "answer-email", "launch", "add-booking", "add-meetings", "add-phone", "setup-routines", "client-work"] as const;
 export type SkillName = (typeof SKILL_NAMES)[number];
 export const isSkillName = (v: unknown): v is SkillName => typeof v === "string" && (SKILL_NAMES as readonly string[]).includes(v);
 

@@ -48,6 +48,7 @@ const TESTS = {
   trash: ["trash-test"],
   usage: ["usage-test"],
   wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  phone: ["phone-test"], // phone on Twilio: subaccounts, the restricted key, numbers and the wallet, metering, stops, the webhook proxy, compliance, the add-phone template (Twilio and Resend faked)
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts)
   "weekly-review": ["weekly-review-test"], // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite

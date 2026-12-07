@@ -35,6 +35,7 @@ import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
 import { readSkillTool } from "./skill";
+import { phoneTools } from "../../capabilities/phone/phone-tools";
 
 export { companyTrash, type ToolContext } from "./context";
 
@@ -111,7 +112,10 @@ export const MCP_TOOL_NAMES = [
   "reschedulePost",
   "listSubscribers",
   "draftNewsletter",
-  "sendToList"
+  "sendToList",
+  "phone",
+  "phoneNumber",
+  "phoneCompliance"
 ] as const;
 
 /** Every company tool, in the order tools/list shows them. */
@@ -193,7 +197,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
     ...socialPostTools(ctx),
     // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)
-    ...newsletterTools(ctx)
+    ...newsletterTools(ctx),
+    // Phone on Twilio: the account, numbers and paperwork, billed to the wallet (phone.ts)
+    ...phoneTools(ctx)
   };
   // A customer's clone link gives code to someone else: only the
   // founder's here

@@ -1,0 +1,75 @@
+# Phone: calls and texts for companies, on Twilio
+
+7 December 2026. Calls & meetings, part 2. Agreed with Jan: we resell Twilio ISV-style. Every company gets its own Twilio subaccount, made through the API. There is no browser step per company. The founder's AI drives everything over MCP.
+
+## How it works
+
+- **One subaccount per company.** It is made when a paid company turns phone on (`phone` action "on"). All usage bills to our main account. We charge the company's usage wallet.
+- **Prices.** We charge at cost: Twilio's own prices (`PHONE_MARKUP_BPS = 0` in phone.ts). This follows the rule for apps' usage (Cloudflare's list prices, 1:1) and for frontier AI (at cost).
+  - Numbers: the first month is charged before buying. The next month is charged when the month is up.
+  - Calls and texts: Twilio's usage records per subaccount and day, less the numbers' fees. They are charged daily for the last 3 days, so late numbers are caught up without charging twice.
+- **Guardrails.**
+  - Turning on, buying and coming back after a stop all need $10 available in the wallet.
+  - A daily spend cap: $10 by default, $1 to $200. A Twilio usage trigger on the subaccount fires at the cap, and a 15-minute check backs it up. At the cap, the subaccount is suspended until the next UTC day.
+  - The daily cap can't be set above the company's monthly wallet cap. Raising that cap needs the founder's own click. Phone's charges in a month also stop at that cap.
+  - Calls still running aren't in Twilio's usage until they end. The 15-minute check counts them at $0.25 a minute, ends calls longer than 2 hours, and stops phone for the day at more than 20 calls at once. Before a suspension, every running call is ended.
+  - The company's current owner pays, also after a transfer.
+  - At most 5 numbers per company and 3 buys a day.
+- **Wallet empty** (or the company leaves the plan): the subaccount is suspended, calls in progress are ended, and the founder gets an email. Phone resumes within 15 minutes once there is credit again. After 14 days the subaccount is closed, and Twilio releases its numbers. A deleted company is closed at once.
+- **Dialing permissions.** Set per subaccount through the API, with inheritance off. Ordinary numbers are on in US, CA, GB, IE, NL, BE, LU, DE, AT, CH, FR, ES, PT, IT, DK, SE, NO, FI, AU and NZ. Every other country is off, and so is every high-risk range.
+- **SMS geo permissions can't be set by API.** Subaccounts inherit the main account's, which we set once in the console: US, Canada, EU/EEA, UK, Switzerland, Australia and New Zealand.
+
+## The app
+
+`"phone": true` in openpolsia.json (or `{"voice": "/path", "sms": "/path"}`) gives a worker app these values:
+
+- `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY` and `TWILIO_API_SECRET`: a **restricted key** in the company's subaccount.
+  - It may use calls, recordings, conferences, queues, transcriptions and Conversation Intelligence, call insights, messages, Lookup, and read usage and alerts.
+  - It may not touch phone numbers, caller ID verification, SIP or trunks, messaging services and A2P, accounts, keys, webhook settings, dialing permissions, or Trust Hub. It has no permission for these at all.
+  - If Twilio refuses a permission name, the platform falls back to a core list.
+- `PHONE_URL`: where Twilio calls the app back, through the platform.
+- `PHONE_SECRET`: what the platform signs forwarded requests with.
+
+**Webhooks.** Checking Twilio's signature needs the subaccount's auth token, which is full access, so apps never get it. Instead:
+
+- Every number's voice and SMS URL, and every callback an app gives (`PHONE_URL + "/path"`), point at `/api/phone/<company>/<app>/<live|preview>/<path>` on the brand site.
+- The platform checks `X-Twilio-Signature` with the subaccount's token and checks that the AccountSid is the company's.
+- The company DO forwards the request to the app's `/<path>`, signed with HMAC-SHA256 of the app's `PHONE_SECRET` (`x-phone-signature`). It returns the app's TwiML to Twilio within 12 seconds.
+- Apps check the signature with `phoneRequest(request, env)` from the helper module.
+- Apps that create calls themselves use `PHONE_URL` for the Url and StatusCallback.
+
+## Compliance (the `phoneCompliance` tool)
+
+These steps all run in the subaccount, with its own credentials:
+
+- **Addresses.**
+- **Regulatory bundles** for non-US numbers (for example NL local: a KvK extract and a local address). The steps are: requirements, then documents uploaded from the company's files, then the end user, assignments, evaluation, and submit.
+- **Trust Hub secondary customer profile** under our primary ISV profile (`TWILIO_PRIMARY_PROFILE_SID`). After that, a **SHAKEN/STIR** trust product with the company's US numbers, for A-level attestation.
+- **A2P 10DLC** for US texting: the A2P profile, then the brand, then the campaign on a messaging service. The messaging service keeps each number's own SMS URL.
+
+A bundle, profile or SHAKEN/STIR can be made as a draft (`draft: true`): checked by Twilio's evaluation, not sent. `submit` sends a draft for review, and `remove` deletes one. Vetting takes 24 to 72 hours, and `status` reads each record again. US numbers for voice need no paperwork. Brand and campaign fees appear in the subaccount's usage and are charged with it.
+
+## Tools and recipe
+
+Three tools, the same on both brands:
+
+- `phone`: status, on, cap, rotate (a new key for the apps), close (the last days are charged first).
+- `phoneNumber`: search, buy, assign, release.
+- `phoneCompliance`.
+
+Skill add-phone holds the template app. It does the following:
+
+- Forwards calls in opening hours to the founder's mobile. The founder hears "Call for <company>, press 1", so their own voicemail can't take the call.
+- Takes voicemail otherwise, and emails the transcript.
+- Emails incoming texts.
+- Keeps a private call log page with recordings.
+- Offers "call me first": Twilio calls the founder, then bridges to the customer from the company number.
+
+Recording is off by default. When it is on, callers hear a notice. An AI receptionist comes later.
+
+## One-time setup (ours, not per company)
+
+- A Main API key on the main account. These are worker secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`.
+- SMS geo permissions on the main account.
+- The primary customer profile (ISV) in Trust Hub. Its SID goes in `TWILIO_PRIMARY_PROFILE_SID`.
+- `PHONE` = "1", or a list of company ids or slugs for a test.

@@ -28,7 +28,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r11";
+export const RUNTIME_VERSION = "r12";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1586,6 +1586,32 @@ export async function handleAuth(request, env, opts) {
     return go(next, 303, [cookieLine(AUTH_COOKIE, "", 0)]);
   }
   return null;
+}
+
+/** A request Twilio made for this app ("phone" in openpolsia.json): the
+ *  platform checked Twilio's signature and signed it with env.PHONE_SECRET.
+ *  Answers Twilio's parameters (From, To, CallSid, Digits, ...) as an
+ *  object, or null when the request isn't from the platform (answer 403). */
+export async function phoneRequest(request, env) {
+  if (!env || !env.PHONE_SECRET) return null;
+  const header = request.headers.get("x-phone-signature") || "";
+  const parts = {};
+  for (const p of header.split(",")) { const i = p.indexOf("="); if (i > 0) parts[p.slice(0, i).trim()] = p.slice(i + 1).trim(); }
+  const t = Number(parts.t);
+  if (!t || !parts.v1 || Math.abs(Date.now() / 1000 - t) > 300) return null;
+  const url = new URL(request.url);
+  const body = request.method === "GET" || request.method === "HEAD" ? "" : await request.clone().text();
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.PHONE_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(t + "." + request.method.toUpperCase() + " " + url.pathname + url.search + "." + body)));
+  const want = Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
+  if (want.length !== parts.v1.length) return null;
+  let d = 0;
+  for (let i = 0; i < want.length; i++) d |= want.charCodeAt(i) ^ parts.v1.charCodeAt(i);
+  if (d !== 0) return null;
+  const params = Object.fromEntries(url.searchParams);
+  if (body && (request.headers.get("content-type") || "").includes("application/x-www-form-urlencoded")) Object.assign(params, Object.fromEntries(new URLSearchParams(body)));
+  else if (body) { try { Object.assign(params, JSON.parse(body)); } catch (e) {} }
+  return params;
 }
 `;
 

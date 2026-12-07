@@ -1137,6 +1137,24 @@ export class CompanyDO extends DurableObject<Env> {
       if (typeof b.app !== "string" || typeof b.payload !== "string") return Response.json({ error: "app and payload are required" }, { status: 400 });
       return Response.json(await this.apps.deliverStripeEvent(b.app, b.env === "production" ? "production" : "preview", b.payload, await this.slug(request)));
     }
+    // --- Phone (internal: phone-hook.ts forwards Twilio's checked requests
+    // to an app; phone.ts says when the apps' key changed) ---
+    if (url.pathname === "/phone/deliver" && request.method === "POST") {
+      const b = await request.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+      if (typeof b.app !== "string" || typeof b.path !== "string") return Response.json({ error: "app and path are required" }, { status: 400 });
+      return Response.json(
+        await this.apps.deliverPhone(
+          b.app,
+          b.env === "preview" ? "preview" : "production",
+          { method: String(b.method || "POST"), path: b.path, query: String(b.query || ""), contentType: String(b.contentType || ""), body: String(b.body ?? "") },
+          await this.slug(request)
+        )
+      );
+    }
+    if (url.pathname === "/phone/changed" && request.method === "POST") {
+      this.apps.phoneChanged();
+      return Response.json({ ok: true });
+    }
     // GET /app-logs?app=<name>&env=production|preview&limit=50 — the last
     // log lines of one app environment, for the admin API
     if (url.pathname === "/app-logs" && request.method === "GET") {

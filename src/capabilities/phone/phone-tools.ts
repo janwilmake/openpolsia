@@ -1,0 +1,110 @@
+// The phone tools (phone.ts, phone-compliance.ts): phone, phoneNumber and
+// phoneCompliance. The same on both brands.
+import { tool } from "ai";
+import { z } from "zod/v4";
+import type { ToolContext } from "../../mcp/tools/context";
+import { MICROS, money } from "../payments/wallet";
+import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, releaseNumber, rotateAppKey, searchNumbers, setDailyCap, PHONE, type PhoneEnv } from "./phone";
+import { phoneCompliance, COMPLIANCE_ACTIONS } from "./phone-compliance";
+
+const noEnv = { error: "Phone isn't available here." };
+
+export function phoneTools(ctx: ToolContext) {
+  const env = () => ctx.env as PhoneEnv | undefined;
+  const routesOf = (app: string | undefined | null) => (app ? ctx.apps?.phoneRoutes(app, "production") ?? null : null);
+  return {
+    phone: tool({
+      description:
+        'The company\'s phone (calls and texts, on Twilio, billed to the usage wallet at cost): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company\'s monthly wallet cap); "rotate" gives the apps a new key; "close" ends it for good and releases every number (only after the founder said yes). Skill add-phone builds the app that takes the calls.',
+      inputSchema: z.object({
+        action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
+        dailyCapUsd: z.number().optional().describe(`cap: the most phone may spend a day (USD, ${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
+        confirm: z.boolean().optional().describe("close: true, once the founder agreed")
+      }),
+      execute: async ({ action, dailyCapUsd, confirm }) => {
+        const e = env();
+        if (!e?.DB) return noEnv;
+        if (action === "on") {
+          const r = await enablePhone(e, ctx.companyId);
+          if (!r.ok) return { error: r.error };
+          ctx.onDataChange?.("phone");
+        } else if (action === "cap") {
+          if (typeof dailyCapUsd !== "number") return { error: "dailyCapUsd: the most phone may spend a day, in USD." };
+          const r = await setDailyCap(e, ctx.companyId, Math.round(dailyCapUsd * 100));
+          if (!r.ok) return { error: r.error };
+        } else if (action === "rotate") {
+          const r = await rotateAppKey(e, ctx.companyId);
+          if (!r.ok) return { error: r.error };
+        } else if (action === "close") {
+          if (confirm !== true) return { error: "Closing releases every number for good. Ask the founder; with their yes, confirm: true." };
+          if (!(await phoneAccount(e.DB, ctx.companyId))) return { error: "Phone isn't on for this company." };
+          if (!(await closePhone(e, ctx.companyId, "closed by the founder"))) return { error: "Twilio didn't close it; try again." };
+          ctx.onDataChange?.("phone");
+        }
+        return { ...(await phoneView(e, ctx.companyId)), apps: ctx.apps?.phoneApps() ?? [] };
+      }
+    }),
+
+    phoneNumber: tool({
+      description:
+        'The company\'s phone numbers. search: numbers to buy (country, type, areaCode or contains) with the monthly price. buy: one of them (the first month is charged to the wallet; app: the app its calls and texts go to). assign: point a number at an app (after the app\'s phone paths change too). release: give a number back (no refund). US local numbers need no paperwork; others may need phoneCompliance first.',
+      inputSchema: z.object({
+        action: z.enum(["search", "buy", "assign", "release"]),
+        country: z.string().optional().describe("Two letters, default US"),
+        type: z.enum(["local", "mobile", "tollfree"]).optional().describe("Default local"),
+        areaCode: z.string().optional().describe("search: US or Canadian area code"),
+        contains: z.string().optional().describe("search: digits the number contains"),
+        number: z.string().optional().describe("buy, assign, release: the number, like +14155550123"),
+        app: z.string().optional().describe("buy, assign: the app (its live version has \"phone\" in openpolsia.json); leave out for none"),
+        addressSid: z.string().optional().describe("buy: an address (phoneCompliance address), when the number needs one"),
+        bundleSid: z.string().optional().describe("buy: an approved regulatory bundle, when the country needs one")
+      }),
+      execute: async (a) => {
+        const e = env();
+        if (!e?.DB) return noEnv;
+        if (a.action === "search") return searchNumbers(e, ctx.companyId, a);
+        if (a.action === "release") {
+          const r = await releaseNumber(e, ctx.companyId, a.number);
+          if (r.ok) ctx.onDataChange?.("phone");
+          return r.ok ? { released: r.released } : { error: r.error };
+        }
+        const app = a.app ? String(a.app).trim() : null;
+        if (a.action === "assign") {
+          const r = await assignNumber(e, ctx.companyId, { number: a.number, app, routes: routesOf(app) });
+          return r.ok ? { number: r.number, app: r.app } : { error: r.error };
+        }
+        const r = await buyNumber(e, ctx.companyId, { number: a.number, type: a.type, app, routes: routesOf(app), addressSid: a.addressSid, bundleSid: a.bundleSid });
+        if (!r.ok) return { error: r.error };
+        ctx.onDataChange?.("phone");
+        return {
+          bought: r.number.number,
+          app: r.number.app,
+          charged: money(r.number.monthly_micros / MICROS),
+          paidUntil: r.number.paid_until.slice(0, 10),
+          note: r.number.app ? "Calls and texts go to the app now. Call it to try." : 'It answers "not taking calls" until assigned to an app.'
+        };
+      }
+    }),
+
+    phoneCompliance: tool({
+      description:
+        "Paperwork for phone numbers, through Twilio: requirements (what a country's numbers need), address, document (from the company's files), bundle (for review), profile (the business, for trusted caller ID), shaken (A-level caller ID on US calls), a2p and campaign (texting US numbers). draft: true makes a bundle, profile or shaken without sending it; submit sends a draft, remove deletes one. status shows each record; Twilio reviews in 1 to 3 days. Ask the founder for the facts; never make them up.",
+      inputSchema: z.object({
+        action: z.enum(COMPLIANCE_ACTIONS),
+        country: z.string().optional().describe("requirements, bundle: two letters"),
+        type: z.enum(["local", "mobile", "tollfree", "national"]).optional().describe("requirements, bundle: number type"),
+        fields: z.record(z.string(), z.any()).optional().describe("The step's facts (the error names what is missing)"),
+        file: z.string().optional().describe("document: a PDF, JPEG or PNG in the company's files (up to 5 MB)"),
+        documents: z.array(z.string()).optional().describe("bundle: the documents' SIDs"),
+        name: z.string().optional().describe("document: a short name"),
+        draft: z.boolean().optional().describe("bundle, profile, shaken: make it, check it, don't send it for review"),
+        sid: z.string().optional().describe("submit, remove: the record's SID (status lists them)")
+      }),
+      execute: async (a) => {
+        const e = env();
+        if (!e?.DB) return noEnv;
+        return phoneCompliance(e, ctx.companyId, a.action, a);
+      }
+    })
+  };
+}
