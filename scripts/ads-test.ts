@@ -1297,6 +1297,8 @@ await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pu
   await assert.rejects(loadSanctionText(e, "ofac", Array.from({ length: 300 }, (_, i) => `${i},"${100000 + i}",individual`).join("\n")), /without letters/);
   // A stray quote that never closes: refused
   await assert.rejects(loadSanctionText(e, "ofac", rows.join("\n") + `\n1000,"BROKEN,individual\n` + "x,".repeat(60_000)), /never ends/);
+  // ... and a load that stopped half-way leaves no rows behind
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_sanction_name WHERE source = 'ofac' AND version != (SELECT version FROM ad_sanction_source WHERE source = 'ofac')`).get() as any).n, 0);
   assert.equal((await screenName(e.DB, "Bad Person7"))[0].name, "Bad PERSON7");
   // SDN.XML fills both: names as SDN.CSV's, aliases as ALT.CSV's (so a CSV push after it still compares)
   const xml = [`<?xml version="1.0" standalone="yes"?>`, `<sdnList xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">`];
@@ -1343,7 +1345,7 @@ await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pu
   assert.deepEqual({ loaded: ok.loaded, screened: ok.screened }, { loaded: { ofac_alt: 250 }, screened: { screened: 1, hits: 0 } });
   const audit = d.db.prepare(`SELECT actor, detail FROM admin_audit ORDER BY rowid DESC LIMIT 1`).get() as any;
   assert.equal(audit.actor, "token:t1");
-  assert.match(audit.detail, /"action":"sanctions-upload","source":"ofac_alt","loaded":\{"ofac_alt":250\},"bytes":\d+,"sha256":"[0-9a-f]{64}"/);
+  assert.match(audit.detail, /"action":"sanctions-upload","source":"ofac_alt","loaded":\{"ofac_alt":250\},"chars":\d+,"sha256":"[0-9a-f]{64}"/);
   const bad = await admin({ action: "sanctions-upload", source: "uk", text: alt });
   assert.equal(bad!.status, 400);
   assert.match((await bad!.json()).error, /Only OFAC/);

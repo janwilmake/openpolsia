@@ -56,7 +56,10 @@ const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: 
 /** The callbacks' paths (worker.ts) */
 export const ADS_OAUTH_PATHS = Object.values(OAUTH).map((o) => o.callback);
 const STATE_MS = 10 * 60_000;
-/** A pushed sanctions file (sanctions-upload), at most (characters) */
+/** A pushed sanctions file (sanctions-upload), at most (characters). The
+ *  script pushes the CSVs (a few MB); SDN.XML (about 30 MB) is for a manual
+ *  push only: the body, its text and the parsed string together come near
+ *  the Worker's 128 MB. */
 const UPLOAD_MAX = 34_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
@@ -111,7 +114,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       }
       // Kept with the admin's audit trail: which list, how many names, the file's hash
       await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, 'POST', '/admin/api/ads/campaign', NULL, ?)`)
-        .bind(new Date().toISOString(), actor.label, JSON.stringify({ action: "sanctions-upload", source: b.source, loaded, bytes: text.length, sha256: await sha256Hex(text) }))
+        .bind(new Date().toISOString(), actor.label, JSON.stringify({ action: "sanctions-upload", source: b.source, loaded, chars: text.length, sha256: await sha256Hex(text) }))
         .run();
       try {
         return json({ source: b.source, loaded, screened: await screenAll(env) });

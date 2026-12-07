@@ -348,9 +348,21 @@ export async function loadSanctionList(
 ): Promise<number> {
   const src = SANCTION_SOURCES[source];
   if (!src) throw new Error("unknown list");
-  // Unique per load (two in the same millisecond too), ordered by time, with
-  // its file's format (SDN.XML's aliases count other than ALT.CSV's)
-  const version = `${nowIso(now)}~${crypto.randomUUID().slice(0, 8)}~${format}`;
+  // Ordered by time and always after the live version (a load right after
+  // another in the same millisecond is still the later one), unique per load,
+  // with its file's format (SDN.XML's aliases count other than ALT.CSV's)
+  const liveAt = Date.parse(String((await env.DB.prepare(`SELECT version FROM ad_sanction_source WHERE source = ?`).bind(source).first<{ version: string }>())?.version || "").split("~")[0]) || 0;
+  const version = `${nowIso(Math.max(now, liveAt + 1))}~${crypto.randomUUID().slice(0, 8)}~${format}`;
+  try {
+    return await loadVersion(env, source, version, format, (namesOf || src.names)(fetchLines(src.url)), now);
+  } catch (e) {
+    // A load that stopped half-way: its rows go (they never were live)
+    await env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version = ?`).bind(source, version).run().catch(() => {});
+    throw e;
+  }
+}
+
+async function loadVersion(env: Pick<Env, "DB">, source: string, version: string, format: string, names: AsyncGenerator<string>, now: number): Promise<number> {
   let lettered = 0;
   const seen = new Set<string>();
   let batch: D1PreparedStatement[] = [];
@@ -365,7 +377,7 @@ export async function loadSanctionList(
       batch = [];
     }
   };
-  for await (const name of (namesOf || src.names)(fetchLines(src.url))) {
+  for await (const name of names) {
     const key = nameKey(name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -428,9 +440,9 @@ export async function listsReady(db: D1Database, now = Date.now()): Promise<bool
 }
 
 /** OFAC's copy (its names and its aliases): the older of the two loads, and whether both are younger than OFAC_FRESH_DAYS. */
-export async function ofacState(db: D1Database, now = Date.now()): Promise<{ fresh: boolean; loadedAt: string | null; stale: string[]; lists: Record<string, { loadedAt: string; names: number }> }> {
-  const { results } = await db.prepare(`SELECT source, loaded_at, names FROM ad_sanction_source WHERE source IN ('ofac', 'ofac_alt')`).all<{ source: string; loaded_at: string; names: number }>();
-  const lists = Object.fromEntries((results ?? []).map((r) => [r.source, { loadedAt: r.loaded_at, names: Number(r.names) || 0 }]));
+export async function ofacState(db: D1Database, now = Date.now()): Promise<{ fresh: boolean; loadedAt: string | null; stale: string[]; lists: Record<string, { loadedAt: string; names: number; file: string }> }> {
+  const { results } = await db.prepare(`SELECT source, version, loaded_at, names FROM ad_sanction_source WHERE source IN ('ofac', 'ofac_alt')`).all<{ source: string; version: string; loaded_at: string; names: number }>();
+  const lists = Object.fromEntries((results ?? []).map((r) => [r.source, { loadedAt: r.loaded_at, names: Number(r.names) || 0, file: r.version.endsWith("~xml") ? "SDN.XML" : r.source === "ofac" ? "SDN.CSV" : "ALT.CSV" }]));
   const cut = nowIso(now - OFAC_FRESH_DAYS * DAY_MS);
   const stale = OFAC_LISTS.filter((s) => !lists[s] || lists[s].loadedAt <= cut);
   const loaded = OFAC_LISTS.map((s) => lists[s]?.loadedAt).filter(Boolean).sort() as string[];
@@ -446,7 +458,7 @@ export async function ofacStaleAlert(env: Pick<Env, "DB"> & Partial<Pick<Env, "A
     "ads_ofac_stale",
     "Ads: OFAC list stale",
     `<p>OFAC's SDN list (${s.stale.map((x) => (x === "ofac" ? "names" : "aliases")).join(" and ")}) ${s.stale
-      .map((x) => (s.lists[x] ? `${x === "ofac" ? "SDN.CSV" : "ALT.CSV"} was last loaded ${escape(s.lists[x].loadedAt.slice(0, 16).replace("T", " "))} UTC, more than ${OFAC_FRESH_DAYS} days ago` : `${x === "ofac" ? "SDN.CSV" : "ALT.CSV"} was never loaded`))
+      .map((x) => (s.lists[x] ? `${s.lists[x].file} was last loaded ${escape(s.lists[x].loadedAt.slice(0, 16).replace("T", " "))} UTC, more than ${OFAC_FRESH_DAYS} days ago` : `${x === "ofac" ? "SDN.CSV" : "ALT.CSV"} was never loaded`))
       .join("; ")}. Launches go on with the EU, UN and UK lists; the last OFAC copy still screens.</p><p>Push a fresh copy from a laptop or CI: <code>node scripts/ofac-push.mjs</code> (OFAC refuses Cloudflare's connections, so Workers can't fetch it).</p>`,
     20 * 3600_000
   );
