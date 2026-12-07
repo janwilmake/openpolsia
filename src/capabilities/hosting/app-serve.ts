@@ -228,10 +228,11 @@ export interface AppLoader {
 }
 
 /** What a version asked for in openpolsia.json beyond strings: env.AI
- *  (app-ai.ts) and env.BROWSER (app-browser.ts). */
+ *  (app-ai.ts), env.BROWSER (app-browser.ts) and env.MEET (meet.ts). */
 export interface SandboxUses {
   ai?: boolean;
   browser?: boolean;
+  meet?: boolean;
 }
 
 /** A sandbox's code without its bindings: the modules and the env strings
@@ -249,6 +250,8 @@ export interface SandboxExports {
   /** env.AI and env.BROWSER (app-ai.ts, app-browser.ts) */
   AppAI?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   AppBrowser?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
+  /** env.MEET (meet.ts) */
+  AppMeet?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
   AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
 }
@@ -348,11 +351,12 @@ export function sandboxBindings(
   if (objects && objects.classes.length && exports?.AppObjects) files.__OBJECTS = exports.AppObjects({ props: objects });
   // A stateless sandbox's real CPU, from its traces (app-tail.ts)
   const tails = opts.tail && exports?.AppTail ? [exports.AppTail({ props: { companyId: p.companyId, app: p.app, env: p.env } })] : undefined;
-  // env.AI and env.BROWSER: made here, given only to a sandbox whose code
+  // env.AI, env.BROWSER and env.MEET: made here, given only to a sandbox whose code
   // asks for them (withBindings, code.uses)
   const platform = {
     ...(exports?.AppAI ? { AI: () => exports.AppAI!({ props: p }) } : {}),
-    ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {})
+    ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {}),
+    ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {})
   };
   return { files, gateway, platform, ...(tails ? { tails } : {}) };
 }
@@ -362,7 +366,7 @@ export interface SandboxBindings {
   files: { FILES?: Fetcher; __OBJECTS?: Fetcher };
   gateway: Fetcher | null;
   /** env.AI and env.BROWSER, made on demand */
-  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher };
+  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher };
   tails?: Fetcher[];
 }
 
@@ -380,6 +384,7 @@ export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCo
   const platform: Record<string, Fetcher> = {};
   if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
   if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
+  if (code.uses?.meet && b.platform?.MEET) platform.MEET = b.platform.MEET();
   return {
     compatibilityDate: code.compatibilityDate,
     mainModule: code.mainModule,

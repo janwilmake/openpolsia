@@ -3,7 +3,7 @@
 // trash first (keepEditVersion, mcp-upload.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE } from "../../platform/doc-store";
+import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE, MEET_DOC_SOURCE } from "../../platform/doc-store";
 import { wrapUntrusted } from "../../platform/cards";
 import { imageSummary, isImageTitle } from "../../capabilities/files/images";
 import { keepEditVersion } from "../mcp-upload";
@@ -29,6 +29,10 @@ export function documentTools(ctx: ToolContext) {
         const from = documentSource(sql, doc.id);
         if (from === MCP_DOC_SOURCE) {
           return { ...doc, content: wrapUntrusted(`document "${oneLine(doc.title, 100)}", written by an outside agent the founder connected (MCP)`, String(doc.content)), writtenBy: "an outside agent (MCP)" };
+        }
+        // A call's notes (meet-notes.ts): what the guests said
+        if (from === MEET_DOC_SOURCE) {
+          return { ...doc, content: wrapUntrusted(`document "${oneLine(doc.title, 100)}", written from a call's transcript (what the people in the call said)`, String(doc.content)), writtenFrom: "a call's transcript" };
         }
         if (from) return { ...doc, content: wrapUntrusted(`document "${oneLine(doc.title, 100)}", downloaded from ${from}`, String(doc.content)), downloadedFrom: from };
         return doc;

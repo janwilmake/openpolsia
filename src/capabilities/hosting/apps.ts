@@ -254,6 +254,7 @@ import { sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
+import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -882,7 +883,7 @@ export function missingImports(files: { path: string; content: string }[]): { fi
  *  refused, so a typo doesn't pass silently. */
 export function parseAppSettings(
   content: string
-): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: { google: boolean }; sitemap?: string[] } | { error: string } {
+): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: { google: boolean }; sitemap?: string[]; meet?: MeetAppSettings } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -891,8 +892,8 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth" and "sitemap" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet" and "sitemap" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -931,13 +932,23 @@ export function parseAppSettings(
     if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "auth", which sets ${AUTH_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
     auth = { auth: parsedAuth };
   }
+  // Calls (meet.ts): env.MEET, and env.MEET_WEBHOOK_SECRET with a webhook
+  const rawMeet = (j as { meet?: unknown }).meet;
+  let meet: { meet?: MeetAppSettings } = {};
+  if (rawMeet !== undefined && rawMeet !== false) {
+    const parsedMeet = parseMeetSettings(rawMeet, APP_SETTINGS_FILE);
+    if ("error" in parsedMeet) return parsedMeet;
+    const clash = names.filter((n) => MEET_ENV_NAMES.includes(n));
+    if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "meet", which sets ${MEET_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
+    meet = { meet: parsedMeet };
+  }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...sitemap };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap };
   const stripe = parseStripeSettings(rawStripe, APP_SETTINGS_FILE);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...sitemap };
+  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
@@ -967,18 +978,19 @@ function authDeployNote(auth: { google: boolean }, email: boolean): Record<strin
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: { google: boolean } | null; sitemap: string[] } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: { google: boolean } | null; sitemap: string[]; meet: MeetAppSettings | null } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [] };
+    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [] };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], meet: null };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
-  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}) };
-  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses, auth: lenientAuthSetting(j.auth), sitemap: lenientSitemap(j.sitemap) };
+  const meet = lenientMeetSettings(j.meet);
+  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}), ...(meet ? { meet: true } : {}) };
+  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses, auth: lenientAuthSetting(j.auth), sitemap: lenientSitemap(j.sitemap), meet };
 }
 
 /** Every string in a value (an object, an array, a string) passed through
@@ -1774,11 +1786,18 @@ export class CompanyApps {
     return f ? runtimeSettings(f.content).sitemap : [];
   }
 
-  /** Whether a version asks for env.AI or env.BROWSER (worker apps only). */
+  /** Whether a version asks for env.AI, env.BROWSER or env.MEET (worker apps only). */
   private usesOf(v: VersionRow): SandboxUses {
     if (v.kind !== "worker") return {};
     const f = this.file(v, APP_SETTINGS_FILE);
     return f ? runtimeSettings(f.content).uses : {};
+  }
+
+  /** A version's "meet" settings (worker apps only; meet.ts). Null: none. */
+  private meetOf(v: VersionRow): MeetAppSettings | null {
+    if (v.kind !== "worker") return null;
+    const f = this.file(v, APP_SETTINGS_FILE);
+    return f ? runtimeSettings(f.content).meet : null;
   }
 
   // ----- Logs (app-logs.ts) -----
@@ -1841,7 +1860,11 @@ export class CompanyApps {
       r2_class_b: "$0.36 per million",
       ai_neurons: "$0.011 per 1,000 neurons",
       browser_ms: "$0.09 per browser hour",
-      emails: "$1.00 per 1,000 emails"
+      emails: "$1.00 per 1,000 emails",
+      meet_minutes: "$0.002 per minute per person",
+      meet_recording_minutes: "$0.01 per recorded minute",
+      meet_transcript_minutes: "$0.001 per minute per person",
+      meet_caption_minutes: "$0.01 per minute per person"
     };
     const amount = (m: string, n: number) =>
       m === "storage_byte_ms" || m === "r2_byte_ms" ? `${(n / 1e9 / (30 * 86400_000)).toFixed(4)} GB-months` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
@@ -2242,6 +2265,7 @@ export class CompanyApps {
     let appUses: SandboxUses = {};
     let appEmail = false;
     let appAuth: { google: boolean } | null = null;
+    let appMeet: MeetAppSettings | null = null;
     const settings = byPath.get(APP_SETTINGS_FILE);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings);
@@ -2257,7 +2281,8 @@ export class CompanyApps {
       if (appAuth && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} asks for "auth", but only worker apps (index.js) sign people in: a static app has no server to keep a session. Make it a worker app, or remove "auth".` };
       }
-      appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}) };
+      appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}) };
+      appMeet = parsed.meet || null;
       const asked = Object.keys(appUses);
       if (asked.length && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
@@ -2432,6 +2457,7 @@ export class CompanyApps {
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
         : {}),
+      ...(appMeet ? { meet: meetDeployNote(appMeet) } : {}),
       ...(appCrons.length
         ? { crons: appCrons, cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
@@ -3010,10 +3036,14 @@ export class CompanyApps {
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const auth = this.authOf(v);
     const authEnv = auth ? await appAuthEnv(this.o.env, companyId, name, env, auth.google, this.authEpoch(name, env)) : {};
-    // env.AI and env.BROWSER (the caller's sandboxBindings makes them);
-    // asked for in openpolsia.json, so part of the version's hash
+    // Calls with a webhook: the key its events are signed with (meet.ts;
+    // derived, so the sandbox id needs nothing of it)
+    const meet = this.meetOf(v);
+    const meetEnv: Record<string, string> = meet?.webhook ? { MEET_WEBHOOK_SECRET: await meetWebhookSecret(this.o.env.BETTER_AUTH_SECRET, companyId, name, env) } : {};
+    // env.AI, env.BROWSER and env.MEET (the caller's sandboxBindings makes
+    // them); asked for in openpolsia.json, so part of the version's hash
     const uses = this.usesOf(v);
-    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv }, ...(uses.ai || uses.browser ? { uses } : {}) };
+    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv }, ...(uses.ai || uses.browser || uses.meet ? { uses } : {}) };
   }
 
   /** Built records per app environment, with what they were built from
@@ -3478,6 +3508,41 @@ export class CompanyApps {
     const request = new Request(appUrl(name, slug, env, a.preview_token) + s.webhook, {
       method: "POST",
       headers: { "content-type": "application/json; charset=utf-8", "stripe-signature": signature, "user-agent": "Stripe/1.0 (+https://stripe.com/docs/webhooks)" },
+      body: payload,
+      redirect: "manual"
+    });
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const res = await Promise.race([
+        this.serveForCompany({ app: name, env, token: a.preview_token || undefined, via: "app-host" }, request),
+        new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer within 15 seconds")), 15_000)))
+      ]).finally(() => clearTimeout(timer));
+      res.body?.cancel().catch(() => {});
+      return res.status >= 200 && res.status < 300 ? { status: res.status } : { status: res.status, error: `The app answered ${res.status}.` };
+    } catch (e) {
+      return { status: 0, error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
+    }
+  }
+
+  /** Send one RealtimeKit event (meet-events.ts) to an app environment's
+   *  "meet" webhook path, signed with its MEET_WEBHOOK_SECRET (meet.ts
+   *  meetSignature), through the same door as Stripe's events. unwanted:
+   *  the app takes no such event (no webhook, not in its events, gone). */
+  async deliverMeetEvent(name: string, env: AppEnv, payload: string, slug: string): Promise<{ status: number; error?: string; unwanted?: boolean }> {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a || a.disabled_at) return { status: 0, error: "The app no longer exists or is turned off.", unwanted: true };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    const s = v ? this.meetOf(v) : null;
+    if (!s?.webhook) return { status: 0, error: "The app takes no call events.", unwanted: true };
+    let type = "";
+    try {
+      type = String(JSON.parse(payload)?.event || "");
+    } catch {}
+    if (s.events.length && !s.events.includes(type)) return { status: 0, unwanted: true };
+    const secret = await meetWebhookSecret(this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), name, env);
+    const request = new Request(appUrl(name, slug, env, a.preview_token) + s.webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json; charset=utf-8", [MEET_SIGNATURE_HEADER]: await meetSignature(secret, payload), "user-agent": "OpenPolsia-Meet/1.0" },
       body: payload,
       redirect: "manual"
     });
