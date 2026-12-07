@@ -2,6 +2,8 @@
 
 Research of 7 December 2026, a synthesis of four research reports (legal and money; the networks' reseller and API terms; reach for small businesses; the build). Not legal or tax advice: the points marked **ask the accountant** or **ask a lawyer** go to them before launch. Claims we could not check against a primary source are marked **unverified**. Earlier work on prepaid credits: [company-credits.md](company-credits.md).
 
+**Legal, tax and network rules are decided in [ads-legal.md](ads-legal.md)** (7 Dec 2026, after a tax adviser's, a lawyer's and the networks' review). Where this file differs, ads-legal.md wins.
+
 ## The goal
 
 The founder's AI creates and runs paid ads, **first-party**: the founder never makes an account at an ad network.
@@ -96,7 +98,7 @@ Pilots for Claude: TikTok first if its access comes fastest, Snapchat second. Th
 
 ### Entity: a BV
 
-- Run ads in a **BV**: W (the existing BV) or a new BV. **Ask the accountant** which.
+- Ads run in **the BV** (decided). W, the platform's contracting party today, is a sole proprietorship. The BV sells ads with its own terms section, Stripe account and ad balance per company; the whole platform moves to the BV later ([ads-legal.md](ads-legal.md#structure)).
 - Open **every ad account in the BV's name from day one**. Moving verified ad accounts and business portfolios to another legal entity later is painful (re-verification, history and billing lost; **unverified** per network).
 - Why: as a sole proprietorship (eenmanszaak) the owner is personally liable for network debts, chargebacks and claims.
 - A new BV costs about €400 to €2,000 at a notary and takes 3 to 7 days (**unverified**, from [KvK](https://www.kvk.nl/) and [Holdwise](https://www.holdwise.nl/) pages).
@@ -106,7 +108,7 @@ Pilots for Claude: TikTok first if its access comes fastest, Snapchat second. Th
 - We buy media **in our own name** and sell our own "ad management service". The founder's wallet credit is spendable only with Firmkit.
 - That keeps it outside e-money: e-money must be accepted by someone other than the issuer ([EMD2](https://eur-lex.europa.eu/eli/dir/2009/110/oj) Art. 2(2)).
 - Avoid an agent or remittance model, where we pay the network on the founder's behalf: that is a payment service under [PSD2](https://eur-lex.europa.eu/eli/dir/2015/2366/oj).
-- Unused balance is **refundable on request** (unfair terms, [Directive 93/13](https://eur-lex.europa.eu/eli/dir/1993/13/oj)). Note: [company-credits.md](company-credits.md) said "refund only when the account closes"; for ad money, refund on request is the safer rule. **Ask a lawyer** whether that changes the "repayable funds" question there.
+- ~~Refundable on request~~: **not** on request (that looks like a deposit, Wft art. 3:5). Refunds only within 14 days of a top-up, when the contract ends, or when we refuse or stop the service, to the original payment method; a balance cap; no interest ([ads-legal.md](ads-legal.md#payments-law)).
 - Precedent: Wix sells ads this way, with a 15% fee (Wix's refund policy page; **unverified** in detail).
 
 ### Liability and content
@@ -123,17 +125,17 @@ Pilots for Claude: TikTok first if its access comes fastest, Snapchat second. Th
 
 ### DSA transparency
 
-- [DSA](https://eur-lex.europa.eu/eli/reg/2022/2065/oj) Art. 26: each ad shows **on whose behalf** it runs (the founder's business) and **who paid** (us or the founder: **ask a lawyer**).
+- [DSA](https://eur-lex.europa.eu/eli/reg/2022/2065/oj) Art. 26: each ad shows **on whose behalf** it runs (the founder's business) and **who paid**: the BV (decided, [ads-legal.md](ads-legal.md#dsa-and-ttpa)).
 - The privacy notice must say these names are published.
 - No targeting on sensitive data and no profiling of minors.
 
-### VAT (ask the accountant)
+### VAT
 
 - One supply: an advertising service. Reselling in our own name counts as supplying it ourselves ([VAT Directive 2006/112](https://eur-lex.europa.eu/eli/dir/2006/112/oj) Art. 28).
 - EU businesses: reverse charge (check the VAT number in VIES, report on the ICP return).
-- EU consumers: OSS, probably as an electronically supplied service ([Reg. 282/2011](https://eur-lex.europa.eu/eli/reg_impl/2011/282/oj)).
-- Outside the EU: out of scope of Dutch VAT. The UK, Norway, Switzerland and Australia may need a local registration.
-- Wallet top-ups for ads may be taxable at top-up (voucher rules), unlike the usage wallet today.
+- EU consumers: **Dutch VAT** until the BV's cross-border consumer sales pass €10,000 a year; OSS only from then (not at launch).
+- Outside the EU: out of scope of Dutch VAT. UK and Swiss consumers: no ads (business customers only there).
+- Top-ups of the BV's ad balance: **no VAT at top-up**; VAT on a monthly invoice for what ran. Details and the quarterly checklist: [ads-legal.md](ads-legal.md#vat-and-filings).
 
 ### Fraud
 
@@ -142,11 +144,12 @@ Pilots for Claude: TikTok first if its access comes fastest, Snapchat second. Th
 - New wallets: lower caps and a holding period before the first spend.
 - ID and sanctions check before the first campaign.
 - One ad account per founder company, so one bad advertiser doesn't take the others down.
+- The numbers (card exposure caps, limits by tier, automatic stops): [ads-legal.md](ads-legal.md#fraud-rules).
 
 ### Founders without a company
 
 - Treat them as consumers.
-- At the first campaign approval: a checkbox that waives the right of withdrawal once the service starts ([CRD 2011/83](https://eur-lex.europa.eu/eli/dir/2011/83/oj) Art. 14(3) and 16(a)). Who counts as a consumer: [C-269/95](https://curia.europa.eu/juris/liste.jsf?num=C-269/95) (Benincasa).
+- On **every** campaign approval (not only the first): an unticked box asking to start within the withdrawal period. The right ends only when the campaign has fully run; a withdrawal before that costs what ran ([CRD 2011/83](https://eur-lex.europa.eu/eli/dir/2011/83/oj) Art. 14(3) and 16(a)). Who counts as a consumer: [C-269/95](https://curia.europa.eu/juris/liste.jsf?num=C-269/95) (Benincasa). Card and email texts: [ads-terms-draft.md](ads-terms-draft.md).
 
 ### Fee transparency
 
@@ -154,10 +157,11 @@ Pilots for Claude: TikTok first if its access comes fastest, Snapchat second. Th
   - disclose the fee before the first purchase and on invoices;
   - monthly reports with Google's exact cost;
   - give the customer their customer ID;
-  - hand the account over within 3 days on request.
+  - link Google's third-party guide in our site footer;
+  - ~~hand the account over within 3 days~~: not on Google's current page (**unverified**).
 
   See also the [Google Ads terms](https://support.google.com/adspolicy/answer/54818).
-- **Meta**: from 3 Feb 2027, show Meta's spend separately from our fees on request (**unverified**: date from one report).
+- **Meta**: from 3 Feb 2027, show Meta's spend separately from our fees on request (confirmed in Developer Policies 10.6). Every network's rules: [ads-legal.md](ads-legal.md#the-networks-rules).
 
 ## Channels
 
@@ -269,8 +273,7 @@ Proposal: **10% of ad spend**, the same as the sales fee. Jan decides.
 
 ## Open questions
 
-1. Accountant: W or a new BV; VAT on ad resale (one advertising service, OSS for consumers) and on wallet top-ups.
-2. Lawyer: who is the "payor" under DSA Art. 26; refund on request vs the credits rules; our terms (advertiser warranties, indemnity, cap).
+1. ~~Accountant~~ and 2. ~~Lawyer~~: answered in [ads-legal.md](ads-legal.md) (the BV; VAT at spend; payor = the BV; the refund rule; draft terms).
 3. TikTok: the Business Center's ad-account limit and the prepaid balance.
 4. Snapchat: the Public Profile allowlist (or a shared profile) and the account cap.
 5. Meta: 2-tier access, a credit line and Page creation.
