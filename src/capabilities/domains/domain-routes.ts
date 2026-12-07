@@ -24,6 +24,7 @@
 // :env is "production" or "preview".
 
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
+import { companyWithRole } from "../../platform/members";
 import { googleSignInRedirect, type createAuth } from "../../platform/auth";
 import { getPlan, isInactive } from "../../platform/plan";
 import {
@@ -90,10 +91,10 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   const app = cleanAppName(decodeURIComponent(m[2]));
   const domainEnv = cleanEnv(m[3]);
   if (!app || !domainEnv) return json({ error: "Not found" }, 404);
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(m[1], session.user.id).first<Company>();
+  const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, m[1], session.user.id, "admin");
   if (!company) return json({ error: "Not found" }, 404);
 
-  const plan = await getPlan(env, session.user.id);
+  const plan = await getPlan(env, company.user_id);
   const eligible = plan.subscribed && !isInactive(plan, company);
   const cloudflare = cloudflareConnectAvailable(env);
   const action = m[4] || "";
@@ -169,9 +170,9 @@ async function setupRoutes(request: Request, env: Env, url: URL, auth: Auth): Pr
   if (!session) return json({ error: "Unauthorized" }, 401);
   const sm = url.pathname.match(SETUP_RE);
   const wm = url.pathname.match(WILDCARD_RE);
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind((sm || wm)![1], session.user.id).first<Company>();
+  const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, (sm || wm)![1], session.user.id, "admin");
   if (!company) return json({ error: "Not found" }, 404);
-  const plan = await getPlan(env, session.user.id);
+  const plan = await getPlan(env, company.user_id);
   const eligible = plan.subscribed && !isInactive(plan, company);
   if (wm) {
     const row = await getWildcard(env.DB, wm[2], company.id);
@@ -223,9 +224,9 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const app = cleanAppName(url.searchParams.get("app"));
     const domainEnv = cleanEnv(url.searchParams.get("env"));
     if (!app || !domainEnv) return back();
-    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
+    const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, companyId, session.user.id, "admin");
     if (!company) return back();
-    const plan = await getPlan(env, session.user.id);
+    const plan = await getPlan(env, company.user_id);
     if (!available || !plan.subscribed || isInactive(plan, company)) return back(company.id, "failed", app, domainEnv);
     // From the "*" panel (zone=): start from "*" itself, so only its record
     // is made and no address of the app is touched
@@ -239,9 +240,9 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     return startConnect(env, session.user.id, row);
   }
   if (p === "/api/domains/cloudflare/mail-start" && request.method === "GET") {
-    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(url.searchParams.get("company") || "", session.user.id).first<Company>();
+    const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
-    const plan = await getPlan(env, session.user.id);
+    const plan = await getPlan(env, company.user_id);
     if (!available || !plan.subscribed || isInactive(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
     const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
     if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company.id, "expired"), 302);
@@ -249,9 +250,9 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     return startMailConnect(env, session.user.id, company.id, row.domain);
   }
   if (p === "/api/domains/cloudflare/mail-claim" && request.method === "GET") {
-    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(url.searchParams.get("company") || "", session.user.id).first<Company>();
+    const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
-    const plan = await getPlan(env, session.user.id);
+    const plan = await getPlan(env, company.user_id);
     if (!available || !plan.subscribed || isInactive(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
     const d = await cleanMailDomain(url.searchParams.get("domain"));
     const lp = cleanLocalPart(url.searchParams.get("local"));
@@ -272,9 +273,9 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   // A waiting question or Try again: the same checks as start, again
   const allowed: CfAllowed = async (companyId) => {
     if (!available) return false;
-    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
+    const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, companyId, session.user.id, "admin");
     if (!company) return false;
-    const plan = await getPlan(env, session.user.id);
+    const plan = await getPlan(env, company.user_id);
     return plan.subscribed && !isInactive(plan, company);
   };
   if (p === "/api/domains/cloudflare/replace" && request.method === "POST") {
@@ -304,7 +305,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   const [production, preview] = await Promise.all([getAppDomain(env.DB, company.id, app, "production"), getAppDomain(env.DB, company.id, app, "preview")]);
   // Only apps that exist (the website always has its page), or a domain left
   if (!info && app !== MAIN_APP && !production && !preview) return dashboard;
-  const plan = await getPlan(env, user.id);
+  const plan = await getPlan(env, company.user_id);
   const inactive = plan.subscribed && isInactive(plan, company);
   const statuses = (await storedDomainStatuses(env.DB, company.id)).filter((s) => s.app === app);
   // "*" of the company's domains (the zones of this app's addresses first)

@@ -188,6 +188,19 @@ export function claimPageHTML(v: { companyName: string; email: string; action: s
   );
 }
 
+/** The invite and transfer pages (mcp-members.ts): a title, a line, a few
+ *  points, a warning, and a button that posts to the same address. */
+export function teamPageHTML(v: { title: string; line: string; points?: string[]; box?: string; button?: { label: string; action: string } }): string {
+  return page(
+    v.title,
+    `<h1>${escapeHtml(v.title)}</h1>
+<p class="muted">${escapeHtml(v.line)}</p>
+${v.points?.length ? `<ul class="gone">${v.points.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>` : ""}
+${v.box ? `<div class="box">${escapeHtml(v.box)}</div>` : ""}
+${v.button ? `<form method="post" action="${escapeHtml(v.button.action)}"><div class="actions"><button type="submit" class="primary">${escapeHtml(v.button.label)}</button></div></form>` : ""}`
+  );
+}
+
 /** A plain message page of the claim link (kept, used, ended, ...). */
 export function claimMessagePageHTML(title: string, message: string): string {
   return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p>`);

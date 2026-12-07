@@ -47,6 +47,7 @@ const TESTS = {
   usage: ["usage-test"],
   wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
   "weekly-review": ["weekly-review-test"], // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
+  members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"] // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
 };
 

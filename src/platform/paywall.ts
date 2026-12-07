@@ -180,7 +180,10 @@ export function paywallOf(out: unknown): PaywallFeature | null {
  *  back as they are. */
 export async function expandPaywall(
   answer: McpCallAnswer,
-  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; price?: () => Promise<string> }
+  /** userId: the company's owner (the plan is theirs); notOwner: the
+   *  caller is in the team but isn't the owner (members.ts): no offer for
+   *  them, only who to ask */
+  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean; price?: () => Promise<string> }
 ): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
   if ("unknownTool" in answer) return { answer, feature: null };
   const first = answer.content[0];
@@ -193,10 +196,15 @@ export async function expandPaywall(
   }
   const feature = paywallOf(out);
   if (!feature) return { answer, feature: null };
-  const plan = await planState(o.db, o.userId, o.companyId).catch((): PlanState => ({ status: "none", trialEndsAt: null, covered: false }));
-  // The price Stripe charges, read only for a paywall
-  const price = o.price ? await o.price().catch(() => undefined) : undefined;
-  const text = JSON.stringify({ ...(out as Record<string, unknown>), [PAYWALL_KEY]: paywallHint(feature, plan, { ...o, price }) }, null, 1);
+  const hint = o.notOwner
+    ? { feature, why: PAYWALL_WHY[feature], askOwner: "This needs the Company plan, which the company's owner holds: tell the founder to ask the owner (members lists who)." }
+    : await (async () => {
+        const plan = await planState(o.db, o.userId, o.companyId).catch((): PlanState => ({ status: "none", trialEndsAt: null, covered: false }));
+        // The price Stripe charges, read only for a paywall
+        const price = o.price ? await o.price().catch(() => undefined) : undefined;
+        return paywallHint(feature, plan, { ...o, price });
+      })();
+  const text = JSON.stringify({ ...(out as Record<string, unknown>), [PAYWALL_KEY]: hint }, null, 1);
   return { answer: { ...answer, content: [{ type: "text", text }, ...answer.content.slice(1)] }, feature };
 }
 

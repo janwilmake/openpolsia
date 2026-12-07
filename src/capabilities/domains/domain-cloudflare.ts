@@ -51,6 +51,7 @@
 // https://api.cloudflare.com/client/v4, as Wrangler does with its OAuth tokens.
 
 import type { Env } from "../../platform/types";
+import { companyWithRole } from "../../platform/members";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
@@ -647,7 +648,7 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
 
   // The address must still be this founder's, for the same app
   const setup = await setupOf(env, st);
-  const owner = setup ? await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first() : null;
+  const owner = setup ? await companyWithRole(env.DB, st.company_id, userId, "admin", "c.id") : null;
   if (!owner) return back("expired");
 
   const token = await exchangeCode(env, code, st.verifier);
@@ -725,7 +726,7 @@ async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): P
   if (url.searchParams.get("error")) return back("denied");
   const code = url.searchParams.get("code") || "";
   if (!code || code.length > 2048) return back("failed");
-  const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first();
+  const owner = await companyWithRole(env.DB, st.company_id, userId, "admin", "c.id");
   if (!owner) return back("expired");
   const token = await exchangeCode(env, code, st.verifier);
   if (!token) return back("token_failed");

@@ -55,6 +55,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   topUpLink: write("Wallet Top-Up Link", false, true),
   setWalletCap: destructive("Set Wallet Cap", true),
   autoRecharge: destructive("Wallet Auto-Recharge", true, true),
+  // The team (mcp-members.ts): invites email people, remove and transfer
+  // take access away or give the company away (transfer: a link only)
+  members: destructive("Team Members", false, true),
 
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too

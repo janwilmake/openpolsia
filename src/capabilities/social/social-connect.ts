@@ -88,6 +88,7 @@
 import { googleSignInRedirect, type Auth } from "../../platform/auth";
 import { argsSummary } from "../../mcp/mcp";
 import { liveGrant } from "../../mcp/mcp-oauth";
+import { companyWithRole } from "../../platform/members";
 import { readCapped } from "../../mcp/mcp-secret";
 import { noteValue } from "../../mcp/mcp-tools";
 import { siteBrandOf } from "../../platform/brand";
@@ -212,16 +213,15 @@ interface Owner {
 }
 
 /** The grant behind a link, if it may still be used: live, and its user
- *  still owns the link's company. */
+ *  still the owner or an admin of the link's company (members.ts: social
+ *  accounts are the company's settings). ownerId: that person (they sign
+ *  in for the page; an account they connect leaves with them). */
 async function linkOwner(db: D1Database, link: Pick<LinkRow, "grant_id" | "company_id">): Promise<Owner | null> {
   const grant = await liveGrant(db, link.grant_id);
   if (!grant) return null;
-  const co = await db
-    .prepare(`SELECT c.user_id, c.name, u.email FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
-    .bind(link.company_id)
-    .first<{ user_id: string; name: string; email: string | null }>();
-  if (!co || co.user_id !== grant.user_id) return null;
-  return { grantId: grant.id, clientName: grant.client_name, ownerId: co.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
+  const co = await companyWithRole<{ name: string; email: string | null }>(db, link.company_id, grant.user_id, "admin", `c.name, (SELECT email FROM "user" WHERE id = ?2) AS email`);
+  if (!co) return null;
+  return { grantId: grant.id, clientName: grant.client_name, ownerId: grant.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
 }
 
 /** The origin the networks send the founder back to: a brand's site, or

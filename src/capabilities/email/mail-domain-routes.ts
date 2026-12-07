@@ -12,6 +12,7 @@
 // website (pages/mail-panel.ts).
 
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
+import { companyWithRole } from "../../platform/members";
 import type { createAuth } from "../../platform/auth";
 import { getPlan, isInactive } from "../../platform/plan";
 import { cloudflareConnectAvailable, usesCloudflare } from "../domains/domain-cloudflare";
@@ -28,12 +29,12 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
   if (!m) return null;
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return json({ error: "Unauthorized" }, 401);
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(m[1], session.user.id).first<Company>();
+  const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, m[1], session.user.id, "admin");
   if (!company) return json({ error: "Not found" }, 404);
   const action = m[2] || "";
 
   if (action === "" && request.method === "POST") {
-    const plan = await getPlan(env, session.user.id);
+    const plan = await getPlan(env, company.user_id);
     if (!plan.subscribed || isInactive(plan, company)) {
       return json(
         {

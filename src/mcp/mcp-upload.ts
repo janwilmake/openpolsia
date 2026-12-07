@@ -47,7 +47,7 @@ import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashRep
 import { chatAt, chatNote } from "../platform/chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
-import { ownedCompany } from "./mcp-account";
+import { actingAs, companyAccess } from "./mcp-account";
 import { trialGrantUsable } from "./mcp-trial";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
@@ -267,7 +267,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   const grant = await liveGrant(env.DB, link.grant_id);
   // ... and an agent trial's only while trials are on and it is open
   // (mcp-trial.ts: the kill switch stops its links too)
-  const owned = grant && (await trialGrantUsable(env, grant)) ? await ownedCompany(env.DB, grant.user_id, link.company_id) : null;
+  const owned = grant && (await trialGrantUsable(env, grant)) ? await companyAccess(env.DB, grant.user_id, link.company_id) : null;
   if (!grant || !owned) {
     drop();
     return answer({ error: "This connection was revoked, or it lost access to the company." }, 403);
@@ -280,7 +280,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   if (!request.body || length === "0") return answer({ error: `Nothing was sent. ${HOW}`, link: NOT_USED }, 400);
 
   const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path"), linkHash: hash };
-  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url) };
+  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;

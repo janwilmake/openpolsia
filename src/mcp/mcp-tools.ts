@@ -22,6 +22,7 @@ import { linkSite } from "../platform/brand";
 import { MCP_IMAGE } from "../capabilities/hosting/app-browser";
 import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
+import type { Role } from "../platform/members";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -40,6 +41,12 @@ export interface McpCaller {
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
+  /** The caller's role on this company (members.ts; mcp.ts checked the
+   *  tool against it), the owner (the plan is theirs), and the caller's
+   *  email when they aren't the owner (the company's log names them) */
+  role?: Role;
+  ownerId?: string;
+  actor?: string;
 }
 
 export interface McpToolDef {
@@ -117,7 +124,19 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, userId: caller.userId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg, chatgpt: caller.chatgpt, trial: caller.trial },
+    mcp: {
+      grantId: caller.grantId,
+      userId: caller.userId,
+      origin: caller.origin || "https://openpolsia.com",
+      onSecretChange: d.onSecretChange,
+      inSession: caller.inSession,
+      companyArg: caller.companyArg,
+      chatgpt: caller.chatgpt,
+      trial: caller.trial,
+      role: caller.role,
+      ownerId: caller.ownerId,
+      actor: caller.actor
+    },
     onDataChange: d.onDataChange,
     onMetadataUpdate: d.onMetadataUpdate
   };
@@ -198,8 +217,10 @@ export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: 
 export const MCP_NOTE_LABEL = "An outside agent (MCP)";
 
 /** A note in the company's internal log about what an outside agent did. */
-export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange">, what: string): void {
-  if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
+export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange"> & { mcp?: { actor?: string } }, what: string): void {
+  // Someone else than the owner: whose agent it was (members.ts)
+  const who = ctx.mcp?.actor ? `${MCP_NOTE_LABEL} of ${ctx.mcp.actor}` : MCP_NOTE_LABEL;
+  if (chatNote(ctx.sql, `${who} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
 /** Tools taken out of the MCP, with the answer a call from a cached tool

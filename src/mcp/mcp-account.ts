@@ -12,8 +12,11 @@
 // A request without a session id works on the grant's last company
 // (mcp_grant.company_id). A session id is no credential: the bearer token
 // is checked first, and the session must belong to that grant. On every
-// request the user must still own the company; if not (deleted, another
-// owner), the session falls back to the default choice.
+// request the user must still be in the company (its owner, an admin or a
+// member: members.ts); if not (deleted, removed), the session falls back to
+// the default choice. Their companies as a member count everywhere here;
+// the owner-only account tools (activateCompany, deleteCompany, the wallet)
+// take only companies they own. members: the team (mcp-members.ts).
 //
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's
@@ -52,6 +55,8 @@ import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
 import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../capabilities/payments/pages/billing";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
+import { MEMBERS_TOOL, runMembersTool } from "./mcp-members";
+import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, isPaywallFeature, planOffer, planState, recordFunnel, subscribeLink, trialLink, trialUsedOf } from "../platform/paywall";
 
@@ -76,6 +81,10 @@ export interface McpCompany {
   name: string;
   slug: string;
   active: number | null;
+  /** The caller's role in it now (members.ts) */
+  role: Role;
+  /** company.user_id: the plan, billing and the wallet are theirs */
+  owner_id: string;
 }
 
 /** One request's view: the grant, its session (if any) and the company it
@@ -94,26 +103,40 @@ export interface McpState {
 
 // ---------- Which company ----------
 
-/** The company, if the user owns it now. */
-export async function ownedCompany(db: D1Database, userId: string, companyId: string | null | undefined): Promise<McpCompany | null> {
+/** The columns of an McpCompany for user ?1 (c: the company), with and
+ *  without migration 0072 (then the owner only: members.ts) */
+const COMPANY_COLUMNS = `c.id, c.name, c.slug, c.active, c.user_id AS owner_id, ${roleSql("?1")} AS role`;
+const OWNER_COLUMNS = `c.id, c.name, c.slug, c.active, c.user_id AS owner_id, 'owner' AS role`;
+
+/** The company, if the user is in it now (owner, admin or member). */
+export async function companyAccess(db: D1Database, userId: string, companyId: string | null | undefined): Promise<McpCompany | null> {
   if (!companyId) return null;
-  return db.prepare(`SELECT id, name, slug, active FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).first<McpCompany>();
+  return withMembers(
+    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE c.id = ?2 AND ${accessSql("?1")}`).bind(userId, companyId).first<McpCompany>(),
+    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.id = ?2 AND c.user_id = ?1`).bind(userId, companyId).first<McpCompany>()
+  );
+}
+
+/** Who acts on a company, for an McpCaller (members.ts): the role, the
+ *  owner, and the caller's email when they aren't the owner (the log). */
+export async function actingAs(db: D1Database, userId: string, c: McpCompany): Promise<{ role: Role; ownerId: string; actor?: string }> {
+  if (c.role === "owner") return { role: c.role, ownerId: c.owner_id };
+  const u = await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>().catch(() => null);
+  return { role: c.role, ownerId: c.owner_id, ...(u?.email ? { actor: u.email } : {}) };
 }
 
 /** The user's company a new session starts on: the latest used one that is
  *  paid and active, else the latest usable one (free plan: all; on a plan:
- *  the inactive ones last), else null. */
+ *  the inactive ones last), their own before others' on a tie, else null.
+ *  Companies they are in as a member count too (paid: on the owner's plan). */
 export async function defaultCompany(db: D1Database, userId: string): Promise<McpCompany | null> {
-  return db
-    .prepare(
-      `SELECT c.id, c.name, c.slug, c.active FROM "company" c LEFT JOIN user_billing b ON b.user_id = c.user_id
-        WHERE c.user_id = ?
-        ORDER BY CASE WHEN b.subscription_status = 'active' THEN (CASE WHEN c.active = 1 THEN 0 ELSE 2 END) ELSE 1 END,
+  const order = `ORDER BY CASE WHEN b.subscription_status = 'active' THEN (CASE WHEN c.active = 1 THEN 0 ELSE 2 END) ELSE 1 END, (c.user_id = ?1) DESC,
                  COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id
-        LIMIT 1`
-    )
-    .bind(userId)
-    .first<McpCompany>();
+        LIMIT 1`;
+  return withMembers(
+    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c LEFT JOIN user_billing b ON b.user_id = c.user_id WHERE ${accessSql("?1")} ${order}`).bind(userId).first<McpCompany>(),
+    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c LEFT JOIN user_billing b ON b.user_id = c.user_id WHERE c.user_id = ?1 ${order}`).bind(userId).first<McpCompany>()
+  );
 }
 
 /** SQL: the founder worked on this company now (at most once per gapMs). */
@@ -165,7 +188,7 @@ export async function findSession(db: D1Database, id: string, grantId: string): 
  *  default choice, which the session (or the grant) then keeps. */
 export async function requestCompany(db: D1Database, grant: Grant, session: { hash: string; companyId: string | null } | null): Promise<McpCompany | null> {
   const want = session ? session.companyId : grant.company_id;
-  const owned = await ownedCompany(db, grant.user_id, want);
+  const owned = await companyAccess(db, grant.user_id, want);
   if (owned) return owned;
   const company = await defaultCompany(db, grant.user_id);
   if ((company?.id ?? null) !== (want ?? null)) await setCompany(db, grant, session?.hash ?? null, company?.id ?? null);
@@ -252,7 +275,9 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
     inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
-  ...WALLET_TOOLS
+  ...WALLET_TOOLS,
+  // The company's team: members, invites, ownership transfer (mcp-members.ts)
+  MEMBERS_TOOL
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
@@ -311,16 +336,28 @@ async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallA
   });
 }
 
-/** The user's company named by slug or id, or null (owner checked now). */
+/** The company named by slug or id that the user is in (any role), or
+ *  null (checked now). */
 export async function findCompany(db: D1Database, userId: string, ref: unknown): Promise<McpCompany | null> {
   const s = typeof ref === "string" ? ref.trim() : "";
   if (!s || s.length > 200) return null;
-  return db
-    .prepare(`SELECT id, name, slug, active FROM "company" WHERE user_id = ?1 AND (id = ?2 OR slug = lower(?2)) LIMIT 1`)
-    .bind(userId, s)
-    .first<McpCompany>();
+  return withMembers(
+    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE (c.id = ?2 OR c.slug = lower(?2)) AND ${accessSql("?1")} LIMIT 1`).bind(userId, s).first<McpCompany>(),
+    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 AND (c.id = ?2 OR c.slug = lower(?2)) LIMIT 1`).bind(userId, s).first<McpCompany>()
+  );
 }
 export const notFound = (ref: unknown) => fail(`No company of the founder's is ${noteValue(ref, 80)}. listCompanies shows their slugs.`);
+
+/** The company named by slug or id when the user owns it; else the answer
+ *  why not (not theirs at all, or theirs only as a member: the plan,
+ *  billing, the wallet and deleting are the owner's). */
+async function ownedOrRefusal(db: D1Database, userId: string, ref: unknown, what: string): Promise<McpCompany | McpCallAnswer> {
+  const c = await findCompany(db, userId, ref);
+  if (!c) return notFound(ref);
+  if (c.role !== "owner") return fail(`Only the owner of "${c.name}" can ${what}: the founder works on it as ${c.role === "admin" ? "an admin" : "a member"}.`);
+  return c;
+}
+const isAnswer = (v: McpCompany | McpCallAnswer): v is McpCallAnswer => "content" in v || "unknownTool" in v;
 
 /** A note in a company's chat about what the agent did to it. */
 async function note(env: Env, companyId: string, what: string): Promise<void> {
@@ -368,10 +405,21 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
   if (extra.length) return fail(`Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`);
+  if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
       env,
-      { userId, grantId: state.grant.id, origin: state.origin, findCompany: (ref) => findCompany(db, userId, ref), note: (companyId, what) => note(env, companyId, what) },
+      {
+        userId,
+        grantId: state.grant.id,
+        origin: state.origin,
+        // The wallet is the owner's own: only companies the caller owns
+        findCompany: async (ref) => {
+          const c = await findCompany(db, userId, ref);
+          return c?.role === "owner" ? c : null;
+        },
+        note: (companyId, what) => note(env, companyId, what)
+      },
       name,
       a
     );
@@ -380,16 +428,23 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   switch (name) {
     case "listCompanies": {
       const plan = await getPlan(env, userId);
-      const { results } = await db
-        .prepare(`SELECT id, name, slug, active FROM "company" WHERE user_id = ? ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC`)
-        .bind(userId)
-        .all<McpCompany>();
+      // Each with the caller's role, on its owner's plan (a member's company
+      // is on its owner's plan, not the member's); their own first
+      const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC`;
+      const ownerPlan = `(SELECT subscription_status FROM user_billing WHERE user_id = c.user_id) = 'active' AS owner_subscribed`;
+      type Row = McpCompany & { owner_subscribed: number | null };
+      const { results } = await withMembers(
+        () => db.prepare(`SELECT ${COMPANY_COLUMNS}, ${ownerPlan} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<Row>(),
+        () => db.prepare(`SELECT ${OWNER_COLUMNS}, ${ownerPlan} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<Row>()
+      );
       return answer({
         companies: (results ?? []).map((c) => ({
           ...companyView(c),
-          active: !isInactive(plan, c),
-          paid: plan.subscribed && c.active === 1,
-          current: c.id === state.company?.id
+          active: !(c.owner_subscribed && c.active !== 1),
+          paid: !!c.owner_subscribed && c.active === 1,
+          current: c.id === state.company?.id,
+          // Someone else's company: the caller's role there (members)
+          ...(c.role !== "owner" ? { role: c.role } : {})
         })),
         plan: plan.subscribed
           ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan), ...(state.chatgpt ? {} : { settings: billingUrl(state.origin) }) }
@@ -404,14 +459,22 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       await setCompany(db, state.grant, state.sessionHash, c.id);
       await markCompanyUsed(db, c.id);
       state.company = c;
-      const plan = await getPlan(env, userId);
+      const plan = await getPlan(env, c.owner_id || userId);
       return answer({
         company: companyView(c),
+        ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role] } : {}),
         workingOn: `From now on this ${state.sessionHash ? "session" : "connection"} works on "${c.name}".`,
         companyArgument: state.sessionHash
           ? "A company tool's company argument (slug or id) still picks another company for that call only."
           : `Other chats and scheduled tasks on this connection without a session follow this switch too. To be sure, pass company "${c.slug}" to each company tool.`,
-        ...(isInactive(plan, c) ? { inactive: planHint("Not covered by the founder's plan right now: activateCompany, or billing companies.", "Not covered by the founder's plan right now: activateCompany (the plans: <pricing>).") } : {})
+        ...(isInactive(plan, c)
+          ? {
+              inactive:
+                c.role !== "owner"
+                  ? "Not covered by its owner's plan right now: only the owner can change that."
+                  : planHint("Not covered by the founder's plan right now: activateCompany, or billing companies.", "Not covered by the founder's plan right now: activateCompany (the plans: <pricing>).")
+            }
+          : {})
       });
     }
 
@@ -432,7 +495,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       // signed up on; over openpolsia.com: the founder's brand, as before
       const site = linkSite(state.origin).brand;
       const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
-      const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active };
+      const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active, role: "owner", owner_id: userId };
       // The first company the founder chose when they connected is made now
       await clearOnboarding(db, userId).catch((e) => console.error("onboarding not cleared", String(e).slice(0, 120)));
       await setCompany(db, state.grant, state.sessionHash, c.id);
@@ -465,12 +528,12 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
 
     case "activateCompany": {
-      const c = await findCompany(db, userId, a.company);
-      if (!c) return notFound(a.company);
+      const c = await ownedOrRefusal(db, userId, a.company, "make it active (it is on the owner's plan)");
+      if (isAnswer(c)) return c;
       let replaceId: string | undefined;
       if (a.replace !== undefined) {
-        const r = await findCompany(db, userId, a.replace);
-        if (!r) return notFound(a.replace);
+        const r = await ownedOrRefusal(db, userId, a.replace, "pause it");
+        if (isAnswer(r)) return r;
         replaceId = r.id;
       }
       const r = await activateCompany(env, userId, c.id, replaceId);
@@ -540,8 +603,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
 
     case "deleteCompany": {
-      const c = await findCompany(db, userId, a.company);
-      if (!c) return notFound(a.company);
+      const c = await ownedOrRefusal(db, userId, a.company, "delete it");
+      if (isAnswer(c)) return c;
       if (!(await reserveDailyLimit(db, `mcp_delete_link:${state.grant.id}`, DELETE_LINKS_PER_DAY))) {
         return fail(`Limit: ${DELETE_LINKS_PER_DAY} delete links a day. Try again tomorrow (UTC).`);
       }
