@@ -190,7 +190,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   listSubscribers: read("List Subscribers"),
   draftNewsletter: write("Draft Newsletter", false),
   // A test to the founder, or a card: only the founder's approval sends to the list
-  sendToList: destructive("Send to List", false, true)
+  sendToList: destructive("Send to List", false, true),
+
+  // Phone (phone-tools.ts): on Twilio, paid from the usage wallet; buying,
+  // releasing and closing move money or lose numbers
+  phone: destructive("Phone", false, true),
+  phoneNumber: destructive("Phone Numbers", false, true),
+  phoneCompliance: write("Phone Compliance", false, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the

@@ -1,0 +1,954 @@
+// Phone for companies (research/phone.md), on Twilio, resold: one Twilio
+// subaccount per company, made through the API (no browser step per
+// company); everything bills to our main account, and we charge the
+// company's usage wallet (wallet.ts chargeWallet).
+//
+// - Turning phone on (paid companies, PHONE flag, enough in the wallet):
+//   the subaccount (our Main API key), then with the subaccount's own
+//   credentials: voice dialing permissions (inheritance off; our low-risk
+//   countries on, everything else and every high-risk range off), the
+//   apps' restricted API key (PHONE_KEY_POLICY: calls, conferences,
+//   recordings, transcriptions, messages, lookup; never numbers, dialing
+//   permissions, accounts, keys, Trust Hub or regulatory), and a daily
+//   usage trigger at the company's spend cap. Each step is kept, so a
+//   retry continues where it stopped.
+// - SMS geo permissions can't be set through the API: subaccounts inherit
+//   ours (set once in Twilio's console; research/phone.md).
+// - Numbers: search (with our price), buy (the first month charged before
+//   buying, given back when Twilio refuses), point at an app, release. The
+//   monthly fee is charged again when the month is up (phoneTick).
+// - Usage: Twilio's usage records per subaccount and UTC day (less the
+//   numbers' fees), charged daily for the last PHONE.meterDays days as a
+//   compare-and-set (phone_usage_day), at cost (PHONE_MARKUP_BPS).
+// - Stops: today's spend at the daily cap (the usage trigger's callback and
+//   the 15-minute check), or the wallet empty: the subaccount is suspended
+//   (calls and texts stop; numbers stay) and the founder gets an email.
+//   The cap: back the next UTC day. The wallet: back once there is credit
+//   again; still empty after PHONE.graceDays, the subaccount is closed
+//   (Twilio releases its numbers). A company that left the plan: the same
+//   as an empty wallet; a deleted company: closed at once.
+import type { Env } from "../../platform/types";
+import { getPlan, isInactive } from "../../platform/plan";
+import { seal, open } from "../../platform/secrets";
+import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
+import { companyBrand, brandOf } from "../../platform/brand";
+import { sendPlatformEmail } from "../email/mail";
+import { chargeWallet, walletNumbers, MICROS, money } from "../payments/wallet";
+import { walletCheck } from "../payments/wallet-stripe";
+import { mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
+import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
+import type { PhoneAppSettings } from "./phone-settings";
+
+/** Our mark-up on Twilio's prices, in basis points. 0: at cost, as apps'
+ *  usage (wallet.ts: Cloudflare's list prices, 1:1) and frontier AI
+ *  (app-ai-frontier.ts: at cost). Change it here only. */
+export const PHONE_MARKUP_BPS = 0;
+
+export const PHONE = {
+  /** The daily spend cap (USD cents) without a setting, and its bounds */
+  dailyCapDefaultCents: 1000,
+  dailyCapMinCents: 100,
+  dailyCapMaxCents: 20000,
+  /** The wallet must have this much available (USD) to turn phone on, buy
+   *  a number, or come back after a stop: usage is charged after it happened */
+  minWalletUsd: 10,
+  /** Before an A2P brand or campaign registration (Twilio charges a fee) */
+  minWalletA2pUsd: 30,
+  maxNumbers: 5,
+  buysPerDay: 3,
+  searchesPerDay: 200,
+  /** Unpaid (wallet empty, plan left) this long: the subaccount is closed */
+  graceDays: 14,
+  /** Usage records read again for this many past days (Twilio's numbers settle late) */
+  meterDays: 3,
+  /** Accounts checked per 15-minute tick (today's spend) */
+  checksPerTick: 200
+} as const;
+
+/** Voice: countries whose ordinary numbers a subaccount may call (Twilio's
+ *  low-risk ranges); every other country and every high-risk range off. */
+export const PHONE_DIAL_COUNTRIES = ["US", "CA", "GB", "IE", "NL", "BE", "LU", "DE", "AT", "CH", "FR", "ES", "PT", "IT", "DK", "SE", "NO", "FI", "AU", "NZ"];
+
+/**
+ * What the apps' restricted key may do (Twilio's permission names; at
+ * most 100). Allowed: calls, recordings, conferences, queues,
+ * transcriptions and Conversation Intelligence, call insights, messages,
+ * Lookup, usage and alerts (read). Left out, so refused: phone numbers
+ * (search, buy, update, release; also sip.emergency-addresses, which
+ * releases numbers), outgoing caller IDs beyond reading, SIP and trunks,
+ * messaging services and A2P, accounts, API keys, webhooks settings,
+ * dialing permissions and Trust Hub (no permission names exist for these).
+ */
+export const PHONE_KEY_POLICY: string[] = [
+  ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/calls/${v}`),
+  ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/calls.recordings/${v}`),
+  ...["read", "list", "delete"].map((v) => `/twilio/voice/calls.notifications/${v}`),
+  "/twilio/voice/request-inspector/read",
+  ...["read", "list", "update"].map((v) => `/twilio/voice/conferences/${v}`),
+  ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/conferences.participants/${v}`),
+  ...["list", "update"].map((v) => `/twilio/voice/conferences.recordings/${v}`),
+  ...["read", "list", "delete"].map((v) => `/twilio/voice/recordings/${v}`),
+  ...["read", "list", "delete"].map((v) => `/twilio/voice/transcriptions/${v}`),
+  ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/queues/${v}`),
+  ...["read", "list", "update"].map((v) => `/twilio/voice/queues.member/${v}`),
+  "/twilio/voice/twiml.apps/read",
+  ...["read", "list"].map((v) => `/twilio/voice/outgoing-caller-ids/${v}`),
+  ...["create", "read", "list", "delete"].map((v) => `/twilio/voice/intelligence.transcripts/${v}`),
+  "/twilio/voice/intelligence.transcript-sentences/read",
+  "/twilio/voice/intelligence.transcript-media/read",
+  "/twilio/voice/intelligence.operators-results/read",
+  ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/voice/intelligence.services/${v}`),
+  ...["read", "list"].map((v) => `/twilio/voice/intelligence.operators/${v}`),
+  ...["read", "list"].map((v) => `/twilio/voice/intelligence.operators.prebuilt/${v}`),
+  ...["read", "list"].map((v) => `/twilio/voice/insights.call.summaries/${v}`),
+  "/twilio/voice/insights.call.events/list",
+  "/twilio/voice/insights.call.metrics/list",
+  ...["create", "read", "list", "update", "delete"].map((v) => `/twilio/messaging/messages/${v}`),
+  ...["list", "read", "delete"].map((v) => `/twilio/messaging/messages.media/${v}`),
+  "/twilio/messaging/messages.feedback/create",
+  "/twilio/lookup/phone-numbers/read",
+  "/twilio/billing/usage/read",
+  ...["read", "list"].map((v) => `/twilio/monitor/alerts/${v}`)
+];
+/** When Twilio refuses a name of the full policy: the core (calls,
+ *  recordings, conferences, messages, lookup), names confirmed in Twilio's
+ *  own examples and lists. */
+export const PHONE_KEY_POLICY_CORE: string[] = PHONE_KEY_POLICY.filter((p) => /\/(calls|calls\.recordings|conferences|conferences\.participants|recordings|transcriptions|messages|messages\.media)\/|\/lookup\//.test(p));
+
+export const DAY_MS = 86_400_000;
+const nowIso = (now = Date.now()) => new Date(now).toISOString();
+const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** Twilio's price (USD, a string or number) with our mark-up, in micro-dollars. */
+export function priceMicros(usd: unknown): number {
+  const n = Number(usd);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * MICROS * (1 + PHONE_MARKUP_BPS / 10_000));
+}
+
+// ---------- Setup ----------
+
+export type PhoneEnv = Pick<
+  Env,
+  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "PHONE" | "TWILIO_PRIMARY_PROFILE_SID"
+> &
+  Partial<Env>;
+
+export interface PhoneAccountRow {
+  company_id: string;
+  user_id: string;
+  account_sid: string | null;
+  auth_token_sealed: string | null;
+  key_sid: string | null;
+  key_secret_sealed: string | null;
+  trigger_sid: string | null;
+  dialing_set: number;
+  status: "setup" | "active" | "suspended" | "closed";
+  suspend_reason: string | null;
+  suspended_at: string | null;
+  daily_cap_cents: number;
+  warned_at: string | null;
+  checked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PhoneNumberRow {
+  sid: string;
+  company_id: string;
+  number: string;
+  country: string;
+  type: string;
+  app: string | null;
+  monthly_micros: number;
+  paid_until: string;
+  release_after: string | null;
+  released_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Phone is set up on the platform (our Twilio key). */
+export function phoneConfigured(env: PhoneEnv): boolean {
+  return !!mainCreds(env);
+}
+
+/** May this company turn phone on (the PHONE flag: "1", or a list of ids or slugs)? */
+export function phoneOnFor(env: PhoneEnv, company: { id: string; slug?: string | null }): boolean {
+  if (!phoneConfigured(env)) return false;
+  const v = String(env.PHONE || "").trim();
+  if (v === "1" || v === "true") return true;
+  if (!v) return false;
+  const list = new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
+}
+
+export async function phoneAccount(db: D1Database, companyId: string): Promise<PhoneAccountRow | null> {
+  return db.prepare(`SELECT * FROM phone_account WHERE company_id = ?`).bind(companyId).first<PhoneAccountRow>();
+}
+
+export async function liveNumbers(db: D1Database, companyId: string): Promise<PhoneNumberRow[]> {
+  const { results } = await db.prepare(`SELECT * FROM phone_number WHERE company_id = ? AND released_at IS NULL ORDER BY created_at`).bind(companyId).all<PhoneNumberRow>();
+  return results ?? [];
+}
+
+/** The subaccount's own credentials (its SID and auth token), or null. */
+export async function subCreds(env: PhoneEnv, row: PhoneAccountRow): Promise<TwilioCreds | null> {
+  if (!row.account_sid || !row.auth_token_sealed) return null;
+  const token = await open(env.BETTER_AUTH_SECRET, row.company_id, PHONE_AUTH_NAME, row.auth_token_sealed);
+  return token ? { user: row.account_sid, pass: token } : null;
+}
+
+/** The subaccount's auth token (webhook signatures), or null. */
+export async function subAuthToken(env: PhoneEnv, row: PhoneAccountRow): Promise<string | null> {
+  return (await subCreds(env, row))?.pass ?? null;
+}
+
+const acct = (sid: string) => `${TWILIO_HOSTS.api}/Accounts/${sid}`;
+
+/** The company on the Company plan and covered by it. */
+async function eligible(env: PhoneEnv, companyId: string): Promise<{ ok: true; company: { id: string; slug: string; user_id: string; name: string; active: number | null } } | { ok: false; error: string }> {
+  const company = await env.DB.prepare(`SELECT id, slug, user_id, name, active FROM "company" WHERE id = ?`)
+    .bind(companyId)
+    .first<{ id: string; slug: string; user_id: string; name: string; active: number | null }>();
+  if (!company) return { ok: false, error: "No such company." };
+  const plan = await getPlan(env as Env, company.user_id);
+  if (!plan.subscribed) return { ok: false, error: "Phone comes with the Company plan (billing gives the founder the link)." };
+  if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)." };
+  return { ok: true, company };
+}
+
+async function availableUsd(db: D1Database, userId: string): Promise<number> {
+  return (await walletNumbers(db, userId)).available / MICROS;
+}
+
+const walletShort = (have: number, need: number) =>
+  `The usage wallet has ${money(Math.max(0, have))} available; phone needs at least ${money(need)} there (calls and texts are charged after they happen). Add credit with topUpLink (or autoRecharge), then try again.`;
+
+/** Tell the company DO that its phone key changed (apps.ts phoneChanged). */
+export async function notifyPhoneChanged(env: PhoneEnv, companyId: string): Promise<void> {
+  try {
+    await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/phone/changed", { method: "POST" }));
+  } catch (e) {
+    console.error("phone: company not told", String(e).slice(0, 200));
+  }
+}
+
+async function update(db: D1Database, companyId: string, sets: Record<string, unknown>, now = Date.now()): Promise<void> {
+  const keys = Object.keys(sets);
+  await db
+    .prepare(`UPDATE phone_account SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE company_id = ?`)
+    .bind(...keys.map((k) => sets[k] ?? null), nowIso(now), companyId)
+    .run();
+}
+
+/**
+ * Turn phone on for a company, or finish a setup that stopped half-way:
+ * each step is skipped when it was done before. Answers the account's
+ * status, or an error.
+ */
+export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.now()): Promise<{ ok: true; row: PhoneAccountRow } | { ok: false; error: string }> {
+  const main = mainCreds(env);
+  if (!main) return { ok: false, error: "Phone isn't available yet." };
+  const el = await eligible(env, companyId);
+  if (!el.ok) return el;
+  let row = await phoneAccount(env.DB, companyId);
+  if (row?.status === "closed") return { ok: false, error: "Phone was closed for this company; its numbers were released. Ask OpenPolsia support to open it again." };
+  if (!row && !phoneOnFor(env, el.company)) return { ok: false, error: "Phone isn't open for this company yet." };
+  if (!row || row.status === "setup") {
+    const have = await availableUsd(env.DB, el.company.user_id);
+    if (have < PHONE.minWalletUsd) return { ok: false, error: walletShort(have, PHONE.minWalletUsd) };
+  }
+  if (!row) {
+    await env.DB.prepare(`INSERT OR IGNORE INTO phone_account (company_id, user_id, status, daily_cap_cents, created_at, updated_at) VALUES (?, ?, 'setup', ?, ?, ?)`)
+      .bind(companyId, el.company.user_id, PHONE.dailyCapDefaultCents, nowIso(now), nowIso(now))
+      .run();
+    row = (await phoneAccount(env.DB, companyId))!;
+  }
+  try {
+    // 1. The subaccount (our Main key); its auth token comes with it
+    if (!row.account_sid) {
+      const brand = await companyBrand(env.DB, companyId);
+      const a = await twilio(main, "POST", `${TWILIO_HOSTS.api}/Accounts.json`, { FriendlyName: `${brand.name} company ${companyId}`.slice(0, 64) });
+      if (!a?.sid || !a?.auth_token) throw new TwilioError(500, null, "Twilio made no subaccount.");
+      await update(env.DB, companyId, { account_sid: a.sid, auth_token_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) }, now);
+      row = (await phoneAccount(env.DB, companyId))!;
+    }
+    let creds = await subCreds(env, row);
+    if (!creds) {
+      // The token couldn't be opened (rotated platform secret): fetch it again
+      const a = await twilio(main, "GET", `${acct(row.account_sid!)}.json`);
+      if (!a?.auth_token) throw new TwilioError(500, null, "Twilio gave no auth token for the subaccount.");
+      await update(env.DB, companyId, { auth_token_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) }, now);
+      row = (await phoneAccount(env.DB, companyId))!;
+      creds = (await subCreds(env, row))!;
+    }
+    // 2. Voice dialing permissions: its own, ours only
+    if (!row.dialing_set) {
+      await setDialingPermissions(creds);
+      await update(env.DB, companyId, { dialing_set: 1 }, now);
+    }
+    // 3. The apps' restricted key
+    if (!row.key_sid) {
+      const key = await createAppKey(creds, companyId);
+      await update(env.DB, companyId, { key_sid: key.sid, key_secret_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_KEY_NAME, key.secret) }, now);
+      await notifyPhoneChanged(env, companyId);
+    }
+    // 4. The daily spend cap's usage trigger
+    if (!row.trigger_sid) {
+      const sid = await createCapTrigger(env, creds, companyId, row.daily_cap_cents);
+      await update(env.DB, companyId, { trigger_sid: sid }, now);
+    }
+    if (row.status === "setup") await update(env.DB, companyId, { status: "active" }, now);
+  } catch (e) {
+    console.error("phone: setup stopped", companyId, String((e as Error)?.message || e).slice(0, 300));
+    return { ok: false, error: `Setting up phone stopped: ${String((e as Error)?.message || e).slice(0, 300)} Try again; it continues where it stopped.` };
+  }
+  return { ok: true, row: (await phoneAccount(env.DB, companyId))! };
+}
+
+/** Inheritance off; our countries' ordinary numbers on, every high-risk
+ *  range off; every other country that has anything on: off. */
+export async function setDialingPermissions(creds: TwilioCreds): Promise<void> {
+  await twilio(creds, "POST", `${TWILIO_HOSTS.voice}/Settings`, { DialingPermissionsInheritance: false });
+  const ours = new Set(PHONE_DIAL_COUNTRIES);
+  const updates: { iso_code: string; low_risk_numbers_enabled: boolean; high_risk_special_numbers_enabled: boolean; high_risk_tollfraud_numbers_enabled: boolean }[] = PHONE_DIAL_COUNTRIES.map((iso) => ({
+    iso_code: iso,
+    low_risk_numbers_enabled: true,
+    high_risk_special_numbers_enabled: false,
+    high_risk_tollfraud_numbers_enabled: false
+  }));
+  // Anything else that is on (whatever the subaccount started with)
+  const seen = new Set<string>();
+  for (const filter of [{ LowRiskNumbersEnabled: true }, { HighRiskSpecialNumbersEnabled: true }, { HighRiskTollfraudNumbersEnabled: true }]) {
+    const list = await twilioList(creds, `${TWILIO_HOSTS.voice}/DialingPermissions/Countries`, "content", { ...filter, PageSize: 250 }, 400);
+    for (const c of list) {
+      const iso = String(c?.iso_code || "").toUpperCase();
+      if (!iso || seen.has(iso)) continue;
+      seen.add(iso);
+      if (ours.has(iso) && !c.high_risk_special_numbers_enabled && !c.high_risk_tollfraud_numbers_enabled) continue;
+      if (!ours.has(iso)) updates.push({ iso_code: iso, low_risk_numbers_enabled: false, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: false });
+    }
+  }
+  for (let i = 0; i < updates.length; i += 50) {
+    await twilio(creds, "POST", `${TWILIO_HOSTS.voice}/DialingPermissions/BulkCountryUpdates`, { UpdateRequest: JSON.stringify(updates.slice(i, i + 50)) });
+  }
+}
+
+/** The apps' restricted key in the subaccount (its own credentials). A
+ *  policy Twilio refuses (a permission name it doesn't know) falls back
+ *  to the core list. */
+export async function createAppKey(creds: TwilioCreds, companyId: string): Promise<{ sid: string; secret: string; policy: "full" | "core" }> {
+  const make = (allow: string[]) =>
+    twilio(creds, "POST", `${TWILIO_HOSTS.iam}/Keys`, { AccountSid: creds.user, FriendlyName: `apps ${companyId}`.slice(0, 64), KeyType: "restricted", Policy: JSON.stringify({ allow }) });
+  let policy: "full" | "core" = "full";
+  let k: any;
+  try {
+    k = await make(PHONE_KEY_POLICY);
+  } catch (e) {
+    if (!(e instanceof TwilioError) || e.status !== 400) throw e;
+    console.error("phone: full key policy refused, using the core", String(e.message).slice(0, 200));
+    policy = "core";
+    k = await make(PHONE_KEY_POLICY_CORE);
+  }
+  if (!k?.sid || !k?.secret) throw new TwilioError(500, null, "Twilio made no key.");
+  return { sid: k.sid, secret: k.secret, policy };
+}
+
+/** The daily usage trigger at the cap: Twilio calls us when today's spend
+ *  reaches it (phone-hook.ts suspends after checking). */
+async function createCapTrigger(env: PhoneEnv, creds: TwilioCreds, companyId: string, capCents: number): Promise<string> {
+  const origin = await phoneOrigin(env, companyId);
+  const t = await twilio(creds, "POST", `${acct(creds.user)}/Usage/Triggers.json`, {
+    UsageCategory: "totalprice",
+    TriggerBy: "price",
+    TriggerValue: (capCents / 100).toFixed(2),
+    Recurring: "daily",
+    CallbackUrl: `${origin}/api/phone/${encodeURIComponent(companyId)}/_trigger`,
+    CallbackMethod: "POST",
+    FriendlyName: "daily spend cap"
+  });
+  if (!t?.sid) throw new TwilioError(500, null, "Twilio made no usage trigger.");
+  return t.sid;
+}
+
+/** A new daily cap (cents): the row, and the trigger made again (a
+ *  trigger's value can't be changed). Lower or higher at once. */
+export async function setDailyCap(env: PhoneEnv, companyId: string, cents: number, now = Date.now()): Promise<{ ok: true; capUsd: number } | { ok: false; error: string }> {
+  if (!Number.isInteger(cents) || cents < PHONE.dailyCapMinCents || cents > PHONE.dailyCapMaxCents) {
+    return { ok: false, error: `The daily cap is ${money(PHONE.dailyCapMinCents / 100)} to ${money(PHONE.dailyCapMaxCents / 100)}.` };
+  }
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row || row.status === "closed") return { ok: false, error: "Phone isn't on for this company." };
+  await update(env.DB, companyId, { daily_cap_cents: cents }, now);
+  const creds = await subCreds(env, row);
+  if (creds && row.trigger_sid) {
+    try {
+      await twilio(creds, "DELETE", `${acct(creds.user)}/Usage/Triggers/${row.trigger_sid}.json`);
+    } catch (e) {
+      if (!(e instanceof TwilioError && e.status === 404)) console.error("phone: old trigger not deleted", String(e).slice(0, 200));
+    }
+    await update(env.DB, companyId, { trigger_sid: null }, now);
+    try {
+      await update(env.DB, companyId, { trigger_sid: await createCapTrigger(env, creds, companyId, cents) }, now);
+    } catch (e) {
+      // The 15-minute check still holds the cap; enablePhone makes it again
+      console.error("phone: trigger not made", String(e).slice(0, 200));
+    }
+  }
+  return { ok: true, capUsd: cents / 100 };
+}
+
+// ---------- Suspend, resume, close ----------
+
+async function ownerOf(db: D1Database, userId: string): Promise<{ email: string; brand: ReturnType<typeof brandOf> } | null> {
+  const u = await db.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>();
+  return u?.email ? { email: u.email, brand: brandOf(u.brand) } : null;
+}
+
+async function emailOwner(env: PhoneEnv, row: PhoneAccountRow, subject: string, lines: string[], key: string): Promise<void> {
+  const to = await ownerOf(env.DB, row.user_id);
+  if (!to || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "usage_email"))) return;
+  const company = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(row.company_id).first<{ name: string }>();
+  await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    { to: to.email, subject: `${subject}${company?.name ? ` (${company.name})` : ""}`, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: to.brand },
+    key
+  );
+}
+
+/** Suspend the subaccount (calls and texts stop at once; calls in
+ *  progress are ended), and tell the founder. A stop for the wallet or the
+ *  plan starts the grace period: the numbers are released after it. */
+export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "cap" | "wallet" | "plan" | "admin", now = Date.now()): Promise<boolean> {
+  const main = mainCreds(env);
+  const row = await phoneAccount(env.DB, companyId);
+  if (!main || !row?.account_sid || row.status === "closed") return false;
+  // A stronger reason replaces a weaker one (cap < wallet < plan < admin)
+  const rank = { cap: 1, wallet: 2, plan: 3, admin: 4 } as Record<string, number>;
+  if (row.status === "suspended" && (rank[row.suspend_reason || ""] || 0) >= rank[reason]) return false;
+  try {
+    await twilio(main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
+  } catch (e) {
+    console.error("phone: suspend failed", companyId, String(e).slice(0, 200));
+    return false;
+  }
+  const firstStop = row.status !== "suspended";
+  await update(env.DB, companyId, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now);
+  if (reason === "wallet" || reason === "plan") {
+    await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE company_id = ? AND released_at IS NULL`)
+      .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), companyId)
+      .run();
+  }
+  // Calls still running go on after a suspension: end them
+  const creds = await subCreds(env, row);
+  if (creds) {
+    try {
+      const calls = await twilioList(creds, `${acct(row.account_sid)}/Calls.json`, "calls", { Status: "in-progress", PageSize: 50 }, 50);
+      for (const c of calls) if (c?.sid) await twilio(creds, "POST", `${acct(row.account_sid)}/Calls/${c.sid}.json`, { Status: "completed" }).catch(() => {});
+    } catch {
+      // A suspended account may refuse the list: nothing to end then
+    }
+  }
+  const releaseDay = dayOf(now + PHONE.graceDays * DAY_MS);
+  const lines =
+    reason === "cap"
+      ? [`Calls and texts of your company's phone stopped for today: it reached its daily spend cap (${money(row.daily_cap_cents / 100)}). They start again tomorrow (UTC) by themselves.`, "To change the cap, ask your AI (the phone tool)."]
+      : reason === "wallet"
+        ? [
+            "Calls and texts of your company's phone stopped: your usage wallet is empty.",
+            `Add credit (ask your AI for a top-up link, or turn on auto-recharge) and they start again within 15 minutes. If the wallet is still empty on ${releaseDay}, the company's phone numbers are released and can't be got back.`
+          ]
+        : reason === "plan"
+          ? [
+              "Calls and texts of your company's phone stopped: the company isn't covered by the Company plan anymore.",
+              `Make it active again and they start again within 15 minutes. Otherwise the company's phone numbers are released on ${releaseDay}.`
+            ]
+          : ["Calls and texts of your company's phone were stopped by OpenPolsia support. Reply to this email to ask why."];
+  await emailOwner(env, row, "Your company's phone is paused", lines, `phone-stop-${companyId}-${reason}-${dayOf(now)}`);
+  await update(env.DB, companyId, { warned_at: nowIso(now) }, now);
+  return true;
+}
+
+/** The subaccount active again; numbers no longer up for release. */
+export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.now()): Promise<boolean> {
+  const main = mainCreds(env);
+  const row = await phoneAccount(env.DB, companyId);
+  if (!main || !row?.account_sid || row.status !== "suspended") return false;
+  try {
+    await twilio(main, "POST", `${acct(row.account_sid)}.json`, { Status: "active" });
+  } catch (e) {
+    console.error("phone: resume failed", companyId, String(e).slice(0, 200));
+    return false;
+  }
+  await update(env.DB, companyId, { status: "active", suspend_reason: null, suspended_at: null }, now);
+  await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), companyId).run();
+  return true;
+}
+
+/** Close the subaccount for good: Twilio releases every number. The row
+ *  stays (closed), for the records. */
+export async function closePhone(env: PhoneEnv, companyId: string, why: string, now = Date.now()): Promise<boolean> {
+  const main = mainCreds(env);
+  const row = await phoneAccount(env.DB, companyId);
+  if (!main || !row || row.status === "closed") return false;
+  if (row.account_sid) {
+    try {
+      await twilio(main, "POST", `${acct(row.account_sid)}.json`, { Status: "closed" });
+    } catch (e) {
+      if (!(e instanceof TwilioError && e.status === 404)) {
+        console.error("phone: close failed", companyId, String(e).slice(0, 200));
+        return false;
+      }
+    }
+  }
+  await update(env.DB, companyId, { status: "closed", suspend_reason: why.slice(0, 40), key_secret_sealed: null }, now);
+  await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), nowIso(now), companyId).run();
+  await notifyPhoneChanged(env, companyId);
+  return true;
+}
+
+// ---------- Numbers ----------
+
+const TYPE_PATH: Record<string, string> = { local: "Local", mobile: "Mobile", tollfree: "TollFree" };
+const PRICE_TYPE: Record<string, string> = { local: "local", mobile: "mobile", tollfree: "toll free" };
+
+/** Twilio's monthly price of a number type in a country (micro-dollars,
+ *  with our mark-up), or null when Twilio has none. */
+export async function numberPrice(creds: TwilioCreds, country: string, type: string): Promise<number | null> {
+  const p = await twilio(creds, "GET", `${TWILIO_HOSTS.pricing}/PhoneNumbers/Countries/${country}`);
+  if (String(p?.price_unit || "USD").toUpperCase() !== "USD") return null;
+  const want = PRICE_TYPE[type];
+  const hit = (Array.isArray(p?.phone_number_prices) ? p.phone_number_prices : []).find((x: any) => String(x?.number_type).toLowerCase() === want);
+  const micros = hit ? priceMicros(hit.current_price ?? hit.base_price) : 0;
+  return micros || null;
+}
+
+const cleanCountry = (c: unknown) => (typeof c === "string" && /^[A-Za-z]{2}$/.test(c.trim()) ? c.trim().toUpperCase() : null);
+const cleanType = (t: unknown) => (t === undefined || t === null || t === "" ? "local" : typeof t === "string" && TYPE_PATH[t] ? t : null);
+const cleanNumber = (n: unknown) => (typeof n === "string" && /^\+[1-9]\d{6,14}$/.test(n.replace(/[\s()-]/g, "")) ? n.replace(/[\s()-]/g, "") : null);
+
+async function activeAccount(env: PhoneEnv, companyId: string): Promise<{ row: PhoneAccountRow; creds: TwilioCreds } | { error: string }> {
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row || row.status === "setup") return { error: 'Phone isn\'t on for this company yet: the phone tool with action "on" turns it on.' };
+  if (row.status === "closed") return { error: "Phone was closed for this company." };
+  if (row.status === "suspended") return { error: `Phone is paused (${row.suspend_reason === "cap" ? "today's spend cap reached" : row.suspend_reason === "wallet" ? "the wallet is empty" : row.suspend_reason === "plan" ? "the company isn't on the plan" : "by support"}).` };
+  const creds = await subCreds(env, row);
+  if (!creds) return { error: "Phone's credentials couldn't be read: turn it on again (it continues the setup)." };
+  return { row, creds };
+}
+
+/** Numbers that can be bought: country, type (local, mobile, tollfree),
+ *  an area code or digits. Each with our monthly price and whether it
+ *  needs an address or a regulatory bundle first. */
+export async function searchNumbers(env: PhoneEnv, companyId: string, q: { country?: unknown; type?: unknown; areaCode?: unknown; contains?: unknown }) {
+  const a = await activeAccount(env, companyId);
+  if ("error" in a) return a;
+  const country = cleanCountry(q.country ?? "US");
+  const type = cleanType(q.type);
+  if (!country) return { error: "country: two letters, like US or NL." };
+  if (!type) return { error: "type: local, mobile or tollfree." };
+  if (!(await reserveDailyLimit(env.DB, `phone_search:${companyId}`, PHONE.searchesPerDay))) return { error: "Enough number searches for today." };
+  const params: Record<string, string | number | boolean> = { PageSize: 10, VoiceEnabled: true };
+  if (q.areaCode !== undefined && q.areaCode !== "") {
+    if (!/^\d{2,4}$/.test(String(q.areaCode))) return { error: "areaCode: digits (US and Canada)." };
+    params.AreaCode = String(q.areaCode);
+  }
+  if (q.contains !== undefined && q.contains !== "") {
+    if (!/^[0-9*A-Za-z]{2,16}$/.test(String(q.contains))) return { error: "contains: 2 to 16 digits or letters." };
+    params.Contains = String(q.contains);
+  }
+  let list: any;
+  let price: number | null;
+  try {
+    [list, price] = await Promise.all([
+      twilio(a.creds, "GET", `${acct(a.creds.user)}/AvailablePhoneNumbers/${country}/${TYPE_PATH[type]}.json`, params),
+      numberPrice(a.creds, country, type)
+    ]);
+  } catch (e) {
+    return { error: String((e as Error).message).slice(0, 300) };
+  }
+  if (!price) return { error: `No price for ${type} numbers in ${country}; try another type or country.` };
+  const numbers = (Array.isArray(list?.available_phone_numbers) ? list.available_phone_numbers : []).map((n: any) => {
+    const caps = n?.capabilities || {};
+    const need = String(n?.address_requirements || "none");
+    return {
+      number: n.phone_number,
+      place: [n.locality, n.region].filter(Boolean).join(", ") || undefined,
+      voice: !!(caps.voice ?? caps.Voice),
+      sms: !!(caps.sms ?? caps.SMS),
+      needs: need === "none" ? (country === "US" || country === "CA" ? null : "a regulatory bundle may be needed (phoneCompliance requirements)") : `an address (${need}) first: phoneCompliance address`
+    };
+  });
+  return { country, type, monthly: money(price / MICROS), numbers, note: country === "US" && type === "local" ? "US local numbers for calls need no paperwork. Texting US numbers needs A2P 10DLC (phoneCompliance brand, then campaign)." : undefined };
+}
+
+/** The voice and SMS URLs of a number pointed at an app (or at nothing). */
+async function numberUrls(env: PhoneEnv, companyId: string, app: string | null, routes: PhoneAppSettings | null) {
+  const origin = await phoneOrigin(env, companyId);
+  const none = `${origin}/api/phone/${encodeURIComponent(companyId)}/_none/live`;
+  const base = app ? phoneHookBase(origin, companyId, app, "production") : none;
+  return {
+    VoiceUrl: app && routes?.voice ? base + routes.voice : `${none}/voice`,
+    VoiceMethod: "POST",
+    VoiceFallbackUrl: `${none}/fallback`,
+    VoiceFallbackMethod: "POST",
+    SmsUrl: app && routes?.sms ? base + routes.sms : `${none}/sms`,
+    SmsMethod: "POST"
+  };
+}
+
+/** Buy a number: the first month is charged to the wallet first (only
+ *  with enough available), then bought; given back when Twilio refuses.
+ *  `app`: the app its calls and texts go to (its live version's "phone"). */
+export async function buyNumber(
+  env: PhoneEnv,
+  companyId: string,
+  o: { number?: unknown; type?: unknown; app?: string | null; routes?: PhoneAppSettings | null; addressSid?: unknown; bundleSid?: unknown },
+  now = Date.now()
+): Promise<{ ok: true; number: PhoneNumberRow } | { ok: false; error: string }> {
+  const a = await activeAccount(env, companyId);
+  if ("error" in a) return { ok: false, error: a.error };
+  const number = cleanNumber(o.number);
+  if (!number) return { ok: false, error: "number: the number from the search, like +14155550123." };
+  if (o.app && !o.routes) return { ok: false, error: `The live version of ${o.app} doesn't ask for "phone" (openpolsia.json). Deploy and promote it with "phone": true first, or buy without app.` };
+  const addressSid = o.addressSid ? String(o.addressSid) : undefined;
+  const bundleSid = o.bundleSid ? String(o.bundleSid) : undefined;
+  if (addressSid && !/^AD[0-9a-f]{32}$/.test(addressSid)) return { ok: false, error: "addressSid: AD..." };
+  if (bundleSid && !/^BU[0-9a-f]{32}$/.test(bundleSid)) return { ok: false, error: "bundleSid: BU..." };
+  const have = await liveNumbers(env.DB, companyId);
+  if (have.length >= PHONE.maxNumbers) return { ok: false, error: `A company has at most ${PHONE.maxNumbers} numbers. Release one first.` };
+  if (have.some((n) => n.number === number)) return { ok: false, error: `${number} is already the company's.` };
+  // Its country from Lookup (free); its type as the search said (default
+  // local): the monthly price goes by both. Twilio itself refuses a number
+  // that needs an address or bundle without one (nothing charged then)
+  const type = cleanType(o.type);
+  if (!type) return { ok: false, error: "type: local, mobile or tollfree (as in the search)." };
+  const country = await numberCountry(a.creds, number);
+  if (!country) return { ok: false, error: `Twilio doesn't know ${number}.` };
+  const price = await numberPrice(a.creds, country, type).catch(() => null);
+  if (!price) return { ok: false, error: `No price for ${type} numbers in ${country}.` };
+  if (!(await reserveDailyLimit(env.DB, `phone_buy:${companyId}`, PHONE.buysPerDay))) return { ok: false, error: `At most ${PHONE.buysPerDay} numbers a day.` };
+  const buyId = crypto.randomUUID();
+  const charged = await chargeWallet(env.DB, {
+    userId: a.row.user_id,
+    companyId,
+    kind: "phone",
+    micros: price,
+    ref: `phone:buy:${buyId}`,
+    note: `phone number ${number}, first month`,
+    prepaid: true,
+    now
+  });
+  if (charged === "short") {
+    const left = await availableUsd(env.DB, a.row.user_id);
+    return { ok: false, error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} available. Add credit with topUpLink, then try again.` };
+  }
+  let bought: any;
+  try {
+    const urls = await numberUrls(env, companyId, o.app || null, o.routes || null);
+    bought = await twilio(a.creds, "POST", `${acct(a.creds.user)}/IncomingPhoneNumbers.json`, {
+      PhoneNumber: number,
+      FriendlyName: o.app ? `app ${o.app}` : "unassigned",
+      AddressSid: addressSid,
+      BundleSid: bundleSid,
+      ...urls
+    });
+    if (!bought?.sid) throw new TwilioError(500, null, "Twilio bought nothing.");
+  } catch (e) {
+    await chargeWallet(env.DB, { userId: a.row.user_id, companyId, kind: "phone", micros: -price, ref: `phone:buy-back:${buyId}`, note: `phone number ${number} not bought: given back`, prepaid: false, now });
+    return { ok: false, error: `${String((e as Error).message).slice(0, 300)} Nothing was charged.` };
+  }
+  const paidUntil = addMonth(now);
+  await env.DB.prepare(
+    `INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(bought.sid, companyId, number, country, type, o.app || null, price, nowIso(paidUntil), nowIso(now), nowIso(now))
+    .run();
+  await walletCheck(env as any, a.row.user_id, now).catch(() => {});
+  return { ok: true, number: (await env.DB.prepare(`SELECT * FROM phone_number WHERE sid = ?`).bind(bought.sid).first<PhoneNumberRow>())! };
+}
+
+/** The country of an E.164 number (Lookup, free), or null. */
+async function numberCountry(creds: TwilioCreds, number: string): Promise<string | null> {
+  try {
+    const r = await twilio(creds, "GET", `https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(number)}`);
+    return cleanCountry(r?.country_code);
+  } catch {
+    return null;
+  }
+}
+
+/** The same day next month (the last day when it has fewer days). */
+export function addMonth(ms: number): number {
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth() + 1;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return Date.UTC(y, m, Math.min(d.getUTCDate(), last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+}
+
+async function ownNumber(env: PhoneEnv, companyId: string, number: unknown): Promise<PhoneNumberRow | null> {
+  const n = cleanNumber(number);
+  if (!n) return null;
+  return env.DB.prepare(`SELECT * FROM phone_number WHERE company_id = ? AND number = ? AND released_at IS NULL`).bind(companyId, n).first<PhoneNumberRow>();
+}
+
+/** Point a number at an app (its live version's paths), or at nothing. */
+export async function assignNumber(env: PhoneEnv, companyId: string, o: { number?: unknown; app?: string | null; routes?: PhoneAppSettings | null }, now = Date.now()) {
+  const a = await activeAccount(env, companyId);
+  if ("error" in a) return { ok: false as const, error: a.error };
+  const row = await ownNumber(env, companyId, o.number);
+  if (!row) return { ok: false as const, error: "Not one of the company's numbers (the phone tool lists them)." };
+  if (o.app && !o.routes) return { ok: false as const, error: `The live version of ${o.app} doesn't ask for "phone" (openpolsia.json).` };
+  try {
+    await twilio(a.creds, "POST", `${acct(a.creds.user)}/IncomingPhoneNumbers/${row.sid}.json`, { FriendlyName: o.app ? `app ${o.app}` : "unassigned", ...(await numberUrls(env, companyId, o.app || null, o.routes || null)) });
+  } catch (e) {
+    return { ok: false as const, error: String((e as Error).message).slice(0, 300) };
+  }
+  await env.DB.prepare(`UPDATE phone_number SET app = ?, updated_at = ? WHERE sid = ?`).bind(o.app || null, nowIso(now), row.sid).run();
+  return { ok: true as const, number: row.number, app: o.app || null };
+}
+
+/** Release a number at Twilio (no refund of the month). */
+export async function releaseNumber(env: PhoneEnv, companyId: string, number: unknown, now = Date.now()) {
+  const row = await ownNumber(env, companyId, number);
+  if (!row) return { ok: false as const, error: "Not one of the company's numbers (the phone tool lists them)." };
+  const acc = await phoneAccount(env.DB, companyId);
+  const creds = acc ? await subCreds(env, acc) : null;
+  if (!creds) return { ok: false as const, error: "Phone's credentials couldn't be read." };
+  try {
+    await twilio(creds, "DELETE", `${acct(creds.user)}/IncomingPhoneNumbers/${row.sid}.json`);
+  } catch (e) {
+    if (!(e instanceof TwilioError && e.status === 404)) return { ok: false as const, error: String((e as Error).message).slice(0, 300) };
+  }
+  await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE sid = ?`).bind(nowIso(now), nowIso(now), row.sid).run();
+  return { ok: true as const, released: row.number };
+}
+
+// ---------- Metering and the ticks ----------
+
+/** One day's cost of a subaccount (micro-dollars, our price): Twilio's
+ *  total less the numbers' fees (charged monthly by us). */
+export async function dayCost(creds: TwilioCreds, day: string): Promise<number> {
+  const r = await twilio(creds, "GET", `${acct(creds.user)}/Usage/Records/Daily.json`, { StartDate: day, EndDate: day, PageSize: 1000 });
+  let total = 0;
+  let numbers = 0;
+  for (const u of Array.isArray(r?.usage_records) ? r.usage_records : []) {
+    if (String(u?.price_unit || "usd").toLowerCase() !== "usd") continue;
+    const p = Number(u?.price) || 0;
+    if (u?.category === "totalprice") total += p;
+    else if (u?.category === "phonenumbers") numbers += p;
+  }
+  return priceMicros(Math.max(0, total - numbers));
+}
+
+/** Today's spend so far at Twilio (USD, Twilio's price). */
+export async function todaySpend(creds: TwilioCreds): Promise<number> {
+  const r = await twilio(creds, "GET", `${acct(creds.user)}/Usage/Records/Today.json`, { Category: "totalprice" });
+  const rec = (Array.isArray(r?.usage_records) ? r.usage_records : []).find((u: any) => u?.category === "totalprice");
+  return Math.max(0, Number(rec?.price) || 0);
+}
+
+/** Charge one company's day: what Twilio counts now, less what was charged
+ *  for it before (compare-and-set, with its ledger row). */
+export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: TwilioCreds, day: string, now = Date.now()): Promise<number> {
+  const cost = await dayCost(creds, day);
+  const prev = await env.DB.prepare(`SELECT charged_micros FROM phone_usage_day WHERE company_id = ? AND day = ?`).bind(row.company_id, day).first<{ charged_micros: number }>();
+  const charged = Number(prev?.charged_micros) || 0;
+  if (cost <= charged) return 0;
+  await env.DB.prepare(`INSERT OR IGNORE INTO phone_usage_day (company_id, day, charged_micros, updated_at) VALUES (?, ?, 0, ?)`).bind(row.company_id, day, nowIso(now)).run();
+  const moved = await env.DB.prepare(`UPDATE phone_usage_day SET charged_micros = ?, updated_at = ? WHERE company_id = ? AND day = ? AND charged_micros = ?`)
+    .bind(cost, nowIso(now), row.company_id, day, charged)
+    .run();
+  if (!moved.meta?.changes) return 0;
+  await chargeWallet(env.DB, {
+    userId: row.user_id,
+    companyId: row.company_id,
+    kind: "phone",
+    micros: cost - charged,
+    ref: `phone:usage:${row.company_id}:${day}:${charged}`,
+    note: `phone calls and texts ${day}`,
+    day,
+    prepaid: false,
+    now
+  });
+  return cost - charged;
+}
+
+/** Daily (worker.ts): every account's last days charged; an empty wallet stops it. */
+export async function meterPhoneUsage(env: PhoneEnv, now = Date.now()): Promise<{ companies: number; micros: number }> {
+  if (!phoneConfigured(env)) return { companies: 0, micros: 0 };
+  const since = nowIso(now - (PHONE.meterDays + 2) * DAY_MS);
+  const { results } = await env.DB.prepare(`SELECT * FROM phone_account WHERE account_sid IS NOT NULL AND (status != 'closed' OR updated_at >= ?)`).bind(since).all<PhoneAccountRow>();
+  let total = 0;
+  let companies = 0;
+  for (const row of results ?? []) {
+    const creds = await subCreds(env, row);
+    if (!creds) continue;
+    try {
+      for (let i = PHONE.meterDays; i >= 1; i--) total += await chargeDay(env, row, creds, dayOf(now - i * DAY_MS), now);
+      companies++;
+    } catch (e) {
+      // A closed subaccount refuses its own credentials: nothing more to meter
+      console.error("phone: metering failed", row.company_id, String((e as Error)?.message || e).slice(0, 200));
+    }
+    await afterCharge(env, row, now);
+  }
+  return { companies, micros: total };
+}
+
+/** After charging: auto-recharge or the wallet-low email (wallet-stripe.ts),
+ *  then an empty wallet stops the company's phone. */
+async function afterCharge(env: PhoneEnv, row: PhoneAccountRow, now: number): Promise<void> {
+  if (row.status === "closed") return;
+  await walletCheck(env as any, row.user_id, now).catch(() => {});
+  if ((await availableUsd(env.DB, row.user_id)) < 0) await suspendPhone(env, row.company_id, "wallet", now);
+}
+
+/**
+ * Every 15 minutes (worker.ts): numbers whose month is up charged (or the
+ * account stopped), today's spend checked against the cap and the wallet,
+ * stopped accounts resumed when they may, the plan checked, and accounts
+ * past their grace closed.
+ */
+export async function phoneTick(env: PhoneEnv, now = Date.now()): Promise<void> {
+  if (!phoneConfigured(env)) return;
+  const db = env.DB;
+  // 1. Monthly fees due
+  const { results: due } = await db
+    .prepare(
+      `SELECT n.* FROM phone_number n JOIN phone_account a ON a.company_id = n.company_id
+        WHERE n.released_at IS NULL AND n.paid_until <= ? AND a.status IN ('active', 'suspended') LIMIT 200`
+    )
+    .bind(nowIso(now))
+    .all<PhoneNumberRow>();
+  for (const n of due ?? []) await renewNumber(env, n, now);
+  // 2. The accounts
+  const { results: accounts } = await db
+    .prepare(`SELECT * FROM phone_account WHERE status IN ('active', 'suspended') ORDER BY COALESCE(checked_at, '') LIMIT ?`)
+    .bind(PHONE.checksPerTick)
+    .all<PhoneAccountRow>();
+  for (const row of accounts ?? []) {
+    try {
+      await checkAccount(env, row, now);
+    } catch (e) {
+      console.error("phone: check failed", row.company_id, String((e as Error)?.message || e).slice(0, 200));
+    }
+  }
+}
+
+/** A number's month is up: charge the next (prepaid), or stop the account. */
+async function renewNumber(env: PhoneEnv, n: PhoneNumberRow, now: number): Promise<void> {
+  const row = await phoneAccount(env.DB, n.company_id);
+  if (!row) return;
+  const r = await chargeWallet(env.DB, {
+    userId: row.user_id,
+    companyId: n.company_id,
+    kind: "phone",
+    micros: n.monthly_micros,
+    ref: `phone:number:${n.sid}:${n.paid_until.slice(0, 10)}`,
+    note: `phone number ${n.number}, month from ${n.paid_until.slice(0, 10)}`,
+    prepaid: true,
+    now
+  });
+  if (r === "short") {
+    await suspendPhone(env, n.company_id, "wallet", now);
+    return;
+  }
+  // Charged now or before: the month moves on (compare-and-set on paid_until)
+  await env.DB.prepare(`UPDATE phone_number SET paid_until = ?, updated_at = ? WHERE sid = ? AND paid_until = ?`).bind(nowIso(addMonth(Date.parse(n.paid_until))), nowIso(now), n.sid, n.paid_until).run();
+}
+
+async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): Promise<void> {
+  await update(env.DB, row.company_id, { checked_at: nowIso(now) }, now);
+  // The company gone: closed at once
+  const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?`).bind(row.company_id).first();
+  if (!company) {
+    await closePhone(env, row.company_id, "company deleted", now);
+    return;
+  }
+  // Past the grace (wallet or plan): closed, numbers released by Twilio
+  if (row.status === "suspended" && (row.suspend_reason === "wallet" || row.suspend_reason === "plan") && row.suspended_at && Date.parse(row.suspended_at) + PHONE.graceDays * DAY_MS <= now) {
+    await closePhone(env, row.company_id, `unpaid (${row.suspend_reason})`, now);
+    await emailOwner(env, row, "Your company's phone numbers were released", ["Your company's phone stayed paused for " + PHONE.graceDays + " days, so its numbers were released. Turn phone on again to get new ones."], `phone-closed-${row.company_id}`);
+    return;
+  }
+  const el = await eligible(env, row.company_id);
+  if (!el.ok) {
+    if (row.status === "active" || row.suspend_reason === "cap") await suspendPhone(env, row.company_id, "plan", now);
+    return;
+  }
+  const available = await availableUsd(env.DB, row.user_id);
+  const creds = await subCreds(env, row);
+  if (row.status === "active") {
+    if (!creds) return;
+    const spent = await todaySpend(creds);
+    if (spent * 100 >= row.daily_cap_cents) {
+      await suspendPhone(env, row.company_id, "cap", now);
+      return;
+    }
+    // Today's spend isn't charged yet: the wallet must cover it
+    if (available - spent * (1 + PHONE_MARKUP_BPS / 10_000) < 0) await suspendPhone(env, row.company_id, "wallet", now);
+    return;
+  }
+  // Suspended: back when the reason is gone
+  if (row.suspend_reason === "admin") return;
+  if (available < PHONE.minWalletUsd) return;
+  if (row.suspend_reason === "cap" && row.suspended_at && dayOf(Date.parse(row.suspended_at)) === dayOf(now)) return;
+  // Numbers whose month went unpaid: charged first
+  const unpaid = (await liveNumbers(env.DB, row.company_id)).filter((n) => Date.parse(n.paid_until) <= now);
+  for (const n of unpaid) await renewNumber(env, n, now);
+  if ((await liveNumbers(env.DB, row.company_id)).some((n) => Date.parse(n.paid_until) <= now)) return;
+  await resumePhone(env, row.company_id, now);
+}
+
+/** The usage trigger's callback (phone-hook.ts): today's spend read from
+ *  Twilio itself (the callback's own numbers aren't trusted), at most once
+ *  a minute per company. */
+export async function capReached(env: PhoneEnv, companyId: string, now = Date.now()): Promise<void> {
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row || row.status !== "active") return;
+  if (!(await reserveDailyLimit(env.DB, `phone_trigger:${companyId}:${Math.floor(now / 60_000)}`, 1))) return;
+  const creds = await subCreds(env, row);
+  if (!creds) return;
+  const spent = await todaySpend(creds);
+  if (spent * 100 >= row.daily_cap_cents) await suspendPhone(env, companyId, "cap", now);
+}
+
+// ---------- The view ----------
+
+export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now()) {
+  const row = await phoneAccount(env.DB, companyId);
+  const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ id: string; slug: string; user_id: string }>();
+  if (!row) {
+    return {
+      on: false,
+      available: !!company && phoneOnFor(env, company),
+      how: 'action "on" turns phone on: a phone account for the company, billed to the usage wallet (at Twilio\'s prices). Then search and buy a number, and an app with "phone": true in openpolsia.json takes its calls and texts (skill add-phone).'
+    };
+  }
+  const numbers = await liveNumbers(env.DB, companyId);
+  const month = new Date(now).toISOString().slice(0, 7);
+  const spent = await env.DB.prepare(`SELECT COALESCE(-SUM(amount_micros), 0) AS m FROM wallet_ledger WHERE company_id = ? AND kind = 'phone' AND created_at >= ?`)
+    .bind(companyId, `${month}-01`)
+    .first<{ m: number }>();
+  return {
+    on: row.status !== "closed",
+    status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
+    ...(row.status === "setup" ? { setup: 'not finished: action "on" again continues it' } : {}),
+    dailyCap: money(row.daily_cap_cents / 100),
+    chargedThisMonth: money(Math.max(0, Number(spent?.m) || 0) / MICROS),
+    numbers: numbers.map((n) => ({
+      number: n.number,
+      country: n.country,
+      type: n.type,
+      app: n.app,
+      monthly: money(n.monthly_micros / MICROS),
+      paidUntil: n.paid_until.slice(0, 10),
+      ...(n.release_after ? { releasedOn: n.release_after.slice(0, 10) } : {})
+    })),
+    pricing: PHONE_MARKUP_BPS ? `Twilio's prices + ${PHONE_MARKUP_BPS / 100}%` : "Twilio's prices, at cost",
+    dialing: `calls to ordinary numbers in ${PHONE_DIAL_COUNTRIES.join(", ")}; premium and high-risk numbers off`
+  };
+}

@@ -115,6 +115,21 @@ export interface Env {
   /** Secret: API token scoped to CF_REGISTRAR_ACCOUNT_ID only, with
    *  Registrar (edit), Zone (edit) and DNS (edit) */
   CF_REGISTRAR_TOKEN?: string;
+  /** Phone (src/capabilities/phone/): our main Twilio account's SID (a
+   *  var or secret) and a Main API key on it (SID and secret: secrets;
+   *  Main, not Standard, since only Main keys manage subaccounts). Unset:
+   *  phone is off, and nothing calls Twilio. */
+  TWILIO_ACCOUNT_SID?: string;
+  TWILIO_API_KEY_SID?: string;
+  TWILIO_API_KEY_SECRET?: string;
+  /** "1": companies may turn phone on; a comma-separated list of company
+   *  ids or slugs: only those (a test in prod); unset: no new phone
+   *  accounts (existing ones keep being metered and charged). */
+  PHONE?: string;
+  /** Trust Hub: our ISV primary customer profile (BU...), set once in
+   *  Twilio's console; companies' secondary profiles are assigned to it.
+   *  Unset: the Trust Hub steps answer that it isn't set up yet. */
+  TWILIO_PRIMARY_PROFILE_SID?: string;
   /** First-party social posting (social.ts): each network's developer app.
    *  Unset: that network answers "Not available yet: <network> app pending
    *  approval" (Bluesky needs no app). The redirect URIs to register:

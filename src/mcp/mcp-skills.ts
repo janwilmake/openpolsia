@@ -1,7 +1,7 @@
 // Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
 // AI's know-how and voice, as skills the founder's own Claude loads from
 // this server: start-my-business, weekly-review, grow, answer-email,
-// launch, add-booking, setup-routines, client-work. Each is a folder skills/<name>/ in the repo
+// launch, add-booking, add-phone, setup-routines, client-work. Each is a folder skills/<name>/ in the repo
 // (SKILL.md with YAML frontmatter, plus supporting files), bundled into
 // the worker as text (wrangler.json "rules"; md.d.ts).
 //
@@ -45,6 +45,8 @@ import bookingSkill from "../../skills/add-booking/SKILL.md";
 import bookingTemplate from "../../skills/add-booking/template.md";
 import bookingServer from "../../skills/add-booking/template-server.md";
 import bookingLib from "../../skills/add-booking/template-lib.md";
+import phoneSkill from "../../skills/add-phone/SKILL.md";
+import phoneTemplate from "../../skills/add-phone/template.md";
 import routinesSkill from "../../skills/setup-routines/SKILL.md";
 import routinesPrompts from "../../skills/setup-routines/prompts.md";
 import clientSkill from "../../skills/client-work/SKILL.md";
@@ -68,6 +70,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "answer-email": { "SKILL.md": emailSkill },
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },
+  "add-phone": { "SKILL.md": phoneSkill, "template.md": phoneTemplate },
   "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts },
   "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal }
 };

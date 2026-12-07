@@ -341,6 +341,37 @@ export async function creditDisputeWon(db: D1Database, o: { dispute: string; now
   return r ? { userId: r.user_id } : null;
 }
 
+/**
+ * A charge for a resold service that isn't apps' usage (phone.ts: a phone
+ * number's month, a day's calls and texts), booked straight to the ledger
+ * as kind `kind`, keyed by `ref` (a repeat books nothing). `prepaid`: only
+ * when the available balance (less every open hold) covers it, checked in
+ * the statement that books it, as a hold is; without it the charge is
+ * booked whatever is left (usage that already happened: the balance may go
+ * below zero, and the caller stops the service). A negative amount is a
+ * credit back (a refund of a charge that failed), always booked.
+ * "charged", "dup" (that ref was booked before) or "short".
+ */
+export async function chargeWallet(
+  db: D1Database,
+  o: { userId: string; companyId: string; kind: string; micros: number; ref: string; note: string; day?: string; prepaid: boolean; now?: number }
+): Promise<"charged" | "dup" | "short"> {
+  const micros = Math.round(o.micros);
+  if (!micros) return "dup";
+  const amount = -micros;
+  const guard = o.prepaid && micros > 0 ? `WHERE ${BALANCE("?1")} - ${RESERVED("?1")} >= ?9` : `WHERE ?9 = ?9`;
+  const r = await db
+    .prepare(
+      `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, company_id, day, ref, note, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 ${guard}`
+    )
+    .bind(o.userId, o.kind, amount, o.companyId, o.day ?? null, o.ref, o.note.slice(0, 300), nowIso(o.now), micros)
+    .run();
+  if (r.meta?.changes) return "charged";
+  const had = await db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE ref = ?`).bind(o.ref).first();
+  return had ? "dup" : "short";
+}
+
 /** Why an admin adjustment is refused (admin.ts), or null: a number of
  *  whole cents, not 0, at most $1,000 either way, with a reason. */
 export function adjustmentError(usd: unknown, reason: string): string | null {

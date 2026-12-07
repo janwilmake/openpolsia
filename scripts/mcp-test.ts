@@ -626,7 +626,9 @@ await test("the company tools are exactly the one access level: the old Build to
       // The posts that went out (social-posts.ts)
       "listPosts", "deletePost", "reschedulePost",
       // The newsletter (newsletter.ts): only the founder's approval sends to the list
-      "listSubscribers", "draftNewsletter", "sendToList"
+      "listSubscribers", "draftNewsletter", "sendToList",
+      // Phone on Twilio (phone-tools.ts): billed to the wallet
+      "phone", "phoneNumber", "phoneCompliance"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");
@@ -6013,7 +6015,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress"]);
+const NOT_TOOLS = new Set(["handleAuth", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -6112,6 +6114,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /adds the opt-out line/, /`outreach: true`/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
+    "add-phone": [/Copy them exactly/, /Ask before you buy anything/, /Recording is off/, /never fill one in yourself/, /phoneRequest/, /"phone": true/, /Call for/],
     "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/],
     launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
       // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)

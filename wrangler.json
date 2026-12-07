@@ -66,7 +66,9 @@
         "RECONCILE_ENFORCE": "false",
         "AI_GATEWAY_ID": "firmkit-apps",
         "AI_GATEWAY_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
-        "CF_REGISTRAR_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331"
+        "CF_REGISTRAR_ACCOUNT_ID": "411eaaa6d6ab4e529d3cc06b48626331",
+        "PHONE": "1",
+        "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18"
       },
       "triggers": {
         "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *"]

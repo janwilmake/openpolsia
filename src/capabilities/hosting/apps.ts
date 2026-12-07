@@ -82,6 +82,15 @@
 // company's address, within the limits there. Preview email goes to the
 // founder only; appEmailLog shows what went out.
 //
+// Phone (src/capabilities/phone/): openpolsia.json "phone": true (or
+// {"voice": "/path", "sms": "/path"}) gives a worker app the company's
+// Twilio subaccount SID and restricted API key (env.TWILIO_ACCOUNT_SID,
+// TWILIO_API_KEY, TWILIO_API_SECRET), env.PHONE_URL (the platform address
+// Twilio calls back on for this app environment: PHONE_URL + "/path" is
+// forwarded to the app's "/path") and env.PHONE_SECRET (what the platform
+// signs forwarded requests with; the helper module's phoneRequest checks
+// it). deliverPhone forwards Twilio's requests, checked by phone-hook.ts.
+//
 // Sign-in (app-auth.ts): openpolsia.json "auth": {"google": true} gives a
 // worker app env.AUTH_SECRET (its session key) and env.AUTH_URL (the
 // login broker on our site, our Google client); the helper module's
@@ -126,6 +135,9 @@ import { handleImageTransform, isImageTransformUrl } from "../files/image-transf
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { BROWSER_DAILY } from "./app-browser";
 import { makeMasker } from "../../platform/net-guard";
+import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
+import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
+import { appPhoneSecret, phoneHookSignature } from "../phone/twilio";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
@@ -882,7 +894,7 @@ export function missingImports(files: { path: string; content: string }[]): { fi
  *  refused, so a typo doesn't pass silently. */
 export function parseAppSettings(
   content: string
-): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: { google: boolean }; sitemap?: string[] } | { error: string } {
+): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: { google: boolean }; sitemap?: string[]; phone?: PhoneAppSettings } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -891,8 +903,8 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth" and "sitemap" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "phone"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap" and "phone" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -931,13 +943,23 @@ export function parseAppSettings(
     if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "auth", which sets ${AUTH_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
     auth = { auth: parsedAuth };
   }
+  // Phone (phone-settings.ts): the Twilio key and the webhook paths
+  const rawPhone = (j as { phone?: unknown }).phone;
+  let phone: { phone?: PhoneAppSettings } = {};
+  if (rawPhone !== undefined && rawPhone !== false) {
+    const parsedPhone = parsePhoneSetting(rawPhone, APP_SETTINGS_FILE);
+    if ("error" in parsedPhone) return parsedPhone;
+    const clash = names.filter((n) => PHONE_ENV_NAMES.includes(n));
+    if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "phone", which sets ${PHONE_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
+    phone = { phone: parsedPhone };
+  }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...sitemap };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...sitemap, ...phone };
   const stripe = parseStripeSettings(rawStripe, APP_SETTINGS_FILE);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...sitemap };
+  return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...sitemap, ...phone };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
@@ -967,18 +989,18 @@ function authDeployNote(auth: { google: boolean }, email: boolean): Record<strin
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: { google: boolean } | null; sitemap: string[] } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses; auth: { google: boolean } | null; sitemap: string[]; phone: PhoneAppSettings | null } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [] };
+    return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], phone: null };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [] };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {}, auth: null, sitemap: [], phone: null };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
   const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}) };
-  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses, auth: lenientAuthSetting(j.auth), sitemap: lenientSitemap(j.sitemap) };
+  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses, auth: lenientAuthSetting(j.auth), sitemap: lenientSitemap(j.sitemap), phone: lenientPhoneSetting(j.phone) };
 }
 
 /** Every string in a value (an object, an array, a string) passed through
@@ -1339,6 +1361,21 @@ export class CompanyApps {
     return out;
   }
 
+  /** deployApp's note for an app with "phone". */
+  private async phoneDeployNote(name: string, routes: PhoneAppSettings): Promise<Record<string, unknown>> {
+    this.phoneKeyCache = null;
+    const key = await this.phoneKey().catch(() => null);
+    return {
+      env: ["TWILIO_ACCOUNT_SID", "TWILIO_API_KEY", "TWILIO_API_SECRET", "PHONE_URL", "PHONE_SECRET"],
+      ...(key ? {} : { off: 'Phone isn\'t on for this company yet: the phone tool (action "on"), then phoneNumber. Until then only PHONE_URL and PHONE_SECRET are set.' }),
+      calls: `Numbers assigned to ${name} (phoneNumber buy or assign, app "${name}") send calls to ${routes.voice ?? "(no voice path)"} and texts to ${routes.sms ?? "(no sms path)"} of the live version; answer with TwiML.`,
+      check: 'Every request from Twilio comes through the platform: first in the handler, const p = await phoneRequest(request, env) (import { phoneRequest } from "./__openpolsia.js"); null means it isn\'t from Twilio: answer 403. p is Twilio\'s parameters (From, To, CallSid, ...).',
+      urls: "For Twilio to call the app back (a call's Url, StatusCallback, recordingStatusCallback, transcribeCallback, <Gather action>): env.PHONE_URL + \"/your/path\" (absolute), or a relative path without a leading slash.",
+      api: "Twilio's REST API with Basic auth TWILIO_API_KEY:TWILIO_API_SECRET at https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/...: calls, conferences, recordings, transcriptions, messages, Lookup. Buying or changing numbers is the platform's (phoneNumber).",
+      recipe: "skill add-phone"
+    };
+  }
+
   /** deployApp's note for an app with "email": true. */
   private async emailDeployNote(): Promise<Record<string, unknown>> {
     let from: string | null = null;
@@ -1654,14 +1691,19 @@ export class CompanyApps {
   async masker(): Promise<(text: string) => string> {
     let version = "";
     try {
-      version = maskVersion(this.sql) + "|" + this.stripe.version();
+      version = maskVersion(this.sql) + "|" + this.stripe.version() + "|" + (this.phoneKeyCache?.key?.version || "");
     } catch {}
     if (!version || version === "||") return (t) => t;
     if (this.maskCache?.version === version) return this.maskCache.mask;
     let mask: (text: string) => string = (t) => t;
     let values: string[] = [];
     try {
-      const all = { ...(await this.stripe.maskValues()), ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId())) };
+      const phone = await this.phoneKey().catch(() => null);
+      const all = {
+        ...(await this.stripe.maskValues()),
+        ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId())),
+        ...(phone ? { TWILIO_API_SECRET: phone.keySecret } : {})
+      };
       values = Object.values(all);
       mask = makeMasker(all);
     } catch (e) {
@@ -1721,6 +1763,14 @@ export class CompanyApps {
     if (v.kind !== "worker") return false;
     const f = this.file(v, APP_SETTINGS_FILE);
     return f ? runtimeSettings(f.content).email : false;
+  }
+
+  /** Whether a version asks for phone, and its paths (worker apps only;
+   *  phone-settings.ts). Null: no "phone". */
+  private phoneOf(v: VersionRow): PhoneAppSettings | null {
+    if (v.kind !== "worker") return null;
+    const f = this.file(v, APP_SETTINGS_FILE);
+    return f ? runtimeSettings(f.content).phone : null;
   }
 
   /** Whether a version asks for sign-in, and with Google (worker apps
@@ -2242,6 +2292,7 @@ export class CompanyApps {
     let appUses: SandboxUses = {};
     let appEmail = false;
     let appAuth: { google: boolean } | null = null;
+    let appPhone: PhoneAppSettings | null = null;
     const settings = byPath.get(APP_SETTINGS_FILE);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings);
@@ -2252,6 +2303,10 @@ export class CompanyApps {
       appEmail = parsed.email === true;
       if (appEmail && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} asks for "email", but only worker apps (index.js) send email: a static app's files are public. Make it a worker app, or remove "email".` };
+      }
+      appPhone = parsed.phone || null;
+      if (appPhone && kind !== "worker") {
+        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "phone", but only worker apps (index.js) answer calls: a static app's files are public. Make it a worker app, or remove "phone".` };
       }
       appAuth = parsed.auth || null;
       if (appAuth && kind !== "worker") {
@@ -2425,6 +2480,7 @@ export class CompanyApps {
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
       ...(appAuth ? { auth: authDeployNote(appAuth, appEmail) } : {}),
+      ...(appPhone ? { phone: await this.phoneDeployNote(name, appPhone) } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...(appUses.ai
         ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
@@ -2969,7 +3025,9 @@ export class CompanyApps {
     // Sign-in's session epoch: a new AUTH_SECRET, so a new sandbox
     const epoch = this.authOf(v) ? this.authEpoch(name, env) : 0;
     const epochTag = epoch ? `:e${epoch}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${epochTag}${script ? `:script:${script.hash}` : ""}`;
+    // Phone: a new restricted key (phone.ts) starts a new sandbox
+    const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** A version's sandbox without its bindings: its modules (behind the
@@ -3013,7 +3071,10 @@ export class CompanyApps {
     // env.AI and env.BROWSER (the caller's sandboxBindings makes them);
     // asked for in openpolsia.json, so part of the version's hash
     const uses = this.usesOf(v);
-    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv }, ...(uses.ai || uses.browser ? { uses } : {}) };
+    // Phone: the subaccount's restricted key, PHONE_URL and PHONE_SECRET
+    // (phone-keys.ts; a secret of those names can't be listed with "phone")
+    const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
+    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...phoneEnv }, ...(uses.ai || uses.browser ? { uses } : {}) };
   }
 
   /** Built records per app environment, with what they were built from
@@ -3046,6 +3107,8 @@ export class CompanyApps {
    *  with its stamp every few seconds (edgeRecord), this DO uses it for
    *  each request it serves itself. */
   async record(name: string, env: AppEnv): Promise<AppRecord> {
+    // The phone key the sandbox id names (read from D1 at most once a minute)
+    await this.phoneKey().catch(() => null);
     const tier = await this.tier();
     const companyId = await this.o.companyId();
     let used = 0;
@@ -3461,6 +3524,96 @@ export class CompanyApps {
       out.push({ app: a.name, preview: !!p, production: !!l, webhook: s.webhook, events: s.events });
     }
     return out;
+  }
+
+  /** The company's phone key (phone-keys.ts), kept a minute; phoneChanged
+   *  drops it. */
+  private phoneKeyCache: { key: PhoneKey | null; at: number } | null = null;
+  async phoneKey(): Promise<PhoneKey | null> {
+    if (this.phoneKeyCache && Date.now() - this.phoneKeyCache.at < 60_000) return this.phoneKeyCache.key;
+    const key = this.o.env?.DB ? await loadPhoneKey(this.o.env, await this.o.companyId()).catch(() => null) : null;
+    this.phoneKeyCache = { key, at: Date.now() };
+    return key;
+  }
+
+  /** phone.ts made, replaced or removed the key: every sandbox with
+   *  "phone" starts again with the new one. */
+  phoneChanged() {
+    this.phoneKeyCache = null;
+    this.maskCache = null;
+    this.recordsChanged();
+  }
+
+  /** An app's phone paths in one environment (the phone tool points
+   *  numbers at an app's live version). */
+  phoneRoutes(name: string, env: AppEnv = "production"): PhoneAppSettings | null {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a) return null;
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    return v ? this.phoneOf(v) : null;
+  }
+
+  /** The apps that ask for phone (live or preview), for the phone tool. */
+  phoneApps(): { app: string; production: PhoneAppSettings | null; preview: PhoneAppSettings | null }[] {
+    const out: { app: string; production: PhoneAppSettings | null; preview: PhoneAppSettings | null }[] = [];
+    for (const a of [...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]) {
+      const lv = this.version(a.production_version);
+      const pv = this.version(a.preview_version);
+      const l = lv ? this.phoneOf(lv) : null;
+      const p = pv ? this.phoneOf(pv) : null;
+      if (l || p) out.push({ app: a.name, production: l, preview: p });
+    }
+    return out;
+  }
+
+  /**
+   * Forward one request Twilio made for the company (checked by
+   * phone-hook.ts) to an app environment's path, signed with the app's
+   * PHONE_SECRET (x-phone-signature), through the same door as webhook
+   * deliveries. The app's answer (TwiML, mostly) goes back to Twilio: its
+   * status, type and body (at most 256 KB), within 12 seconds.
+   */
+  async deliverPhone(
+    name: string,
+    env: AppEnv,
+    req: { method: string; path: string; query: string; contentType: string; body: string },
+    slug: string
+  ): Promise<{ status: number; contentType: string; body: string; error?: string }> {
+    const fail = (error: string, status = 502) => ({ status, contentType: "text/plain; charset=utf-8", body: "", error });
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a || a.disabled_at) return fail("The app doesn't exist or is turned off.", 404);
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v || !this.phoneOf(v)) return fail(`The ${env} version of ${name} doesn't ask for "phone".`, 404);
+    if (typeof req.path !== "string" || !req.path.startsWith("/") || req.path.startsWith("//") || /[\s\\]/.test(req.path)) return fail("Bad path.", 400);
+    const method = req.method === "GET" ? "GET" : "POST";
+    const query = req.query ? (req.query.startsWith("?") ? req.query : "?" + req.query) : "";
+    const pathAndQuery = req.path + query;
+    const companyId = await this.o.companyId();
+    const secret = await appPhoneSecret(this.o.env.BETTER_AUTH_SECRET, companyId, name, env);
+    const body = method === "GET" ? "" : String(req.body ?? "");
+    const signature = await phoneHookSignature(secret, method, pathAndQuery, body);
+    const request = new Request(appUrl(name, slug, env, a.preview_token) + pathAndQuery, {
+      method,
+      headers: {
+        ...(method === "POST" ? { "content-type": req.contentType || "application/x-www-form-urlencoded" } : {}),
+        "x-phone-signature": signature,
+        "user-agent": "TwilioProxy/1.1 (via OpenPolsia)"
+      },
+      body: method === "POST" ? body : undefined,
+      redirect: "manual"
+    });
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const res = await Promise.race([
+        this.serveForCompany({ app: name, env, token: a.preview_token || undefined, via: "app-host" }, request),
+        new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer within 12 seconds")), 12_000)))
+      ]).finally(() => clearTimeout(timer));
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > 256 * 1024) return fail("The app's answer is larger than 256 KB.");
+      return { status: res.status, contentType: res.headers.get("content-type") || "text/xml", body: new TextDecoder().decode(buf) };
+    } catch (e) {
+      return fail((await this.masker())(String((e as Error)?.message || e)).slice(0, 300));
+    }
   }
 
   /** Send one Stripe event to an app environment's webhook path, signed in
