@@ -18,6 +18,12 @@ Check every feature against these. When two of them conflict, say so and choose 
 6. **Results, not output.** A mission document is output. Visitors, sign-ups and revenue are results. Measure results, show them to the founder and steer by them.
 7. **Cheap to try, sustainable to run.** The founder's own Claude does the work. Every API and app cost is measured against revenue (see `/admin/metrics`).
 
+### Why being an MCP server matters
+
+- **Moving in is easy.** The founder's AI can hold our MCP and the old tool's MCP (or API, or export) in the same chat. It reads the site, the customer list, the products and the posts from the other SaaS, and rebuilds them here. A migration is a chat, not a project.
+- **What we don't do, another MCP does.** `businessFit` tells the founder early what Firmkit covers and which official MCP server to add for the rest (`/works-with`). The founder keeps working in the same chat.
+- **One meeting can be enough.** Starting needs almost no sign-ins (principle 4), so an idea from a conversation can be a live business before the meeting ends. Make it for someone else, then hand it over (`members` → transfer): the person it's for needs zero sign-ins until they take it. Agencies, friends and advisors can start businesses for others.
+
 ### Platform or recipe
 
 Decided 6 Dec 2026. We build a capability into the platform (an MCP tool or an app API) only if at least one of these holds:
