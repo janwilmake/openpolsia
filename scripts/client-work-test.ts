@@ -691,7 +691,7 @@ await test("monthly report: the scheduled task's prompt runs unattended on its c
   // card, and the founder's Claude sends it after the approval
   assert.match(p, /proposeCard kind decision\b/);
   assert.doesNotMatch(text, /email_reply/);
-  assert.match(text, /`decideCard`\), the answer's follow-up holds the card's payload: `sendMail` it/);
+  assert.match(text, /take to, subject and body from the card as `pendingApprovals` shows them, `decideCard` approve, then `sendMail` them/);
   assert.match(p, /never estimate/);
   assert.match(text, /cron `7 8 1 \* \*`/);
   assert.match(text, /`sendMail` it to the client only after their yes/);
