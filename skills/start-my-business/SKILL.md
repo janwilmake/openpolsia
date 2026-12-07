@@ -1,6 +1,6 @@
 ---
 name: start-my-business
-description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the business profile, the company's email address, the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business."
+description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the business profile, the company's email address, the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over."
 ---
 
 # Start my business
@@ -31,6 +31,8 @@ One question, then build. Ask which one fits:
 - **Surprise me.** Ask for a link about them (a profile or personal site) or their skills and interests. Many people share a name: only use facts from sources that clearly belong to this person (the same email, username or a linked profile), never guess where they live or what they do, and say which source you used. If you can't find them with confidence, work from what they told you and say so. Pick one business that fits them and say it in three lines.
 
 Then `createCompany`: method "idea", "existing" or "surprise", with the founder's own words. Only when this business has no company yet.
+
+The business is for someone else (a client, a friend, the person they are meeting): also follow for-someone-else.md (in this skill). It says what to leave out and how to hand it over.
 
 ## 2. Live in minutes
 

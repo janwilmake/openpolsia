@@ -108,6 +108,9 @@ await test("the map: 57 types in 11 categories; every gap, companion and covered
   assert.deepEqual(GAPS.shipping.use, ["shippo", "sendcloud"]);
   assert.equal(GAPS["google-business"].use.length, 0, "Google Business: none official");
   assert.equal(GAPS["delivery-platforms"].use.length, 0, "restaurant delivery: none found");
+  // Handover shipped (members transfer, #232): covered for agencies, with its recipe
+  assert.ok(!GAPS.handover && /for-someone-else\.md/.test(COVERED.handover));
+  for (const id of ["agency-web", "agency-ai"]) assert.ok(typeById(id)!.covers.includes("handover") && !typeById(id)!.gaps.includes("handover"), id);
 });
 
 await test("companions: official, hosted, https links, a note; every one used by a gap; beta where the vendor says so", () => {
