@@ -48,6 +48,7 @@
 // the git-upload-pack POSTs only (the requests that send packs).
 
 import type { Env } from "../../platform/types";
+import { roleOf } from "../../platform/members";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { googleSignInRedirect, type createAuth } from "../../platform/auth";
 import { faviconResponse } from "../../platform/brand";
@@ -277,10 +278,11 @@ interface HostCompany {
   user_id: string;
 }
 
-/** True when the request carries a valid owner cookie for this company. */
+/** True when the request carries a valid owner cookie for this company:
+ *  its user still in the company (any role: members.ts). */
 async function isOwner(request: Request, env: Env, company: HostCompany): Promise<boolean> {
   const claims = await verifyToken(env.BETTER_AUTH_SECRET, OWNER_PURPOSE, cookieValue(request, OWNER_COOKIE));
-  if (!claims || claims.c !== company.id || claims.u !== company.user_id) return false;
+  if (!claims || claims.c !== company.id || !claims.u || !(await roleOf(env.DB, company.id, String(claims.u)))) return false;
   return !!(await sessionEnd(env, claims.s, claims.u));
 }
 
@@ -315,8 +317,10 @@ export async function handleReposLogin(request: Request, env: Env, url: URL, aut
   }
   const slug = String(url.searchParams.get("slug") || "");
   const company = isValidSlug(slug)
-    ? await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ? AND user_id = ?`).bind(slug, session.user.id).first<{ id: string; slug: string }>()
+    ? await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`).bind(slug).first<{ id: string; slug: string }>()
     : null;
+  // Anyone in the company (members.ts)
+  if (company && !(await roleOf(env.DB, company.id, session.user.id))) return html(404, reposMessagePageHTML("Not found", "None of your companies has this address."));
   if (!company) return html(404, reposMessagePageHTML("Not found", "None of your companies has this address."));
   const local = url.hostname === "localhost" || url.hostname.endsWith(".localhost") || url.hostname === "127.0.0.1";
   const origin = local ? `${url.protocol}//${company.slug}-repos.localhost.localhost${url.port ? ":" + url.port : ""}` : reposOrigin(company.slug);
@@ -583,7 +587,7 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
     const again = (text: string) =>
       html(403, reposMessagePageHTML("Sign in again", text, { href: `/_/login?r=${encodeURIComponent(safeReturnPath(url.searchParams.get("r")))}`, label: "Sign in" }));
     const claims = await verifyToken(env.BETTER_AUTH_SECRET, HANDOFF_PURPOSE, url.searchParams.get("t"));
-    if (!claims || !claims.n || claims.c !== company.id || claims.u !== company.user_id) return again("This sign-in link is no longer valid.");
+    if (!claims || !claims.n || claims.c !== company.id || !claims.u || !(await roleOf(env.DB, company.id, String(claims.u)))) return again("This sign-in link is no longer valid.");
     const end = await sessionEnd(env, claims.s, claims.u);
     if (!end) return again("Your OpenPolsia session has ended.");
     const taken = await callDO("handoff", false, { nonce: claims.n, exp: claims.exp });

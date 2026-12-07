@@ -37,6 +37,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
 import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../platform/trash";
+import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
 import { base64Bytes, imageContentType, isImageTitle } from "../capabilities/files/images";
 import { keepEditVersion } from "./mcp-upload";
@@ -397,7 +398,8 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   }
   if (!d || typeof d.e !== "number" || d.e < Date.now()) return fail(410, "This link expired: ask for a new one (fileLink).");
   const grant = await liveGrant(env.DB, String(d.g));
-  const owner = grant && (await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(String(d.c), grant.user_id).first());
+  // Its maker still in the company (any role: members.ts); the plan is the owner's
+  const owner = grant && (await companyWithRole<{ user_id: string }>(env.DB, String(d.c), grant.user_id, "member", "c.user_id"));
   if (!grant || !owner) return fail(404, "This link doesn't work any more.");
   // Downloads are counted per link, on the day it was made (a link that
   // crosses midnight keeps its count); HEAD only answers headers, uncounted
@@ -405,7 +407,7 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   const t = parseFilesTarget(apiPath(String(d.p)));
   if ("error" in t || t.folder) return fail(404, "This link doesn't work.");
   if (!env.FILES) return fail(503, "Files aren't available right now.");
-  const billing = await env.DB.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(grant.user_id).first<{ subscription_status: string }>().catch(() => null);
+  const billing = await env.DB.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(owner.user_id).first<{ subscription_status: string }>().catch(() => null);
   try {
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: String(d.c), tier: billing?.subscription_status === "active" ? "paid" : "free", scope: t.scope });
     const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);

@@ -2,6 +2,7 @@
 // bindings, who calls, and the hooks the DO passes in. The tools run for an
 // outside agent over MCP (mcp-tools.ts builds this from the grant).
 import type { Env } from "../../platform/types";
+import type { Role } from "../../platform/members";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
 import { fileTrashHandler } from "../../capabilities/files/files";
 import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
@@ -45,8 +46,21 @@ export interface ToolContext {
    *  platform origin its links point to (uploadLink, uploadSecretLink),
    *  and what the DO does after a secret is deleted (deleteSecret); userId:
    *  the grant's founder (stripeWrite's confirm links are for them only);
-   *  chatgpt: a ChatGPT connection (mcp-chatgpt.ts) */
-  mcp?: { grantId: string; userId?: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean; chatgpt?: boolean; trial?: boolean };
+   *  chatgpt: a ChatGPT connection (mcp-chatgpt.ts); role, ownerId and
+   *  actor: who acts (members.ts; actor: their email, when not the owner) */
+  mcp?: {
+    grantId: string;
+    userId?: string;
+    origin: string;
+    onSecretChange?: (name: string, saved: boolean) => Promise<void>;
+    inSession?: boolean;
+    companyArg?: boolean;
+    chatgpt?: boolean;
+    trial?: boolean;
+    role?: Role;
+    ownerId?: string;
+    actor?: string;
+  };
 }
 
 /** The company's trash with each kind's handler (trash.ts): documents here,

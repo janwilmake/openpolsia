@@ -35,7 +35,7 @@ import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, relPath, uploadFolde
 import { newTitleError } from "../platform/doc-store";
 import { MCP_UPLOAD_BYTES_PER_DAY } from "../platform/caps";
 import { issuerOf, liveGrant } from "./mcp-oauth";
-import { ownedCompany } from "./mcp-account";
+import { actingAs, companyAccess } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpToolDef } from "./mcp-tools";
 import type { Env } from "../platform/types";
@@ -176,12 +176,12 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
   if (Number(row.expires_at) <= Date.now()) return unauthorized(`This drop zone expired (they work ${UPLOAD_FILES_TTL_MS / 60_000} minutes): ask Claude for a new one.`);
   const grant = await liveGrant(env.DB, row.grant_id);
   if (!grant) return unauthorized("This connection was revoked.");
-  const owned = await ownedCompany(env.DB, grant.user_id, row.company_id);
+  const owned = await companyAccess(env.DB, grant.user_id, row.company_id);
   if (!owned) {
     drop();
     return answer({ error: "This connection lost access to the company." }, 403);
   }
-  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url) };
+  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url), ...(await actingAs(env.DB, grant.user_id, owned)) };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadFilesStub;
   const started = Date.now();
   const log = (args: Record<string, unknown>, ok: boolean) =>

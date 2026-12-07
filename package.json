@@ -32,6 +32,7 @@
     "check:trash": "node scripts/check.mjs trash",
     "check:sites": "node scripts/check.mjs sites",
     "check:mcp": "node scripts/check.mjs mcp",
+    "check:members": "node scripts/check.mjs members",
     "check:move": "node scripts/check.mjs move",
     "check:weekly-review": "node scripts/check.mjs weekly-review",
     "check:newsletter": "node scripts/check.mjs newsletter",
