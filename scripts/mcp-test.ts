@@ -5898,7 +5898,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress"]);
+const NOT_TOOLS = new Set(["handleAuth", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -6002,7 +6002,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
       /add_lines/, /\/finalize/, /hosted_invoice_url/, /Quotes API isn't available/, /noindex/, /Never write anything off, void or credit an invoice without the founder's yes/,
       // Digital downloads (wave 3)
       /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/],
-    "client-work": [/Copy the code exactly/, /Ask before you build/, /Never invent facts/, /only after their yes/, /Sign in with Google for apps is coming/, /simple electronic signature \(SES/, /not an advanced or qualified signature/, /Docusign or PandaDoc/, /no tool yet to make a new one/, /Never sendMail in this run/, /proposeCard kind email_reply/, /never guess an address/, /Only addresses that have something in the portal get a login link/, /the same answer, so nobody learns who has access/],
+    "client-work": [/Copy the code exactly/, /Ask before you build/, /Never invent facts/, /only after their yes/, /Never write a login of your own/, /simple electronic signature \(SES/, /not an advanced or qualified signature/, /Docusign or PandaDoc/, /no tool yet to make a new one/, /Never sendMail in this run/, /proposeCard kind email_reply/, /never guess an address/, /Only addresses that have something in the portal can sign in/, /the same answer, so nobody learns who has access/],
     "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);

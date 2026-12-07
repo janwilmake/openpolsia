@@ -20,6 +20,7 @@ import {
 } from "./capabilities/domains/domains";
 import { parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
+import { APP_AUTH_START_PATH, handleAppAuthCallback, handleAppAuthStart, isAppAuthCallback, type ResolveAppHost } from "./capabilities/hosting/app-auth";
 import { activeOwnDomains } from "./capabilities/hosting/app-address";
 import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
@@ -453,6 +454,19 @@ export default {
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
     if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
+
+    // --- Sign in with Google for founders' apps (app-auth.ts): the broker's
+    // page and button, and Google's callback when the state is the
+    // broker's (Better Auth's own states never are). Return addresses
+    // resolve as visitors' requests do: only hosts a company serves ---
+    if (url.pathname === APP_AUTH_START_PATH || isAppAuthCallback(url)) {
+      const resolve: ResolveAppHost = (to) => {
+        const host = to.hostname.toLowerCase().replace(/\.$/, "");
+        if (onPlatformDomain(host) || isSitesApex(host)) return Promise.resolve(null);
+        return appEdge.target(host, () => resolveCompanyHost(new Request(to.toString()), env, host));
+      };
+      return url.pathname === APP_AUTH_START_PATH ? handleAppAuthStart(request, env, url, resolve) : handleAppAuthCallback(request, env, url, resolve);
+    }
 
     // Handle all Better Auth routes (/api/auth/*)
     if (url.pathname.startsWith("/api/auth")) {

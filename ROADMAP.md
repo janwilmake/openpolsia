@@ -80,7 +80,7 @@ Could a business run entirely through Firmkit? Per type, the gaps and a companio
 
 | # | Gap | Kind | Types | Effort | Status |
 |---|---|---|---|---|---|
-| 1 | Customer login (magic link, then Google login) and a client portal | R + P | 14 | S | Magic link and portal: batch D (#231); Google login queued |
+| 1 | Customer login (Google login and email links) and a client portal | R + P | 14 | S | Portal: batch D (#231); Google login and email links: #230, in review |
 | 2 | CMS: content edited without AI | R | 7 | S | Batch D (#231) |
 | 3 | Proposals and simple e-signatures | R | 8 | S | Batch D (#231) |
 | 4 | Agency pack: handover, white label (agency pricing later) | P | 7 | M | Handover in multiplayer v1 |
@@ -142,7 +142,7 @@ Apps have: code at the edge, Durable Objects with SQLite, R2 storage (`env.FILES
 | 11 | **Realtime** (video and audio) | Video calls, voice rooms, the video room per booking | Ours, billed per minute against the budget |
 | 12 | **Containers** | Python, ffmpeg, ImageMagick, LibreOffice | Paid companies only, behind the budget |
 | 13 | **EU data residency** | European B2B customers who require it | Durable Objects and R2 pinned to the EU per app |
-| 14 | **"Sign in with Google" for apps** | Logins for an app's users without the founder's own OAuth app | Our verified OAuth app as a login service, scoped per app |
+| 14 | **"Sign in with Google" for apps**: in review (PR), with email sign-in links | Logins for an app's users without the founder's own OAuth app | A login broker on our Google client: `"auth": {"google": true}`, a signed single-use token per app, `handleAuth` and `getUser` in the helper |
 | 15 | **Document processing** | Reading PDF and DOCX (CVs, invoices, contracts) | A service for apps; DOCX to PDF may need Containers |
 
 **Test for B2B SaaS:** the founder's agent builds "a simple recruitment CRM for a small agency, with a LinkedIn integration and CV upload" end to end.

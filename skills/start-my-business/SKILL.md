@@ -91,6 +91,10 @@ Once there are sign-ups or clear interest, make a concrete pre-order offer: what
 
 When the product itself needs AI (answers from the company's documents, summaries, a support chat, transcribing voice notes, reading photos and receipts), read ai-in-apps.md (in this skill). When it makes files (invoices, quotes, tickets, certificates), or to see how any page looks, read screenshots-and-pdfs.md. No API keys: the costs come from the company's monthly budget.
 
+## Customer login
+
+When customers need their own page (a client portal, a course, a membership, a SaaS account, their orders), read customer-login.md (in this skill): Sign in with Google and email sign-in links in a few lines, no passwords and no setup for the founder.
+
 ## Done
 
 End with what is live (the links), the one thing the founder does next, and two skills that keep it going: weekly-review (how it's going) and setup-routines (Claude runs the weekly review, growth and email for them on a schedule).

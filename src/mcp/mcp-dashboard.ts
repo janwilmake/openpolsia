@@ -6,6 +6,8 @@
 //   dashboard had no such button, only OpenPolsia's kill switch
 //   (/apps/:id/disable, admin API): the founder turns off and on only what
 //   they turned off themselves; an app OpenPolsia turned off stays off.
+//   signOutUsers also signs everyone out of the app's customer login in one
+//   environment (apps.ts signOutUsers: a new session key, app-auth.ts).
 // - listRepos: the repos the dashboard's documents pane listed (GET /repos).
 // - domainSteps: the domain page's steps and status of one domain, as text
 //   (status route, domain-setup.ts and domain-guide.ts): its addresses, the
@@ -67,7 +69,8 @@ export const MCP_DASHBOARD_TOOLS = [
 
 /** The chat note of each write here (mcp-tools.ts mcpWriteNote). */
 export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null> = {
-  setAppEnabled: (a, out) => (out?.unchanged ? null : `turned ${noteValue(a.app)} ${a.enabled ? "back on" : "off"}`),
+  setAppEnabled: (a, out) =>
+    [out?.unchanged ? null : `turned ${noteValue(a.app)} ${a.enabled ? "back on" : "off"}`, out?.signOut?.signedOut ? `signed everyone out of ${noteValue(a.app)} (${out.signOut.signedOut})` : null].filter(Boolean).join("; ") || null,
   setupDomain: (a, out) => `set up the domain ${noteValue(out?.zone || a.domain)} for ${noteValue(a.app)}`,
   removeDomain: (a, out) => (out?.removed ? `removed ${noteValue(out.removed)} (${String(out.what || "domain").slice(0, 20)})` : null),
   setupMailDomain: (a, out) =>
@@ -228,15 +231,20 @@ export function mcpDashboardTools(ctx: ToolContext) {
   return {
     setAppEnabled: tool({
       description:
-        "Turn an app off (visitors get \"This app is turned off\", its crons and payment keys stop; nothing is deleted) or back on. Only an app the founder turned off can be turned back on here; one OpenPolsia turned off stays off.",
-      inputSchema: z.object({ app: z.string().describe('App name ("site" is the website)'), enabled: z.boolean().describe("false: turn it off; true: turn it back on") }),
-      execute: async ({ app, enabled }) => {
+        "Turn an app off (visitors get \"This app is turned off\", its crons and payment keys stop; nothing is deleted) or back on. Only an app the founder turned off can be turned back on here; one OpenPolsia turned off stays off. signOutUsers also signs everyone out of the app's customer login (\"auth\" in its openpolsia.json) in that environment: every session and unused email link stops working.",
+      inputSchema: z.object({
+        app: z.string().describe('App name ("site" is the website)'),
+        enabled: z.boolean().describe("false: turn it off; true: turn it back on (or keep it on)"),
+        signOutUsers: z.enum(["preview", "production"]).optional().describe("Also sign out everyone signed in to the app in this environment")
+      }),
+      execute: async ({ app, enabled, signOutUsers }) => {
         if (!ctx.apps?.hasApp(app)) return { error: `No app named "${app}".` };
         const out = ctx.apps.setDisabled(app, !enabled, enabled ? undefined : "Turned off by the founder", "founder");
         if (out.error) return out;
+        const signedOut = signOutUsers ? ctx.apps.signOutUsers(app, signOutUsers) : null;
         await ctx.apps.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
-        return { app, enabled, ...(out.unchanged ? { unchanged: true, note: `It was already ${enabled ? "on" : "off"}.` } : {}) };
+        return { app, enabled, ...(out.unchanged ? { unchanged: true, note: `It was already ${enabled ? "on" : "off"}.` } : {}), ...(signedOut ? { signOut: signedOut } : {}) };
       }
     }),
 

@@ -19,6 +19,7 @@
     "check:app-scripts": "node scripts/check.mjs app-scripts",
     "check:app-platform": "node scripts/check.mjs app-platform",
     "check:admin": "node scripts/check.mjs admin",
+    "check:app-auth": "node scripts/check.mjs app-auth",
     "check:app-crons": "node scripts/check.mjs app-crons",
     "check:plan-wake": "node scripts/check.mjs plan-wake",
     "check:mail-domain": "node scripts/check.mjs mail-domain",
