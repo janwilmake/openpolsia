@@ -359,7 +359,11 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     const paths = ["/", "/pricing", "/terms", "/privacy", "/docs", ...Object.keys(GUIDE_PAGES)];
     for (const path of paths) {
       for (const host of ["openpolsia.com", "firmkit.cc"]) {
-        const html = await (await call(path, { headers: { host } })).text();
+        const res = await call(`https://${host}${path}`);
+        assert.equal(res.status, 200, `${host}${path}`);
+        const html = await res.text();
+        // The brand comes from the hostname (worker.ts): Firmkit's pages are Firmkit's
+        if (host === "firmkit.cc" && path === "/pricing") assert.ok(/Firmkit/.test(html) && !/Open Polsia/.test(html), "firmkit.cc renders in Firmkit's brand");
         const at = `${host}${path}`;
         assert.ok(!html.includes("{{") && !html.includes("<!--if:"), `${at}: no marker left`);
         assert.ok(!/\$20\b|US\$20/.test(html), `${at}: no $20`);

@@ -3959,7 +3959,7 @@ await test("the flat fee's start: only FEE_FLAT_FROM (empty, not a time or befor
 });
 
 await test("the pages say what is true now: the plan's price as Stripe has it, VAT only once STRIPE_TAX is on, the switch's exact time; /admin/metrics checks the price; the owner hears of new over-charges once a day", async () => {
-  const { planPriceCheck, forgetPlanPrice } = await import("../src/capabilities/payments/stripe");
+  const { planPriceCheck, forgetPlanPrice, PLAN_PRICE_TIMEOUT_MS } = await import("../src/capabilities/payments/stripe");
   const { renderPricePage, priceTexts } = await import("../src/platform/pages/price-pages");
   const { pricingWarningsHTML } = await import("../src/platform/pages/admin-metrics");
   const { feeOverRateAlert } = await import("../src/capabilities/payments/fee");
@@ -3997,6 +3997,13 @@ await test("the pages say what is true now: the plan's price as Stripe has it, V
     assert.equal((await quietly(() => planPriceCheck(env, down, 0)))?.monthlyUsdCents, 5000);
     forgetPlanPrice();
     assert.equal(await quietly(() => planPriceCheck(env, down, 0)), null, "never read: unknown, no amount");
+    // Stripe slow: at most PLAN_PRICE_TIMEOUT_MS, then no amount (a cold read never holds a page or a tool)
+    forgetPlanPrice();
+    const t0 = Date.now();
+    assert.equal(await quietly(() => planPriceCheck(env, () => new Promise(() => {}), 0)), null);
+    assert.ok(Date.now() - t0 < PLAN_PRICE_TIMEOUT_MS + 1000, `waited ${Date.now() - t0} ms`);
+    const { renderPricePage: render } = await import("../src/platform/pages/price-pages");
+    assert.match(await render("/pricing", pricing, env), /<div class="price"><small>per company \/ month, shown at checkout<\/small><\/div>/, "then no amount on the page");
     // Unknown (no key)
     forgetPlanPrice();
     assert.equal(await planPriceCheck({ STRIPE_SECRET_KEY: "", STRIPE_PRICE_COMPANY: "x" } as any), null);

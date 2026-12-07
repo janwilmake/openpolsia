@@ -114,6 +114,8 @@ export interface PlanPriceCheck {
   ok: boolean;
 }
 export const PLAN_UNIT_CENTS = 2000;
+/** How long a read of the plan's price may take */
+export const PLAN_PRICE_TIMEOUT_MS = 2_500;
 let planPriceCache: { at: number; key: string; value: PlanPriceCheck | null } | null = null;
 /** For the tests: read the price again. */
 export const forgetPlanPrice = () => (planPriceCache = null);
@@ -122,7 +124,12 @@ export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIP
   if (planPriceCache && planPriceCache.key === env.STRIPE_PRICE_COMPANY && Date.now() - planPriceCache.at < maxAgeMs) return planPriceCache.value;
   let value: PlanPriceCheck | null = null;
   try {
-    const p = await read(env.STRIPE_PRICE_COMPANY);
+    // At most PLAN_PRICE_TIMEOUT_MS: a page or a tool never waits on Stripe longer (then: the last price, or no amount)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const p = await Promise.race([
+      read(env.STRIPE_PRICE_COMPANY),
+      new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${PLAN_PRICE_TIMEOUT_MS} ms`)), PLAN_PRICE_TIMEOUT_MS)))
+    ]).finally(() => clearTimeout(timer));
     const monthly = p.currency === "usd" && p.recurring?.interval === "month" && (p.recurring?.interval_count ?? 1) === 1 && Number.isInteger(p.unit_amount) ? (p.unit_amount as number) : null;
     value = { id: p.id, monthlyUsdCents: monthly, taxBehavior: p.tax_behavior ?? null, ok: monthly === PLAN_UNIT_CENTS && p.tax_behavior === "exclusive" };
   } catch (e) {

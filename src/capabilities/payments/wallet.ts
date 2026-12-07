@@ -39,7 +39,7 @@
 // disputes of them debit it (it may go below zero: then no company draws,
 // and the ones that hold stop at what they used).
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
-import { dayOf, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
+import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
 
 export const WALLET = {
   /** A company's monthly wallet cap (USD) without a setting, and the most */
@@ -505,6 +505,15 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
     ledgerRows(db, userId, o.ledger ?? 10)
   ]);
   const subscribed = plan?.subscription_status === "active";
+  // A company without its usage row this month yet: the plan's own included amount (usage.ts includedForPrice: $50 on the old price)
+  const price = subscribed
+    ? await db
+        .prepare(`SELECT plan_unit_cents, plan_legacy_until FROM user_billing WHERE user_id = ?`)
+        .bind(userId)
+        .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>()
+        .catch(() => null)
+    : null;
+  const paidIncluded = includedForPrice(price?.plan_unit_cents ?? null, price?.plan_legacy_until ?? null, now);
   const slugOf = new Map((companies.results ?? []).map((c) => [c.id, c.slug]));
   const cents = (n: number) => Math.round(n * 100) / 100;
   return {
@@ -517,7 +526,7 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
     month,
     companies: (companies.results ?? []).map((c) => {
       const paid = subscribed;
-      const included = paid ? Number(c.included ?? USAGE_CAPS.paid) : Number(c.included ?? USAGE_CAPS.free);
+      const included = paid ? Number(c.included ?? paidIncluded) : Number(c.included ?? USAGE_CAPS.free);
       const counted = Number(c.counted ?? c.cost ?? 0);
       return {
         company: c.slug,

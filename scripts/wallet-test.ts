@@ -698,6 +698,14 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   const acme = w.json.companies.find((x: any) => x.company === "acme");
   assert.deepEqual(acme, { company: "acme", plan: "paid", includedUsd: 50, includedUsedUsd: 50, walletUsedUsd: 1.25, walletCapUsd: 50, walletHeldUsd: 2 });
   assert.ok(!w.json.companies.some((x: any) => x.company === "other"), "only the founder's companies");
+  // A company without its usage row this month yet: the plan's own included amount ($50 on the old price, and before migration 0069), $10 on the new
+  assert.equal(w.json.companies.find((x: any) => x.company === "beta").includedUsd, 50);
+  db.exec("ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER; ALTER TABLE user_billing ADD COLUMN plan_legacy_until TEXT");
+  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "price not known yet: $50");
+  db.exec("UPDATE user_billing SET plan_unit_cents = 2000 WHERE user_id = 'u1'");
+  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 10, "on the $20 price: $10");
+  db.exec("UPDATE user_billing SET plan_legacy_until = '2999-01-01T00:00:00.000Z' WHERE user_id = 'u1'");
+  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "moved this month: $50 to its end");
   assert.equal(w.json.ledger[0].kind, "topup");
   assert.equal(w.json.autoRecharge.on, false);
   // Gate off: said plainly

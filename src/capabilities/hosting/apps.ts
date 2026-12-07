@@ -1317,6 +1317,7 @@ export class CompanyApps {
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
+    await this.refreshPlanIncluded(tier);
     const raise = this.raiseAllowed(tier);
     const enforce = cloudEnforced(this.o.env);
     const month = monthOf(now);
@@ -1355,6 +1356,7 @@ export class CompanyApps {
   async setBudget(value: unknown, force = false): Promise<{ status: UsageStatus } | { error: string }> {
     const tier = await this.tier();
     await this.refreshReconciled(true);
+    await this.refreshPlanIncluded(tier);
     const out = this.usage.setCap(value, tier, this.raiseAllowed(tier), force);
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
@@ -1898,14 +1900,27 @@ export class CompanyApps {
     return appAddress(name, slug, env, token, this.ownCache?.value, this.sitesDomain());
   }
 
+  private planIncludedAt = 0;
+  /** A paid company's included usage by its plan's price (usage.ts
+   *  includedForPrice: $50 while still on the old price), read with the
+   *  budget at most every 5 minutes (not with the tier: requests that only
+   *  need the tier never wait on it). */
+  private async refreshPlanIncluded(tier: Tier): Promise<void> {
+    if (tier !== "paid" || !this.o.planIncluded || Date.now() - this.planIncludedAt < 5 * 60_000) return;
+    this.planIncludedAt = Date.now();
+    try {
+      this.usage.paidIncluded = await this.o.planIncluded();
+    } catch (e) {
+      console.error("apps: plan's included usage not read", String(e).slice(0, 200));
+    }
+  }
+
   /** Trial or paid (isTrialOrPaid), cached for 5 minutes. */
   async tier(): Promise<Tier> {
     if (!this.paidCache || Date.now() - this.paidCache.at > 5 * 60_000) {
       let value = false;
       try {
         value = await this.o.isPaid();
-        // The included usage follows the plan's price ($50 while still on the old one)
-        if (value && this.o.planIncluded) this.usage.paidIncluded = await this.o.planIncluded();
       } catch (e) {
         console.error("apps: subscription check failed", String(e).slice(0, 200));
       }
