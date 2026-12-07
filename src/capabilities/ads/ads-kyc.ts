@@ -181,7 +181,8 @@ export function splitCsv(l: string, sep = ","): string[] {
 }
 
 /** CSV records from lines: a quoted field that spans lines is joined (OFAC's
- *  remarks and some names do). A record past 100,000 characters is dropped. */
+ *  remarks and some names do). A record that runs past 100,000 characters
+ *  (a stray quote) fails the load: the last copy stays. */
 export async function* csvRecords(lines: AsyncIterable<string>): AsyncGenerator<string> {
   let cur: string | null = null;
   for await (const l of lines) {
@@ -189,9 +190,27 @@ export async function* csvRecords(lines: AsyncIterable<string>): AsyncGenerator<
     if ((cur.match(/"/g)?.length || 0) % 2 === 0) {
       yield cur;
       cur = null;
-    } else if (cur.length > 100_000) cur = null;
+    } else if (cur.length > 100_000) throw new Error("a quoted field that never ends: not a well-formed CSV");
   }
   if (cur !== null) yield cur;
+}
+
+/** OFAC's CSV records, checked: an id in the first column and a known
+ *  third column (SDN.CSV: the type; ALT.CSV: aka, fka, nka). More than 2%
+ *  others: not that file, the load fails. */
+async function* ofacCsv(lines: AsyncIterable<string>, file: string, third: RegExp): AsyncGenerator<string[]> {
+  let ok = 0;
+  let bad = 0;
+  for await (const r of csvRecords(lines)) {
+    // Blank lines and the DOS end-of-file mark OFAC's files end with
+    if (!r.replace(/\x1a/g, "").trim()) continue;
+    const c = splitCsv(r);
+    if (/^\d+$/.test(c[0]?.trim() || "") && third.test(c[2]?.trim() || "")) {
+      ok++;
+      yield c;
+    } else bad++;
+  }
+  if (!ok || bad > ok * 0.02) throw new Error(`not OFAC's ${file} (${bad} of ${ok + bad} records don't fit)`);
 }
 
 /** "LAST, First" as "First LAST" (OFAC's individuals). */
@@ -202,13 +221,15 @@ const xmlText = (s: string) =>
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
     .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
     .replace(/&amp;/g, "&")
     .trim();
 
-/** OFAC's SDN.XML (the same list as SDN.CSV and ALT.CSV together): every
- *  entry's name and its aliases, first name before last name. */
-export async function* ofacXmlNames(lines: AsyncIterable<string>): AsyncGenerator<string> {
+/** OFAC's SDN.XML (the same list as SDN.CSV and ALT.CSV together): the
+ *  entries' names (aliases false, as SDN.CSV) or their aliases (true, as
+ *  ALT.CSV), first name before last name. */
+export async function* ofacXmlNames(lines: AsyncIterable<string>, aliases: boolean): AsyncGenerator<string> {
   let entry = { first: "", last: "" };
   let aka: { first: string; last: string } | null = null;
   for await (const l of lines) {
@@ -217,13 +238,13 @@ export async function* ofacXmlNames(lines: AsyncIterable<string>): AsyncGenerato
         if (!m[1]) aka = { first: "", last: "" };
         else if (aka) {
           const n = `${aka.first} ${aka.last}`.trim();
-          if (n) yield n;
+          if (n && aliases) yield n;
           aka = null;
         }
       } else if (m[2] === "sdnEntry") {
         if (m[1]) {
           const n = `${entry.first} ${entry.last}`.trim();
-          if (n) yield n;
+          if (n && !aliases) yield n;
         }
         entry = { first: "", last: "" };
         aka = null;
@@ -254,32 +275,17 @@ async function* linesOf(url: string): AsyncGenerator<string> {
 export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: AsyncGenerator<string>) => AsyncGenerator<string> }> = {
   ofac: {
     // OFAC's Sanctions List Service. It refuses Cloudflare's connections
-    // (525), so the copy is usually pushed (scripts/ofac-push.mjs): SDN.CSV,
-    // or SDN.XML (names and aliases in one file)
+    // (525), so the copy is usually pushed (scripts/ofac-push.mjs; SDN.XML
+    // there fills both OFAC sources: loadSanctionText)
     url: "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV",
     async *names(lines) {
-      const it = lines[Symbol.asyncIterator]();
-      let head = await it.next();
-      while (!head.done && !head.value.trim()) head = await it.next();
-      if (head.done) return;
-      const rest = (async function* () {
-        yield head.value as string;
-        for (let n = await it.next(); !n.done; n = await it.next()) yield n.value;
-      })();
-      if (/^\uFEFF?\s*</.test(head.value)) return yield* ofacXmlNames(rest);
-      for await (const r of csvRecords(rest)) {
-        const c = splitCsv(r);
-        if (c[1] && c[1].trim() !== "-0-") yield lastFirst(c[1]);
-      }
+      for await (const c of ofacCsv(lines, "SDN.CSV", /^(individual|vessel|aircraft|-0-)$/i)) if (c[1] && c[1].trim() !== "-0-") yield lastFirst(c[1]);
     }
   },
   ofac_alt: {
     url: "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ALT.CSV",
     async *names(lines) {
-      for await (const r of csvRecords(lines)) {
-        const c = splitCsv(r);
-        if (c[3] && c[3].trim() !== "-0-") yield lastFirst(c[3]);
-      }
+      for await (const c of ofacCsv(lines, "ALT.CSV", /^(aka|fka|nka)$/i)) if (c[3] && c[3].trim() !== "-0-") yield lastFirst(c[3]);
     }
   },
   eu: {
@@ -329,11 +335,23 @@ export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: Asyn
   }
 };
 
-/** Load one list as a new version; the old version goes once the new one is in. */
-export async function loadSanctionList(env: Pick<Env, "DB">, source: string, now = Date.now(), fetchLines: (url: string) => AsyncGenerator<string> = linesOf): Promise<number> {
+/** Load one list as a new version; the old version goes once the new one is
+ *  in. Versions only move forward: of two loads at once, the later one's
+ *  stays whole and the earlier one's rows go. */
+export async function loadSanctionList(
+  env: Pick<Env, "DB">,
+  source: string,
+  now = Date.now(),
+  fetchLines: (url: string) => AsyncGenerator<string> = linesOf,
+  namesOf?: (lines: AsyncGenerator<string>) => AsyncGenerator<string>,
+  format = "src"
+): Promise<number> {
   const src = SANCTION_SOURCES[source];
   if (!src) throw new Error("unknown list");
-  const version = nowIso(now);
+  // Unique per load (two in the same millisecond too), ordered by time, with
+  // its file's format (SDN.XML's aliases count other than ALT.CSV's)
+  const version = `${nowIso(now)}~${crypto.randomUUID().slice(0, 8)}~${format}`;
+  let lettered = 0;
   const seen = new Set<string>();
   let batch: D1PreparedStatement[] = [];
   let rows: [string, string][] = [];
@@ -347,25 +365,36 @@ export async function loadSanctionList(env: Pick<Env, "DB">, source: string, now
       batch = [];
     }
   };
-  for await (const name of src.names(fetchLines(src.url))) {
+  for await (const name of (namesOf || src.names)(fetchLines(src.url))) {
     const key = nameKey(name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    if (/[a-z]/.test(key)) lettered++;
     rows.push([key, name.slice(0, 200)]);
     if (rows.length >= 25) await flush();
   }
   await flush();
   if (batch.length) await env.DB.batch(batch);
-  // Too few names (or far fewer than last time): a broken download, the old version stays
-  const prev = await env.DB.prepare(`SELECT names FROM ad_sanction_source WHERE source = ?`).bind(source).first<{ names: number }>();
-  if (seen.size < 200 || (prev && seen.size < prev.names * 0.8)) {
+  // Too few names (or far fewer than last time, from a file of the same format): a broken download, the old version stays
+  const last = await env.DB.prepare(`SELECT names, version FROM ad_sanction_source WHERE source = ?`).bind(source).first<{ names: number; version: string }>();
+  const prev = last && (last.version.split("~")[2] || "src") === format ? last : null;
+  // Names are mostly letters (a wrong column gives ids)
+  const wrong = seen.size < 200 ? `only ${seen.size} names` : prev && seen.size < prev.names * 0.8 ? `only ${seen.size} names (last time ${prev.names})` : lettered < seen.size * 0.9 ? "names without letters: the wrong file or column" : null;
+  if (wrong) {
     await env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version = ?`).bind(source, version).run();
-    throw new Error(`${source}: only ${seen.size} names${prev ? ` (last time ${prev.names})` : ""}`);
+    throw new Error(`${source}: ${wrong}`);
   }
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source) DO UPDATE SET version = ?2, names = ?3, loaded_at = ?4`).bind(source, version, seen.size, nowIso(now)),
-    env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version != ?`).bind(source, version)
+    env.DB.prepare(`INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source) DO UPDATE SET version = ?2, names = ?3, loaded_at = ?4 WHERE ad_sanction_source.version < ?2`).bind(source, version, seen.size, nowIso(now)),
+    // Older versions go; a later load's rows stay
+    env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ?1 AND version < (SELECT version FROM ad_sanction_source WHERE source = ?1)`).bind(source)
   ]);
+  // A later load won meanwhile: this one's rows go too
+  const live = await env.DB.prepare(`SELECT version FROM ad_sanction_source WHERE source = ?`).bind(source).first<{ version: string }>();
+  if (live?.version !== version) {
+    await env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version = ?`).bind(source, version).run();
+    throw new Error(`${source}: a later load replaced this one`);
+  }
   return seen.size;
 }
 
@@ -398,10 +427,14 @@ export async function listsReady(db: D1Database, now = Date.now()): Promise<bool
   return (Number(r?.n) || 0) >= REQUIRED_LISTS.length;
 }
 
-/** OFAC's copy (the "ofac" source: SDN.CSV or SDN.XML): when it was loaded, and whether it is younger than OFAC_FRESH_DAYS. */
-export async function ofacState(db: D1Database, now = Date.now()): Promise<{ fresh: boolean; loadedAt: string | null; names: number }> {
-  const r = await db.prepare(`SELECT loaded_at, names FROM ad_sanction_source WHERE source = 'ofac'`).first<{ loaded_at: string; names: number }>();
-  return { fresh: !!r && r.loaded_at > nowIso(now - OFAC_FRESH_DAYS * DAY_MS), loadedAt: r?.loaded_at ?? null, names: Number(r?.names) || 0 };
+/** OFAC's copy (its names and its aliases): the older of the two loads, and whether both are younger than OFAC_FRESH_DAYS. */
+export async function ofacState(db: D1Database, now = Date.now()): Promise<{ fresh: boolean; loadedAt: string | null; stale: string[]; lists: Record<string, { loadedAt: string; names: number }> }> {
+  const { results } = await db.prepare(`SELECT source, loaded_at, names FROM ad_sanction_source WHERE source IN ('ofac', 'ofac_alt')`).all<{ source: string; loaded_at: string; names: number }>();
+  const lists = Object.fromEntries((results ?? []).map((r) => [r.source, { loadedAt: r.loaded_at, names: Number(r.names) || 0 }]));
+  const cut = nowIso(now - OFAC_FRESH_DAYS * DAY_MS);
+  const stale = OFAC_LISTS.filter((s) => !lists[s] || lists[s].loadedAt <= cut);
+  const loaded = OFAC_LISTS.map((s) => lists[s]?.loadedAt).filter(Boolean).sort() as string[];
+  return { fresh: !stale.length, loadedAt: loaded.length === OFAC_LISTS.length ? loaded[0] : null, stale, lists };
 }
 
 /** Daily (the sanctions cron): an admin email while OFAC's copy is missing or stale. Launches go on meanwhile. */
@@ -412,19 +445,37 @@ export async function ofacStaleAlert(env: Pick<Env, "DB"> & Partial<Pick<Env, "A
     env as any,
     "ads_ofac_stale",
     "Ads: OFAC list stale",
-    `<p>OFAC's SDN list ${s.loadedAt ? `was last loaded ${escape(s.loadedAt.slice(0, 16).replace("T", " "))} UTC, more than ${OFAC_FRESH_DAYS} days ago` : "was never loaded"}. Launches go on with the EU, UN and UK lists; the last OFAC copy still screens.</p><p>Push a fresh copy from a laptop or CI: <code>node scripts/ofac-push.mjs</code> (OFAC refuses Cloudflare's connections, so Workers can't fetch it).</p>`,
+    `<p>OFAC's SDN list (${s.stale.map((x) => (x === "ofac" ? "names" : "aliases")).join(" and ")}) ${s.stale
+      .map((x) => (s.lists[x] ? `${x === "ofac" ? "SDN.CSV" : "ALT.CSV"} was last loaded ${escape(s.lists[x].loadedAt.slice(0, 16).replace("T", " "))} UTC, more than ${OFAC_FRESH_DAYS} days ago` : `${x === "ofac" ? "SDN.CSV" : "ALT.CSV"} was never loaded`))
+      .join("; ")}. Launches go on with the EU, UN and UK lists; the last OFAC copy still screens.</p><p>Push a fresh copy from a laptop or CI: <code>node scripts/ofac-push.mjs</code> (OFAC refuses Cloudflare's connections, so Workers can't fetch it).</p>`,
     20 * 3600_000
   );
 }
 
-/** A list's file pushed by an admin (OFAC's: scripts/ofac-push.mjs), loaded like a download. */
-export async function loadSanctionText(env: Pick<Env, "DB">, source: string, text: string, now = Date.now()): Promise<number> {
+/** The lines of a pushed file (walked, not split into one big array). */
+async function* textLines(text: string): AsyncGenerator<string> {
+  for (let at = 0; at < text.length; ) {
+    let end = text.indexOf("\n", at);
+    if (end < 0) end = text.length;
+    yield text.slice(at, end > at && text[end - 1] === "\r" ? end - 1 : end);
+    at = end + 1;
+  }
+}
+
+/** OFAC's file pushed by an admin (scripts/ofac-push.mjs), loaded like a
+ *  download: SDN.CSV as "ofac", ALT.CSV as "ofac_alt", or SDN.XML as
+ *  "ofac", which fills both (its names as SDN.CSV's, its aliases as
+ *  ALT.CSV's, so the counts stay comparable). */
+export async function loadSanctionText(env: Pick<Env, "DB">, source: string, text: string, now = Date.now()): Promise<Record<string, number>> {
   if (!(OFAC_LISTS as readonly string[]).includes(source)) throw new Error("Only OFAC's lists are pushed (ofac: SDN.CSV or SDN.XML; ofac_alt: ALT.CSV); the others load from their sources.");
-  return loadSanctionList(env, source, now, () =>
-    (async function* () {
-      for (const l of text.split(/\r?\n/)) yield l;
-    })()
-  );
+  if (/^\uFEFF?\s*</.test(text.slice(0, 200))) {
+    if (source !== "ofac" || !/<sdnList\b/.test(text.slice(0, 2000))) throw new Error("An XML file is OFAC's SDN.XML, pushed as ofac.");
+    return {
+      ofac: await loadSanctionList(env, "ofac", now, () => textLines(text), (l) => ofacXmlNames(l, false), "xml"),
+      ofac_alt: await loadSanctionList(env, "ofac_alt", now, () => textLines(text), (l) => ofacXmlNames(l, true), "xml")
+    };
+  }
+  return { [source]: await loadSanctionList(env, source, now, () => textLines(text)) };
 }
 
 /** List names that contain every word of this name, or whose own words are

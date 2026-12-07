@@ -56,6 +56,8 @@ const OAUTH: Record<OAuthNetwork, { label: string; origins: string[]; callback: 
 /** The callbacks' paths (worker.ts) */
 export const ADS_OAUTH_PATHS = Object.values(OAUTH).map((o) => o.callback);
 const STATE_MS = 10 * 60_000;
+/** A pushed sanctions file (sanctions-upload), at most (characters) */
+const UPLOAD_MAX = 34_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor: { userId: string; label: string }): Promise<Response | null> {
@@ -89,6 +91,8 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
   if (path === "/admin/api/ads/tick" && method === "POST") return json(await adsTick(e));
 
   if (path === "/admin/api/ads/campaign" && method === "POST") {
+    // OFAC's SDN.XML is the largest body (about 30 MB): anything far past it isn't read
+    if (Number(request.headers.get("content-length") || 0) > UPLOAD_MAX + 1_000_000) return json({ error: "Too large" }, 413);
     const b = (await request.json().catch(() => ({}))) as Record<string, any>;
     const action = String(b.action || "");
     if (action === "sanctions-load") {
@@ -98,12 +102,21 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     if (action === "sanctions-upload") {
       // OFAC's file from outside Workers (its servers refuse Cloudflare): loaded like a download, then everyone with ads screened again
       const text = typeof b.text === "string" ? b.text : "";
-      if (!text || text.length > 40_000_000) return json({ error: "source (ofac: SDN.CSV or SDN.XML; ofac_alt: ALT.CSV) and text (the file, at most 40 MB)" }, 400);
+      if (!text || text.length > UPLOAD_MAX) return json({ error: `source (ofac: SDN.CSV or SDN.XML; ofac_alt: ALT.CSV) and text (the file, at most ${UPLOAD_MAX / 1_000_000} MB)` }, 400);
+      let loaded: Record<string, number>;
       try {
-        const names = await loadSanctionText(env, String(b.source || ""), text);
-        return json({ source: b.source, names, screened: await screenAll(env) });
+        loaded = await loadSanctionText(env, String(b.source || ""), text);
       } catch (err) {
         return json({ error: String((err as Error)?.message || err).slice(0, 300) }, 400);
+      }
+      // Kept with the admin's audit trail: which list, how many names, the file's hash
+      await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, 'POST', '/admin/api/ads/campaign', NULL, ?)`)
+        .bind(new Date().toISOString(), actor.label, JSON.stringify({ action: "sanctions-upload", source: b.source, loaded, bytes: text.length, sha256: await sha256Hex(text) }))
+        .run();
+      try {
+        return json({ source: b.source, loaded, screened: await screenAll(env) });
+      } catch (err) {
+        return json({ source: b.source, loaded, screenError: String((err as Error)?.message || err).slice(0, 300) });
       }
     }
     if (action === "kyc-decide") {

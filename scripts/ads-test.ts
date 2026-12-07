@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
+import { handleAdsAdmin } from "../src/capabilities/ads/ads-admin";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
@@ -93,7 +94,7 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
     INSERT INTO company_identity (company_id, name, organization, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'Acme B.V.', 'NL', '${now}');
     -- The founder verified who they are (ads-kyc.ts), and the sanctions lists are loaded (no one on them here)
     INSERT INTO ad_kyc (user_id, status, method, name, country, verified_at, updated_at) VALUES ('u1', 'verified', 'identity', 'Ada Lovelace', 'NL', '${now}', '${now}');
-    INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES ('ofac', 'v1', 1, '${now}'), ('ofac_alt', 'v1', 1, '${now}'), ('eu', 'v1', 1, '${now}'), ('uk', 'v1', 1, '${now}'), ('un', 'v1', 1, '${now}');
+    INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES ('ofac', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('ofac_alt', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('eu', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('uk', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('un', '2026-01-01T00:00:00.000Z', 1, '${now}');
   `);
   // The company's ad balance at the BV (ads-balance.ts), paid some days ago
   if (walletUsd) db.prepare(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'topup', ?, 'topup:cs_test', ?)`).run(walletUsd * 1_000_000, new Date(Date.now() - walletAgeDays * DAY).toISOString());
@@ -1228,7 +1229,7 @@ await test("KYC before the first campaign (a verified live Stripe Connect accoun
   assert.equal(await loadSanctionList(e, "eu", Date.now(), lines("Entity_Id;NameAlias_WholeName\n" + many((i) => `${i};Evil Corp ${i}x`)) as any), 250);
   assert.equal(await loadSanctionList(e, "uk", Date.now(), lines("Last Updated,x\nName 6,Name 1,Name 2,Name 3,Name 4,Name 5\n" + many((i) => `SMITH${i},John,,,,`)) as any), 250);
   assert.equal(await loadSanctionList(e, "un", Date.now(), lines(many((i) => `<INDIVIDUAL><FIRST_NAME>Ivan${i}</FIRST_NAME><SECOND_NAME>Petrov</SECOND_NAME></INDIVIDUAL>`)) as any), 250);
-  await assert.rejects(loadSanctionList(e, "ofac", Date.now(), lines("1,ONLY, One,x") as any), /only 1 names/);
+  await assert.rejects(loadSanctionList(e, "ofac", Date.now(), lines("1,ONLY, One,x") as any), /not OFAC's SDN.CSV/);
   assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_sanction_name WHERE source = 'ofac'`).get() as any).n, 250, "a broken download keeps the last list");
   assert.ok(await listsReady(e.DB));
   assert.equal((await screenName(e.DB, "Bad Person7"))[0].source, "ofac");
@@ -1272,35 +1273,81 @@ await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pu
   assert.equal(await ofacStaleAlert(e), false, "once a day");
   assert.equal(emails[0].subject, "Ads: OFAC list stale");
   assert.match(emails[0].html, /never loaded/);
-  // Pushed: SDN.CSV with a record over two lines (a quoted remark)
+  // Pushed: SDN.CSV with a record over two lines (a quoted remark) and OFAC's end-of-file mark
   const rows = Array.from({ length: 249 }, (_, i) => `${i},"PERSON${i}, Bad",individual,-0- ,"SDGT",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- `);
-  rows.push(`999,"NORTHWIND TRADING",-0- ,"RUSSIA-EO14024",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,"a.k.a. 'NW';\nLinked To: SOMEONE."`);
-  assert.equal(await loadSanctionText(e, "ofac", rows.join("\r\n")), 250);
+  rows.push(`999,"NORTHWIND TRADING",-0- ,"RUSSIA-EO14024",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,"a.k.a. 'NW';\nLinked To: SOMEONE."`, "\x1a");
+  assert.deepEqual(await loadSanctionText(e, "ofac", "﻿" + rows.join("\r\n")), { ofac: 250 });
   assert.equal((await screenName(e.DB, "Northwind Trading LLC"))[0].source, "ofac");
   assert.equal((await screenName(e.DB, "Bad Person7"))[0].name, "Bad PERSON7");
+  // The aliases (ALT.CSV) still missing: stale, and the email says which
+  assert.deepEqual((await ofacState(e.DB)).stale, ["ofac_alt"]);
+  d.db.exec(`DELETE FROM alert_log`);
+  emails.length = 0;
+  assert.equal(await ofacStaleAlert(e), true);
+  assert.match(emails[0].html, /ALT\.CSV was never loaded/);
+  // ALT.CSV
+  const alt = Array.from({ length: 250 }, (_, i) => `${i},${i},"aka","Wagner Group${i}x",-0- `).join("\n");
+  assert.deepEqual(await loadSanctionText(e, "ofac_alt", alt), { ofac_alt: 250 });
   assert.equal((await ofacState(e.DB)).fresh, true);
   d.db.exec(`DELETE FROM alert_log`);
   assert.equal(await ofacStaleAlert(e), false, "fresh: no alert");
-  // ALT.CSV
-  assert.equal(await loadSanctionText(e, "ofac_alt", Array.from({ length: 250 }, (_, i) => `${i},${i},"aka","Wagner Group${i}x",-0- `).join("\n")), 250);
-  // SDN.XML: names and aliases, entities decoded
+  // The wrong file for a list (ALT.CSV as ofac, SDN.CSV as ofac_alt, ids for names): refused, the copy stays
+  await assert.rejects(loadSanctionText(e, "ofac", alt), /not OFAC's SDN\.CSV/);
+  await assert.rejects(loadSanctionText(e, "ofac_alt", rows.join("\n")), /not OFAC's ALT\.CSV/);
+  await assert.rejects(loadSanctionText(e, "ofac", Array.from({ length: 300 }, (_, i) => `${i},"${100000 + i}",individual`).join("\n")), /without letters/);
+  // A stray quote that never closes: refused
+  await assert.rejects(loadSanctionText(e, "ofac", rows.join("\n") + `\n1000,"BROKEN,individual\n` + "x,".repeat(60_000)), /never ends/);
+  assert.equal((await screenName(e.DB, "Bad Person7"))[0].name, "Bad PERSON7");
+  // SDN.XML fills both: names as SDN.CSV's, aliases as ALT.CSV's (so a CSV push after it still compares)
   const xml = [`<?xml version="1.0" standalone="yes"?>`, `<sdnList xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">`];
-  for (let i = 0; i < 200; i++) xml.push(`<sdnEntry><uid>${i}</uid><firstName>Ivan${i}</firstName><lastName>PETROV</lastName><sdnType>Individual</sdnType>`, `<akaList><aka><uid>${1000 + i}</uid><type>a.k.a.</type><lastName>SMITH &amp; SONS${i}</lastName></aka></akaList></sdnEntry>`);
+  for (let i = 0; i < 250; i++) xml.push(`<sdnEntry><uid>${i}</uid><firstName>Ivan${i}</firstName><lastName>PETROV</lastName><sdnType>Individual</sdnType>`, `<akaList><aka><uid>${1000 + i}</uid><type>a.k.a.</type><lastName>SMITH &amp; SONS${i} &#x41;G</lastName></aka></akaList></sdnEntry>`);
   xml.push(`</sdnList>`);
-  assert.equal(await loadSanctionText(e, "ofac", xml.join("\n")), 400);
+  assert.deepEqual(await loadSanctionText(e, "ofac", xml.join("\n")), { ofac: 250, ofac_alt: 250 });
   assert.equal((await screenName(e.DB, "Ivan7 Petrov"))[0].source, "ofac");
-  assert.equal((await screenName(e.DB, "Smith & Sons7"))[0].name, "SMITH & SONS7");
+  assert.deepEqual({ ...(await screenName(e.DB, "Smith & Sons7"))[0] }, { source: "ofac_alt", name: "SMITH & SONS7 AG" });
+  await assert.rejects(loadSanctionText(e, "ofac_alt", xml.join("\n")), /pushed as ofac/);
+  assert.deepEqual(await loadSanctionText(e, "ofac", rows.join("\n")), { ofac: 250 });
   // Far fewer names than last time: the old copy stays
-  await assert.rejects(loadSanctionText(e, "ofac", rows.join("\n")), /last time 400/);
+  const more = Array.from({ length: 400 }, (_, i) => `${i},"MORE${i}, Bad",individual`);
+  assert.deepEqual(await loadSanctionText(e, "ofac", more.join("\n")), { ofac: 400 });
+  await assert.rejects(loadSanctionText(e, "ofac", more.slice(0, 300).join("\n")), /only 300 names \(last time 400\)/);
+  assert.equal((await screenName(e.DB, "Bad More350"))[0].source, "ofac");
+  assert.deepEqual(await loadSanctionText(e, "ofac", rows.concat(more.slice(0, 150)).join("\n")), { ofac: 400 });
   // Only OFAC's lists are pushed
   await assert.rejects(loadSanctionText(e, "eu", rows.join("\n")), /Only OFAC/);
+  // Two loads at once: the later one stays whole, the earlier one's rows go
+  const t0 = Date.now();
+  const slow = (async function* () {
+    for (const l of rows.concat(more.slice(0, 150))) {
+      await new Promise((r) => setTimeout(r, 0));
+      yield l;
+    }
+  })();
+  const early = loadSanctionList(e, "ofac", t0 + 1000, () => slow);
+  const late = await loadSanctionList(e, "ofac", t0 + 2000, () => (async function* () { for (const l of rows.concat(more.slice(0, 150))) yield l; })());
+  assert.equal(late, 400);
+  await assert.rejects(early, /a later load replaced this one/);
+  const live = d.db.prepare(`SELECT version FROM ad_sanction_source WHERE source = 'ofac'`).get() as any;
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_sanction_name WHERE source = 'ofac'`).get() as any).n, 400);
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_sanction_name WHERE source = 'ofac' AND version != ?`).get(live.version) as any).n, 0);
   // Stale after 7 days: the alert again, and the old copy still screens
   d.db.exec(`UPDATE ad_sanction_source SET loaded_at = '${new Date(Date.now() - 8 * DAY).toISOString()}' WHERE source = 'ofac'; DELETE FROM alert_log`);
   emails.length = 0;
   assert.equal(await ofacStaleAlert(e), true);
-  assert.match(emails[0].html, /more than 7 days ago/);
-  assert.equal((await screenName(e.DB, "Ivan7 Petrov"))[0].source, "ofac");
+  assert.match(emails[0].html, /SDN\.CSV was last loaded .* more than 7 days ago/);
+  assert.equal((await screenName(e.DB, "Bad Person7"))[0].source, "ofac");
   assert.ok(await listsReady(e.DB));
+  // The admin's action: the file, the audit line, everyone screened again
+  const admin = (body: unknown) => handleAdsAdmin(new Request("https://openpolsia.com/admin/api/ads/campaign", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), e, new URL("https://openpolsia.com/admin/api/ads/campaign"), { userId: "u1", label: "token:t1" });
+  const ok = await (await admin({ action: "sanctions-upload", source: "ofac_alt", text: alt }))!.json();
+  assert.deepEqual({ loaded: ok.loaded, screened: ok.screened }, { loaded: { ofac_alt: 250 }, screened: { screened: 1, hits: 0 } });
+  const audit = d.db.prepare(`SELECT actor, detail FROM admin_audit ORDER BY rowid DESC LIMIT 1`).get() as any;
+  assert.equal(audit.actor, "token:t1");
+  assert.match(audit.detail, /"action":"sanctions-upload","source":"ofac_alt","loaded":\{"ofac_alt":250\},"bytes":\d+,"sha256":"[0-9a-f]{64}"/);
+  const bad = await admin({ action: "sanctions-upload", source: "uk", text: alt });
+  assert.equal(bad!.status, 400);
+  assert.match((await bad!.json()).error, /Only OFAC/);
+  assert.equal((await admin({ action: "sanctions-upload", source: "ofac" }))!.status, 400);
 });
 
 // ---------- Status and the stubs ----------

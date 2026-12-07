@@ -66,7 +66,8 @@ for (const f of FILES) {
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok || out.error) throw new Error(`${f.source}: ${res.status} ${out.error || ""}`);
-    console.log(`${f.source}: ${out.names} names loaded; screened ${out.screened?.screened ?? 0}, possible matches ${out.screened?.hits ?? 0}`);
+    const loaded = Object.entries(out.loaded || {}).map(([s, n]) => `${s} ${n} names`).join(", ");
+    console.log(`${f.file}: loaded ${loaded}; ${out.screenError ? `screening failed: ${out.screenError}` : `screened ${out.screened?.screened ?? 0}, possible matches ${out.screened?.hits ?? 0}`}`);
   } catch (e) {
     failed = true;
     console.error(String(e?.message || e));
