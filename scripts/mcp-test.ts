@@ -6004,7 +6004,9 @@ await test("skills: they name only tools of the mcp scope, the account and the a
 await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
-    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/],
+    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
+      // For someone else, then hand it over (for-someone-else.md)
+      /No live payments \(`setupPayments`\)/, /Never make an account, sign in or accept terms or a consent screen for them/, /`members` action "transfer"/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /adds the opt-out line/, /`outreach: true`/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],

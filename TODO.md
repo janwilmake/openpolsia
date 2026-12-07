@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 8 Dec 2026 (recipe batch D; Sign in with Google for apps; multiplayer step 1; pricing merged, inert until the switch).
+What waits on whom. Updated by Claude at the end of every work session; last update 8 Dec 2026 (recipe batch D; Sign in with Google for apps; multiplayer step 1; pricing merged, inert until the switch; the handover recipe).
 
 ## ADS (top priority, Jan)
 
@@ -160,6 +160,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 8 Dec: recipe "Start a business for someone else, then hand it over" (this PR): `skills/start-my-business/for-someone-else.md` (live in the meeting, nothing in the maker's name, `members` invite then transfer, the new owner's first steps, a message to send, the limits), a pointer in start-my-business and client-work, `businessFit`: handover moved from the agencies' gaps to covered, eval `skill-start-my-business-handover`. Still a gap in `businessFit` though shipped in #232: seats (left for Jan).
 - 7 Dec: multiplayer step 1 built (#232, in review): owner, admin and member per company (one permission check for every tool, page and link), the `members` tool (invite by email, revoke, remove, leave, role), invite and transfer pages, ownership transfer (the agency handover), attribution in the company's log; docs, terms and privacy lines; `node scripts/check.mjs members`.
 - 7 Dec: Sign in with Google for apps ([#230](https://github.com/janwilmake/openpolsia/pull/230)): a login broker on our Google client (state + PKCE + nonce, only hosts the company serves, a 2-minute single-use token per app environment checked by AppGateway, nothing kept), `"auth": {"google": true}` in openpolsia.json, `handleAuth`/`getUser` in the app helper with email sign-in links beside it, the recipe `skills/start-my-business/customer-login.md` (tested as written), /privacy (processor), `check:app-auth`. Security review fixes: the return path pinned to /auth/callback, the token bound to the browser (a sealed state cookie, only its hash in the token), sessions count for POSTs only from the app's own pages (apps are same-site to each other), email links same-origin, throttled per visitor and app and single-use, sign out by POST, `setAppEnabled` signOutUsers; client-work's CMS and portal now use this login (one implementation).
 - 7 Dec: recipe batch D (#231, in review): a new skill, client-work, with tested templates: a CMS (the client edits `{{blocks}}` at /admin), a review box on previews (comments and Approve, emailed to the founder), proposals with click-to-sign (simple electronic signature: typed name, time, IP hash, browser, SHA-256 of the text, a copy to both, a deposit link), a monthly client report (a scheduled task that puts the email in the founder's approvals), a customer portal (orders, downloads, Stripe invoices, the billing portal). One shared magic-link login. No platform change: previews were already reachable by their secret link. Open: there is no tool to give a preview a new address (a reviewer can't be cut off except by closing the review).

@@ -42,3 +42,7 @@ When the founder reports to a client every month: monthly.md. Once in the chat, 
 ## Customers log in
 
 When customers should find their orders, downloads, bookings or invoices themselves: portal.md, in the app that holds that data.
+
+## A business for a client to own
+
+When the founder starts a whole business for a client and hands it over: the start-my-business skill (its part "For someone else").

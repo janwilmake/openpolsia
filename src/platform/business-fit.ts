@@ -10,6 +10,8 @@
 // another service), and "Companion tools": official vendor MCP servers with
 // hosted URLs, each checked on the vendor's own page that day. Only those
 // are here; nothing invented. Many are labelled beta by their vendors.
+// Since then: handover (ownership transfer, #232) moved from the agencies'
+// gaps to what is covered (8 Dec 2026).
 //
 // The type is picked by the model from the list (businessFit without type
 // returns it), never by keyword matching here. What a founder's agent
@@ -170,7 +172,6 @@ export const GAPS: Record<string, Gap> = Object.fromEntries(
     g("linkedin-messages", "LinkedIn messages", "elsewhere"),
     // Running the company
     g("seats", "Team seats and roles", "platform", ["clickup", "asana"], { status: "planned (multiplayer)" }),
-    g("handover", "Handing a company to a client (ownership transfer)", "platform", [], { status: "planned (multiplayer)", meanwhile: "the repo clone link" }),
     g("white-label", "White label (a brand per agency)", "platform"),
     g("agency-pricing", "Agency pricing for many companies", "platform", [], { status: "a decision" }),
     g("review-links", "Client review and approval of previews", "recipe", ["clickup", "asana"], { meanwhile: "comments and approval on the preview: the client-work skill (review.md)" }),
@@ -211,7 +212,8 @@ export const COVERED: Record<string, string> = {
   posting: "Posts on LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord, on approval",
   ai: "AI models, PDFs and screenshots in apps",
   analytics: "Cookie-free analytics per channel, SEO basics",
-  routines: "Weekly review, routines, approval cards"
+  routines: "Weekly review, routines, approval cards",
+  handover: "Start a company for a client, then hand it over: members invite, then transfer (the start-my-business skill, for-someone-else.md)"
 };
 
 /** Every type gets these. */
@@ -246,8 +248,8 @@ const nonprofit = t("Nonprofits and associations");
 
 /** The 57 types (research/business-types.md, 7 Dec 2026), and "other". */
 export const BUSINESS_TYPES: BusinessType[] = [
-  agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email"], ["cms", "handover", "agency-pricing", "white-label", "seats"]),
-  agency("agency-ai", "AI and automation agency", "yellow", ["ai", "invoices"], ["client-tools", "queues", "vector-index", "document-processing", "handover"]),
+  agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email", "handover"], ["cms", "agency-pricing", "white-label", "seats"]),
+  agency("agency-ai", "AI and automation agency", "yellow", ["ai", "invoices", "handover"], ["client-tools", "queues", "vector-index", "document-processing"]),
   agency("agency-social", "Social media agency", "yellow", ["posting", "invoices"], ["social-networks", "media-generation", "content-calendar"], "red for B2C brands that live on Instagram and TikTok"),
   agency("agency-ads", "Performance and ads agency", "red", ["invoices"], ["ads", "client-report"]),
   agency("agency-email", "Email marketing agency", "red", ["newsletter", "app-email", "invoices"], ["sequences"]),
