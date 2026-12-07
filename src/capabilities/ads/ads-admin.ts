@@ -7,7 +7,7 @@
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
-//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}
+//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -40,7 +40,7 @@ import {
 } from "./ads";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
-import { invoiceCompany } from "./ads-balance";
+import { createTopUp, invoiceCompany } from "./ads-balance";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -84,6 +84,12 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     if (action === "probe") {
       // Microsoft: who the signed-in user is and what it may use (nothing changed)
       return json(await msProbe(e));
+    }
+    if (action === "topup") {
+      // A payment link for the company's owner to add money to its ad balance (as adBalance topup; for checks)
+      const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
+      if (!company) return json({ error: "No such company" }, 404);
+      return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin }));
     }
     if (action === "invoice") {
       // A company's invoice for a month now (the cron does it in the first days of the next month)
