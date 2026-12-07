@@ -118,6 +118,8 @@ let tw: {
   running: { sid: string; status: string; start_time: string; direction?: string; parent_call_sid?: string }[];
   buyTimeout: boolean;
   lostAccount?: boolean;
+  tokenOnlyInList?: boolean;
+  createdName?: string;
 };
 function resetTwilio() {
   tw = {
@@ -160,16 +162,20 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const isSub = user === SUB && pass === SUB_TOKEN;
   const isKey = user === "SK" + "c".repeat(32) && pass === "restricted-key-secret-xyz";
   if (url.hostname === "api.twilio.com") {
-    if (p === "/2010-04-01/Accounts.json" && req.method === "GET") return Response.json({ accounts: tw.lostAccount ? [{ sid: SUB, friendly_name: form.get("FriendlyName"), status: "active" }] : [] });
+    if (p === "/2010-04-01/Accounts.json" && req.method === "GET") {
+      const name = tw.createdName || (tw.lostAccount ? form.get("FriendlyName") : null);
+      return Response.json({ accounts: name && name === form.get("FriendlyName") ? [{ sid: SUB, friendly_name: name, status: "active", ...(tw.tokenOnlyInList ? { auth_token: SUB_TOKEN } : {}) }] : [] });
+    }
     if (p === "/2010-04-01/Accounts.json" && req.method === "POST") {
       if (!isMain) return bad(401, "auth");
       if (tw.failStep === "account") return bad(500, "down");
-      return Response.json({ sid: SUB, auth_token: SUB_TOKEN, status: "active", friendly_name: form.get("FriendlyName") });
+      tw.createdName = form.get("FriendlyName")!;
+      return Response.json({ sid: SUB, ...(tw.tokenOnlyInList ? {} : { auth_token: SUB_TOKEN }), status: "active", friendly_name: form.get("FriendlyName") });
     }
     if (p === `/2010-04-01/Accounts/${SUB}.json`) {
       if (!isMain) return bad(401, "only the main key manages accounts");
       if (req.method === "POST" && form.get("Status")) tw.accountStatus = form.get("Status")!;
-      return Response.json({ sid: SUB, auth_token: SUB_TOKEN, status: tw.accountStatus });
+      return Response.json({ sid: SUB, ...(tw.tokenOnlyInList ? {} : { auth_token: SUB_TOKEN }), status: tw.accountStatus });
     }
     if (!p.startsWith(`/2010-04-01/Accounts/${SUB}/`)) return bad(404, "no such account");
     if (!isSub && !(isKey && /\/(Calls|Recordings|Messages)/.test(p))) return bad(401, "subaccount credentials expected");
@@ -402,6 +408,15 @@ await test("phone on: a setup that stopped continues where it stopped; a key pol
   assert.ok((await enablePhone(envOf(lost.d1), "c1")).ok);
   assert.equal(callsTo(/Accounts\.json$/, "POST").length, 0);
   assert.equal((await phoneAccount(lost.d1, "c1"))!.account_sid, SUB);
+  // Twilio's answer to the create (and the fetch) without the auth token: the SID kept, the token from the list
+  resetTwilio();
+  tw.tokenOnlyInList = true;
+  const nt = freshDb();
+  const ntr = await enablePhone(envOf(nt.d1), "c1");
+  assert.ok(ntr.ok, JSON.stringify(ntr));
+  assert.equal(callsTo(/Accounts\.json$/, "POST").length, 1);
+  assert.equal((await phoneAccount(nt.d1, "c1"))!.account_sid, SUB);
+  assert.equal((await phoneAccount(nt.d1, "c1"))!.status, "active");
   // Twilio down at the first step: the claim is let go, so a retry may make it
   resetTwilio();
   tw.failStep = "account";

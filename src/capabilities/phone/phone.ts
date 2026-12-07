@@ -31,7 +31,7 @@ import type { Env } from "../../platform/types";
 import { getPlan, isInactive } from "../../platform/plan";
 import { seal, open } from "../../platform/secrets";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
-import { companyBrand, brandOf } from "../../platform/brand";
+import { companyBrand, brandOf, ALL_BRANDS } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import { chargeWallet, companyCap, walletNumbers, MICROS, money } from "../payments/wallet";
 import { walletCheck } from "../payments/wallet-stripe";
@@ -294,23 +294,32 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
       if (!claim.meta?.changes) return { ok: false, error: "Phone is being set up already; try again in a few minutes." };
       let a: any;
       try {
-        // One made before whose answer was lost: found by its name, not made twice
+        // One made before whose answer was lost: found by its name (under
+        // either brand: a company's brand may differ from when it was made),
+        // not made twice
         const name = `${(await companyBrand(env.DB, companyId)).name} company ${companyId}`.slice(0, 64);
-        const had = (await twilioList(main, `${TWILIO_HOSTS.api}/Accounts.json`, "accounts", { FriendlyName: name, PageSize: 20 }, 20)).find((x) => x?.friendly_name === name && x?.status !== "closed");
-        a = had?.sid ? await twilio(main, "GET", `${acct(had.sid)}.json`) : await twilio(main, "POST", `${TWILIO_HOSTS.api}/Accounts.json`, { FriendlyName: name });
-        if (!a?.sid || !a?.auth_token) throw new TwilioError(500, null, "Twilio made no subaccount.");
+        a = await findSubaccount(main, companyId);
+        if (!a) a = await twilio(main, "POST", `${TWILIO_HOSTS.api}/Accounts.json`, { FriendlyName: name });
+        if (!/^AC[0-9a-f]{32}$/.test(String(a?.sid))) throw new TwilioError(500, null, "Twilio made no subaccount.");
       } catch (e) {
         await env.DB.prepare(`UPDATE phone_account SET account_sid = NULL WHERE company_id = ? AND account_sid = 'pending:' || company_id`).bind(companyId).run();
         throw e;
       }
-      await update(env.DB, companyId, { account_sid: a.sid, auth_token_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) }, now);
+      // Its SID kept at once; its token too when Twilio gave it (an API key gets none)
+      await update(env.DB, companyId, { account_sid: a.sid, auth_token_sealed: a.auth_token ? await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) : null }, now);
       row = (await phoneAccount(env.DB, companyId))!;
     }
     let creds = await subCreds(env, row);
     if (!creds) {
-      // The token couldn't be opened (rotated platform secret): fetch it again
-      const a = await twilio(main, "GET", `${acct(row.account_sid!)}.json`);
-      if (!a?.auth_token) throw new TwilioError(500, null, "Twilio gave no auth token for the subaccount.");
+      // No token yet (Twilio's answer to the create may lack it), or it
+      // can't be opened after a rotated platform secret: the account read
+      // again, then the list (which carries it)
+      let a = await twilio(main, "GET", `${acct(row.account_sid!)}.json`).catch(() => null);
+      if (!a?.auth_token) a = (await findSubaccount(main, companyId, row.account_sid!)) || a;
+      if (!a?.auth_token) {
+        console.error("phone: no subaccount auth token in Twilio's answers", companyId, Object.keys(a || {}).join(","));
+        throw new TwilioError(500, null, "Twilio gave no auth token for the subaccount.");
+      }
       await update(env.DB, companyId, { auth_token_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) }, now);
       row = (await phoneAccount(env.DB, companyId))!;
       creds = (await subCreds(env, row))!;
@@ -337,6 +346,19 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
     return { ok: false, error: `Setting up phone stopped: ${String((e as Error)?.message || e).slice(0, 300)} Try again; it continues where it stopped.` };
   }
   return { ok: true, row: (await phoneAccount(env.DB, companyId))! };
+}
+
+/** The company's subaccount at Twilio (not closed), by its SID or by the
+ *  name it was made with under any brand ("<brand> company <id>"); the
+ *  list's entries carry the auth token. */
+async function findSubaccount(main: TwilioCreds, companyId: string, sid?: string): Promise<any | null> {
+  for (const brand of ALL_BRANDS) {
+    const name = `${brand.name} company ${companyId}`.slice(0, 64);
+    const list = await twilioList(main, `${TWILIO_HOSTS.api}/Accounts.json`, "accounts", { FriendlyName: name, PageSize: 20 }, 20);
+    const hit = list.find((x) => x?.status !== "closed" && (sid ? x?.sid === sid : x?.friendly_name === name));
+    if (hit?.sid) return hit;
+  }
+  return null;
 }
 
 /** Inheritance off; our countries' ordinary numbers on, every high-risk
