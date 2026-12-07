@@ -649,14 +649,14 @@ await test("metadata: protected resource (both paths) and authorization server",
     const prm = (await (await call(ORIGIN + p)).json()) as any;
     assert.equal(prm.resource, MCP_URL);
     assert.deepEqual(prm.authorization_servers, [ORIGIN]);
-    assert.deepEqual(prm.scopes_supported, ["full"]);
+    assert.deepEqual(prm.scopes_supported, ["full", "offline_access"]);
   }
   const as = (await (await call(ORIGIN + "/.well-known/oauth-authorization-server")).json()) as any;
   assert.equal(as.issuer, ORIGIN);
   assert.deepEqual(as.code_challenge_methods_supported, ["S256"]);
   assert.equal(as.registration_endpoint, ORIGIN + "/oauth/register");
   assert.equal(as.client_id_metadata_document_supported, true);
-  assert.deepEqual(as.scopes_supported, ["full"]);
+  assert.deepEqual(as.scopes_supported, ["full", "offline_access"]);
   assert.equal((await call(MCP_URL)).status, 405, "GET /mcp");
 });
 
