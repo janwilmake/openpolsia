@@ -319,7 +319,7 @@ function phonePage(): string {
     ${clientCards(pick("/claude"))}
     <h2>In another app</h2>
     <p>The Gemini app: add it at gemini.google.com in your phone's browser (Settings → Connected Apps → add a custom app, paste the connector URL). US only, for now.</p>
-    <p class="note">Every other AI: <a href="/agents">all clients</a>.</p>
+    <p class="note">Every other AI: <a href="/agents">all clients</a>. Rather talk it through? <a href="/call">A free 20-minute call with Jan</a>, who makes OpenPolsia.</p>
   </div></section>
 ${section({ h2: "Questions", body: faqBlock(faq) })}`;
   const description = "Run your company from your phone: text it through Pally or Poke, talk to it in the Claude app, or use Gemini. Website, email, payments and your own domain.";
