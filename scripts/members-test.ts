@@ -18,7 +18,10 @@
 // both brands; a deleted company's team. Step 2 (migration 0085): the
 // company's activity (each change through MCP, also refused ones, never
 // reads; uploads, links, pages) and who sees it (the members tool's
-// "activity"); who proposed and who decided a card.
+// "activity"); who proposed and who decided a card. Step 3: who approves
+// which card (cardApprover: money and the live Stripe account the owner,
+// the rest an admin; members propose), a colleague's own email
+// (memberSender: internal, no reply needed, no routine).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -35,7 +38,8 @@ import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools"
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
-import { cardView } from "../src/mcp/mcp-apps";
+import { OWNER_CARD_ACTIONS, cardApprover, cardView } from "../src/mcp/mcp-apps";
+import { handleInboundMail, memberSender } from "../src/capabilities/email/inbound-mail";
 import { AUDIT_DAYS, pruneAudit, recordAudit } from "../src/platform/audit";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -569,6 +573,18 @@ await test("cards: the proposer is the person whose call made it, also with two 
   assert.deepEqual([f.decided_by, f.decided_via], ["owner@example.com", "mcp"]);
 });
 
+// ---------- Approval permissions (step 3) ----------
+
+await test("who approves which card: money and the live Stripe account the owner; posts, replies, decisions, the newsletter, restores, clone links an admin", () => {
+  for (const a of ["stripe_live_request", "stripe_onboard", "stripe_app_rule", "stripe_branding_live", "ads_campaign"]) assert.equal(cardApprover(card("x", a) as any), "owner", a);
+  assert.deepEqual([...OWNER_CARD_ACTIONS].sort(), [...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION].sort());
+  for (const a of ["", "newsletter_send", "restore_app_db", "repo_clone_link", "allow_script_without_undo", "add_secret"]) assert.equal(cardApprover(card("x", a) as any), "admin", a);
+  const post = { ...card("p", ""), kind: "post", payload: { text: "hi", channels: ["x"] } };
+  assert.equal(cardApprover(post as any), "admin");
+  assert.equal(cardView(card("x", "stripe_live_request") as any, ORIGIN).approver, "owner");
+  assert.equal(cardView(post as any, ORIGIN).approver, "admin");
+});
+
 // ---------- Roles ----------
 
 await test("role: only the owner; an admin then manages settings and invites members (not admins)", async () => {
@@ -602,10 +618,52 @@ await test("an admin can't approve or edit any card on the live Stripe account (
   assert.deepEqual(decided.map((d) => [d.cardId, d.input.action, d.by]), [["k_onb", "reject", "bob@example.com"]], "the DO is told who decided");
   // A plain card an admin decides
   assert.equal((await tool(bob.token, "decideCard", { id: "k_post", decision: "approve", company: "acme" })).isError, false);
+  // pendingApprovals tells an admin's agent which go to the owner
+  cards.c1.push(card("k_ads", "ads_campaign"));
+  const list = await tool(bob.token, "pendingApprovals", { company: "acme" });
+  assert.match(list.data.text, /works as an admin here: cards marked "Only the owner approves it" go to the owner/);
+  assert.equal((list.data.text.match(/Only the owner approves it\./g) || []).length, 4, "the three Stripe cards left and the ad campaign");
+  const ads = await tool(bob.token, "decideCard", { id: "k_ads", decision: "approve", company: "acme" });
+  assert.match(JSON.stringify(ads.data), /paid from the owner's ad balance/);
   // The owner's verification card: approved as before
   assert.equal((await tool(owner.token, "decideCard", { id: "k_brand", decision: "approve", company: "acme" })).isError, false);
   assert.ok(decided.some((d) => d.cardId === "k_brand" && d.input.action === "approve" && d.by === "owner@example.com"));
   cards.c1 = [];
+});
+
+await test("a colleague's own email (DMARC passed): internal mail, no reply waits, no routine; a stranger's or a failed check stays a customer's", async () => {
+  const stored: any[] = [];
+  const env2: any = {
+    DB,
+    BETTER_AUTH_SECRET: SECRET,
+    COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => (stored.push(await r.json()), Response.json({ id: "em_" + stored.length })) }) }
+  };
+  const headers = { get: () => null } as any;
+  const mail = (from: string, dmarc = "pass") => ({
+    from,
+    fromHeaders: [from],
+    envelopeFrom: from,
+    resendFrom: from,
+    authentication: { dmarc },
+    to: "acme@openpolsia.app",
+    subject: "Hi",
+    text: "Can you ship the page today?",
+    headers,
+    messageId: "<m@x>",
+    references: ""
+  });
+  const company = { id: "c1", slug: "acme", user_id: "u1" };
+  // bob is an admin of Acme now (role, above)
+  assert.equal(await memberSender(DB, "c1", mail("bob@example.com") as any), "bob@example.com");
+  await handleInboundMail(env2, company, mail("bob@example.com") as any);
+  assert.deepEqual([stored[0].origin, stored[0].needs_reply, stored[0].contact], ["member", false, undefined]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM daily_cap WHERE kind LIKE 'routine%'`)[0].n, 0, "no routine fired");
+  await handleInboundMail(env2, company, mail("bob@example.com", "fail") as any);
+  assert.deepEqual([stored[1].origin, stored[1].needs_reply], ["external", true], "DMARC failed: anyone could have sent it");
+  await handleInboundMail(env2, company, mail("dave@example.com") as any);
+  assert.deepEqual([stored[2].origin, stored[2].needs_reply], ["external", true], "dave isn't in Acme");
+  await handleInboundMail(env2, company, mail("owner@example.com") as any);
+  assert.equal(stored[3].origin, "founder");
 });
 
 await test("a member replaces no secret: uploadSecretLink refuses an existing name, and a member's link never overwrites one made meanwhile", async () => {

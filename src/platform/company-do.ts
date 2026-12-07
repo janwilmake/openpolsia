@@ -1342,8 +1342,9 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec(
         "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
-        // sent | founder | external (from outside: untrusted for the AI)
-        ["sent", "founder", "external"].includes(body.origin || "") ? body.origin : "external",
+        // sent | founder | member (a colleague: internal, still untrusted
+        // text for the AI) | external (from outside: untrusted for the AI)
+        ["sent", "founder", "member", "external"].includes(body.origin || "") ? body.origin : "external",
         body.needs_reply ? 1 : 0,
         now,
         typeof body.auth === "string" ? body.auth.slice(0, 200) : null,

@@ -53,6 +53,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] **Stores, your login needed** (Claude has the values): Gemini Connected Apps form, Perplexity connector form, Meta Muse, ClawHub publish script, Kimi, Rakazo, n8n template. Later: Copilot Studio, awesome-copilot.
 - [ ] **Listings**: check the MCP Bundles page is published; tick "tested in Cline" ([cline#4515](https://github.com/cline/mcp-marketplace/issues/4515)); awesome-claude-code form opens 20 Dec ([distribution-plan.md](research/distribution-plan.md)).
 - [ ] **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
+- [ ] **Team approvals** (multiplayer step 3, [multiplayer-and-team.md](research/multiplayer-and-team.md)), built conservatively, decide: admins approve live payments and ad campaigns up to a per-member limit (doc: e.g. €500; now the owner only)? Members decide posts and email replies (doc's table; now admins)? A colleague's DMARC-passed email starts the founder_email routine (now internal mail, no routine)?
 - [ ] **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
 
 ## Claude
@@ -61,7 +62,6 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] End-to-end tries: Google sign-in on a Firmkit app; the agency flow in live mode with a second Google account; `add-meetings` in a real browser with a host and the waiting room.
 - [ ] Skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet).
 - [ ] Delete the preview app `rcp-survey` in the Firmkit company (a batch A test app; `deleteApp` refused: 3 deletes per run).
-- [ ] Multiplayer steps 2–3: attribution and audit, approval permissions ([multiplayer-and-team.md](research/multiplayer-and-team.md)).
 - [ ] Recipe batch B (customer list, shop, bookkeeping, brand kit) ([tools-roi.md](research/tools-roi.md)).
 - [ ] VAT for founders' sales (Stripe Tax, OSS report); newsletter sequences ([business-types.md](research/business-types.md)).
 - [ ] Early January: check the first real monthly fee check for December (cron, /admin/metrics), and a test dispute lost after its month ended ([fee-refund-test.md](research/fee-refund-test.md)).
