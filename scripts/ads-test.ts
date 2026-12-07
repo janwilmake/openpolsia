@@ -283,6 +283,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (url.hostname === "bingadsreports.blob.core.windows.net") return new Response(zipOf("report.csv", `\uFEFF"CampaignId","Spend","Impressions","Clicks","Conversions"\n"5551","12.50","300","9","1"\n`));
   if (url.hostname === "api.stripe.com") {
     assert.equal(req.headers.get("authorization"), "Bearer sk_test_bv");
+    assert.equal(req.headers.get("stripe-version"), "2025-03-31.basil");
     const f = new URLSearchParams(req.method === "POST" ? body : url.search.slice(1));
     stripe.calls.push({ method: req.method, path: url.pathname, form: f, key: req.headers.get("idempotency-key") });
     const p = url.pathname;
@@ -303,8 +304,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "/v1/invoices/in_1/lines") return Response.json({ data: [] });
     if (p === "/v1/invoices/in_1" && req.method === "GET") return Response.json({ id: "in_1", status: "draft", customer: "cus_bv1" });
     if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {} });
-    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, tax: 210 });
-    if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, tax: 210 });
+    if (p === "/v1/invoiceitems" && req.method === "GET") return Response.json({ data: [], has_more: false });
+    if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, total_excluding_tax: 1100 });
+    if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, total_excluding_tax: 1100 });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
   if (url.hostname === "api.resend.com") return Response.json({ id: "em_1" });
@@ -1081,7 +1083,7 @@ await test("VAT: reserved with the rate Stripe Tax will charge (NL 21%, EU with 
   const create = stripe.calls.find((x) => x.path === "/v1/invoices")!.form;
   assert.equal(create.get("automatic_tax[enabled]"), "true");
   assert.equal(create.get("collection_method"), "send_invoice");
-  const items = stripe.calls.filter((x) => x.path === "/v1/invoiceitems").map((x) => x.form);
+  const items = stripe.calls.filter((x) => x.path === "/v1/invoiceitems" && x.method === "POST").map((x) => x.form);
   assert.deepEqual(items.map((f) => f.get("amount")), ["1000", "100"]);
   assert.ok(items.every((f) => f.get("tax_code") === "txcd_10701000" && f.get("tax_behavior") === "exclusive"));
   assert.equal(stripe.calls.find((x) => x.path === "/v1/invoices/in_1/pay")!.form.get("paid_out_of_band"), "true");

@@ -51,6 +51,9 @@ export function stripeForm(obj: Record<string, unknown>, prefix = "", out = new 
   return out;
 }
 
+/** The Stripe API version of every call to the BV's account. */
+export const BV_STRIPE_VERSION = "2025-03-31.basil";
+
 /** One call to the BV's Stripe account. A refusal throws with Stripe's message (never the key). */
 export async function bvStripe(env: BalanceEnv, method: "GET" | "POST", path: string, params: Record<string, unknown> = {}, idempotencyKey?: string): Promise<any> {
   if (!env.ADS_STRIPE_SECRET_KEY) throw new Error("The ad balance isn't set up yet.");
@@ -59,6 +62,8 @@ export async function bvStripe(env: BalanceEnv, method: "GET" | "POST", path: st
     method,
     headers: {
       authorization: `Bearer ${env.ADS_STRIPE_SECRET_KEY}`,
+      // Pinned: the fields read here (invoice totals, refunds, sessions) are this version's
+      "stripe-version": BV_STRIPE_VERSION,
       ...(method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {}),
       ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {})
     },
@@ -405,7 +410,8 @@ export async function bookDispute(env: BalanceEnv, d: { id: string; payment_inte
   const t = d.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(d.payment_intent).first<{ id: string; company_id: string; user_id: string; amount_cents: number }>() : null;
   if (!t) {
     // An ad top-up's dispute before the top-up was credited: Stripe sends it again. Another charge of the BV's: not ours here
-    const pi = d.payment_intent ? await bvStripe(env, "GET", `/v1/payment_intents/${encodeURIComponent(d.payment_intent)}`).catch(() => null) : null;
+    // (a lookup error throws too: Stripe sends it again)
+    const pi = d.payment_intent ? await bvStripe(env, "GET", `/v1/payment_intents/${encodeURIComponent(d.payment_intent)}`) : null;
     if (pi?.metadata?.ads_topup === "1") throw new Error("dispute before its top-up");
     return null;
   }
@@ -474,10 +480,10 @@ export async function refundEnded(env: BalanceEnv, now = Date.now()): Promise<nu
  *  paid above what the invoice charges goes back to each owner. */
 export async function invoiceCompany(env: BalanceEnv, companyId: string, period: string, now = Date.now()): Promise<{ invoice: string; mediaUsd: number; feeUsd: number } | null> {
   const db = env.DB;
-  const claim = await db.prepare(`INSERT OR IGNORE INTO ad_invoice (company_id, period, status, created_at) VALUES (?, ?, 'pending', ?)`).bind(companyId, period, nowIso(now)).run();
-  const state = await db.prepare(`SELECT status, stripe_id FROM ad_invoice WHERE company_id = ? AND period = ?`).bind(companyId, period).first<{ status: string; stripe_id: string | null }>();
-  if (state?.status !== "pending") return null;
-  if (claim.meta?.changes) {
+  const had = await db.prepare(`SELECT status FROM ad_invoice WHERE company_id = ? AND period = ?`).bind(companyId, period).first<{ status: string }>();
+  if (had && had.status !== "pending") return null;
+  if (!had) {
+    // The lines first, then the claim with them in one batch: a cut-off leaves both or neither
     const { results } = await db
       .prepare(
         `SELECT a.id, a.network, a.name, a.invoiced_micros, a.fee_bps, a.vat_bps, a.user_id,
@@ -486,15 +492,24 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
       )
       .bind(companyId, period)
       .all<{ id: string; network: string; name: string; invoiced_micros: number; fee_bps: number; vat_bps: number; user_id: string; upto: number | null }>();
+    const writes: D1PreparedStatement[] = [db.prepare(`INSERT INTO ad_invoice (company_id, period, status, created_at) VALUES (?, ?, 'pending', ?)`).bind(companyId, period, nowIso(now))];
     for (const r of results ?? []) {
       const m = Math.floor(((Number(r.upto) || 0) - r.invoiced_micros) / CENT);
       if (m < 1) continue;
-      await db
-        .prepare(`INSERT OR IGNORE INTO ad_invoice_line (company_id, period, campaign_id, user_id, network, name, media_cents, fee_cents, fee_bps, vat_bps, upto_micros) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(companyId, period, r.id, r.user_id, r.network, r.name, m, Math.round((m * r.fee_bps) / 10_000), r.fee_bps, r.vat_bps || 0, r.invoiced_micros + m * CENT)
-        .run();
+      writes.push(
+        db
+          .prepare(`INSERT INTO ad_invoice_line (company_id, period, campaign_id, user_id, network, name, media_cents, fee_cents, fee_bps, vat_bps, upto_micros) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(companyId, period, r.id, r.user_id, r.network, r.name, m, Math.round((m * r.fee_bps) / 10_000), r.fee_bps, r.vat_bps || 0, r.invoiced_micros + m * CENT)
+      );
+    }
+    try {
+      await db.batch(writes);
+    } catch {
+      // Claimed by another run at the same moment
     }
   }
+  const state = await db.prepare(`SELECT status, stripe_id FROM ad_invoice WHERE company_id = ? AND period = ?`).bind(companyId, period).first<{ status: string; stripe_id: string | null }>();
+  if (state?.status !== "pending") return null;
   const { results: lines } = await db.prepare(`SELECT * FROM ad_invoice_line WHERE company_id = ? AND period = ? ORDER BY campaign_id`).bind(companyId, period).all<{ campaign_id: string; user_id: string; network: string; name: string; media_cents: number; fee_cents: number; fee_bps: number; vat_bps: number; upto_micros: number }>();
   const list = lines ?? [];
   if (!list.length) {
@@ -538,8 +553,13 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
   await db.prepare(`UPDATE ad_invoice SET stripe_id = ? WHERE company_id = ? AND period = ?`).bind(String(inv.id), companyId, period).run();
   if (inv.status === "draft") {
     // Only the lines it lacks (a draft cut off half-way)
-    const have = await bvStripe(env, "GET", `/v1/invoices/${inv.id}/lines`, { limit: 100 });
-    const made = new Set((have?.data || []).map((l: any) => `${l?.metadata?.ads_campaign}:${l?.metadata?.ads_kind}`));
+    const made = new Set<string>();
+    for (let after: string | null = null, i = 0; i < 50; i++) {
+      const page: any = await bvStripe(env, "GET", "/v1/invoiceitems", { invoice: inv.id, limit: 100, ...(after ? { starting_after: after } : {}) });
+      for (const l of page?.data || []) made.add(`${l?.metadata?.ads_campaign}:${l?.metadata?.ads_kind}`);
+      if (!page?.has_more || !page?.data?.length) break;
+      after = String(page.data[page.data.length - 1].id);
+    }
     for (const l of list) {
       const base = { customer: inv.customer, invoice: inv.id, currency: "usd", tax_behavior: "exclusive", tax_code: AD_BALANCE.taxCode };
       if (!made.has(`${l.campaign_id}:media`))
@@ -554,7 +574,8 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
   for (const l of list) await db.prepare(`UPDATE ad_campaign SET invoiced_micros = MAX(invoiced_micros, ?) WHERE id = ?`).bind(l.upto_micros, l.campaign_id).run();
   const media = list.reduce((s, l) => s + l.media_cents, 0);
   const fee = list.reduce((s, l) => s + l.fee_cents, 0);
-  const tax = Number(inv?.tax) || 0;
+  // The tax Stripe charged (total less total excluding tax: the same on every API version)
+  const tax = Math.max(0, (Number(inv?.total) || 0) - (Number(inv?.total_excluding_tax ?? inv?.total) || 0));
   await db.prepare(`UPDATE ad_invoice SET media_micros = ?, fee_micros = ?, total_cents = ?, tax_cents = ?, status = 'paid' WHERE company_id = ? AND period = ?`)
     .bind(media * CENT, fee * CENT, Number(inv?.total) || null, tax, companyId, period)
     .run();
@@ -579,8 +600,18 @@ export async function invoiceCompany(env: BalanceEnv, companyId: string, period:
 export async function invoiceMonth(env: BalanceEnv, now = Date.now()): Promise<number> {
   if (!balanceConfigured(env)) return 0;
   const d = new Date(now);
-  if (d.getUTCDate() > 10) return 0;
   const prev = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  let n = 0;
+  // Earlier months' claims still pending (finalizing kept failing): finished first, and the owner hears of it
+  const { results: stuck } = await env.DB.prepare(`SELECT company_id, period FROM ad_invoice WHERE status = 'pending' AND period < ? LIMIT 50`).bind(prev).all<{ company_id: string; period: string }>();
+  for (const s of stuck ?? []) {
+    try {
+      if (await invoiceCompany(env, s.company_id, s.period, now)) n++;
+    } catch (e) {
+      console.error("ads: a stuck invoice still fails", s.company_id, s.period, String((e as Error)?.message || e).slice(0, 200));
+    }
+  }
+  if (d.getUTCDate() > 10) return n;
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT a.company_id FROM ad_campaign a JOIN ad_campaign_period s ON s.campaign_id = a.id
       WHERE a.funding = 'balance' AND s.period <= ? AND s.billable_micros - a.invoiced_micros >= ${CENT}
@@ -588,7 +619,6 @@ export async function invoiceMonth(env: BalanceEnv, now = Date.now()): Promise<n
   )
     .bind(prev, prev)
     .all<{ company_id: string }>();
-  let n = 0;
   for (const r of results ?? []) {
     try {
       if (await invoiceCompany(env, r.company_id, prev, now)) n++;
