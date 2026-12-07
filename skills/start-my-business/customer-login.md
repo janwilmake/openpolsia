@@ -2,10 +2,10 @@
 
 Use it when the business's customers need their own page: a client portal, a course or membership, a SaaS account, their orders or bookings. Two ways in, both without passwords:
 
-- **Sign in with Google**: one click. It runs on OpenPolsia's Google sign-in, so the founder needs no Google account setup. Google's screen names OpenPolsia (the sign-in service); our page before it says "Sign in to <company>". The app gets the customer's email address, name and picture, nothing else.
-- **An email link**: for everyone else. The customer types their address and gets a link from the company's address, valid 15 minutes.
+- **Sign in with Google**: one click. It runs on OpenPolsia's Google sign-in, so the founder needs no Google account setup. Google's screen names OpenPolsia (the sign-in service); our page before it says "Sign in to <company>" and which address the customer returns to. The app gets the customer's email address, name and picture, nothing else.
+- **An email link**: for everyone else. The customer types their address and gets a link from the company's address; it works once, for 15 minutes.
 
-Never build a password login: these two are safer and need nothing from the founder.
+Never build a password login, and never a login of your own: these two are safer and need nothing from the founder.
 
 ## Set up
 
@@ -26,14 +26,15 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 
 export default {
   async fetch(request, env) {
-    const auth = await handleAuth(request, env); // /auth/google, /auth/callback, /auth/email, /auth/logout
+    // /auth/login, /auth/google, /auth/callback, /auth/email, /auth/logout
+    const auth = await handleAuth(request, env, { name: "Acme Studio" });
     if (auth) return auth;
     const url = new URL(request.url);
     if (url.pathname === "/account") {
       const user = await getUser(request, env); // null, or { id, email, name, picture, via }
-      if (!user) return Response.redirect(url.origin + "/login", 302);
+      if (!user) return Response.redirect(url.origin + "/auth/login?next=%2Faccount", 302);
       return new Response(
-        `<h1>Hello ${esc(user.name || user.email)}</h1><p>Signed in as ${esc(user.email)}.</p><p><a href="/auth/logout?next=/">Sign out</a></p>`,
+        `<h1>Hello ${esc(user.name || user.email)}</h1><p>Signed in as ${esc(user.email)}.</p><form method="post" action="/auth/logout"><button>Sign out</button></form>`,
         { headers: { "content-type": "text/html; charset=utf-8" } }
       );
     }
@@ -42,27 +43,18 @@ export default {
 };
 ```
 
-And the login page, apps/<app>/login.html:
+That is the whole login: /auth/login is a ready sign-in page (the Google button and the email form). For a page of your own, link to /auth/google?next=/account and post a form with an email field (and a hidden next) to /auth/email.
 
-```html
-<h1>Sign in</h1>
-<p><a href="/auth/google?next=/account">Sign in with Google</a></p>
-<form method="post" action="/auth/email">
-  <input type="hidden" name="next" value="/account">
-  <input type="email" name="email" placeholder="you@example.com" required>
-  <button type="submit">Email me a sign-in link</button>
-</form>
-```
-
-That is the whole login. Style the button and the form like the rest of the site.
+Only some people may sign in (the clients of a portal, the editors of a site)? Give `allowed`: `handleAuth(request, env, { name: "Acme Studio", allowed: async (email) => CLIENTS.includes(email) })`. Others get no link (everyone sees the same answer) and no session from Google.
 
 ## What the helper does
 
 - /auth/google?next=/path: on to Google and back, then to next. next is a path on the same site only.
-- POST /auth/email with an email field (a form, or JSON from a script): sends the sign-in link. Opening the link shows a "Sign in" button; the button signs in, so email scanners that open links sign no one in.
-- /auth/logout?next=/path: signs out.
+- POST /auth/email with an email field (a form on this site, or JSON from its own script): sends the sign-in link. Opening the link shows a "Sign in" button; the button signs in, once, so email scanners that open links sign no one in. Each visitor gets at most 10 links a day per app.
+- POST /auth/logout (a form button on this site) signs out; a plain link to /auth/logout shows that button.
 - The session is a cookie for 30 days. No database needed for the login itself.
 - The user's email is always verified (Google accounts with an unverified address are refused). **Key the customer's data by user.email**, not by user.id: a customer who signs in with Google one day and by email the next has the same email, but not the same id.
+- A POST, PUT or DELETE counts as signed in only when it comes from the app's own pages (other apps on the same apps domain can't act for the customer). Keep forms and fetch calls on the same site.
 - The routes are under /auth/; other /auth/ paths stay the app's own.
 
 ## The customer's data
@@ -75,10 +67,12 @@ Keep what belongs to each customer in the app's own database (`class App`, as in
 2. `testAppWrite` POST /auth/email with email=<the founder's address> (contentType application/x-www-form-urlencoded). In the preview the email goes to the founder; `appEmailLog` shows it with the link.
 3. `promoteApp` once the founder says it can go live.
 
+To sign everyone out (a lost laptop, a client who left): `setAppEnabled` with enabled true and signOutUsers "production" (or "preview"). Every session and unused link of that app stops working.
+
 ## Privacy
 
 Add a line to the app's privacy text (the launch skill, legal.md): customers sign in with Google or an email link; the company receives their email address, name and profile picture; OpenPolsia runs the sign-in for the company and keeps none of it.
 
 ## Limits
 
-2,000 Google sign-ins per app per day. Email links count toward the company's app email limits. Preview and live have separate sessions: a customer signs in on each.
+2,000 Google sign-ins and 1,000 email links per app per day; 10 links per visitor a day. Email links also count toward the company's app email limits. Preview and live have separate sessions: a customer signs in on each.

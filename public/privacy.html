@@ -141,7 +141,7 @@
       the sign-in for that company (as its processor): Google sends us the customer's email address, whether
       Google verified it, name and profile picture, and we pass them on to that app only, with an id that is
       different for every company. We keep none of it, and no Google tokens; only a random id of each sign-in for
-      a few minutes, so it can't be used twice, and a daily count per app. Email sign-in links are sent from the
+      a few minutes, so it can&rsquo;t be used twice, and daily counts per app and, for email sign-in links, per visitor (under a hash of the IP address that changes every day). Email sign-in links are sent from the
       company's address like any app email. What the app then stores belongs to the company, as above.
     </p>
     <p>
@@ -195,7 +195,7 @@
       <li>Company data: until you delete it. Deleted apps, files, repos and documents stay in the trash for 7 days. Deleting a company deletes its data at once.</li>
       <li>Tool-call log: 30 days. Visitor totals: 90 days. App logs: 7 days.</li>
       <li>Hashed email addresses that bounced: 12 months. That were marked as spam or refused: until the owner asks us to remove it. That asked a founder's company not to email them: as long as that founder's account. A first email's hash: 31 days.</li>
-      <li>Sign-ins to companies' apps: nothing about the customer; a sign-in's random id until it expires (2 minutes).</li>
+      <li>Sign-ins to companies' apps: nothing about the customer; a sign-in's random id until it expires (2 minutes; 15 for an email link), and the day's counts.</li>
       <li>Billing records: as long as Dutch tax law requires (7 years).</li>
       <li>Domains bought here: the registrant contact and the purchase records for at least two years after the domain ends (ICANN's rules for resellers), and as long as tax law requires.</li>
       <li>Copies in our providers' backups disappear within about 30 days.</li>

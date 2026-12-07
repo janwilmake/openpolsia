@@ -3,9 +3,9 @@
 // its users in without an OAuth app of its own. Opt-in per app:
 // openpolsia.json "auth": {"google": true} (apps.ts parseAppSettings).
 //
-//   app page ── /auth/google (the app's helper, app-runtime.ts) ── sets a
-//     state cookie on the app's host, then to
-//   <brand site>/app-auth/google?to=<the app's /auth/callback>&state=<s>
+//   app page ── /auth/google (the app's helper, app-runtime.ts) ── a random
+//     s in a cookie sealed with AUTH_SECRET on the app's host, then to
+//   <brand site>/app-auth/google?to=<the app's /auth/callback>&state=<SHA-256(s)>
 //     GET: a small page "Sign in to <company> · powered by <brand>" (Google's
 //     consent screen names our brand, not the company)
 //     POST (its button): our own state, PKCE (S256) and an OIDC nonce in a
@@ -15,25 +15,35 @@
 //     The redirect URI Better Auth already has registered on the Google
 //     client for each brand: worker.ts hands the request here when the
 //     state starts with APP_AUTH_STATE_PREFIX (Better Auth's states are
-//     alphanumeric, never with a dot), so Google's console needs no change.
+//     [A-Za-z0-9_-], never with a dot), so Google's console needs no change.
 //     Our cookie's state must match; the code is exchanged with the PKCE
 //     verifier; the ID token comes straight from Google's token endpoint
 //     over TLS (OIDC Core 3.1.3.7), and its iss, aud, exp and nonce are
 //     checked. Google's tokens are dropped at once, never stored.
 //   ── 303 to the app's callback with op_auth=<token>: HMAC-signed here,
 //     valid TOKEN_MS (2 minutes), audience = company/app/environment, the
-//     app's state, and a single-use id
-//   app's /auth/callback ── POST https://auth.openpolsia.internal/verify
-//     (answered in-process by AppGateway, apps.ts: only for the app's own
-//     company, app and environment; the id is taken once in the company
-//     DO) ── the state must match the app's cookie ── the app's own session
-//     cookie (signed with env.AUTH_SECRET, a key of that app environment).
+//     app's state (only its hash: s itself never leaves the app's cookie),
+//     and a single-use id
+//   app's /auth/callback ── its sealed state cookie first (no cookie, or
+//     another hash: refused before the token is spent), then POST
+//     https://auth.openpolsia.internal/verify (answered in-process by
+//     AppGateway, apps.ts: only for the app's own company, app and
+//     environment; the id is taken once in the company DO) ── the app's own
+//     session cookie (signed with env.AUTH_SECRET, a key of that app
+//     environment and its session epoch). A leaked token is useless in
+//     another browser: it lacks the sealed cookie, which only AUTH_SECRET
+//     makes.
 //
-// Return addresses: only hosts the company serves (its website and app
-// hosts on the apps domains, a preview with its token, its active own
-// domains: the same resolution visitors get, worker.ts), of an app
-// environment that asked for "auth" google; never an agent trial's. So no
-// open redirect: the token only goes to the app it is for.
+// Return addresses: only the path /auth/callback (query: only a same-site
+// next path) on hosts the company serves (its website and app hosts on the
+// apps domains, a preview with its token, its active own domains: the same
+// resolution visitors get, worker.ts), of an app environment that asked
+// for "auth" google; never an agent trial's. So no open redirect: the
+// token only goes to the app's own callback.
+//
+// The same API answers the helper's email sign-in links: POST /link (a
+// throttle per app and per visitor before a link is emailed) and POST
+// /consume (a link's id, once).
 //
 // What the app gets: a per-company pseudonymous id (not Google's own id;
 // the same across the company's apps, different in every other company),
@@ -52,12 +62,14 @@ import type { AppEnv, AppTarget } from "./app-serve";
 export const APP_AUTH_START_PATH = "/app-auth/google";
 /** Google's redirect URI (Better Auth's, already registered per brand) */
 export const GOOGLE_CALLBACK_PATH = "/api/auth/callback/google";
-/** Our states start with this; Better Auth's never contain a dot */
+/** Our states start with this; Better Auth's ([A-Za-z0-9_-]) never contain a dot */
 export const APP_AUTH_STATE_PREFIX = "app.";
 /** The verify API, answered by AppGateway for the calling app */
 export const APP_AUTH_API_HOST = "auth.openpolsia.internal";
 /** The broker's cookie on our site (state, PKCE verifier, nonce, return) */
 export const APP_AUTH_COOKIE = "__Host-op_app_auth";
+/** The app's callback: the only path a token goes to */
+export const APP_AUTH_CALLBACK_PATH = "/auth/callback";
 /** The token's query parameter on the app's callback, and the error's */
 export const APP_AUTH_PARAM = "op_auth";
 export const APP_AUTH_ERROR_PARAM = "op_auth_error";
@@ -70,7 +82,12 @@ export const APP_AUTH_LIMITS = {
   /** From the button to Google's answer */
   stateMs: 600_000,
   /** Google sign-ins per app per UTC day (each one a token) */
-  perAppPerDay: 2000
+  perAppPerDay: 2000,
+  /** Email sign-in links per app per UTC day, and per visitor (IP) per app */
+  linksPerAppPerDay: 1000,
+  linksPerIpPerDay: 10,
+  /** How long an email link lives (the helper's LINK_MINUTES), with slack */
+  linkMs: 16 * 60_000
 } as const;
 
 const GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -118,8 +135,10 @@ async function unsign<T extends { exp: number }>(secret: string, purpose: string
  *  email sign-in links (the helper, app-runtime.ts). Its own per company,
  *  app and environment, so a preview session never works live, and it
  *  can't sign the broker's tokens (another key). */
-export async function appSessionSecret(secret: string, companyId: string, app: string, env: AppEnv): Promise<string> {
-  return b64url(await derive(secret, `session|${companyId}|${app}|${env}`));
+export async function appSessionSecret(secret: string, companyId: string, app: string, env: AppEnv, epoch = 0): Promise<string> {
+  // The epoch: setAppEnabled signOutUsers raises it, and every session and
+  // email link of that app environment stops working
+  return b64url(await derive(secret, `session|${companyId}|${app}|${env}${epoch > 0 ? `|${epoch}` : ""}`));
 }
 
 /** The env strings of an app with "auth": AUTH_SECRET, and with "google"
@@ -130,9 +149,10 @@ export async function appAuthEnv(
   companyId: string,
   app: string,
   appEnv: AppEnv,
-  google: boolean
+  google: boolean,
+  epoch = 0
 ): Promise<Record<string, string>> {
-  const out: Record<string, string> = { AUTH_SECRET: await appSessionSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv) };
+  const out: Record<string, string> = { AUTH_SECRET: await appSessionSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv, epoch) };
   if (!google) return out;
   const brand = await companyBrand(env.DB, companyId);
   const origin = brand.id === DEFAULT_BRAND.id ? String(env.BETTER_AUTH_URL || `https://${brand.siteDomain}`).replace(/\/+$/, "") : `https://${brand.siteDomain}`;
@@ -150,7 +170,7 @@ export interface AppAuthClaims {
   ev: boolean;
   name: string | null;
   pic: string | null;
-  /** the app's state (its cookie must match) */
+  /** the app's state: SHA-256 of the random value in its sealed cookie */
   st: string;
   /** single-use id */
   jti: string;
@@ -198,9 +218,15 @@ export function appAuthDoor(env: Pick<Env, "COMPANY_DO">, companyId: string): Ap
 /** The app's state parameter: its own random value, echoed in the token. */
 const STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 
+/** A path on the same site: "/x", never "//host", no backslash or control
+ *  characters (browsers read "/\\host" and "/\thost" as another host). */
+export function isLocalPath(p: string): boolean {
+  return p.startsWith("/") && !p.startsWith("//") && !/[\\\u0000-\u001f\u007f]/.test(p) && p.length <= 1000;
+}
+
 /** A return address as given, or null: https (http only on localhost in
- *  wrangler dev), no user name, no port but the default, no fragment, and
- *  without our own parameters. */
+ *  wrangler dev), no user name, no port but the default, no fragment, the
+ *  path /auth/callback, and no query but a same-site next path. */
 export function parseReturnAddress(raw: string | null, env: Pick<Env, "LOCAL_DEV">): URL | null {
   if (!raw || raw.length > 2048) return null;
   let u: URL;
@@ -214,9 +240,12 @@ export function parseReturnAddress(raw: string | null, env: Pick<Env, "LOCAL_DEV
   if (u.protocol !== "https:" && !(local && u.protocol === "http:")) return null;
   if (u.username || u.password) return null;
   if (u.port && !local) return null;
+  if (u.pathname !== APP_AUTH_CALLBACK_PATH) return null;
+  const keys = [...u.searchParams.keys()];
+  if (keys.some((k) => k !== "next") || keys.length > 1) return null;
+  const next = u.searchParams.get("next");
+  if (next !== null && !isLocalPath(next)) return null;
   u.hash = "";
-  u.searchParams.delete(APP_AUTH_PARAM);
-  u.searchParams.delete(APP_AUTH_ERROR_PARAM);
   return u;
 }
 
@@ -303,6 +332,7 @@ export async function handleAppAuthStart(request: Request, env: Env, url: URL, r
       `Sign in to ${label}`,
       `<h1 style="font-size:22px;margin-bottom:6px">Sign in to ${escapeHtml(label)}</h1>` +
         `<p style="color:#666;margin-top:0">powered by ${escapeHtml(brand.name)}</p>` +
+        `<p style="font-size:16px;margin:22px 0 0">You'll return to <strong>${escapeHtml(r.to.host)}</strong></p>` +
         `<form method="post" action="${APP_AUTH_START_PATH}" style="margin:28px 0">` +
         `<input type="hidden" name="to" value="${escapeHtml(r.to.toString())}"><input type="hidden" name="state" value="${escapeHtml(state)}">` +
         `<button type="submit" style="font:inherit;font-size:16px;padding:12px 22px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">Continue with Google</button></form>` +
@@ -496,29 +526,56 @@ export function isAppAuthApiRequest(request: Request): boolean {
   }
 }
 
-/** POST /verify {token} from the app's helper: the user, once, for this
- *  app environment only. */
+/** The helper's calls, for the calling app environment only (p):
+ *  - POST /verify {token}: the broker's token, once: the user and the state hash;
+ *  - POST /link {ip}: may this visitor get an email sign-in link now (the
+ *    app's and the visitor's daily throttle);
+ *  - POST /consume {jti, exp}: an email link's id, once. */
 export async function handleAppAuthApi(request: Request, env: Env, p: { companyId: string; app: string; env: AppEnv }): Promise<Response> {
   const u = new URL(request.url);
-  if (request.method !== "POST" || u.pathname !== "/verify") return Response.json({ error: "Only POST /verify (the helper's handleAuth does it)." }, { status: 404 });
+  const routes = ["/verify", "/link", "/consume"];
+  if (request.method !== "POST" || !routes.includes(u.pathname)) return Response.json({ error: "Only POST /verify, /link and /consume (the helper's handleAuth does it)." }, { status: 404 });
   const raw = await request.text().catch(() => "");
   if (raw.length > 8192) return Response.json({ error: "too large" }, { status: 413 });
-  let token = "";
+  let j: Record<string, unknown> = {};
   try {
-    const j = JSON.parse(raw);
-    if (j && typeof j.token === "string") token = j.token;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) j = parsed;
   } catch {}
-  const c = await verifyAppAuthToken(env.BETTER_AUTH_SECRET, token);
-  if (!c) return Response.json({ error: "expired" }, { status: 400 });
-  if (!timingSafeEqual(c.aud, audienceOf(p.companyId, p.app, p.env))) return Response.json({ error: "not for this app" }, { status: 400 });
-  let fresh = false;
-  try {
-    fresh = await appAuthDoor(env, p.companyId).appAuthConsume(c.jti, c.exp);
-  } catch (e) {
-    console.log(JSON.stringify({ app_auth: "consume_failed", error: String((e as Error)?.message || e).slice(0, 120), company: p.companyId, app: p.app }));
-    return Response.json({ error: "unavailable" }, { status: 503 });
+  const aud = audienceOf(p.companyId, p.app, p.env);
+  const takeOnce = async (key: string, exp: number): Promise<Response | null> => {
+    let fresh = false;
+    try {
+      fresh = await appAuthDoor(env, p.companyId).appAuthConsume(key, exp);
+    } catch (e) {
+      console.log(JSON.stringify({ app_auth: "consume_failed", error: String((e as Error)?.message || e).slice(0, 120), company: p.companyId, app: p.app }));
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    }
+    return fresh ? null : Response.json({ error: "used" }, { status: 400 });
+  };
+
+  if (u.pathname === "/link") {
+    const ip = typeof j.ip === "string" ? j.ip.slice(0, 64) : "";
+    const ipKey = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(env.BETTER_AUTH_SECRET, "link-ip"), enc.encode(`${new Date().toISOString().slice(0, 10)}|${ip}`))).slice(0, 12));
+    const ok =
+      (await reserveDailyLimit(env.DB, `app_auth_link_ip:${p.companyId}:${p.app}:${ipKey}`, APP_AUTH_LIMITS.linksPerIpPerDay)) &&
+      (await reserveDailyLimit(env.DB, `app_auth_link:${p.companyId}:${p.app}`, APP_AUTH_LIMITS.linksPerAppPerDay));
+    if (!ok) console.log(JSON.stringify({ app_auth: "link_limit", company: p.companyId, app: p.app }));
+    return ok ? Response.json({ ok: true }) : Response.json({ error: "Too many sign-in links asked for today. Please try again tomorrow." }, { status: 429 });
   }
-  if (!fresh) return Response.json({ error: "used" }, { status: 400 });
+
+  if (u.pathname === "/consume") {
+    const jti = typeof j.jti === "string" ? j.jti : "";
+    const exp = Number(j.exp);
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(jti) || !(exp > Date.now()) || exp > Date.now() + APP_AUTH_LIMITS.linkMs) return Response.json({ error: "expired" }, { status: 400 });
+    return (await takeOnce(`${aud}|link:${jti}`, exp)) || Response.json({ ok: true });
+  }
+
+  const c = await verifyAppAuthToken(env.BETTER_AUTH_SECRET, typeof j.token === "string" ? j.token : "");
+  if (!c) return Response.json({ error: "expired" }, { status: 400 });
+  if (!timingSafeEqual(c.aud, aud)) return Response.json({ error: "not for this app" }, { status: 400 });
+  const used = await takeOnce(`${aud}|${c.jti}`, c.exp);
+  if (used) return used;
   return Response.json({ user: { id: c.sub, email: c.email, emailVerified: c.ev, name: c.name, picture: c.pic }, state: c.st });
 }
 
@@ -529,7 +586,7 @@ export const APP_AUTH_USED_SQL = `CREATE TABLE IF NOT EXISTS app_auth_used (jti 
 /** Take a token's id once (false when it was taken before). Expired ids
  *  are dropped: an expired token fails its own check anyway. */
 export function consumeAppAuthJti(sql: { exec(q: string, ...b: unknown[]): Iterable<unknown> }, jti: string, exp: number): boolean {
-  if (typeof jti !== "string" || !jti || jti.length > 64 || !(exp > Date.now())) return false;
+  if (typeof jti !== "string" || !jti || jti.length > 300 || !(exp > Date.now())) return false;
   sql.exec(APP_AUTH_USED_SQL);
   sql.exec("DELETE FROM app_auth_used WHERE exp < ?", Date.now());
   return [...sql.exec("INSERT INTO app_auth_used (jti, exp) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING RETURNING jti", jti, Math.floor(exp))].length > 0;

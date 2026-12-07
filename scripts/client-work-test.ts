@@ -1,10 +1,11 @@
 // Tests for the client-work skill's app templates (skills/client-work/*.md):
 // their files exactly as the skill serves them, deployed to a company's
 // preview (scripts/app-fakes.ts: the app code really runs; the Worker
-// Loader, AppHosts and SQLite are fakes), then: the magic-link login (only
-// allowed addresses get a link, the same answer for everyone, one use, 15
-// minutes, a GET only shows the button, a session cookie, logout, 5 links
-// an hour per visitor, forms from other sites refused); the CMS (blocks on
+// Loader, AppHosts and SQLite are fakes), then: the platform's login as the
+// recipes use it (handleAuth and getUser, app-auth.ts: only allowed
+// addresses get a link, the same answer for everyone, one use, 15 minutes,
+// a GET only shows the button, a session cookie, sign out, the platform's
+// links per visitor, forms from other sites refused); the CMS (blocks on
 // the pages, escaped, edits and history, images into env.FILES and back);
 // the review box (only on preview hosts, comments and approvals stored,
 // limits, the founder's emails); proposals (a secret link per proposal
@@ -22,6 +23,9 @@ import { fakeCompany } from "./app-fakes";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { STRIPE_API_HOST } from "../src/capabilities/payments/stripe-connect";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { AppGateway } from "../src/capabilities/hosting/apps";
+import { APP_AUTH_API_HOST, APP_AUTH_LIMITS } from "../src/capabilities/hosting/app-auth";
+import { hostControlOf } from "./app-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -66,9 +70,12 @@ function swap(code: string, from: string | RegExp, to: string): string {
 const emails: any[] = [];
 const stripeCalls: { method: string; path: string; body: URLSearchParams }[] = [];
 const customers = [{ id: "cus_ada", email: "ada@example.com" }];
+/** The app's gateway (the platform's sign-in API), as globalOutbound would route it */
+let gateway: AppGateway | null = null;
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const u = new URL(req.url);
+  if (u.hostname === APP_AUTH_API_HOST) return gateway!.fetch(req);
   if (u.hostname === "api.resend.com" && u.pathname === "/emails") {
     emails.push(await req.json());
     return Response.json({ id: `email_${emails.length}` });
@@ -142,10 +149,12 @@ const LIVE_HOST = (app: string) => `${app}--acme.openpolsia.app`;
 
 async function setup(app: string, appFiles: Record<string, string>, o: { stripe?: boolean; filesBucket?: boolean } = {}) {
   const c = fakeCompany();
-  if (o.filesBucket) {
-    c.workerEnv.FILES = memoryR2();
-    c.workerEnv.DB = filesD1(c.workerEnv.DB);
-  }
+  if (o.filesBucket) c.workerEnv.FILES = memoryR2();
+  // daily_cap on SQLite: the sign-in API's limits
+  c.workerEnv.DB = filesD1(c.workerEnv.DB);
+  // The company DO's door for the sign-in API (single-use ids)
+  c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
+  gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app, tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;
   if (o.stripe) {
     const s = c.apps.stripe as any;
     s.ensureApp = async () => ({});
@@ -160,6 +169,8 @@ async function setup(app: string, appFiles: Record<string, string>, o: { stripe?
     headers.set("cf-connecting-ip", init.ip ?? `203.0.113.${++n % 250}`);
     if (init.cookie) headers.set("cookie", init.cookie);
     if (init.origin) headers.set("origin", init.origin);
+    // A browser on the app's own pages (another site's request says so: origin)
+    else if (!headers.has("sec-fetch-site")) headers.set("sec-fetch-site", "same-origin");
     const r = await c.apps.serve(app, "preview", new Request(`https://${init.host ?? PREVIEW_HOST(app)}${path}`, { ...init, headers, redirect: "manual" }));
     assert.equal(r.error, undefined, String(r.error));
     return r.response;
@@ -180,22 +191,28 @@ type T = Awaited<ReturnType<typeof setup>>;
 
 const form = (fields: Record<string, string>) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
 
-/** Log in by email link; the session cookie */
+/** The link in the last sign-in email to this address */
+function linkIn(email: string): URL {
+  const mail = emails.find((e) => e.to === email);
+  assert.ok(mail, `a sign-in email to ${email}`);
+  return new URL(mail.text.match(/https:\/\/\S+\/auth\/email\?t=\S+/)![0]);
+}
+
+/** Sign in by email link (the platform's, handleAuth); the session cookie */
 async function login(t: T, email: string, host?: string): Promise<string> {
   emails.length = 0;
-  const asked = await t.req("/login", { ...form({ email }), host });
+  const asked = await t.req("/auth/email", { ...form({ email }), host });
   assert.equal(asked.status, 200);
-  assert.match(await asked.text(), /a login link is on its way/);
-  const mail = emails.find((e) => e.to === email);
-  assert.ok(mail, `a login email to ${email}`);
-  const link = new URL(mail.text.match(/https:\/\/\S+\/login\/[a-f0-9]{64}/)![0]);
-  const shown = await t.req(link.pathname, { host });
+  assert.match(await asked.text(), /a sign-in link is on its way/);
+  const link = linkIn(email);
+  const shown = await t.req(link.pathname + link.search, { host });
   assert.equal(shown.status, 200);
-  assert.match(await shown.text(), /<form method="post"><button>Log in to /, "a GET only shows the button");
-  const done = await t.req(link.pathname, { method: "POST", host });
+  assert.match(await shown.text(), /<button type="submit"[^>]*>Sign in<\/button>/, "a GET only shows the button");
+  assert.equal(shown.headers.get("set-cookie"), null);
+  const done = await t.req("/auth/email", { ...form({ t: link.searchParams.get("t")! }), host });
   assert.equal(done.status, 303);
-  const set = done.headers.get("set-cookie") || "";
-  assert.match(set, /^__Host-sid=[a-f0-9]{64}; Path=\/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax$/);
+  const set = done.headers.getSetCookie().find((l) => l.startsWith("__Host-op_session=")) || "";
+  assert.match(set, /^__Host-op_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000$/);
   return set.split(";")[0];
 }
 
@@ -222,7 +239,7 @@ await test("the skill serves each template's files, and their settings pass depl
 
 const CMS_HTML = `<!doctype html><html><head><title>Bakery</title></head><body><h1>{{headline}}</h1><p>{{hours}}</p><img src="{{photo}}" alt="The shop"><p>{{unknown}}</p>
 <form method="post" action="/signup"><input type="email" name="email"><button>Join</button></form></body></html>`;
-const cmsFiles = () => ({ ...LIB, ...CMS, "index.html": CMS_HTML, "openpolsia.json": JSON.stringify({ email: true }) });
+const cmsFiles = () => ({ ...LIB, ...CMS, "index.html": CMS_HTML, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true } }) });
 
 await test("cms: the pages show the blocks (defaults, escaped, line breaks); /admin needs a login; only editors get a link, the same answer for everyone", async () => {
   const t = await setup("site", cmsFiles(), { filesBucket: true });
@@ -238,68 +255,72 @@ await test("cms: the pages show the blocks (defaults, escaped, line breaks); /ad
     // Sign-ups keep working
     assert.equal((await t.req("/signup", form({ email: "x@example.com" }))).status, 200);
     assert.equal((await t.rows("SELECT email FROM signups")).length, 1);
-    // /admin: to the login
+    // /admin: to the sign-in page (Google and the email form)
     const admin = await t.req("/admin");
     assert.equal(admin.status, 303);
-    assert.match(admin.headers.get("location") || "", /\/login$/);
-    assert.match(await (await t.req("/login")).text(), /<input type="email" name="email" required/);
+    assert.match(admin.headers.get("location") || "", /\/auth\/login\?next=%2Fadmin$/);
+    const loginPage = await (await t.req("/auth/login?next=%2Fadmin")).text();
+    assert.match(loginPage, /<input type="email" name="email" required/);
+    assert.match(loginPage, /Sign in with Google/);
+    assert.match(loginPage, /Sign in to Bakery De Vries/);
     // Not an editor: the same answer, no email
     emails.length = 0;
-    const other = await t.req("/login", form({ email: "intruder@example.com" }));
-    assert.match(await other.text(), /If intruder@example\.com has access, a login link is on its way/);
+    const other = await t.req("/auth/email", form({ email: "intruder@example.com" }));
+    const otherText = await other.text();
+    assert.match(otherText, /If intruder@example\.com can sign in here, a sign-in link is on its way/);
     assert.equal(emails.length, 0);
-    assert.match(await (await t.req("/login", form({ email: "not an email" }))).text(), /valid email address/);
+    assert.match(await (await t.req("/auth/email", form({ email: "not an email" }))).text(), /valid email address/);
     // An editor (any case): the link by email, from the site's address
     emails.length = 0;
-    await t.req("/login", form({ email: "Owner@Bakery.example " }));
+    const mine = await t.req("/auth/email", form({ email: "Owner@Bakery.example " }));
+    assert.equal((await mine.text()).replace("owner@bakery.example", "X"), otherText.replace("intruder@example.com", "X"), "the same answer");
     assert.equal(emails.length, 1);
     assert.equal(emails[0].to, "owner@bakery.example");
     assert.equal(emails[0].from, "Bakery De Vries <hello@bakery.example>");
-    assert.match(emails[0].subject, /Your login link for Bakery De Vries/);
-    assert.match(emails[0].text, /works 15 minutes, once/);
-    // A form from another site: refused
-    assert.equal((await t.req("/login", { ...form({ email: "owner@bakery.example" }), origin: "https://evil.example" })).status, 403);
+    assert.match(emails[0].subject, /Your sign-in link for Bakery De Vries/);
+    assert.match(emails[0].text, /works once, for 15 minutes/);
+    // A form from another site (or another app on the apps domain): refused
+    assert.equal((await t.req("/auth/email", { ...form({ email: "owner@bakery.example" }), origin: "https://evil.example" })).status, 403);
+    assert.equal((await t.req("/auth/email", { ...form({ email: "owner@bakery.example" }), headers: { "sec-fetch-site": "same-site" } })).status, 403);
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("cms: the login link works once and for 15 minutes; a session for 30 days; logout ends it; at most 5 links an hour per visitor", async () => {
+await test("cms: the sign-in link works once and for 15 minutes; a session for 30 days; sign out ends it; the platform's links per visitor", async () => {
   const t = await setup("site", cmsFiles(), { filesBucket: true });
   const realNow = Date.now;
   try {
     const cookie = await login(t, "owner@bakery.example");
     const page = await t.req("/admin", { cookie });
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Logged in as owner@bakery\.example/);
+    assert.match(await page.text(), /Signed in as owner@bakery\.example/);
     // A new link: 16 minutes later it has expired; within 15 it works, once
     emails.length = 0;
-    await t.req("/login", form({ email: "owner@bakery.example" }));
-    const link = new URL(emails[0].text.match(/https:\/\/\S+\/login\/[a-f0-9]{64}/)![0]);
+    await t.req("/auth/email", form({ email: "owner@bakery.example" }));
+    const tval = linkIn("owner@bakery.example").searchParams.get("t")!;
     Date.now = () => realNow() + 16 * 60_000;
-    assert.equal((await t.req(link.pathname, { method: "POST" })).status, 410, "expired");
+    assert.equal((await t.req("/auth/email", form({ t: tval }))).status, 400, "expired");
     Date.now = realNow;
-    assert.equal((await t.req(link.pathname, { method: "POST" })).status, 303, "in time");
-    assert.equal((await t.req(link.pathname, { method: "POST" })).status, 410, "used");
-    assert.equal((await t.req("/login/" + "0".repeat(64), { method: "POST" })).status, 410);
-    assert.equal((await t.req("/login/nope")).status, 404);
-    // A session cookie made up, or after 30 days: not logged in
-    assert.equal((await t.req("/admin", { cookie: "__Host-sid=" + "a".repeat(64) })).status, 303);
+    assert.equal((await t.req("/auth/email", form({ t: tval }))).status, 303, "in time");
+    assert.equal((await t.req("/auth/email", form({ t: tval }))).status, 400, "used");
+    assert.equal((await t.req("/auth/email", form({ t: "nope" }))).status, 400);
+    // A session cookie made up, or after 30 days: not signed in
+    assert.equal((await t.req("/admin", { cookie: "__Host-op_session=" + "a".repeat(64) })).status, 303);
     Date.now = () => realNow() + 31 * 86_400_000;
     assert.equal((await t.req("/admin", { cookie })).status, 303, "the session ended");
     Date.now = realNow;
-    // Logout (a POST from the site): the session is gone
-    const out = await t.req("/logout", { method: "POST", cookie });
+    // Sign out (a POST from the site): the browser's cookie is gone
+    const out = await t.req("/auth/logout", { method: "POST", cookie });
     assert.equal(out.status, 303);
-    assert.match(out.headers.get("set-cookie") || "", /^__Host-sid=; Path=\/; Max-Age=0/);
+    assert.match(out.headers.get("set-cookie") || "", /^__Host-op_session=; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0/);
+    // Everyone out (setAppEnabled signOutUsers): the old cookie stops working too
+    t.c.apps.signOutUsers("site", "preview");
     assert.equal((await t.req("/admin", { cookie })).status, 303);
-    // 5 links an hour per visitor
-    for (let i = 0; i < 5; i++) assert.equal((await t.req("/login", { ...form({ email: "someone@example.com" }), ip: "198.51.100.7" })).status, 200);
-    assert.equal((await t.req("/login", { ...form({ email: "owner@bakery.example" }), ip: "198.51.100.7" })).status, 429);
-    assert.equal((await t.req("/login", { ...form({ email: "owner@bakery.example" }), ip: "198.51.100.8" })).status, 200, "another visitor");
-    // IPs are stored hashed only
-    const asks = await t.rows("SELECT who FROM login_ask");
-    assert.ok(asks.every((r) => /^[a-f0-9]{32}$/.test(r.who)));
+    // The platform's links per visitor a day
+    for (let i = 0; i < APP_AUTH_LIMITS.linksPerIpPerDay; i++) assert.equal((await t.req("/auth/email", { ...form({ email: "someone@example.com" }), ip: "198.51.100.7" })).status, 200);
+    assert.equal((await t.req("/auth/email", { ...form({ email: "owner@bakery.example" }), ip: "198.51.100.7" })).status, 429);
+    assert.equal((await t.req("/auth/email", { ...form({ email: "owner@bakery.example" }), ip: "198.51.100.8" })).status, 200, "another visitor");
   } finally {
     Date.now = realNow;
     t.c.cleanup();
@@ -567,7 +588,7 @@ export class App extends DurableObject {
   }
 
   async fetch(request) {
-    const r = await this.portal.handle(request, new URL(request.url)); // portal: /login, /logout, /account
+    const r = await this.portal.handle(request, new URL(request.url)); // portal: /auth/*, /account
     if (r) return r;
     return serveFiles(request);
   }
@@ -576,13 +597,13 @@ export class App extends DurableObject {
 
 await test("portal: the template's index.js is the two lines the skill says; customers with data get a link, others the same answer and no email", async () => {
   // The skill's index.js, as given, deploys and answers
-  const plain = await setup("account", { ...LIB, ...PORTAL, "openpolsia.json": JSON.stringify({ email: true }) });
+  const plain = await setup("account", { ...LIB, ...PORTAL, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true } }) });
   try {
     assert.equal((await plain.req("/account")).status, 303);
-    assert.match(await (await plain.req("/login")).text(), /Log in to Acme Studio/);
+    assert.match(await (await plain.req("/auth/login?next=%2Faccount")).text(), /Sign in to Acme Studio/);
     // An orders table that isn't there: a log line, not a crash
     emails.length = 0;
-    assert.equal((await plain.req("/login", form({ email: "ada@example.com" }))).status, 200);
+    assert.equal((await plain.req("/auth/email", form({ email: "ada@example.com" }))).status, 200);
     assert.equal(emails.length, 0);
     assert.ok((await plain.logs()).some((l) => /portal: "Your orders" failed/.test(l)));
   } finally {
@@ -591,10 +612,10 @@ await test("portal: the template's index.js is the two lines the skill says; cus
   for (const line of ["this.portal = new Portal(ctx.storage.sql, env); // portal", "const r = await this.portal.handle(request, new URL(request.url)); // portal"]) {
     assert.ok(PORTAL["index.js"].includes(line) && SHOP_INDEX.includes(line), line);
   }
-  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true }) });
+  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true } }) });
   try {
     emails.length = 0;
-    await t.req("/login", form({ email: "nobody@example.com" }));
+    await t.req("/auth/email", form({ email: "nobody@example.com" }));
     assert.equal(emails.length, 0, "no orders, no Stripe: no link");
     const cookie = await login(t, "ada@example.com");
     const page = await (await t.req("/account", { cookie })).text();
@@ -609,7 +630,7 @@ await test("portal: the template's index.js is the two lines the skill says; cus
 });
 
 await test("portal: Stripe invoices (no drafts, only Stripe's links) and the billing portal for the customer's own Stripe customer; a Stripe customer without orders may log in", async () => {
-  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, stripe: true }) }, { stripe: true });
+  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true }, stripe: true }) }, { stripe: true });
   try {
     customers.push({ id: "cus_cy", email: "cy@example.com" });
     stripeCalls.length = 0;
@@ -628,7 +649,8 @@ await test("portal: Stripe invoices (no drafts, only Stripe's links) and the bil
     const call = stripeCalls.find((c) => c.path === "/v1/billing_portal/sessions")!;
     assert.equal(call.body.get("customer"), "cus_ada");
     assert.equal(call.body.get("return_url"), `https://${PREVIEW_HOST("shop")}/account`);
-    assert.equal((await t.req("/account/billing", { method: "POST", cookie, origin: "https://evil.example" })).headers.get("location"), `https://${PREVIEW_HOST("shop")}/account`, "another site: back to the account");
+    assert.equal((await t.req("/account/billing", { method: "POST", cookie, origin: "https://evil.example" })).headers.get("location"), `https://${PREVIEW_HOST("shop")}/auth/login?next=%2Faccount`, "another site: not signed in for it");
+    assert.equal(stripeCalls.filter((c) => c.path === "/v1/billing_portal/sessions").length, 1, "no billing session for another site's form");
     assert.equal((await t.req("/account/billing", { method: "POST" })).status, 303);
     // A Stripe customer without orders gets a link too
     await login(t, "cy@example.com");

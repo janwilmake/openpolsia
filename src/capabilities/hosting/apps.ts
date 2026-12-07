@@ -696,6 +696,10 @@ export function ensureAppTables(sql: any) {
     // the app name: apps renamed by the earlier website move kept their data
     // under the old name (see freeFacetKey)
     ["app", "facet_key", "TEXT"],
+    // Sign-in's session epoch per environment (app-auth.ts): raised to sign
+    // everyone out (setAppEnabled signOutUsers)
+    ["app", "auth_epoch_preview", "INTEGER NOT NULL DEFAULT 0"],
+    ["app", "auth_epoch_production", "INTEGER NOT NULL DEFAULT 0"],
     // The object a script ran on ("Class/name"; NULL: App/main)
     ["app_script_run", "obj", "TEXT"]
   ];
@@ -775,6 +779,8 @@ interface AppRow {
   db_bytes_preview: number;
   db_bytes_production: number;
   facet_key: string | null;
+  auth_epoch_preview?: number;
+  auth_epoch_production?: number;
 }
 /** Why a turned-off app refuses: who turned it off, in one line. */
 function offLine(a: Pick<AppRow, "name" | "disabled_by" | "disabled_reason">): string {
@@ -933,12 +939,14 @@ export const MAIL_ENV_NAME = "RESEND_KEY";
 function authDeployNote(auth: { google: boolean }, email: boolean): Record<string, unknown> {
   return {
     env: auth.google ? ["AUTH_SECRET", "AUTH_URL"] : ["AUTH_SECRET"],
-    how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env); if (a) return a; then const user = await getUser(request, env) (null, or {id, email, name, picture, via}). Key your users by user.email (always verified).',
+    how: 'import { handleAuth, getUser } from "./__openpolsia.js"; first in fetch: const a = await handleAuth(request, env, { name: "<the app name>" }); if (a) return a; then const user = await getUser(request, env) (null, or {id, email, name, picture, via}). Only some people may sign in: add allowed: async (email) => true or false. Key your users by user.email (always verified). A POST counts as signed in only from the app\'s own pages.',
     routes: [
-      ...(auth.google ? ['/auth/google?next=/account: "Sign in with Google" (link to it)'] : []),
-      `POST /auth/email (form field email): emails a sign-in link from the company address, valid 15 minutes${email ? "" : ' (needs "email": true too)'}`,
-      "/auth/logout?next=/"
+      "/auth/login?next=/account: a ready sign-in page (send signed-out visitors there)",
+      ...(auth.google ? ["/auth/google?next=/account: Sign in with Google, for a page of your own"] : []),
+      `POST /auth/email (form field email, from this site): emails a sign-in link from the company address, once, valid 15 minutes${email ? "" : ' (needs "email": true too)'}`,
+      "POST /auth/logout?next=/: signs out (a form button)"
     ],
+    signOutEveryone: 'setAppEnabled with signOutUsers "production" or "preview"',
     ...(auth.google ? { google: "Google's screen names our brand (the sign-in service); our page before it says \"Sign in to <company>\". Only the email address, name and picture are asked for." } : {}),
     recipe: "skill start-my-business, customer-login.md",
     check: auth.google
@@ -1719,6 +1727,25 @@ export class CompanyApps {
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: "not deployed" };
     return { google: this.authOf(v)?.google === true };
+  }
+
+  /** The session epoch of an app environment (0 until raised). */
+  private authEpoch(name: string, env: AppEnv): number {
+    const a = this.app(name);
+    return Number((env === "preview" ? a?.auth_epoch_preview : a?.auth_epoch_production) || 0);
+  }
+
+  /** Sign everyone out of an app environment (setAppEnabled signOutUsers):
+   *  its AUTH_SECRET changes, so every session cookie and email link it
+   *  made stops working; the new sandbox has the new key at once. */
+  signOutUsers(name: string, env: AppEnv): Record<string, unknown> {
+    const a = this.app(name);
+    if (!a) return { error: `No app named "${name}".` };
+    const col = env === "preview" ? "auth_epoch_preview" : "auth_epoch_production";
+    this.sql.exec(`UPDATE app SET ${col} = ${col} + 1 WHERE name = ?`, name);
+    this.changed();
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    return { signedOut: env, ...(v && this.authOf(v) ? {} : { note: `The ${env} version of ${name} has no "auth" in its openpolsia.json: nobody was signed in through it.` }) };
   }
 
   /** A sign-in token's single-use id, taken once (app-auth.ts). */
@@ -2896,7 +2923,10 @@ export class CompanyApps {
     const paymentsTag = this.stripeOf(v) ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
     // Its objects' mode is fixed in env.OBJECTS: a new sandbox when it changes
     const fullTag = this.metaOf(v).classes.length && this.objectsFull(tier) ? ":full" : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${script ? `:script:${script.hash}` : ""}`;
+    // Sign-in's session epoch: a new AUTH_SECRET, so a new sandbox
+    const epoch = this.authOf(v) ? this.authEpoch(name, env) : 0;
+    const epochTag = epoch ? `:e${epoch}` : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${epochTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** A version's sandbox without its bindings: its modules (behind the
@@ -2936,7 +2966,7 @@ export class CompanyApps {
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const auth = this.authOf(v);
-    const authEnv = auth ? await appAuthEnv(this.o.env, companyId, name, env, auth.google) : {};
+    const authEnv = auth ? await appAuthEnv(this.o.env, companyId, name, env, auth.google, this.authEpoch(name, env)) : {};
     // env.AI and env.BROWSER (the caller's sandboxBindings makes them);
     // asked for in openpolsia.json, so part of the version's hash
     const uses = this.usesOf(v);

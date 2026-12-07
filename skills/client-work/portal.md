@@ -1,15 +1,15 @@
 # Customer portal
 
-Customers log in at /account with a link by email and see what they have with the company: orders, downloads, bookings from the app's own database, their Stripe invoices, and a button to Stripe's billing portal (cards, receipts, cancelling a subscription). Only addresses that have something in the portal get a login link.
+Customers sign in at /account (with Google, or a link by email) and see what they have with the company: orders, downloads, bookings from the app's own database, their Stripe invoices, and a button to Stripe's billing portal (cards, receipts, cancelling a subscription). Only addresses that have something in the portal can sign in.
 
 Each app has its own database, so the portal goes into the app that holds the customers' data (the shop, the booking app). For Stripe only (subscriptions, invoices), a new app "account" with the index.js below and no sections.
 
 ## 1. Build it
 
 1. apps/<app>/lib.js from lib.md and apps/<app>/portal.js below. Change only `PORTAL`: one section per table the customer should see, each a SELECT with one `?` (the customer's email, lowercase). Look at the app's tables first (`queryAppDb`, `SELECT name, sql FROM sqlite_master`). A column named link with a path on this site (a download's thank-you page, a booking's page) shows as an Open link.
-2. index.js: the two marked lines into the app's own (or the whole file below for a new app). openpolsia.json: `"email": true`; the Stripe part ("stripe": true, or the webhook the app has) for invoices and the billing portal.
+2. index.js: the two marked lines into the app's own (or the whole file below for a new app). openpolsia.json: `"email": true` and `"auth": {"google": true}`; the Stripe part ("stripe": true, or the webhook the app has) for invoices and the billing portal.
 3. Stripe's billing portal needs its settings once per mode: `stripeWrite` POST /v1/billing_portal/configurations with business_profile[headline], features[invoice_history][enabled]=true, features[payment_method_update][enabled]=true and, for subscriptions, features[subscription_cancel][enabled]=true (test first; the live one waits for the founder's click).
-4. `deployApp`, then `testApp` "/account" (a 303 to /login) and `testAppWrite` POST /login, contentType application/x-www-form-urlencoded, body email=<a customer's address from the preview's data>: the link reaches the founder (`appEmailLog` env preview). The founder opens it and sees that customer's page.
+4. `deployApp`, then `testApp` "/account" (a 303 to /auth/login) and `testAppWrite` POST /auth/email, contentType application/x-www-form-urlencoded, body email=<a customer's address from the preview's data>: the link reaches the founder (`appEmailLog` env preview). The founder opens it and sees that customer's page.
 5. `promoteApp` with the founder's yes. A link to /account (My account) on the website and in the app's emails.
 
 ## apps/<app>/index.js
@@ -26,7 +26,7 @@ export class App extends DurableObject {
   }
 
   async fetch(request) {
-    const r = await this.portal.handle(request, new URL(request.url)); // portal: /login, /logout, /account
+    const r = await this.portal.handle(request, new URL(request.url)); // portal: /auth/*, /account
     if (r) return r;
     return serveFiles(request);
   }
@@ -36,7 +36,8 @@ export class App extends DurableObject {
 ## apps/<app>/portal.js
 
 ```js
-import { Login, page, esc, sameSite } from "./lib.js";
+import { handleAuth, getUser } from "./__openpolsia.js";
+import { page, esc, sameSite } from "./lib.js";
 
 export const PORTAL = {
   name: "Acme Studio",
@@ -51,7 +52,6 @@ export class Portal {
   constructor(sql, env) {
     this.sql = sql;
     this.env = env;
-    this.login = new Login(sql, env, { name: PORTAL.name, from: PORTAL.from, home: "/account", allowed: (email) => this.known(email) });
   }
 
   rows(section, email) {
@@ -85,13 +85,13 @@ export class Portal {
     return (r.data || []).filter((c) => (c.email || "").toLowerCase() === email);
   }
 
-  // /login, /logout, /account, /account/billing; null for other paths
+  // /auth/* (sign in: the platform's), /account, /account/billing; null for other paths
   async handle(request, url) {
-    const auth = await this.login.handle(request, url);
+    const auth = await handleAuth(request, this.env, { name: PORTAL.name, from: PORTAL.from, allowed: (email) => this.known(email) });
     if (auth) return auth;
     if (url.pathname !== "/account" && url.pathname !== "/account/billing") return null;
-    const email = await this.login.user(request);
-    if (!email) return Response.redirect(url.origin + "/login", 303);
+    const email = (await getUser(request, this.env))?.email;
+    if (!email) return Response.redirect(url.origin + "/auth/login?next=%2Faccount", 303);
     const customers = await this.customers(email);
     if (url.pathname === "/account/billing") {
       if (request.method !== "POST" || !sameSite(request, url) || !customers.length) return Response.redirect(url.origin + "/account", 303);
@@ -110,7 +110,7 @@ export class Portal {
       link: i.hosted_invoice_url
     }));
     if (customers.length) body += `<h2>Invoices</h2>${table(shown)}<form method="post" action="/account/billing"><button>Payment details and subscriptions</button></form>`;
-    body += `<form method="post" action="/logout"><p><button>Log out</button></p></form>`;
+    body += `<form method="post" action="/auth/logout"><p><button>Sign out</button></p></form>`;
     return page("Your account", body);
   }
 }
