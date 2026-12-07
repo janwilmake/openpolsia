@@ -1,6 +1,6 @@
 ---
 name: grow
-description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run."
+description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for short links with QR codes for print. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a short link or a QR code."
 ---
 
 # Grow
@@ -37,6 +37,12 @@ With the founder in the chat: propose them in two lines each and ask which one.
 - Launch to your list: once the sign-up form has a newsletter box and ~20 people confirmed, a launch email to them (list.md: the form, the postal address, test, the founder's approval).
 - Search: OpenPolsia makes robots.txt and sitemap.xml and tells Bing about changed pages on `promoteApp`. Your part is the pages: fix what `testApp`'s `seo` lists (a title under 60 characters, a meta description, og:title and og:image for link previews, one h1). A page per thing people search for ("bakery in Utrecht", "gluten-free bread") beats one long page; a worker's own routes go in openpolsia.json `"sitemap": ["/menu"]`. Google takes weeks: measure search visitors (`getAnalytics` sources) after a month, not a week.
 - Getting paid: the site needs something to buy. If it has nothing, propose a concrete pre-order offer (what the buyer gets, when, for how much); the launch skill builds the payment link or checkout.
+
+## Recipes for experiments
+
+Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan.
+
+- short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.
 
 ## 4. Log
 
