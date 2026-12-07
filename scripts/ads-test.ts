@@ -677,6 +677,37 @@ await test("a running campaign whose numbers can't be read for 2 hours is switch
   setRatesForTests(null);
 });
 
+await test("a hold booked without its row is found and released; a paused campaign stops at its end date; a stopped one that runs is switched off each tick", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d);
+  const row = await approved(e);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?, approved_by = 'u1' WHERE id = ?`).run(new Date(Date.now() - 30 * 3600_000).toISOString(), row.id);
+  d.db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'ads', -110000000, 'c1', ?, 'x', ?)`).run(`ads:hold:${row.id}`, new Date().toISOString());
+  assert.equal(balance(d.db), 390);
+  // The approval is old, but money is held: not a draft, its hold found; stop gives it back
+  await launchCampaign(e, "c1", row.id);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.reserved_micros, 110_000_000);
+  assert.notEqual(c.status, "draft");
+  assert.ok((await stopCampaign(e, c, "founder")).ok);
+  assert.equal(balance(d.db), 500);
+  // Paused past its end date: stopped
+  const r2 = await approved(e);
+  await approveCampaign(e, "c1", r2.id, r2.spec_hash);
+  d.db.prepare(`UPDATE ad_campaign SET end_date = '2026-01-01' WHERE id = ?`).run(r2.id);
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", r2.id))!.status, "closed");
+  // Stopped but live: switched off at every tick until it closes
+  const r3 = await approved(e);
+  await approveCampaign(e, "c1", r3.id, r3.spec_hash);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'stopped', live = 1, stopped_at = ? WHERE id = ?`).run(new Date().toISOString(), r3.id);
+  calls = [];
+  await adsTick(e);
+  assert.ok(calls.some((x) => x.url.pathname.endsWith("/campaigns:mutate") && JSON.parse(x.body).operations[0].update?.status === "PAUSED"));
+  assert.equal((await getCampaign(e.DB, "c1", r3.id))!.status, "stopped");
+});
+
 await test("ads land only on the company's own pages (its live addresses, its own domains), never a preview or another site", async () => {
   assert.ok(ownLanding("acme.openpolsia.app", "acme", []));
   assert.ok(ownLanding("acme.firmkit.cloud", "acme", []));

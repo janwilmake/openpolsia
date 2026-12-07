@@ -357,9 +357,20 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   return { ok: true, row: (await getCampaign(db, company.id, newId))! };
 }
 
+/** A reservation booked to the ledger whose row didn't record it (a launch
+ *  cut off between the two): recorded now, so it is released, never lost. */
+async function recoverHold(db: D1Database, row: CampaignRow): Promise<CampaignRow> {
+  if (row.reserved_micros) return row;
+  const h = await db.prepare(`SELECT user_id, amount_micros FROM wallet_ledger WHERE ref = ?`).bind(`ads:hold:${row.id}`).first<{ user_id: string; amount_micros: number }>();
+  if (!h) return row;
+  await db.prepare(`UPDATE ad_campaign SET reserved_micros = ?, user_id = ?, updated_at = ? WHERE id = ? AND reserved_micros = 0`).bind(-Number(h.amount_micros), h.user_id, nowIso(), row.id).run();
+  return (await getCampaign(db, row.company_id, row.id)) || row;
+}
+
 /** Discard a draft or a proposal (its card is closed by the caller). */
 export async function discardCampaign(db: D1Database, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
-  const row = await getCampaign(db, companyId, id);
+  const read = await getCampaign(db, companyId, id);
+  const row = read ? await recoverHold(db, read) : null;
   if (!row) return { ok: false, error: "No such campaign of this company." };
   if (row.reserved_micros) return { ok: false, error: "Money is reserved for it: stop it instead (ads action stop)." };
   if (!(await setRow(db, row.id, { status: "closed", closed_at: nowIso(now), pause_reason: null }, ["draft", "proposed", "approved"], now))) {
@@ -469,8 +480,9 @@ async function ensureAccount(env: AdsEnv, net: AdNetwork, company: { id: string;
  */
 export async function launchCampaign(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
   const db = env.DB;
-  const row = await getCampaign(db, companyId, id);
-  if (!row) return { ok: false, error: "No such campaign of this company." };
+  const read = await getCampaign(db, companyId, id);
+  if (!read) return { ok: false, error: "No such campaign of this company." };
+  const row = await recoverHold(db, read);
   if (row.status !== "approved") return { ok: false, error: row.status === "draft" || row.status === "proposed" ? "The founder hasn't approved it yet (adCampaign propose gives them the confirm link)." : `It is ${row.status} already.` };
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now (nothing launches); try again later." };
   const net = NETWORKS[row.network];
@@ -605,7 +617,8 @@ const capLine = (row: CampaignRow) => row.reserved_micros - Math.round((withFee(
 
 /** Stop for good: switched off at the network; closed (the rest of the
  *  reservation back) once its numbers settled, at once when it never ran. */
-export async function stopCampaign(env: AdsEnv, row: CampaignRow, reason: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
+export async function stopCampaign(env: AdsEnv, read: CampaignRow, reason: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
+  const row = await recoverHold(env.DB, read);
   // An approved launch that stopped half-way: its reservation back, what was made removed
   if (row.status === "approved" && row.reserved_micros) {
     if (!(await setRow(env.DB, row.id, { status: "stopped", pause_reason: reason, stopped_at: nowIso(now), live: 0 }, ["approved"], now))) return { ok: false, error: "It changed just now; try again." };
@@ -673,7 +686,9 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   if (!account || !extOf(row).campaign) return;
   if (row.status === "stopped") {
     if (!row.live || Date.parse(row.stopped_at || "") <= now - ADS.settleDays * DAY_MS) return closeCampaign(env, row, now);
-    if (row.live) await syncNumbers(env, row, account, now);
+    // Off again each time (a resume that raced the stop could have switched it on)
+    await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
+    await syncNumbers(env, row, account, now);
     return;
   }
   if (row.live) await syncNumbers(env, row, account, now);
@@ -689,6 +704,7 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(r.company_id).first<{ user_id: string }>();
     if (owner && owner.user_id !== r.user_id) return void (await stopCampaign(env, r, "transfer", now));
   }
+  if (r.status === "paused" && r.end_date && r.end_date < dayOf(now)) return void (await stopCampaign(env, r, "end", now));
   if (r.status !== "active") return;
   if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
   if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
@@ -707,10 +723,22 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
  *  confirmed or paid for stops (the rest of its reservation back to them),
  *  and approvals not launched are drafts again. */
 export async function stopForTransfer(env: AdsEnv, companyId: string, now = Date.now()): Promise<number> {
+  const { results: waiting } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status = 'approved' AND reserved_micros = 0`).bind(companyId).all<CampaignRow>();
+  for (const r of waiting ?? []) await recoverHold(env.DB, r);
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'draft', card_id = NULL, approved_at = NULL, approved_by = NULL, updated_at = ? WHERE company_id = ? AND status IN ('proposed', 'approved') AND reserved_micros = 0`).bind(nowIso(now), companyId).run();
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status IN ('active', 'paused', 'approved')`).bind(companyId).all<CampaignRow>();
   let n = 0;
-  for (const row of results ?? []) if ((await stopCampaign(env, row, "transfer", now)).ok) n++;
+  let failed = 0;
+  for (const row of results ?? []) {
+    try {
+      if ((await stopCampaign(env, row, "transfer", now)).ok) n++;
+    } catch (e) {
+      failed++;
+      console.error("ads: transfer stop failed", row.id, String((e as Error)?.message || e).slice(0, 200));
+    }
+  }
+  // The cron stops the rest (its owner check)
+  if (failed) throw new Error(`${failed} ad campaigns not stopped yet`);
   return n;
 }
 
@@ -720,6 +748,11 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
+  // Money reserved for a launch that never finished, for an owner who isn't the owner any more: back to them
+  const { results: orphaned } = await env.DB.prepare(
+    `SELECT a.* FROM ad_campaign a JOIN "company" c ON c.id = a.company_id WHERE a.status = 'approved' AND a.reserved_micros > 0 AND a.user_id IS NOT NULL AND a.user_id != c.user_id LIMIT 50`
+  ).all<CampaignRow>();
+  for (const row of orphaned ?? []) await stopCampaign(env, row, "transfer", now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped') ORDER BY COALESCE(synced_at, '') LIMIT ?`).bind(ADS.perTick).all<CampaignRow>();
   let checked = 0;
   let failed = 0;
