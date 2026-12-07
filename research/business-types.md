@@ -1,6 +1,6 @@
 # Business types: could they run their whole business through Firmkit?
 
-7 December 2026. For each kind of business: does Firmkit cover it today, what's missing, and what would unlock it. Firmkit's side is from the code and the docs on the same day ([README](../README.md), [ROADMAP](../ROADMAP.md), [tools-roi.md](tools-roi.md), [ads.md](ads.md), [polsia-comparison.md](polsia-comparison.md), `src/platform/pages/capabilities.ts`, `skills/`). The founder's AI lives in an MCP client, so a gap doesn't have to stop anyone: we say early which part Firmkit doesn't cover and name a companion MCP server or tool for it ("Use meanwhile", [Companion tools](#companion-tools)).
+7 December 2026. For each kind of business: does Firmkit cover it today, what's missing, and what would unlock it. Firmkit's side is from the code and the docs on the same day ([README](../README.md), [TODO.md](../TODO.md), [tools-roi.md](tools-roi.md), [ads.md](ads.md), [polsia-comparison.md](polsia-comparison.md), `src/platform/pages/capabilities.ts`, `skills/`). The founder's AI lives in an MCP client, so a gap doesn't have to stop anyone: we say early which part Firmkit doesn't cover and name a companion MCP server or tool for it ("Use meanwhile", [Companion tools](#companion-tools)).
 
 ## Legend
 

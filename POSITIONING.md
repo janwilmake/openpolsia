@@ -28,7 +28,7 @@ OpenPolsia starts and runs an online company for you with AI agents: a website, 
 
 - **Trust.** Founders hand an AI their email, their money and their name. Open code is the strongest answer to "what is it allowed to do?"
 - **Builders.** Developers find us on GitHub, run us from their own coding agents, and write about what they build.
-- **Integrations from the community.** A business needs more tools than any one team can integrate. Open code lets others add them (see [ROADMAP.md](ROADMAP.md#connections-to-the-real-world)).
+- **Integrations from the community.** A business needs more tools than any one team can integrate. Open code lets others add them (see "Later" in [TODO.md](TODO.md#later)).
 - **Building in public.** Open code goes with open numbers: companies, revenue, AI cost and our share, published regularly.
 
 ## Run it from your own agents
@@ -56,3 +56,12 @@ A copy of the code gets none of that. Some things stay off the public repo on pu
 - **Honest about limits.** Say what still needs a human, what costs money, and what isn't built yet.
 - **Don't define ourselves by competitors.** Compare on facts (ownership, transparency, price) when asked, and never disparage anyone.
 - **Plain language:** short sentences, no jargon, the same word for the same thing.
+
+## What we don't do
+
+- **Our own AI or chat.** The founder's agent does the work.
+- **Agents or hired humans creating accounts** on the founder's behalf.
+- **Running founders' own social, WhatsApp or ad accounts.** The platforms forbid it. Ads run on our own ad accounts, one advertiser per account ([research/ads.md](research/ads.md)).
+- **Calls or marketing texts without consent.** Cold email only personal, at most 20 a day per company, with an opt-out line.
+- **Charging for MCP access itself.**
+- Google's Indexing API, llms.txt as a strategy, Reddit and Hacker News automation, our own freelancer marketplace.

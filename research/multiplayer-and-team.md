@@ -1,6 +1,6 @@
 # Multiplayer: members, agents, team chat, meetings, calendars and email
 
-Research and design of 1 December 2026, from the code (`main` at `cb6003c`) and official documentation (sources below). The legal points are research notes, not legal advice. Roadmap: "Multiplayer" in [ROADMAP.md](../ROADMAP.md).
+Research and design of 1 December 2026, from the code (`main` at `cb6003c`) and official documentation (sources below). The legal points are research notes, not legal advice. Step 1 is built; the next steps: [TODO.md](../TODO.md).
 
 ## Summary
 

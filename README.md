@@ -46,7 +46,7 @@ Skills are how recipes ship: instructions the founder's AI reads, next to our to
 
 A recipe adds no MCP tool. `shareLinks` is the one small exception today (it only builds `?ref` links); it moves into the launch skill when we trim the tool list.
 
-What we build next, and why: [ROADMAP.md](ROADMAP.md). Who it's for and how we talk about it: [POSITIONING.md](POSITIONING.md).
+What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about it: [POSITIONING.md](POSITIONING.md).
 
 ## Develop
 
