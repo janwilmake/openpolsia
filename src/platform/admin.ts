@@ -45,6 +45,7 @@ import { appMailOverview, resetBreaker, tripBreaker } from "../capabilities/emai
 import { platformListAdmin } from "../capabilities/email/outreach";
 import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "../capabilities/payments/wallet";
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
+import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 
 const HOURS = 3600 * 1000;
@@ -679,6 +680,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return r.ok ? r.json() : null;
     };
 
+    // POST /admin/api/company/:id/phone/meter: charge this company's phone
+    // usage now (the last days and today), as the daily run does; for
+    // support and checks (phone.ts)
+    if (sub === "/phone/meter" && method === "POST") {
+      return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
+    }
     // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
     // monthly budget (founders have no field for it). Lower than the plan's
     // default, or up to $500 for a paid company while raising is allowed

@@ -185,7 +185,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ sid: SUB, auth_token: tok, status: tw.accountStatus });
     }
     if (!p.startsWith(`/2010-04-01/Accounts/${SUB}/`)) return bad(404, "no such account");
-    if (!isSub && !(isKey && /\/(Calls|Recordings|Messages)/.test(p))) return bad(401, "subaccount credentials expected");
+    // A suspended or closed subaccount refuses its own credentials; the main
+    // account's token reads it (a Main key gets 70004)
+    if (tw.accountStatus !== "active" && (isSub || isKey)) return bad(401, "account is not active", 20003);
+    if (isMain) return bad(403, "The provided key does not have the permissions to access this endpoint", 70004);
+    if (!isSub && !isOwner && !(isKey && /\/(Calls|Recordings|Messages)/.test(p))) return bad(401, "subaccount credentials expected");
     const rest = p.slice(`/2010-04-01/Accounts/${SUB}`.length);
     if (isKey && /^\/(Calls|Recordings|Messages)/.test(rest)) {
       if (rest === "/Calls.json" && req.method === "POST") return Response.json({ sid: "CA" + "8".repeat(32), status: "queued" });
@@ -769,6 +773,17 @@ await test("money guards: the owner now pays (after a transfer); calls still run
   const before = balance(g.db);
   assert.ok((await (await import("../src/capabilities/phone/phone")).closePhone(genv, "c1", "test")));
   assert.equal(Math.round((before - balance(g.db)) * 100), 150);
+  // A suspended account refuses its own credentials (and a Main key): its usage
+  // is read with the main account's token, today too when asked (admin)
+  resetTwilio();
+  const s = freshDb(30);
+  const senv = envOf(s.d1);
+  assert.ok((await enablePhone(senv, "c1")).ok);
+  tw.accountStatus = "suspended";
+  tw.dayUsage[new Date().toISOString().slice(0, 10)] = { total: 0.25, numbers: 0 };
+  const m = await meterPhoneUsage(senv, Date.now(), { companyId: "c1", today: true });
+  assert.equal(m.micros, 250_000);
+  assert.ok(callsTo(/Usage\/Records\/Daily\.json/).some((c) => c.user === MAIN.sid), "read with the main account's token");
   // A buy whose answer timed out, though Twilio bought it: kept and charged
   resetTwilio();
   const h = freshDb(30);
