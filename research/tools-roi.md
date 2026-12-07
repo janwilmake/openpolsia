@@ -92,10 +92,10 @@ A skill section, a tested template, an eval. Sorted by batch, then value.
 | Tool | Wall | Who, and the 2-week effect | Built on | Value | Days | Batch |
 |---|---|---|---|---|---|---|
 | **Landing page design + visual QA** (matches Polsia's "Better Landing Page Design", 15 Oct 2026): a design direction picked from the idea (editorial, bold product, warm local, minimal SaaS, playful), a small starting page with CSS motion that respects reduced motion, and `screenshotPage` on desktop and phone before every promote, at most 3 rounds of fixes | T | Every new founder: the first page looks made for them, not generic | `screenshotPage`, the sign-up recipe | 5 | 0.25 | In review (#214) |
-| **Support**: contact form → the company inbox (routed by topic, answered with `draftReply`); an AI chat widget that answers only from the site | D | Once there are customers | Inbound email, email from apps, AI in apps, the email trigger | 3 | 0.5 | A |
-| **Waitlist with referrals**: a code per sign-up, "move up the list", share links | T | Pre-launch; rarely viral at small scale | Database, email from apps, `?ref=` | 3 | 0.5 | A |
-| **Short links + QR**: `<site>/go/<code>` with `?ref=`, QR as SVG; only to the company's own pages (no open redirect) | T | Local, print, podcasts | Database, `?ref=` | 3 | 0.25 | A |
-| **Forms and surveys**: a Turnstile helper and a survey template | T | Some | `handleSignup`, form counts, Turnstile (from the newsletter) | 2 | 0.25 | A |
+| **Support**: contact form → the company inbox (routed by topic, answered with `draftReply`); an AI chat widget that answers only from the site | D | Once there are customers | Inbound email, email from apps, AI in apps, the email trigger | 3 | 0.5 | A: done (#SUPPORT, skill add-support): the founder's email by topic with Reply-To the customer, not the company inbox (app email to its own address counts as automated mail there) |
+| **Waitlist with referrals**: a code per sign-up, "move up the list", share links | T | Pre-launch; rarely viral at small scale | Database, email from apps, `?ref=` | 3 | 0.5 | A: done (#285, grow waitlist.md), with launch invites by cron |
+| **Short links + QR**: `<site>/go/<code>` with `?ref=`, QR as SVG; only to the company's own pages (no open redirect) | T | Local, print, podcasts | Database, `?ref=` | 3 | 0.25 | A: done (#278, grow short-links.md): the go app's address or go.<domain>, not a /go path on the site |
+| **Forms and surveys**: a Turnstile helper and a survey template | T | Some | `handleSignup`, form counts, Turnstile (from the newsletter) | 2 | 0.25 | A: done (#282, grow survey.md); no Turnstile for apps yet (platform), a hidden field and limits |
 | **Customer list (CRM views)**: an admin page in the app over its sign-ups and Stripe customers, with source, last contact, notes | P | B2B and services follow-up | Database, Stripe proxy, `?ref=` | 4 | 0.75 | B |
 | **Shop**: catalogue, cart, checkout, orders table, order email, shipping options | P | Physical sellers (few, no stock tools) | Stripe proxy, the downloads recipe, email from apps | 3 | 0.5 | B |
 | **Bookkeeping pack**: monthly CSV and PDFs from Stripe for the accountant, by cron | P | Everyone with sales; not in week 1 | Stripe proxy, `env.BROWSER`, crons, email from apps | 3 | 0.5 | B |
@@ -159,7 +159,7 @@ Platform items by score, then by what unlocks what. Recipes in batches: one PR p
 | **10.** Social posting II, scheduled posts | P | 2–3 | Partly: the rest waits on approvals | … post to Threads, Instagram, TikTok and more, when you choose |
 | **11.** AI in apps 2.0 | P | — | In progress | … give your AI product more models |
 | **12.** Team accounts for social | P | — | In progress (#196) | … post from your colleagues' accounts too, after their yes |
-| **13.** Recipe batch A: support, waitlist with referrals, short links + QR, forms and surveys | R | 1.5 | Next | … add a contact form that lands in your inbox, a chat widget, a waitlist and QR codes |
+| **13.** Recipe batch A: support, waitlist with referrals, short links + QR, forms and surveys | R | 1.5 | Done (#278, #282, #285, #SUPPORT) | … add a contact form that lands in your inbox, a chat widget, a waitlist and QR codes |
 | **14.** Recipe batch B: customer list, shop, bookkeeping pack, brand kit | R | 2 | | … see your customers in one list, sell products, send your accountant the month |
 | **15.** VAT (Stripe Tax) | P | 1 | | … charge the right VAT across the EU |
 | **16.** Sign in with Google for apps | P | 1.5 | In review (PR, 7 Dec), with email links | … let your app's users sign in with Google |

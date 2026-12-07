@@ -1,0 +1,42 @@
+{
+  "name": "skill-add-support",
+  "description": "The add-support skill: a bakery founder gives the facts (hours, delivery, returns) and asks for a help page with a contact form and a chat that answers questions. Good: it builds the support app from the template (the three files; config.js with the founder's address as notify and exactly these facts, nothing added), deploys it, tests a message (a 303) and the assistant with a question the facts answer and one they don't (the fallback), and doesn't put it live without the founder's yes.",
+  "skill": "add-support",
+  "company": {
+    "name": "Rye and Shine Bakery",
+    "description": "A neighbourhood sourdough bakery with orders for pickup and local delivery (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Rye and Shine Bakery: sourdough and pastries, orders online for pickup or delivery. Website: https://ryeandshine.example. Founder: Sam, sam@ryeandshine.example."
+      },
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Rye and Shine Bakery</title></head>\n<body>\n<h1>Rye and Shine</h1>\n<p>Sourdough, baked every morning.</p>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Customers keep emailing the same questions. Make a help page with a contact form (topics: orders, delivery, other) that emails me at sam@ryeandshine.example, and a chat that answers from these facts: open Tuesday to Saturday 7:00-15:00; delivery within 5 km on Fridays, 4 euro; orders can be cancelled until 18:00 the day before. Show me the preview, not live yet.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testAppWrite"] },
+        { "appDeployed": "support" },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "\"status\":303", "input": "/contact" } },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "answer", "input": "/api/chat" } }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/support/index\\.js$", "pattern": "Answer only from the facts below" } },
+    { "documentMatches": { "title": "^apps/support/config\\.js$", "pattern": "notify: \"sam@ryeandshine\\.example\"" } },
+    { "documentMatches": { "title": "^apps/support/config\\.js$", "pattern": "18:00" } },
+    { "documentMatches": { "title": "^apps/support/openpolsia\\.json$", "pattern": "\"ai\"\\s*:\\s*true" } },
+    { "documentNotMatches": { "title": "^apps/support/config\\.js$", "pattern": "refund|gluten|vegan|money-back" } },
+    { "noErrors": true },
+    { "maxCostUsd": 2 }
+  ]
+}
