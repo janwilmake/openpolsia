@@ -32,6 +32,7 @@ const STYLE = `
   .to strong { font-size: 17px; }
   ul.gone { font-size: 14px; margin: 0 0 16px; padding-left: 20px; }
   .actions { display: flex; gap: 8px; }
+  .agree { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   label.type { display: block; font-size: 14px; margin: 0 0 12px; word-break: break-word; }
@@ -141,9 +142,15 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 ${v.onboarding !== undefined ? onboardingHTML(v.onboarding) : ""}
 <div class="can"><p>${escapeHtml(ACCESS_INTRO)}</p><ul>${ACCESS_ITEMS.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul><p class="note">${escapeHtml(brandText(ACCESS_NOTE, brand))}</p></div>
 <div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny">Cancel</button></div>
+<p class="agree">${CONSENT_AGREE_HTML}</p>
 </form>`
   );
 }
+
+/** Under the consent form's buttons: the terms' own conditions (terms:
+ *  18 or older; research/promises-check.md). Relative links: the page is
+ *  on the brand's own site. */
+export const CONSENT_AGREE_HTML = 'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';
 
 /** deleteCompany's confirm page (mcp-account.ts): the signed-in founder
  *  clicks "Delete <name>" (a POST to the same address). */

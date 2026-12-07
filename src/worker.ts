@@ -1,6 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, googleSignInRedirect } from "./platform/auth";
+import { createAuth, googleSignInRedirect, pruneSessions } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
 import { movedPageHTML, movedNotice } from "./platform/pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -267,6 +267,8 @@ export default {
       ctx.waitUntil(sendDailyReport(env));
       // Old daily counters (caps.ts)
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
+      // Sign-in sessions a week past their end (auth.ts)
+      ctx.waitUntil(pruneSessions(env.DB).catch((e) => console.log("session prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
       // ... and email domains (mail-domain.ts), and old inbound webhook ids
