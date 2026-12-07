@@ -540,7 +540,13 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
             if (!named) (refused = notFound(ref)), (badRef = true);
           }
         }
-        const target = named ?? state.company;
+        // members names its company itself (an account tool): the activity
+        // goes to that one, and nowhere when it isn't one of the caller's
+        if (name === "members" && args.company !== undefined && args.company !== null) {
+          named = await findCompany(env.DB, grant.user_id, args.company);
+          if (!named) badRef = true;
+        }
+        const target = companyTool ? (named ?? state.company) : state.company;
         // The caller's role on the company (members.ts): a tool their role
         // doesn't allow never reaches it (account tools check their own)
         if (!refused && target && companyTool) {

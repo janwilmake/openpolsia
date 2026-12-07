@@ -15,7 +15,7 @@ import {
   analyticsTotals,
   clearAnalytics
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
@@ -405,7 +405,7 @@ export class CompanyDO extends DurableObject<Env> {
     const next =
       "Check that your forms only email the person who filled them in, with what they asked for (a confirmation, a receipt), and that a bot can't type in other people's addresses. In Claude, ask Open Polsia to show the app email log (appEmailLog). Once it is fixed, write to OpenPolsia and we turn it back on.";
     try {
-      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
+      asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
       console.error("app mail card failed", String(e).slice(0, 200));
     }
@@ -497,7 +497,7 @@ export class CompanyDO extends DurableObject<Env> {
     const next =
       "Write only to business contacts whose address you found on their own site or profile, one personal email each, about something that matters to them. Once it is fixed, write to OpenPolsia and we turn it back on.";
     try {
-      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
+      asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
       console.error("outreach card failed", String(e).slice(0, 200));
     }
@@ -582,8 +582,10 @@ export class CompanyDO extends DurableObject<Env> {
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
     const ctx = mcpContext(await this.mcpDeps(), caller);
-    // The cards this call makes name the caller as their proposer (cards.ts)
-    return withProposer(typeof caller?.who === "string" ? caller.who : null, () => mcpRunTool(ctx, String(name), args));
+    // The cards this call makes name the caller as their proposer (cards.ts):
+    // someone in the team by their email, the owner by the one the DO keeps
+    const who = typeof caller?.who === "string" ? caller.who : caller?.role === "owner" ? ((await this.ctx.storage.get("userEmail")) as string) || null : null;
+    return withProposer(who, () => mcpRunTool(ctx, String(name), args));
   }
 
   /** The founder decides or edits a card over MCP (decideCard, mcp-apps.ts),
@@ -1496,7 +1498,7 @@ export class CompanyDO extends DurableObject<Env> {
             `Your apps cost ${usd(s.cost)} this month: ${why}.${cloud}${top} They don't run until then: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`
           ];
     try {
-      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
+      asPlatform(() => createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` }));
     } catch (e) {
       console.error("budget card failed", String(e).slice(0, 200));
     }

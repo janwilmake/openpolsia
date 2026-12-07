@@ -125,10 +125,11 @@ export async function companyAccess(db: D1Database, userId: string, companyId: s
 /** Who acts on a company, for an McpCaller (members.ts): the role, the
  *  owner, and the caller's email when they aren't the owner (the log). */
 export async function actingAs(db: D1Database, userId: string, c: McpCompany): Promise<{ role: Role; ownerId: string; actor?: string; who?: string }> {
+  // The owner: no query (the company DO knows their email: the proposer of
+  // their cards; audit.ts reads it in the background)
+  if (c.role === "owner") return { role: c.role, ownerId: c.owner_id };
   const u = await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>().catch(() => null);
-  const who = u?.email ? { who: u.email } : {};
-  if (c.role === "owner") return { role: c.role, ownerId: c.owner_id, ...who };
-  return { role: c.role, ownerId: c.owner_id, ...(u?.email ? { actor: u.email } : {}), ...who };
+  return { role: c.role, ownerId: c.owner_id, ...(u?.email ? { actor: u.email, who: u.email } : {}) };
 }
 
 /** The user's company a new session starts on: the latest used one that is

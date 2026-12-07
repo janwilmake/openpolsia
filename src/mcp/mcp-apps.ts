@@ -41,6 +41,7 @@
 // grant and that the user owns the company; the company DO's side is two
 // RPC methods (mcpFounderCard, mcpAppData in company-do.ts) that call the
 // functions here and in founder-cards.ts.
+import { emailOf } from "../platform/audit";
 import {
   listCards,
   wrapUntrusted,
@@ -912,11 +913,16 @@ export interface AppToolContext {
   stub: McpAppStub;
   /** Who acts, when not the owner (their email, for the company's log) */
   actor?: string;
-  /** The caller's email, the owner's too (who proposed or decided a card) */
+  /** The caller's email when they aren't the owner (byOf: the owner's too) */
   who?: string;
 }
 
 /** tools/call of an app tool; null: not one of them. */
+/** The caller's email, the owner's too: who decided or proposed a card. */
+async function byOf(x: AppToolContext): Promise<string | undefined> {
+  return x.who ?? (await emailOf(x.env.DB, x.userId)) ?? undefined;
+}
+
 export async function runAppTool(x: AppToolContext, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   if (!APP_TOOL_NAMES.includes(name)) return null;
   const bad = checkArgs(name, a);
@@ -1041,7 +1047,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     decision === "edit"
       ? { edits }
       : { action: decision === "approve" ? (card.kind === "post" && !posts ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}) };
-  const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input, x.who);
+  const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input, await byOf(x));
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
@@ -1083,7 +1089,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
   // Allowing lets an app move live money: only the founder's click on a
   // confirm link does it (stripe-approval-link.ts), as for the app's own card
   if (act === "allow") {
-    const card = await x.stub.mcpAppRuleCard(company, { app: rule.app, kind: rule.kind, allows: rule.allows }, x.who);
+    const card = await x.stub.mcpAppRuleCard(company, { app: rule.app, kind: rule.kind, allows: rule.allows }, await byOf(x));
     if ("error" in card) return fail(`No card can be added now: ${card.error}`);
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: card.cardId });
     if ("error" in link) return fail(link.error);

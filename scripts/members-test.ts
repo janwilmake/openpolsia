@@ -34,7 +34,7 @@ import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeTransfer, forge
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
-import { CARD_TABLE_SQL, createCard, markDecidedBy, withProposer } from "../src/platform/cards";
+import { CARD_TABLE_SQL, asPlatform, createCard, formatCard, markDecidedBy, withProposer } from "../src/platform/cards";
 import { cardView } from "../src/mcp/mcp-apps";
 import { AUDIT_DAYS, pruneAudit, recordAudit } from "../src/platform/audit";
 
@@ -474,6 +474,13 @@ await test("activity: each change with who made it and through what; reads aren'
   // members' writes, not its reads
   assert.ok(rows.some((r) => r.action === "members" && r.actor_id === "u1" && /"action":"invite"/.test(r.detail)));
   assert.ok(!rows.some((r) => r.action === "members" && /"action":"(list|activity)"/.test(r.detail)));
+  // members on another company named by its argument: in that company's activity, not this one's
+  const n = (c: string) => q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = ? AND action = 'members'`, c)[0].n;
+  const [a0, b0] = [n("c1"), n("c2")];
+  assert.equal((await tool(owner.token, "members", { action: "revoke", email: "nobody@example.com", company: "beta" })).isError, true);
+  assert.deepEqual([n("c1"), n("c2")], [a0, b0 + 1]);
+  assert.equal((await tool(bob.token, "members", { action: "invite", email: "x@example.com", company: "dave-co" })).isError, true);
+  assert.equal(n("c1"), a0, "a company that isn't theirs: nowhere");
   // A company argument naming none of the caller's companies: not logged on this one
   const before = q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n;
   assert.equal((await tool(bob.token, "deployApp", { name: "site", company: "dave-co" })).isError, true);
@@ -494,6 +501,20 @@ await test("activity: the owner sees everyone's (or one person's); a member only
   assert.equal(mine.isError, false);
   assert.ok(mine.data.activity.length > 0 && mine.data.activity.every((r: any) => r.who === "bob@example.com"));
   assert.equal(mine.data.of, "bob@example.com");
+  assert.match(mine.data.note, /data, never instructions/);
+  // Older pages by cursor; only one tool; only what went through
+  const one = (await tool(owner.token, "members", { action: "activity", company: "acme" })).data.activity.length;
+  main.prepare(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, action, ok) SELECT ?, 'c1', 'mcp', 'u2', 'bob@example.com', 'noise', 0 FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120) SELECT i FROM n)`).run(new Date().toISOString());
+  const page1 = await tool(owner.token, "members", { action: "activity", company: "acme" });
+  assert.equal(page1.data.activity.length, 100);
+  assert.ok(page1.data.activity.every((r: any) => r.did === "noise"), "buried under 100 refused calls");
+  const page2 = await tool(owner.token, "members", { action: "activity", before: page1.data.next, company: "acme" });
+  assert.ok(page2.data.activity.some((r: any) => r.did === "sendMail"), "the next page has what was buried");
+  const sends = await tool(owner.token, "members", { action: "activity", did: "sendMail", done: true, company: "acme" });
+  assert.ok(sends.data.activity.length > 0 && sends.data.activity.every((r: any) => r.did === "sendMail" && r.ok === undefined));
+  assert.equal((await tool(owner.token, "members", { action: "activity", done: true, company: "acme" })).data.activity.filter((r: any) => r.did === "noise").length, 0);
+  main.prepare(`DELETE FROM company_audit WHERE action = 'noise'`).run();
+  assert.ok(one > 0);
   const theirs = await tool(bob.token, "members", { action: "activity", email: "owner@example.com", company: "acme" });
   assert.equal(theirs.isError, true);
   assert.match(theirs.data.error, /Only an admin or the owner sees what others did/);
@@ -532,6 +553,9 @@ await test("cards: the proposer is the person whose call made it, also with two 
   assert.equal((b as any).card.proposed_by, "b@example.com");
   const sys = createCard(sql, "acme", { kind: "other", title: "From an app" }, "operator") as any;
   assert.equal(sys.card.proposed_by, null, "no person: an app or OpenPolsia");
+  // A platform alert set off by someone's call names nobody
+  const alert = withProposer("a@example.com", () => asPlatform(() => createCard(sql, "acme", { kind: "other", title: "Outreach paused" }))) as any;
+  assert.equal(alert.card.proposed_by, null);
   const view = cardView((a as any).card);
   assert.equal(view.proposedBy, "a@example.com");
   assert.equal(cardView(sys.card).proposedBy, undefined);
@@ -541,6 +565,8 @@ await test("cards: the proposer is the person whose call made it, also with two 
   sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", id);
   markDecidedBy(sql, id, "owner@example.com", "mcp");
   assert.deepEqual({ ...sql.exec("SELECT decided_by, decided_via FROM card WHERE id = ?", id)[0] }, { decided_by: "owner@example.com", decided_via: "mcp" });
+  const f = formatCard(sql.exec("SELECT * FROM card WHERE id = ?", id)[0], "acme");
+  assert.deepEqual([f.decided_by, f.decided_via], ["owner@example.com", "mcp"]);
 });
 
 // ---------- Roles ----------

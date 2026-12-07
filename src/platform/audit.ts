@@ -76,6 +76,7 @@ export async function recordGrantAudit(db: D1Database, grantId: string, e: Omit<
 }
 
 export interface ActivityRow {
+  id: number;
   at: string;
   who: string;
   via: string | null;
@@ -89,21 +90,27 @@ export interface ActivityRow {
 export async function readActivity(
   db: D1Database,
   companyId: string,
-  opts: { onlyActor?: string | null; limit?: number } = {}
+  opts: { onlyActor?: string | null; limit?: number; before?: number | null; action?: string | null; okOnly?: boolean } = {}
 ): Promise<ActivityRow[] | null> {
   const limit = Math.max(1, Math.min(ACTIVITY_MAX, Math.floor(opts.limit ?? 50)));
-  const mine = typeof opts.onlyActor === "string";
+  const where = ["a.company_id = ?"];
+  const binds: unknown[] = [companyId];
+  if (typeof opts.onlyActor === "string") (where.push("a.actor_id = ?"), binds.push(opts.onlyActor));
+  if (typeof opts.before === "number" && Number.isFinite(opts.before)) (where.push("a.id < ?"), binds.push(Math.floor(opts.before)));
+  if (typeof opts.action === "string" && opts.action) (where.push("a.action = ?"), binds.push(opts.action.slice(0, 64)));
+  if (opts.okOnly) where.push("a.ok = 1");
   try {
     const { results } = await db
       .prepare(
-        `SELECT a.at, a.actor_kind, a.actor_label, u.email AS now_email, a.via, a.action, a.detail, a.ok
+        `SELECT a.id, a.at, a.actor_kind, a.actor_label, u.email AS now_email, a.via, a.action, a.detail, a.ok
            FROM company_audit a LEFT JOIN "user" u ON u.id = a.actor_id
-          WHERE a.company_id = ?1 ${mine ? "AND a.actor_id = ?2" : ""}
+          WHERE ${where.join(" AND ")}
           ORDER BY a.id DESC LIMIT ${limit}`
       )
-      .bind(...(mine ? [companyId, opts.onlyActor] : [companyId]))
-      .all<{ at: string; actor_kind: string; actor_label: string | null; now_email: string | null; via: string | null; action: string; detail: string | null; ok: number }>();
+      .bind(...binds)
+      .all<{ id: number; at: string; actor_kind: string; actor_label: string | null; now_email: string | null; via: string | null; action: string; detail: string | null; ok: number }>();
     return (results ?? []).map((r) => ({
+      id: Number(r.id),
       at: r.at,
       who:
         r.actor_kind === "colleague"

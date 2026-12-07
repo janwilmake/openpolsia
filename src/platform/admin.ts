@@ -8,6 +8,7 @@
 // leaves ADMIN_EMAILS, and DELETE /admin/api/token revokes it (opadmin.sh
 // logout). Every admin call is written to admin_audit.
 
+import { forgetAudit } from "./audit";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import {
@@ -623,6 +624,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (failure) {
       // Undo: no half-made eval company stays behind
       await stub.fetch(new Request("https://do/destroy", { method: "DELETE" })).catch(() => {});
+      await forgetAudit(env.DB, id).catch(() => {});
       await env.DB.batch([
         env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id IN (?, ?)`).bind(id, EVAL_USER_IDS.free, EVAL_USER_IDS.paid),
         env.DB.prepare(`UPDATE eval_company SET deleted_at = ? WHERE id = ?`).bind(nowIso(), id)
@@ -671,6 +673,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await forgetRoutineTriggers(env.DB, row.id).catch((e) => console.log("eval company routine triggers forget failed", String(e).slice(0, 120)));
     await forgetSocialAccounts(env, row.id).catch((e) => console.log("eval company social accounts forget failed", String(e).slice(0, 120)));
     await forgetMeet(env, row.id).catch((e) => console.log("eval company meet forget failed", String(e).slice(0, 120)));
+    await forgetAudit(env.DB, row.id).catch((e) => console.log("eval company audit forget failed", String(e).slice(0, 120)));
     await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.id)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
     await removeCompanyDomains(env, row.id, true).catch((e) => console.log("eval company domain release failed", String(e).slice(0, 120)));
     await removeMailDomain(env, row.id, true).catch((e) => console.log("eval company mail domain release failed", String(e).slice(0, 120)));

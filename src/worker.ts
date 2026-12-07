@@ -769,7 +769,7 @@ export default {
  *  company's activity (audit.ts) with the signed-in person, when they are in
  *  the company and the route didn't turn them away. The response as it is. */
 async function auditPage(request: Request, env: Env, url: URL, auth: Auth, ctx: ExecutionContext, res: Response): Promise<Response> {
-  if (request.method === "GET" || request.method === "HEAD" || res.status === 401 || res.status === 403 || res.status === 404) return res;
+  if (request.method === "GET" || request.method === "HEAD" || res.status === 401 || res.status === 404) return res;
   const m = url.pathname.match(/^\/api\/company\/([^/]+)\/(.{1,120})$/);
   if (!m) return res;
   ctx.waitUntil(

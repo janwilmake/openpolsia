@@ -45,6 +45,11 @@ const proposer = new AsyncLocalStorage<string>();
 export function withProposer<T>(who: string | null | undefined, fn: () => T): T {
   return who ? proposer.run(String(who).slice(0, 320), fn) : fn();
 }
+/** Run fn with no proposer: the platform's own cards (an alert set off by
+ *  someone's call, e.g. outreach paused) name nobody. */
+export function asPlatform<T>(fn: () => T): T {
+  return proposer.run(undefined as unknown as string, fn);
+}
 /** The proposer of a card made now, or null. */
 export const cardProposer = (): string | null => proposer.getStore() ?? null;
 
@@ -620,6 +625,7 @@ export function formatCard(row: any, slug: SiteRef) {
     result: (row.result as string) || null,
     proposed_by: (row.proposed_by as string) || null,
     decided_by: (row.decided_by as string) || null,
+    decided_via: (row.decided_via as string) || null,
     ...(row.kind === "post" ? { links: postLinks(payload, slug) } : {})
   };
 }
