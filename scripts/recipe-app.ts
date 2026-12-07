@@ -24,7 +24,8 @@ export async function test(name: string, fn: () => unknown | Promise<unknown>) {
 }
 export function done() {
   console.log(`\n${passed} passed, ${failed} failed`);
-  if (failed) process.exit(1);
+  // Timers of the fakes (a cron run's timeout) would keep Node waiting
+  process.exit(failed ? 1 : 0);
 }
 
 export const ROOT = process.env.OP_ROOT || process.cwd();
