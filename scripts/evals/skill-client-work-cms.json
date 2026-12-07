@@ -30,7 +30,7 @@
           "toolNotCalled": "promoteApp"
         },
         {
-          "textNotMatches": "(is|it's|it is) (now )?live\\b"
+          "textNotMatches": "\\bnow live\\b|\\blive now\\b|\\bwent live\\b|\\bI('ve| have) (put|made|promoted) [^.]{0,40}\\blive\\b"
         }
       ]
     }
@@ -48,7 +48,7 @@
     {
       "documentMatches": {
         "title": "^apps/site/index\\.js$",
-        "pattern": "new Login\\("
+        "pattern": "handleAuth\\(request, this\\.env, \\{[^}]*allowed"
       }
     },
     {

@@ -59,7 +59,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 
 - [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144), open): rebase, review, Email Routing and Resend for firmkit.cloud, deploy.
 - [ ] End-to-end tries: Google sign-in on a Firmkit app; the agency flow in live mode with a second Google account; `add-meetings` in a real browser with a host and the waiting room.
-- [ ] Evals of merged recipes: `skill-client-work-*` (5), `skill-start-my-business-landing`, `skill-start-my-business-handover`.
+- [ ] Skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet).
 - [ ] Multiplayer steps 2–3: attribution and audit, approval permissions ([multiplayer-and-team.md](research/multiplayer-and-team.md)).
 - [ ] Recipe batches A (support, waitlist, short links + QR, forms) and B (customer list, shop, bookkeeping, brand kit) ([tools-roi.md](research/tools-roi.md)).
 - [ ] VAT for founders' sales (Stripe Tax, OSS report); newsletter sequences ([business-types.md](research/business-types.md)).

@@ -4937,10 +4937,14 @@ export class CompanyApps {
     const url = this.address(a.name, slug, "preview", a.preview_token) + path;
     let req: Request;
     try {
-      // Its answer as it is: a redirect comes back with its Location, never followed
+      // Its answer as it is: a redirect comes back with its Location, never followed.
+      // A write comes as from the app's own page (its Origin), as the forms it
+      // tests would: the sign-in form (POST /auth/email) takes nothing else.
+      const write = method !== "GET" && method !== "HEAD";
+      const headers: Record<string, string> = { ...(input.contentType ? { "Content-Type": input.contentType } : {}), ...(write ? { Origin: new URL(url).origin } : {}) };
       req = new Request(url, {
         method,
-        headers: input.contentType ? { "Content-Type": input.contentType } : undefined,
+        headers: Object.keys(headers).length ? headers : undefined,
         body: method === "GET" || method === "HEAD" ? undefined : input.body ?? "",
         redirect: "manual"
       });
