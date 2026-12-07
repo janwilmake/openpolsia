@@ -312,6 +312,24 @@ export class CompanyDO extends DurableObject<Env> {
     return { usage };
   }
 
+  // --- Sign in with Google for apps (app-auth.ts): the broker and
+  // AppGateway call these ---
+
+  /** Does this app environment sign in with Google (a preview on its app
+   *  host only with its token)? */
+  async appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<{ google: boolean } | { error: string }> {
+    if (!this.hasApps()) return { error: "no apps" };
+    await this.ensureInit();
+    return this.apps.authInfo(String(app), this.envOf(env), typeof previewToken === "string" ? previewToken : null);
+  }
+
+  /** A sign-in token's id, taken once: false when it was used before. */
+  async appAuthConsume(jti: string, exp: number): Promise<boolean> {
+    if (!this.hasApps()) return false;
+    await this.ensureInit();
+    return this.apps.authConsume(String(jti), Number(exp));
+  }
+
   // --- Email from the apps (app-mail.ts): AppGateway, the Resend webhook,
   // the unsubscribe page and the admin API call these ---
 

@@ -102,7 +102,7 @@
     </div>
 
     <h2>Privacy Policy</h2>
-    <p class="updated">Last updated: 6 December 2026</p>
+    <p class="updated">Last updated: 7 December 2026</p>
 
     <h3>1. Who we are</h3>
     <p>
@@ -137,6 +137,14 @@
       the service. Visitors who want to use their rights for that data should ask the company; we help it answer.
     </p>
     <p>
+      <strong>Signing in to a company's app.</strong> When an app lets its customers sign in with Google, we run
+      the sign-in for that company (as its processor): Google sends us the customer's email address, whether
+      Google verified it, name and profile picture, and we pass them on to that app only, with an id that is
+      different for every company. We keep none of it, and no Google tokens; only a random id of each sign-in for
+      a few minutes, so it can't be used twice, and a daily count per app. Email sign-in links are sent from the
+      company's address like any app email. What the app then stores belongs to the company, as above.
+    </p>
+    <p>
       To protect everyone's email delivery (our legitimate interest), we keep a hashed form of an email address,
       never the address itself, when email to it bounced, was refused or was marked as spam, and when its owner
       asked a company not to email them. With it, no company sends a first email to that address again, and that
@@ -154,7 +162,7 @@
     <ul>
       <li><strong>Cloudflare</strong>: hosting, databases, file storage, Git repos, email to <em>name</em>@openpolsia.app, own domains, and the AI models apps use (Workers AI).</li>
       <li><strong>Cloudflare Registrar and the registry</strong>: when you buy a domain here, its registrant contact goes to Cloudflare, Inc. (the registrar) and to the registry of its ending (such as Verisign for .com). Where the registry allows it, it is hidden from the public WHOIS/RDAP; some registries publish it.</li>
-      <li><strong>Google</strong>: sign-in.</li>
+      <li><strong>Google</strong>: sign-in, yours and that of your apps&rsquo; customers.</li>
       <li><strong>Stripe</strong>: the subscription, and your companies' payments (Stripe Connect).</li>
       <li><strong>Resend</strong>: sending email, and email to your own domain.</li>
       <li><strong>Anthropic, OpenAI and Google</strong>: only when one of your apps uses one of their AI models (sent through Cloudflare AI Gateway): the text and images that app sends to the model, and its answer. We don&rsquo;t store the prompts.</li>
@@ -187,6 +195,7 @@
       <li>Company data: until you delete it. Deleted apps, files, repos and documents stay in the trash for 7 days. Deleting a company deletes its data at once.</li>
       <li>Tool-call log: 30 days. Visitor totals: 90 days. App logs: 7 days.</li>
       <li>Hashed email addresses that bounced: 12 months. That were marked as spam or refused: until the owner asks us to remove it. That asked a founder's company not to email them: as long as that founder's account. A first email's hash: 31 days.</li>
+      <li>Sign-ins to companies' apps: nothing about the customer; a sign-in's random id until it expires (2 minutes).</li>
       <li>Billing records: as long as Dutch tax law requires (7 years).</li>
       <li>Domains bought here: the registrant contact and the purchase records for at least two years after the domain ends (ICANN's rules for resellers), and as long as tax law requires.</li>
       <li>Copies in our providers' backups disappear within about 30 days.</li>
@@ -195,7 +204,8 @@
     <h3>8. Cookies</h3>
     <p>
       We use a session cookie to keep you signed in, and the op_src cookie described above. No third-party or
-      advertising cookies. Apps you host may set their own cookies; that is up to the company that runs them.
+      advertising cookies. A customer signing in to an app with Google gets a cookie on our site for that sign-in
+      only (at most 10 minutes). Apps you host may set their own cookies; that is up to the company that runs them.
     </p>
 
     <h3>9. Your rights</h3>

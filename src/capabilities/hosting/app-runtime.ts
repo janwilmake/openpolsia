@@ -19,14 +19,16 @@
 //   uses both (the "add a sign-up form" recipe the AI gets). A form's
 //   newsletter box (name="newsletter") and its Turnstile token go to
 //   AppGateway (LIST_API_HOST, newsletter.ts): the double opt-in is
-//   OpenPolsia's, never the app's.
+//   OpenPolsia's, never the app's. handleAuth(request, env) and
+//   getUser(request, env) sign the app's users in (AUTH_HELPER_JS:
+//   Google through the broker, email links; app-auth.ts).
 //
 // Requests from visitors never carry x-openpolsia-* headers: visitorRequest
 // (app-serve.ts) removes them at the edge and in the company DO, so only the
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r10";
+export const RUNTIME_VERSION = "r11";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1344,8 +1346,187 @@ export async function handleSignup(request, sql) {
   if (added) res.headers.set("${SIGNUP_HEADER}", "1");
   return res;
 }
-`;
+` + AUTH_HELPER_JS;
 }
+
+/**
+ * Sign-in for an app's own users (app-auth.ts), part of "./__openpolsia.js":
+ * handleAuth(request, env, opts) answers /auth/* (opts.prefix changes it),
+ * getUser(request, env) reads the session. Needs openpolsia.json "auth"
+ * (env.AUTH_SECRET; with "google": true also env.AUTH_URL, the broker).
+ * - GET /auth/google?next=/path: a random state in a cookie of this host
+ *   (10 minutes), then the broker with it.
+ * - GET /auth/callback: the broker's token, checked by AppGateway (this app
+ *   environment only, single-use), its state against the cookie (no login
+ *   CSRF), an unverified Google email refused; then the session.
+ * - POST /auth/email with an email field (form or JSON): a sign-in link,
+ *   signed with AUTH_SECRET, valid 15 minutes, emailed from the company
+ *   address (app email, "email": true). GET of the link shows a button and
+ *   only its POST signs in, so mail scanners that open links sign no one in.
+ * - /auth/logout?next=/: the session cookie removed.
+ * The session: __Host-op_session, HttpOnly, Secure, SameSite=Lax, 30 days,
+ * the user signed with AUTH_SECRET (no database needed).
+ */
+export const AUTH_HELPER_JS = String.raw`
+// ---------- Sign-in: handleAuth and getUser (openpolsia.json "auth") ----------
+const AUTH_COOKIE = "__Host-op_session";
+const AUTH_STATE_COOKIE = "__Host-op_auth_state";
+const AUTH_API = "https://auth.openpolsia.internal/verify";
+const SESSION_DAYS = 30;
+const LINK_MINUTES = 15;
+const authEnc = new TextEncoder();
+function b64u(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+function unb64u(s) { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); }
+let authKey = null, authKeyOf = null;
+async function authHmac(env) {
+  if (!env || !env.AUTH_SECRET) throw new Error('Sign-in needs "auth" in openpolsia.json, like {"auth": {"google": true}}; deploy again after adding it.');
+  if (authKeyOf !== env.AUTH_SECRET) { authKey = await crypto.subtle.importKey("raw", authEnc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]); authKeyOf = env.AUTH_SECRET; }
+  return authKey;
+}
+async function seal(env, purpose, data) {
+  const body = b64u(authEnc.encode(JSON.stringify(data)));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await authHmac(env), authEnc.encode(purpose + "|" + body)));
+  return body + "." + b64u(sig);
+}
+async function unseal(env, purpose, value) {
+  if (typeof value !== "string" || value.length > 4096) return null;
+  const i = value.indexOf(".");
+  if (i < 1) return null;
+  try {
+    if (!(await crypto.subtle.verify("HMAC", await authHmac(env), unb64u(value.slice(i + 1)), authEnc.encode(purpose + "|" + value.slice(0, i))))) return null;
+    const data = JSON.parse(new TextDecoder().decode(unb64u(value.slice(0, i))));
+    return data && typeof data.exp === "number" && data.exp > Date.now() ? data : null;
+  } catch (e) { return null; }
+}
+function readCookie(request, name) {
+  for (const part of (request.headers.get("cookie") || "").split(";")) { const i = part.indexOf("="); if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim(); }
+  return null;
+}
+function cookieLine(name, value, maxAge) { return name + "=" + value + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + maxAge; }
+/** A path on this site only ("/" otherwise): no other host, no scheme. */
+function localPath(p) {
+  p = String(p || "");
+  return p.startsWith("/") && !p.startsWith("//") && !/[\\\u0000-\u001f]/.test(p) && p.length <= 1000 ? p : "/";
+}
+function validEmail(e) { return typeof e === "string" && e.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]{2,}$/.test(e); }
+function go(to, status, cookies) {
+  const h = new Headers({ location: to, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  for (const c of cookies || []) h.append("set-cookie", c);
+  return new Response(null, { status: status, headers: h });
+}
+function authPage(status, title, inner) {
+  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>' + esc(title) + '</title><body style="font-family:system-ui,sans-serif;max-width:420px;margin:80px auto;padding:0 20px;text-align:center">' + inner + '</body>', { status: status, headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } });
+}
+function authMessage(status, text, link, label) {
+  return authPage(status, "Sign in", '<p style="font-size:18px">' + esc(text) + '</p>' + (link ? '<p><a href="' + esc(link) + '">' + esc(label || "Back") + '</a></p>' : ""));
+}
+
+/** The signed-in user ({ id, email, name, picture, via: "google" | "email" }), or null. */
+export async function getUser(request, env) {
+  if (!env || !env.AUTH_SECRET) return null;
+  const s = await unseal(env, "session", readCookie(request, AUTH_COOKIE));
+  return s && s.user && typeof s.user.email === "string" ? s.user : null;
+}
+
+/** Sign this user in (a session cookie for 30 days), then on to next. */
+export async function signIn(request, env, user, next) {
+  const exp = Date.now() + SESSION_DAYS * 86400000;
+  const value = await seal(env, "session", { user: { id: String(user.id), email: String(user.email).toLowerCase(), name: user.name || null, picture: user.picture || null, via: user.via || null }, exp: exp });
+  return go(localPath(next), 303, [cookieLine(AUTH_COOKIE, value, SESSION_DAYS * 86400), cookieLine(AUTH_STATE_COOKIE, "", 0)]);
+}
+
+/** Sign out: the session cookie removed, then on to next. */
+export function signOut(next) { return go(localPath(next), 303, [cookieLine(AUTH_COOKIE, "", 0)]); }
+
+/** A link that signs this email address in, valid 15 minutes: for an email. */
+export async function signInLink(request, env, email, next, opts) {
+  const e = String(email || "").trim().toLowerCase();
+  if (!validEmail(e)) throw new Error("Not an email address.");
+  const prefix = (opts && opts.prefix) || "/auth";
+  const t = await seal(env, "link", { email: e, next: localPath(next), exp: Date.now() + LINK_MINUTES * 60000 });
+  return new URL(request.url).origin + prefix + "/email?t=" + encodeURIComponent(t);
+}
+
+/** Email that link from the company address (needs "email": true). Answers { ok: true } or { error }. */
+export async function sendSignInLink(request, env, email, next, opts) {
+  if (!env.RESEND_KEY) return { error: 'Sending sign-in links needs "email": true in openpolsia.json.' };
+  let link;
+  try { link = await signInLink(request, env, email, next, opts); } catch (e) { return { error: "Please enter a valid email address." }; }
+  const name = (opts && opts.name) || new URL(request.url).host;
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: "Bearer " + env.RESEND_KEY, "content-type": "application/json" },
+    body: JSON.stringify({
+      to: String(email).trim().toLowerCase(),
+      subject: "Your sign-in link for " + name,
+      html: "<p>Click to sign in to " + esc(name) + ":</p><p><a href=\"" + esc(link) + "\">Sign in</a></p><p>The link works for " + LINK_MINUTES + " minutes. If you didn't ask for it, you can ignore this email.</p>",
+      text: "Sign in to " + name + ": " + link + "\n\nThe link works for " + LINK_MINUTES + " minutes. If you didn't ask for it, you can ignore this email."
+    })
+  });
+  return res.ok ? { ok: true } : { error: "The email couldn't be sent. Please try again later." };
+}
+
+/** Answers the sign-in routes under /auth (opts.prefix): /auth/google,
+ *  /auth/callback, /auth/email, /auth/logout. Null for every other path. */
+export async function handleAuth(request, env, opts) {
+  const prefix = (opts && opts.prefix) || "/auth";
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith(prefix + "/")) return null;
+  const route = url.pathname.slice(prefix.length);
+  const next = localPath(url.searchParams.get("next") || "/");
+  const again = prefix + "/google?next=" + encodeURIComponent(next);
+  if (route === "/google" && request.method === "GET") {
+    if (!env.AUTH_URL) return authMessage(500, 'Sign in with Google needs "auth": {"google": true} in openpolsia.json.');
+    const state = b64u(crypto.getRandomValues(new Uint8Array(18)));
+    const back = url.origin + prefix + "/callback?next=" + encodeURIComponent(next);
+    return go(env.AUTH_URL + "?to=" + encodeURIComponent(back) + "&state=" + state, 302, [cookieLine(AUTH_STATE_COOKIE, state, 600)]);
+  }
+  if (route === "/callback" && request.method === "GET") {
+    const failed = url.searchParams.get("op_auth_error");
+    if (failed) return authMessage(failed === "access_denied" ? 200 : 503, failed === "access_denied" ? "Sign-in was cancelled." : "Sign-in didn't work this time. Please try again.", failed === "access_denied" ? next : again, failed === "access_denied" ? "Back" : "Try again");
+    let answer = null;
+    try {
+      const res = await fetch(AUTH_API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: url.searchParams.get("op_auth") || "" }) });
+      answer = await res.json();
+    } catch (e) {}
+    if (!answer || !answer.user) return authMessage(400, "This sign-in expired or was already used.", again, "Sign in again");
+    const state = readCookie(request, AUTH_STATE_COOKIE);
+    if (!state || state !== answer.state) return authMessage(400, "Please start the sign-in again in this browser.", again, "Sign in again");
+    if (answer.user.emailVerified !== true) return authMessage(403, "Google hasn't verified this account's email address, so it can't sign in here.", next);
+    return signIn(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: "google" }, next);
+  }
+  if (route === "/email" && request.method === "GET") {
+    const t = url.searchParams.get("t") || "";
+    const link = await unseal(env, "link", t);
+    if (!link) return authMessage(400, "This sign-in link expired or isn't valid. Please ask for a new one.", "/");
+    return authPage(200, "Sign in", '<p style="font-size:18px">Sign in as <strong>' + esc(link.email) + '</strong>?</p><form method="post" action="' + esc(prefix + "/email") + '"><input type="hidden" name="t" value="' + esc(t) + '"><button type="submit" style="font:inherit;font-size:16px;padding:10px 20px">Sign in</button></form>');
+  }
+  if (route === "/email" && request.method === "POST") {
+    const isJson = (request.headers.get("content-type") || "").includes("application/json");
+    let fields = {};
+    try {
+      if (isJson) { const b = await request.json(); if (b && typeof b === "object") fields = b; }
+      else { const f = await request.formData(); for (const [k, v] of f.entries()) if (typeof v === "string") fields[k] = v; }
+    } catch (e) {}
+    if (typeof fields.t === "string" && fields.t) {
+      // Only the button on this site's own page: another site can't sign a
+      // visitor in to its own account (login CSRF)
+      const site = request.headers.get("sec-fetch-site"), origin = request.headers.get("origin");
+      if ((site && site !== "same-origin") || (!site && origin && origin !== url.origin)) return authMessage(403, "Please open the sign-in link from your email again.", "/");
+      const link = await unseal(env, "link", fields.t);
+      if (!link) return authMessage(400, "This sign-in link expired or isn't valid. Please ask for a new one.", "/");
+      const id = "e_" + b64u(new Uint8Array(await crypto.subtle.sign("HMAC", await authHmac(env), authEnc.encode("user|" + link.email)))).slice(0, 24);
+      return signIn(request, env, { id: id, email: link.email, name: null, picture: null, via: "email" }, link.next);
+    }
+    if (typeof fields.website_url === "string" && fields.website_url.trim()) return isJson ? Response.json({ ok: true }) : authMessage(200, "Check your inbox for the sign-in link.");
+    const out = await sendSignInLink(request, env, fields.email, fields.next || next, opts);
+    if (isJson) return Response.json(out, { status: out.ok ? 200 : 400 });
+    return out.ok ? authMessage(200, "Check your inbox: we sent you a sign-in link. It works for " + LINK_MINUTES + " minutes.") : authMessage(400, out.error, "/");
+  }
+  if (route === "/logout" && (request.method === "GET" || request.method === "POST")) return signOut(next);
+  return null;
+}
+`;
 
 /** The standard index.js for an app that collects sign-ups (the recipe in
  *  the AI's prompt). Its forms post to /signup. */
