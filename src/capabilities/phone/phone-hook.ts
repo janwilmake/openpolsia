@@ -26,27 +26,55 @@ const MAX_BODY = 64 * 1024;
 
 const twiml = (xml: string, status = 200) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`, { status, headers: { "content-type": "text/xml; charset=utf-8" } });
 
+/** The body as text, or null past `max` bytes (read no further). */
+async function readCapped(request: Request, max: number): Promise<string | null> {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   const url = new URL(request.url);
   const parts = url.pathname.slice(PHONE_HOOK_PREFIX.length).split("/");
   const companyId = decodeURIComponent(parts[0] || "");
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(companyId)) return new Response("Not found", { status: 404 });
   if (request.method !== "POST" && request.method !== "GET") return new Response("Method not allowed", { status: 405 });
-  const row = await phoneAccount(env.DB, companyId);
-  if (!row || !row.account_sid || row.status === "closed") return new Response("Not found", { status: 404 });
-  const len = Number(request.headers.get("content-length") || 0);
-  if (len > MAX_BODY) return new Response("Too large", { status: 413 });
-  const body = request.method === "POST" ? await request.text() : "";
-  if (body.length > MAX_BODY) return new Response("Too large", { status: 413 });
-  const contentType = request.headers.get("content-type") || "";
-  const token = await subAuthToken(env as PhoneEnv, row);
-  const signed = !!token && (await validTwilioRequest(token, request.url, request.headers.get("x-twilio-signature"), contentType, body));
-
-  // The daily cap's trigger: whoever calls, only a check of Twilio's own numbers
+  // The daily cap's trigger: whoever calls, only a check of Twilio's own
+  // numbers (capReached: at most once in 5 minutes per company)
   if (parts[1] === "_trigger" && parts.length === 2) {
     waitUntil(capReached(env as PhoneEnv, companyId).catch((e) => console.error("phone: cap check failed", String(e).slice(0, 200))));
     return new Response(null, { status: 204 });
   }
+  // No signature: refused before any work
+  const signature = request.headers.get("x-twilio-signature");
+  if (!signature) return new Response("Bad signature", { status: 403 });
+  const len = Number(request.headers.get("content-length") || 0);
+  if (len > MAX_BODY) return new Response("Too large", { status: 413 });
+  const body = request.method === "POST" ? await readCapped(request, MAX_BODY) : "";
+  if (body === null) return new Response("Too large", { status: 413 });
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row || !row.account_sid || row.status === "closed") return new Response("Not found", { status: 404 });
+  const contentType = request.headers.get("content-type") || "";
+  const token = await subAuthToken(env as PhoneEnv, row);
+  const signed = !!token && (await validTwilioRequest(token, request.url, signature, contentType, body));
   if (!signed) return new Response("Bad signature", { status: 403 });
   // A form post from Twilio names the account: it must be this company's
   if (/application\/x-www-form-urlencoded/i.test(contentType)) {

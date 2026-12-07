@@ -56,7 +56,7 @@ const x = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").re
 const twiml = (body) => new Response('<?xml version="1.0" encoding="UTF-8"?><Response>' + body + "</Response>", { headers: { "content-type": "text/xml; charset=utf-8" } });
 const say = (text) => '<Say language="' + x(CONFIG.language) + '">' + x(text) + "</Say>";
 const page = (body, status = 200) => new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calls</title><body style="font-family:system-ui,sans-serif;max-width:640px;margin:32px auto;padding:0 16px;line-height:1.5">' + body + "</body>", { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
-const newId = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+const newId = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[b % 62]).join("");
 const same = (a, b) => typeof a === "string" && a.length === b.length && [...a].reduce((d, c, i) => d | (c.charCodeAt(0) ^ b.charCodeAt(i)), 0) === 0;
 
 // Open now? The weekly hours in the founder's time zone
@@ -86,9 +86,15 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     return this.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray()[0]?.value;
   }
 
-  // The founder's private call log: /calls/<token>
+  // The founder's private call log: /calls/<token> (lower and upper case
+  // and digits, so the analytics never keep it)
   pageToken() {
-    return this.meta("page_token") || this.meta("page_token", newId(32));
+    let t = this.meta("page_token");
+    while (!t) {
+      const n = newId(32);
+      if (/[a-z]/.test(n) && /[A-Z]/.test(n) && /[0-9]/.test(n)) t = this.meta("page_token", n);
+    }
+    return t;
   }
 
   log(kind, p, extra = {}) {
@@ -103,7 +109,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname;
-    let m = /^\/calls\/([a-z0-9]{32})(\/dial|\/recording\/(RE[0-9a-f]{32}))?$/.exec(path);
+    let m = /^\/calls\/([A-Za-z0-9]{32})(\/dial|\/recording\/(RE[0-9a-f]{32}))?$/.exec(path);
     if (m) {
       if (!same(m[1], this.pageToken())) return page("<p>Not found.</p>", 404);
       if (m[2] === "/dial" && request.method === "POST") return this.callMeFirst(request, url, m[1]);
@@ -143,7 +149,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       case "/phone/transcript": {
         const text = p.TranscriptionStatus === "completed" ? p.TranscriptionText || "" : "(no transcript)";
         this.sql.exec("UPDATE event SET transcript = ?, recording_sid = COALESCE(recording_sid, ?) WHERE call_sid = ? AND kind = 'voicemail'", text, p.RecordingSid || null, p.CallSid || "");
-        await this.mail("Voicemail from " + (p.From || "an unknown number"), "From: " + (p.From || "unknown") + "\n\n" + text + "\n\nListen: " + url.origin + "/calls/" + this.pageToken() + "/recording/" + (p.RecordingSid || ""));
+        await this.mail("Voicemail from " + (p.From || "an unknown number"), "From: " + (p.From || "unknown") + "\n\n" + text + "\n\nThe recording is on your call log page.");
         return new Response(null, { status: 204 });
       }
       case "/phone/recorded":
@@ -154,11 +160,17 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
         this.log("text", p, { body: p.Body || "" });
         await this.mail("Text from " + (p.From || "an unknown number"), "From: " + (p.From || "unknown") + "\n\n" + (p.Body || ""));
         return twiml("");
-      // Call me first: the founder answered; now the customer is called from the company number
+      // Call me first: the founder answered; with 1 (their own voicemail
+      // can't) the customer is called from the company number
       case "/phone/bridge": {
         const to = url.searchParams.get("to") || "";
         if (!E164.test(to)) return twiml(say("That number can't be called.") + "<Hangup/>");
-        return twiml(say("Calling " + to.split("").join(" ") + " for " + CONFIG.company + ".") + '<Dial callerId="' + x(CONFIG.number) + '"' + record + ">" + (CONFIG.record ? '<Number url="' + this.hook("/phone/notice") + '">' : "<Number>") + x(to) + "</Number></Dial>");
+        return twiml('<Gather numDigits="1" timeout="8" action="' + this.hook("/phone/bridge-ok?to=" + encodeURIComponent(to)) + '">' + say("Press 1 to call " + to.split("").join(" ") + " for " + CONFIG.company + ".") + "</Gather><Hangup/>");
+      }
+      case "/phone/bridge-ok": {
+        const to = url.searchParams.get("to") || "";
+        if (p.Digits !== "1" || !E164.test(to)) return twiml("<Hangup/>");
+        return twiml('<Dial callerId="' + x(CONFIG.number) + '"' + record + ">" + (CONFIG.record ? '<Number url="' + this.hook("/phone/notice") + '">' : "<Number>") + x(to) + "</Number></Dial>");
       }
       // The customer picked up: the recording notice first
       case "/phone/notice":

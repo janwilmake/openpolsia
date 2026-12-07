@@ -11,6 +11,9 @@
 - **Guardrails.**
   - Turning on, buying and coming back after a stop all need $10 available in the wallet.
   - A daily spend cap: $10 by default, $1 to $200. A Twilio usage trigger on the subaccount fires at the cap, and a 15-minute check backs it up. At the cap, the subaccount is suspended until the next UTC day.
+  - The daily cap can't be set above the company's monthly wallet cap. Raising that cap needs the founder's own click. Phone's charges in a month also stop at that cap.
+  - Calls still running aren't in Twilio's usage until they end. The 15-minute check counts them at $0.25 a minute, ends calls longer than 2 hours, and stops phone for the day at more than 20 calls at once. Before a suspension, every running call is ended.
+  - The company's current owner pays, also after a transfer.
   - At most 5 numbers per company and 3 buys a day.
 - **Wallet empty** (or the company leaves the plan): the subaccount is suspended, calls in progress are ended, and the founder gets an email. Phone resumes within 15 minutes once there is credit again. After 14 days the subaccount is closed, and Twilio releases its numbers. A deleted company is closed at once.
 - **Dialing permissions.** Set per subaccount through the API, with inheritance off. Ordinary numbers are on in US, CA, GB, IE, NL, BE, LU, DE, AT, CH, FR, ES, PT, IT, DK, SE, NO, FI, AU and NZ. Every other country is off, and so is every high-risk range.
@@ -44,13 +47,13 @@ These steps all run in the subaccount, with its own credentials:
 - **Trust Hub secondary customer profile** under our primary ISV profile (`TWILIO_PRIMARY_PROFILE_SID`). After that, a **SHAKEN/STIR** trust product with the company's US numbers, for A-level attestation.
 - **A2P 10DLC** for US texting: the A2P profile, then the brand, then the campaign on a messaging service. The messaging service keeps each number's own SMS URL.
 
-Vetting takes 24 to 72 hours, and `status` reads each record again. US numbers for voice need no paperwork. Brand and campaign fees appear in the subaccount's usage and are charged with it.
+A bundle, profile or SHAKEN/STIR can be made as a draft (`draft: true`): checked by Twilio's evaluation, not sent. `submit` sends a draft for review, and `remove` deletes one. Vetting takes 24 to 72 hours, and `status` reads each record again. US numbers for voice need no paperwork. Brand and campaign fees appear in the subaccount's usage and are charged with it.
 
 ## Tools and recipe
 
 Three tools, the same on both brands:
 
-- `phone`: status, on, cap, close.
+- `phone`: status, on, cap, rotate (a new key for the apps), close (the last days are charged first).
 - `phoneNumber`: search, buy, assign, release.
 - `phoneCompliance`.
 

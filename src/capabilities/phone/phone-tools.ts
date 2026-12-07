@@ -4,7 +4,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MICROS, money } from "../payments/wallet";
-import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, releaseNumber, searchNumbers, setDailyCap, PHONE, type PhoneEnv } from "./phone";
+import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, releaseNumber, rotateAppKey, searchNumbers, setDailyCap, PHONE, type PhoneEnv } from "./phone";
 import { phoneCompliance, COMPLIANCE_ACTIONS } from "./phone-compliance";
 
 const noEnv = { error: "Phone isn't available here." };
@@ -15,9 +15,9 @@ export function phoneTools(ctx: ToolContext) {
   return {
     phone: tool({
       description:
-        'The company\'s phone (calls and texts, on Twilio, billed to the usage wallet at cost): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap; "close" ends it for good and releases every number (only after the founder said yes). Skill add-phone builds the app that takes the calls.',
+        'The company\'s phone (calls and texts, on Twilio, billed to the usage wallet at cost): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company\'s monthly wallet cap); "rotate" gives the apps a new key; "close" ends it for good and releases every number (only after the founder said yes). Skill add-phone builds the app that takes the calls.',
       inputSchema: z.object({
-        action: z.enum(["status", "on", "cap", "close"]).optional().describe("Default status"),
+        action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
         dailyCapUsd: z.number().optional().describe(`cap: the most phone may spend a day (USD, ${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),
         confirm: z.boolean().optional().describe("close: true, once the founder agreed")
       }),
@@ -31,6 +31,9 @@ export function phoneTools(ctx: ToolContext) {
         } else if (action === "cap") {
           if (typeof dailyCapUsd !== "number") return { error: "dailyCapUsd: the most phone may spend a day, in USD." };
           const r = await setDailyCap(e, ctx.companyId, Math.round(dailyCapUsd * 100));
+          if (!r.ok) return { error: r.error };
+        } else if (action === "rotate") {
+          const r = await rotateAppKey(e, ctx.companyId);
           if (!r.ok) return { error: r.error };
         } else if (action === "close") {
           if (confirm !== true) return { error: "Closing releases every number for good. Ask the founder; with their yes, confirm: true." };

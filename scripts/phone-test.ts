@@ -115,6 +115,8 @@ let tw: {
   numbers: Map<string, any>;
   countries: { iso_code: string; low_risk_numbers_enabled: boolean; high_risk_special_numbers_enabled: boolean; high_risk_tollfraud_numbers_enabled: boolean }[];
   failStep: string | null;
+  running: { sid: string; status: string; start_time: string }[];
+  buyTimeout: boolean;
 };
 function resetTwilio() {
   tw = {
@@ -129,7 +131,9 @@ function resetTwilio() {
       { iso_code: "US", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: true, high_risk_tollfraud_numbers_enabled: false },
       { iso_code: "CU", low_risk_numbers_enabled: true, high_risk_special_numbers_enabled: false, high_risk_tollfraud_numbers_enabled: true }
     ],
-    failStep: null
+    failStep: null,
+    running: [],
+    buyTimeout: false
   };
 }
 resetTwilio();
@@ -187,6 +191,10 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
     if (rest === "/IncomingPhoneNumbers.json" && req.method === "POST") {
       if (tw.buyRefuse) return bad(400, "This number requires an Address", 21631);
+      if (tw.buyTimeout) {
+        tw.numbers.set("PN" + "7".repeat(32), Object.fromEntries(form));
+        return bad(504, "gateway timeout");
+      }
       const sid = "PN" + String(tw.numbers.size + 1).padStart(32, "0");
       tw.numbers.set(sid, Object.fromEntries(form));
       return Response.json({ sid, phone_number: form.get("PhoneNumber") });
@@ -200,7 +208,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
       tw.numbers.set(pn[1], { ...tw.numbers.get(pn[1]), ...Object.fromEntries(form) });
       return Response.json({ sid: pn[1] });
     }
-    if (rest === "/Calls.json") return req.method === "POST" ? Response.json({ sid: "CA" + "8".repeat(32), status: "queued" }) : Response.json({ calls: [{ sid: "CA" + "9".repeat(32) }] });
+    if (rest === "/Calls.json") return req.method === "POST" ? Response.json({ sid: "CA" + "8".repeat(32), status: "queued" }) : Response.json({ calls: tw.running.filter((c) => c.status === (form.get("Status") || c.status)) });
+    if (rest === "/IncomingPhoneNumbers.json") return Response.json({ incoming_phone_numbers: [...tw.numbers].map(([sid, n]) => ({ sid, phone_number: n.PhoneNumber })).filter((n) => !form.get("PhoneNumber") || n.phone_number === form.get("PhoneNumber")) });
     if (/^\/Calls\/CA\w+\.json$/.test(rest)) return Response.json({ sid: "x", status: form.get("Status") });
     if (rest === "/Addresses.json") return Response.json({ sid: "AD" + "2".repeat(32), validated: true });
     return bad(404, "fake: " + rest);
@@ -218,6 +227,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ update_count: ups.length });
     }
   }
+  if (url.hostname === "iam.twilio.com" && /^\/v1\/Keys\/SK\w+$/.test(p) && req.method === "DELETE") return new Response(null, { status: 204 });
   if (url.hostname === "iam.twilio.com" && p === "/v1/Keys") {
     if (form.get("AccountSid") !== SUB || form.get("KeyType") !== "restricted") return bad(400, "bad key request");
     if (tw.keyRefuse > 0) {
@@ -453,6 +463,7 @@ await test("metering: each day charged once (less the numbers' fees), later diff
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'phone' AND day = ?`, d1s)[0].n, 2);
   // Usage beyond the wallet: booked anyway (it happened), then phone stops
   tw.dayUsage[d2s] = { total: 30, numbers: 0 };
+  tw.running = [{ sid: "CA" + "9".repeat(32), status: "in-progress", start_time: new Date().toUTCString() }];
   await meterPhoneUsage(env, now);
   assert.ok(balance(db) < 0);
   const row = (await phoneAccount(d1, "c1"))!;
@@ -625,8 +636,67 @@ await test("the tools' roles: looking is for members, everything that buys, turn
   assert.equal(toolRole("phone", { action: "cap" }), "owner");
   assert.equal(toolRole("phoneNumber", { action: "search" }), "member");
   assert.equal(toolRole("phoneNumber", { action: "buy" }), "owner");
-  assert.equal(toolRole("phoneCompliance", { action: "status" }), "member");
+  assert.equal(toolRole("phoneCompliance", { action: "requirements" }), "member");
+  assert.equal(toolRole("phoneCompliance", { action: "status" }), "owner", "Twilio's answers may hold the representative's details");
   assert.equal(toolRole("phoneCompliance", { action: "profile" }), "owner");
+});
+
+await test("money guards: the owner now pays (after a transfer); calls still running count and too long ones end; the daily cap within the monthly wallet cap; closing charges the last days; a buy that timed out but went through is kept; the key rotates", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb(30);
+  const env = envOf(d1);
+  assert.ok((await enablePhone(env, "c1")).ok);
+  // A transfer: the new owner's wallet pays from then on
+  db.exec(`INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u2', 'cus_bob', 'active', 1); UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u2', 'topup', 20000000, 'pi:bob', ?)`).run(new Date().toISOString());
+  const day = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+  tw.dayUsage[day] = { total: 2, numbers: 0 };
+  await meterPhoneUsage(env);
+  assert.equal(q(db, `SELECT user_id FROM wallet_ledger WHERE kind = 'phone'`)[0].user_id, "u2");
+  assert.equal(balance(db), 30, "the old owner's wallet untouched");
+  // Calls still running: 30 minutes of 2 calls at the in-flight rate reach a $10 cap
+  const start = new Date(Date.now() - 30 * 60_000).toUTCString();
+  tw.running = [
+    { sid: "CA" + "1".repeat(32), status: "in-progress", start_time: start },
+    { sid: "CA" + "2".repeat(32), status: "in-progress", start_time: start }
+  ];
+  await phoneTick(env);
+  assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "cap");
+  assert.ok(callsTo(/Calls\/CA1+\.json/, "POST").some((c) => c.form.get("Status") === "completed"), "ended before the suspension");
+  // Too long a call is ended, without a stop
+  resetTwilio();
+  const g = freshDb(30);
+  const genv = envOf(g.d1);
+  assert.ok((await enablePhone(genv, "c1")).ok);
+  tw.running = [{ sid: "CA" + "3".repeat(32), status: "in-progress", start_time: new Date(Date.now() - (PHONE.maxCallMinutes + 5) * 60_000).toUTCString() }];
+  await setDailyCap(genv, "c1", 5000);
+  await phoneTick(genv);
+  assert.ok(callsTo(/Calls\/CA3+\.json/, "POST").some((c) => c.form.get("Status") === "completed"));
+  // The daily cap: not above the company's monthly wallet cap ($50 by default)
+  assert.match(((await setDailyCap(genv, "c1", 6000)) as any).error, /monthly wallet cap/);
+  g.db.exec(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 2000, '${new Date().toISOString()}')`);
+  assert.match(((await setDailyCap(genv, "c1", 2500)) as any).error, /\$20\.00/);
+  // Closing charges today and the last days first
+  tw.running = [];
+  const today = new Date().toISOString().slice(0, 10);
+  tw.dayUsage[today] = { total: 1.5, numbers: 0 };
+  const before = balance(g.db);
+  assert.ok((await (await import("../src/capabilities/phone/phone")).closePhone(genv, "c1", "test")));
+  assert.equal(Math.round((before - balance(g.db)) * 100), 150);
+  // A buy whose answer timed out, though Twilio bought it: kept and charged
+  resetTwilio();
+  const h = freshDb(30);
+  const henv = envOf(h.d1);
+  assert.ok((await enablePhone(henv, "c1")).ok);
+  tw.buyTimeout = true;
+  const r = await buyNumber(henv, "c1", { number: "+14155550100" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.ok && r.number.sid, "PN" + "7".repeat(32));
+  assert.equal(Math.round(balance(h.db) * 100), 2885);
+  // A new key for the apps, the old one deleted
+  const { rotateAppKey } = await import("../src/capabilities/phone/phone");
+  assert.ok((await rotateAppKey(henv, "c1")).ok);
+  assert.equal(callsTo(/iam\.twilio\.com\/v1\/Keys\/SK/, "DELETE").length, 1);
 });
 
 // ---------- The add-phone template, run ----------
@@ -696,7 +766,14 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   assert.equal(made.form.get("To"), "+31612345678");
   assert.equal(made.form.get("Url"), "https://openpolsia.com/api/phone/c1/phone/preview/phone/bridge?to=%2B14155550199");
   const bridge = await c.apps.deliverPhone("phone", "preview", { method: "POST", path: "/phone/bridge", query: "to=%2B14155550199", contentType: "application/x-www-form-urlencoded", body: "CallSid=CA9" }, "acme");
-  assert.match(bridge.body, /<Dial callerId="\+15005550006"><Number>\+14155550199<\/Number><\/Dial>/);
+  assert.match(bridge.body, /<Gather numDigits="1" timeout="8" action="https:\/\/openpolsia\.com\/api\/phone\/c1\/phone\/preview\/phone\/bridge-ok\?to=%2B14155550199">/);
+  assert.doesNotMatch(bridge.body, /<Dial/, "only after the founder pressed 1");
+  const ok = await c.apps.deliverPhone("phone", "preview", { method: "POST", path: "/phone/bridge-ok", query: "to=%2B14155550199", contentType: "application/x-www-form-urlencoded", body: "CallSid=CA9&Digits=1" }, "acme");
+  assert.match(ok.body, /<Dial callerId="\+15005550006"><Number>\+14155550199<\/Number><\/Dial>/);
+  const vmail = await c.apps.deliverPhone("phone", "preview", { method: "POST", path: "/phone/bridge-ok", query: "to=%2B14155550199", contentType: "application/x-www-form-urlencoded", body: "CallSid=CA9" }, "acme");
+  assert.match(vmail.body, /<Hangup\/>/);
+  assert.match(token, /[A-Z]/);
+  assert.doesNotMatch(emails[0].text, new RegExp(token), "no token in emails");
   // Closed: voicemail at once
   for (const [p, content] of Object.entries({ ...T, "config.js": cfg("{}").replace("record: false", "record: true") })) c.write(`apps/phone/${p}`, content);
   assert.equal((await c.apps.deploy({ name: "phone" }, "acme")).error, undefined);

@@ -241,7 +241,7 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   // Phone: looking is for members; buying, turning on, caps and paperwork the owner's
   if (name === "phone") return args.action === undefined || args.action === "status" ? "member" : "owner";
   if (name === "phoneNumber") return args.action === "search" ? "member" : "owner";
-  if (name === "phoneCompliance") return args.action === "status" || args.action === "requirements" ? "member" : "owner";
+  if (name === "phoneCompliance") return args.action === "requirements" ? "member" : "owner";
   // The company's details (company-identity.ts) are often the owner's own
   // name, phone and address, and the registrant of domains they buy
   if (name === "updateCompany" && (args.identity !== undefined || args.clearIdentity !== undefined)) return "owner";
