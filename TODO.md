@@ -71,7 +71,6 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Split `src/capabilities/hosting/apps.ts` (5,000+ lines).
 - [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): account deletion and export (with `user_terms` and `notice_send`); `phone_compliance` and ads rows on company deletion.
-- [ ] Publish terms version `2026-12-08` (the live pages) on prod: `scripts/opadmin.sh post /admin/api/terms '{"id":"2026-12-08","effectiveAt":"2026-12-08T00:00:00Z","url":"/terms"}'`, so consent records a version ([notice-mailer.md](research/notice-mailer.md)).
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 
