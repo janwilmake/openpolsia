@@ -36,6 +36,17 @@ export function mainCreds(env: Pick<Env, "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_
   return { user: env.TWILIO_API_KEY_SID, pass: env.TWILIO_API_KEY_SECRET };
 }
 
+/** For the Accounts resource only (a subaccount's create, its auth token,
+ *  suspend, resume, close): the main account's SID and Auth Token when
+ *  TWILIO_AUTH_TOKEN is set, since Twilio blanks auth_token in every
+ *  answer to an API key (checked live, 7 Dec 2026); else the Main key.
+ *  Everything else uses the Main key (mainCreds) or the subaccount's own
+ *  credentials. */
+export function accountsCreds(env: Pick<Env, "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "TWILIO_AUTH_TOKEN">): TwilioCreds | null {
+  if (env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN) return { user: env.TWILIO_ACCOUNT_SID, pass: env.TWILIO_AUTH_TOKEN };
+  return mainCreds(env);
+}
+
 export class TwilioError extends Error {
   constructor(
     public status: number,
