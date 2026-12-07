@@ -1,11 +1,16 @@
 // Who the founder is, before their first campaign, and sanctions
 // (research/ads-legal.md "Sanctions and KYC"):
-// - KYC: a founder whose live Stripe Connect account is verified
-//   (details submitted, charges and payouts on) counts as verified: evidence,
-//   not a guarantee. Otherwise Stripe Identity on the BV's account (a
-//   document and a selfie); 18 or older; the document's country not blocked.
-// - Country blocks: Russia, Belarus, Iran, North Korea, Syria (the
-//   company's country, the document's, the click's IP country).
+// - KYC: Stripe Identity on the BV's account (a document and a selfie): 18
+//   or older by the full date of birth, neither the document's country nor
+//   the address blocked, the ID's name matching the founder's account or
+//   the company's person. Anything missing or not matching goes to a person
+//   (status review), never verified by itself. (Reusing a verified Stripe
+//   Connect account was dropped: an account a company had before an
+//   ownership transfer would verify someone else.) The session is redacted
+//   at Stripe once read (only name, birth year and country stay here).
+// - Country blocks: Russia, Belarus, Iran, North Korea, Syria and the
+//   occupied regions of Ukraine (the company's country, the document's
+//   country and address, the click's IP country and region).
 // - Lists: the EU, UN, UK and US (OFAC SDN) lists, loaded daily as
 //   normalized names. The founder, their verified name, the business and
 //   the advertiser are screened at every launch and daily. A possible match
@@ -22,12 +27,15 @@ const DAY_MS = 86_400_000;
 /** Countries we never sell ads to or for (EU Reg. 833/2014 art. 5n; Stripe's own bars). */
 export const BLOCKED_COUNTRIES = ["RU", "BY", "IR", "KP", "SY"];
 export const blockedCountry = (c: unknown) => BLOCKED_COUNTRIES.includes(String(c || "").toUpperCase());
+/** Occupied regions of Ukraine (ISO 3166-2 codes and names as addresses and Cloudflare give them) */
+const OCCUPIED = /^(UA-?)?(43|40|14|09|23|65)$|crimea|krym|sevastopol|donetsk|luhansk|lugansk|zaporizh|kherson/i;
+export const blockedRegion = (country: unknown, region: unknown) => String(country || "").toUpperCase() === "UA" && OCCUPIED.test(String(region || "").trim());
 
 // ---------- KYC ----------
 
 export interface KycRow {
   user_id: string;
-  status: "pending" | "verified" | "failed";
+  status: "pending" | "verified" | "failed" | "review";
   method: string | null;
   session_id: string | null;
   name: string | null;
@@ -43,19 +51,9 @@ async function setKyc(db: D1Database, userId: string, sets: Record<string, unkno
   await db.prepare(`UPDATE ad_kyc SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE user_id = ?`).bind(...keys.map((k) => sets[k] ?? null), nowIso(now), userId).run();
 }
 
-/** The founder's verification: stored, or (once) their verified live Stripe Connect account. */
-export async function kycOf(db: D1Database, userId: string, now = Date.now()): Promise<KycRow | null> {
-  const row = await db.prepare(`SELECT * FROM ad_kyc WHERE user_id = ?`).bind(userId).first<KycRow>();
-  if (row?.status === "verified" || row?.status === "failed") return row;
-  const connect = await db
-    .prepare(`SELECT a.account_id FROM stripe_account a JOIN "company" c ON c.id = a.company_id WHERE c.user_id = ? AND a.mode = 'live' AND a.details_submitted = 1 AND a.charges_enabled = 1 AND a.payouts_enabled = 1 LIMIT 1`)
-    .bind(userId)
-    .first<{ account_id: string }>();
-  if (connect) {
-    await setKyc(db, userId, { status: "verified", method: "connect", verified_at: nowIso(now), reason: `Stripe Connect ${connect.account_id}` }, now);
-    return db.prepare(`SELECT * FROM ad_kyc WHERE user_id = ?`).bind(userId).first<KycRow>();
-  }
-  return row;
+/** The founder's verification. */
+export async function kycOf(db: D1Database, userId: string, _now = Date.now()): Promise<KycRow | null> {
+  return db.prepare(`SELECT * FROM ad_kyc WHERE user_id = ?`).bind(userId).first<KycRow>();
 }
 
 /** A Stripe Identity check for the founder (a link to give them), or their status when done. */
@@ -63,6 +61,7 @@ export async function startKyc(env: BalanceEnv, userId: string, returnUrl: strin
   const k = await kycOf(env.DB, userId, now);
   if (k?.status === "verified") return { verified: true };
   if (k?.status === "failed") return { error: `The identity check failed: ${k.reason || "ask support"}. Ads aren't possible for this account.` };
+  if (k?.status === "review") return { error: "The identity check waits for a person's review (we email the founder)." };
   const s = await bvStripe(env, "POST", "/v1/identity/verification_sessions", {
     type: "document",
     options: { document: { require_matching_selfie: "true", require_live_capture: "true", require_id_number: "false" } },
@@ -84,14 +83,46 @@ export async function kycEvent(env: BalanceEnv, session: { id: string; status?: 
     if (session.status === "canceled") await setKyc(env.DB, userId, { status: "pending", session_id: null, reason: "canceled" }, now);
     return;
   }
-  const s = await bvStripe(env, "GET", `/v1/identity/verification_sessions/${session.id}`, { expand: ["verified_outputs", "verified_outputs.dob"] });
+  const s = await bvStripe(env, "GET", `/v1/identity/verification_sessions/${session.id}`, { expand: ["verified_outputs", "verified_outputs.dob", "last_verification_report"] });
   const out = s?.verified_outputs || {};
+  const doc = s?.last_verification_report?.document || {};
   const name = [out.first_name, out.last_name].filter(Boolean).join(" ").slice(0, 200);
-  const year = Number(out?.dob?.year) || null;
-  const country = String(out?.address?.country || s?.last_verification_report?.document?.issuing_country || "").toUpperCase() || null;
-  const age = year ? new Date(now).getUTCFullYear() - year - 1 : null;
-  const failed = age !== null && age < 18 ? "under 18" : blockedCountry(country) ? `a document of ${country}` : null;
-  await setKyc(env.DB, userId, { status: failed ? "failed" : "verified", name, birth_year: year, country, reason: failed, verified_at: failed ? null : nowIso(now) }, now);
+  const dob = out?.dob || doc?.dob || {};
+  const docCountry = String(doc?.issuing_country || "").toUpperCase() || null;
+  const addr = out?.address || doc?.address || {};
+  const addrCountry = String(addr?.country || "").toUpperCase() || null;
+  const age = dob?.year && dob?.month && dob?.day ? ageOn(Number(dob.year), Number(dob.month), Number(dob.day), now) : null;
+  // The founder's own names: their account and the company's person
+  const user = await env.DB.prepare(`SELECT name FROM "user" WHERE id = ?`).bind(userId).first<{ name: string | null }>();
+  const { results: people } = await env.DB.prepare(`SELECT i.name FROM company_identity i JOIN "company" c ON c.id = i.company_id WHERE c.user_id = ?`).bind(userId).all<{ name: string | null }>();
+  const own = [user?.name, ...(people ?? []).map((p) => p.name)].filter(Boolean) as string[];
+  const failed =
+    age !== null && age < 18 ? "under 18" : blockedCountry(docCountry) || blockedCountry(addrCountry) || blockedRegion(addrCountry, addr?.state) ? "a blocked country" : null;
+  const review = !failed && (age === null || !name ? "no full date of birth or name" : !own.some((n) => namesMatch(n, name)) ? "the ID's name doesn't match the account" : null);
+  await setKyc(
+    env.DB,
+    userId,
+    { status: failed ? "failed" : review ? "review" : "verified", name, birth_year: Number(dob?.year) || null, country: docCountry || addrCountry, reason: failed || review, verified_at: failed || review ? null : nowIso(now) },
+    now
+  );
+  // What Stripe keeps of the check (the document and selfie images): redacted now that it is read
+  await bvStripe(env, "POST", `/v1/identity/verification_sessions/${session.id}/redact`, {}).catch((e) => console.error("ads: identity redact failed", String((e as Error)?.message || e).slice(0, 200)));
+}
+
+/** Full years on `now` (UTC) for a date of birth. */
+export function ageOn(year: number, month: number, day: number, now = Date.now()): number {
+  const d = new Date(now);
+  let age = d.getUTCFullYear() - year;
+  if (d.getUTCMonth() + 1 < month || (d.getUTCMonth() + 1 === month && d.getUTCDate() < day)) age--;
+  return age;
+}
+
+/** Two people's names match when they share the family name and one other word (accents and order aside). */
+export function namesMatch(a: string, b: string): boolean {
+  const wa = nameKey(a).split(" ").filter(Boolean);
+  const wb = new Set(nameKey(b).split(" ").filter(Boolean));
+  const shared = wa.filter((w) => wb.has(w));
+  return shared.length >= 2 || (shared.length === 1 && wa.length === 1);
 }
 
 // ---------- Sanctions lists ----------
@@ -155,6 +186,15 @@ export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: Asyn
       }
     }
   },
+  ofac_alt: {
+    url: "https://www.treasury.gov/ofac/downloads/alt.csv",
+    async *names(lines) {
+      for await (const l of lines) {
+        const c = splitCsv(l);
+        if (c[3] && c[3] !== "-0-") yield c[3].replace(/^(.+?), (.+)$/, "$2 $1");
+      }
+    }
+  },
   eu: {
     url: "https://webgate.ec.europa.eu/fsd/fsf/public/files/csvFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw",
     async *names(lines) {
@@ -170,7 +210,8 @@ export const SANCTION_SOURCES: Record<string, { url: string; names: (lines: Asyn
     }
   },
   uk: {
-    url: "https://ofsistorage.blob.core.windows.net/publishlive/2022format/ConList.csv",
+    // The FCDO's UK Sanctions List (OFSI's consolidated list closed in 2026)
+    url: "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv",
     async *names(lines) {
       let head: string[] | null = null;
       for await (const l of lines) {
@@ -228,10 +269,11 @@ export async function loadSanctionList(env: Pick<Env, "DB">, source: string, now
   }
   await flush();
   if (batch.length) await env.DB.batch(batch);
-  // Too few names: a broken download, the old version stays
-  if (seen.size < 200) {
+  // Too few names (or far fewer than last time): a broken download, the old version stays
+  const prev = await env.DB.prepare(`SELECT names FROM ad_sanction_source WHERE source = ?`).bind(source).first<{ names: number }>();
+  if (seen.size < 200 || (prev && seen.size < prev.names * 0.8)) {
     await env.DB.prepare(`DELETE FROM ad_sanction_name WHERE source = ? AND version = ?`).bind(source, version).run();
-    throw new Error(`${source}: only ${seen.size} names`);
+    throw new Error(`${source}: only ${seen.size} names${prev ? ` (last time ${prev.names})` : ""}`);
   }
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source) DO UPDATE SET version = ?2, names = ?3, loaded_at = ?4`).bind(source, version, seen.size, nowIso(now)),
@@ -260,10 +302,16 @@ export async function listsReady(db: D1Database, now = Date.now()): Promise<bool
   return (Number(r?.n) || 0) >= Object.keys(SANCTION_SOURCES).length;
 }
 
-/** List names that contain every word of this name (two words at least), or equal it. */
+/** Legal forms and filler words: not distinctive in a business name */
+const FILLER = new Set(["ltd", "llc", "inc", "bv", "nv", "gmbh", "ag", "sa", "sas", "sarl", "srl", "spa", "co", "corp", "company", "limited", "plc", "oy", "ab", "as", "the", "and", "of", "de", "van", "der"]);
+
+/** List names that contain every word of this name, or whose own words are
+ *  all in it (two distinctive words at least), or that equal it. Legal forms
+ *  left out; at most 6 words (the rest ignored). */
 export async function screenName(db: D1Database, name: string): Promise<{ source: string; name: string }[]> {
-  const key = nameKey(name);
-  const words = key.split(" ").filter(Boolean);
+  const all = nameKey(name).split(" ").filter(Boolean);
+  const words = all.filter((w) => !FILLER.has(w)).slice(0, 6);
+  const key = words.join(" ");
   if (!words.length) return [];
   const live = `EXISTS (SELECT 1 FROM ad_sanction_source s WHERE s.source = n.source AND s.version = n.version)`;
   if (words.length < 2) {
@@ -274,7 +322,19 @@ export async function screenName(db: D1Database, name: string): Promise<{ source
     .prepare(`SELECT n.source, n.name FROM ad_sanction_name n WHERE ${words.map(() => `(' ' || n.name_key || ' ') LIKE ?`).join(" AND ")} AND ${live} LIMIT 5`)
     .bind(...words.map((w) => `% ${w} %`))
     .all<{ source: string; name: string }>();
-  return results ?? [];
+  if (results?.length) return results;
+  // The other way: a listed name (two words or more) whose words are all in this one ("Wagner Group" in "Wagner Group Trading")
+  const subsets: string[] = [];
+  for (let m = 1; m < 1 << words.length; m++) {
+    const pick = words.filter((_, i) => m & (1 << i));
+    if (pick.length >= 2 && pick.length < words.length) subsets.push([...pick].sort().join(" "));
+  }
+  if (!subsets.length) return [];
+  const { results: inner } = await db
+    .prepare(`SELECT n.source, n.name FROM ad_sanction_name n WHERE n.name_key IN (${subsets.map(() => "?").join(", ")}) AND ${live} LIMIT 5`)
+    .bind(...subsets)
+    .all<{ source: string; name: string }>();
+  return inner ?? [];
 }
 
 /**
@@ -293,14 +353,20 @@ export async function screenFounder(env: Pick<Env, "DB"> & Partial<Pick<Env, "AD
   if (blockedCountry(ident?.country) || blockedCountry(kyc?.country)) return { ok: false, why: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria.", hit: false };
   const names = [...new Set([user?.name, kyc?.name, ident?.name, ident?.organization, ...extra].map((n) => String(n || "").trim()).filter((n) => n.length >= 3))];
   for (const n of names) {
-    const m = await screenName(env.DB, n);
+    const found = await screenName(env.DB, n);
+    // A pair a person already cleared isn't raised again
+    const m: typeof found = [];
+    for (const f of found) {
+      const cleared = await env.DB.prepare(`SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND screened = ? AND matched = ? AND status = 'cleared'`).bind(userId, n.slice(0, 200), `${f.source}: ${f.name}`.slice(0, 300)).first();
+      if (!cleared) m.push(f);
+    }
     if (m.length) {
       const matched = `${m[0].source}: ${m[0].name}`;
       await env.DB.prepare(`INSERT INTO ad_sanction_hit (user_id, company_id, screened, matched, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)`).bind(userId, companyId, n.slice(0, 200), matched.slice(0, 300), nowIso(now)).run();
       // Every company of the founder: frozen (nothing runs or is refunded) until a person decides
       await env.DB.prepare(
         `INSERT INTO ad_profile (company_id, frozen_at, frozen_reason, updated_at) SELECT id, ?1, 'sanctions', ?1 FROM "company" WHERE user_id = ?2
-         ON CONFLICT(company_id) DO UPDATE SET frozen_at = ?1, frozen_reason = 'sanctions', updated_at = ?1`
+         ON CONFLICT(company_id) DO UPDATE SET frozen_at = COALESCE(frozen_at, ?1), frozen_reason = COALESCE(frozen_reason, 'sanctions'), updated_at = ?1`
       )
         .bind(nowIso(now), userId)
         .run();
@@ -316,15 +382,26 @@ const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": 
 /** Daily: every founder with ads (open campaigns or money on a balance) screened again. */
 export async function screenAll(env: Pick<Env, "DB"> & Partial<Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">>, now = Date.now()): Promise<{ screened: number; hits: number }> {
   if (!(await listsReady(env.DB, now))) return { screened: 0, hits: 0 };
-  const { results } = await env.DB.prepare(
-    `SELECT DISTINCT user_id, company_id FROM (
-       SELECT user_id, company_id FROM ad_campaign WHERE user_id IS NOT NULL AND status IN ('approved', 'launching', 'active', 'paused', 'stopped')
-       UNION SELECT user_id, company_id FROM ad_balance_ledger GROUP BY company_id, user_id HAVING SUM(amount_micros) > 0) LIMIT 500`
-  ).all<{ user_id: string; company_id: string }>();
   let hits = 0;
-  for (const r of results ?? []) {
-    const out = await screenFounder(env, r.user_id, r.company_id, [], now);
-    if (!out.ok && out.hit) hits++;
+  let screened = 0;
+  for (let page = 0; page < 40; page++) {
+    const { results } = await env.DB.prepare(
+      `SELECT DISTINCT user_id, company_id FROM (
+         SELECT user_id, company_id FROM ad_campaign WHERE user_id IS NOT NULL AND status IN ('approved', 'launching', 'active', 'paused', 'stopped')
+         UNION SELECT user_id, company_id FROM ad_balance_ledger GROUP BY company_id, user_id HAVING SUM(amount_micros) > 0) ORDER BY user_id, company_id LIMIT 500 OFFSET ?`
+    )
+      .bind(page * 500)
+      .all<{ user_id: string; company_id: string }>();
+    for (const r of results ?? []) {
+      try {
+        const out = await screenFounder(env, r.user_id, r.company_id, [], now);
+        if (!out.ok && out.hit) hits++;
+        screened++;
+      } catch (e) {
+        console.error("ads: screening failed", r.user_id, String((e as Error)?.message || e).slice(0, 200));
+      }
+    }
+    if ((results?.length || 0) < 500) break;
   }
-  return { screened: results?.length || 0, hits };
+  return { screened, hits };
 }

@@ -8,7 +8,8 @@
 //        purge {id}; forget-account {company, network}; suspended {company, network, reason};
 //        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
 //        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
-//        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; stripe-webhook-events
+//        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
+//        stripe-webhook-events
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -91,6 +92,17 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
     if (action === "sanctions-load") {
       // The lists now (the cron does it daily)
       return json(await loadSanctionLists(env));
+    }
+    if (action === "kyc-decide") {
+      // A person's decision on an identity check in review (or a reset to try again)
+      const user = String(b.user || "");
+      if (!["verified", "failed", "reset"].includes(String(b.decision)) || !user) return json({ error: "user and decision: verified | failed | reset" }, 400);
+      const r = await env.DB.prepare(
+        b.decision === "reset" ? `DELETE FROM ad_kyc WHERE user_id = ?1` : `UPDATE ad_kyc SET status = ?2, reason = ?3, verified_at = CASE WHEN ?2 = 'verified' THEN ?4 ELSE NULL END, updated_at = ?4 WHERE user_id = ?1`
+      )
+        .bind(user, ...(b.decision === "reset" ? [] : [b.decision, `${b.decision} by ${actor.label}`, new Date().toISOString()]))
+        .run();
+      return json({ changed: r.meta?.changes || 0 });
     }
     if (action === "sanctions-decide") {
       // A person's decision on a possible match: cleared (unfrozen when nothing else is open) or confirmed (stays frozen, no refund)

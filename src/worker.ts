@@ -85,6 +85,7 @@ import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
+const SANCTIONS_CRON = "40 5 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
 /** /call on the brand sites: book a call with Jan (the Firmkit company's booking app) */
 const CALL_URL = "https://book--firmkit.openpolsia.app/";
@@ -265,6 +266,11 @@ export default {
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Ads (ads-kyc.ts): the sanctions lists loaded (their own run: large files), then every founder with ads screened
+    if (controller.cron === SANCTIONS_CRON) {
+      ctx.waitUntil(loadSanctionLists(env).then(() => screenAll(env)).then((r) => r.hits && console.log("ads sanctions hits", r.hits)).catch((e) => console.log("ads sanctions failed", String(e).slice(0, 120))));
+      return;
+    }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
       // Old daily counters (caps.ts)
@@ -324,8 +330,6 @@ export default {
             .catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
-      // Ads (ads-kyc.ts): the sanctions lists loaded, then every founder with ads screened
-      ctx.waitUntil(loadSanctionLists(env).then(() => screenAll(env)).then((r) => r.hits && console.log("ads sanctions hits", r.hits)).catch((e) => console.log("ads sanctions failed", String(e).slice(0, 120))));
       // Ads (ads-balance.ts): last month's invoices from the BV, in the first days of a month
       ctx.waitUntil(invoiceMonth(env as any).then((n) => n && console.log("ads invoices", n)).catch((e) => console.log("ads invoices failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets
