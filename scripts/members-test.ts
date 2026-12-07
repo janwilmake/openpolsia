@@ -24,8 +24,10 @@ import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
 import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
-import { INVITE_PATH, TRANSFER_PATH } from "../src/mcp/mcp-members";
-import { MEMBERS_MAX, TOOL_ROLES, atLeast, forgetMembers, toolRole } from "../src/platform/members";
+import { INVITE_PATH, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
+import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeTransfer, forgetMembers, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
+import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
+import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -90,7 +92,7 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
     subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
 `);
-for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) {
+for (const m of ["0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref", "0051_onboarding", "0044_routine_triggers", "0027_stripe_connect", "0065_domain_sales", "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
 const DB = d1(main);
@@ -100,9 +102,12 @@ const USERS: [string, string, string][] = [
   ["u1", "owner@example.com", "Olive Owner"],
   ["u2", "bob@example.com", "Bob"],
   ["u3", "carol@example.com", "Carol"],
-  ["u4", "dave@example.com", "Dave"]
+  ["u4", "dave@example.com", "Dave"],
+  ["u5", "unverified@example.com", "Uma"],
+  ["u6", "gina@example.com", "Gina"]
 ];
-for (const [id, email, name] of USERS) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, nowIso, nowIso);
+// Uma's sign-in didn't verify her address
+for (const [id, email, name] of USERS) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`).run(id, name, email, id === "u5" ? 0 : 1, nowIso, nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?, 1)`).run(nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?)`).run(nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c3', 'u4', 'Dave Co', 'dave-co', 'describe', ?)`).run(nowIso);
@@ -139,6 +144,10 @@ const doCalls: { company: string; name: string; args: any; caller: any }[] = [];
 const notes: { company: string; text: string }[] = [];
 const owners: { company: string; email: string }[] = [];
 const walletFinals: string[] = [];
+const cards: Record<string, any[]> = {};
+const decided: { company: string; cardId: string; op: string; input: any }[] = [];
+const closedCards: { company: string; actions: string[] }[] = [];
+const card = (id: string, action: string) => ({ id, kind: "decision", title: "Live: " + action, body: "", payload: { _action: action }, status: "pending", origin: "operator", created_at: nowIso, decided_at: null, result: null });
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
@@ -153,6 +162,15 @@ const COMPANY_DO = {
     teamNote: async (text: string) => void notes.push({ company: id, text }),
     teamOwner: async (email: string) => void owners.push({ company: id, email }),
     appWalletFinal: async () => void walletFinals.push(id),
+    // Cards (decideCard): what cards[id] holds; deciding records it
+    mcpAppData: async (_c: any, what: string) => (what === "cards" ? { cards: (cards[id] || []).filter((c) => c.status === "pending") } : {}),
+    mcpFounderCard: async (_c: any, cardId: string, op: string, input: any) => {
+      decided.push({ company: id, cardId, op, input });
+      const c = (cards[id] || []).find((x) => x.id === cardId)!;
+      c.status = input.action === "reject" ? "rejected" : "approved";
+      return { status: 200, body: { card: { ...c } } };
+    },
+    teamCloseCards: async (actions: string[]) => (closedCards.push({ company: id, actions }), 0),
     fetch: async () => Response.json({ ok: true })
   })
 };
@@ -198,9 +216,19 @@ async function rpc(token: string, method: string, params: unknown = {}, origin =
   return res.json();
 }
 const tool = async (token: string, name: string, args: Record<string, unknown> = {}, origin = ORIGIN) => {
+  // The per-minute call limit is mcp-test's to check: not in the way here
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
   const r = await rpc(token, "tools/call", { name, arguments: args }, origin);
   assert.ok(r.result, JSON.stringify(r));
-  return { isError: !!r.result.isError, data: JSON.parse(r.result.content[0].text) };
+  // The app tools (decideCard) answer in words, the rest in JSON
+  const text = r.result.content[0].text;
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { text };
+  }
+  return { isError: !!r.result.isError, data };
 };
 const sameSite = (cookie: string) => ({ cookie, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" });
 const linkIn = (text: string, path: string) => (text.match(new RegExp(`https://[a-z.]+${path}op[a-z]{2}_[A-Za-z0-9_-]{43}`)) || [])[0];
@@ -315,6 +343,20 @@ await test("invite page: Join makes them a member, once; the log says so", async
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member`)[0].n, 1);
 });
 
+await test("invite page: an account whose email Google didn't verify can't join", async () => {
+  const r = await tool(owner.token, "members", { action: "invite", email: "unverified@example.com", company: "beta" });
+  const path = new URL(r.data.url).pathname;
+  const cookie = await sessionCookie("u5");
+  const page = await call(ORIGIN + path, { headers: { cookie } });
+  assert.equal(page.status, 403);
+  assert.match(await page.text(), /Email not verified/);
+  assert.equal((await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) })).status, 403);
+  // The batch checks it too, whatever the page did
+  assert.equal(await acceptInvite(DB, q(`SELECT token_hash FROM company_invite WHERE email = 'unverified@example.com'`)[0].token_hash, { id: "u5" }), false);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u5'`)[0].n, 0);
+  await tool(owner.token, "members", { action: "revoke", email: "unverified@example.com", company: "beta" });
+});
+
 // ---------- A member's own connection ----------
 
 await test("a member's agent: Acme in listCompanies (with the role, on the owner's plan) and switchCompany; their own default stays theirs", async () => {
@@ -406,6 +448,38 @@ await test("role: only the owner; an admin then manages settings and invites mem
   assert.match((await tool(owner.token, "members", { action: "role", email: "owner@example.com", role: "member", company: "acme" })).data.error, /That's the owner/);
 });
 
+await test("an admin can't approve or edit any card on the live Stripe account (verification, live request, app rule, branding); rejecting is fine", async () => {
+  cards.c1 = [card("k_onb", "stripe_onboard"), card("k_live", "stripe_live_request"), card("k_rule", "stripe_app_rule"), card("k_brand", "stripe_branding_live"), card("k_post", "")];
+  decided.length = 0;
+  for (const id of ["k_onb", "k_live", "k_rule", "k_brand"]) {
+    for (const decision of ["approve", "edit"]) {
+      const r = await tool(bob.token, "decideCard", { id, decision, ...(decision === "edit" ? { text: "x" } : {}), company: "acme" });
+      assert.equal(r.isError, true, `${id} ${decision}`);
+      assert.match(JSON.stringify(r.data), /touches the live Stripe account, which is the owner's/, `${id} ${decision}`);
+    }
+  }
+  assert.equal(decided.length, 0, "nothing reached the DO");
+  assert.equal((await tool(bob.token, "decideCard", { id: "k_onb", decision: "reject", company: "acme" })).isError, false);
+  assert.deepEqual(decided.map((d) => [d.cardId, d.input.action]), [["k_onb", "reject"]]);
+  // A plain card an admin decides
+  assert.equal((await tool(bob.token, "decideCard", { id: "k_post", decision: "approve", company: "acme" })).isError, false);
+  // The owner's verification card: approved as before
+  assert.equal((await tool(owner.token, "decideCard", { id: "k_brand", decision: "approve", company: "acme" })).isError, false);
+  assert.ok(decided.some((d) => d.cardId === "k_brand" && d.input.action === "approve"));
+  cards.c1 = [];
+});
+
+await test("a member replaces no secret: uploadSecretLink refuses an existing name, and a member's link never overwrites one made meanwhile", async () => {
+  const exists = (name: string) => ({ exec: (sql: string) => (sql.startsWith("SELECT 1 FROM company_secret") ? (name ? [{ x: 1 }] : []) : [{ n: 0 }]) });
+  const ctx = (role: string, sql: any) => ({ sql, db: DB, companyId: "c1", mcp: { grantId: bob.grant, origin: ORIGIN, role } }) as any;
+  const run = (role: string, sql: any) => (uploadSecretLinkTool(ctx(role, sql)) as any).execute({ name: "OPENAI_API_KEY" }, { toolCallId: "t", messages: [] });
+  assert.match((await run("member", exists("y"))).error, /replacing it needs an admin or the owner/);
+  assert.ok((await run("admin", exists("y"))).url, "an admin replaces");
+  assert.ok((await run("member", exists(""))).url, "a member adds a new one");
+  const saved = await receiveSecret({ sql: exists("y"), companyId: "c1" } as any, "OPENAI_API_KEY", "sk-1234567890", true);
+  assert.deepEqual(saved, { ok: false, error: "This secret exists now: replacing it needs an admin or the owner." });
+});
+
 await test("an invite stops when its inviter is no longer an admin; revoke withdraws one", async () => {
   const url = linkIn(mails.at(-1)!.text, INVITE_PATH)!;
   assert.ok(url);
@@ -472,6 +546,7 @@ await test("remove: their agent stops at once; the social accounts they connecte
 // ---------- Ownership transfer ----------
 
 let transferUrl = "";
+let ginaInvite = "";
 await test("transfer: only the owner, only to someone in the team; live payments or a domain bought here stop it", async () => {
   assert.match((await tool(bob.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" })).data.error, /Only the owner hands/);
   assert.match((await tool(owner.token, "members", { action: "transfer", email: "stranger@example.com", company: "acme" })).data.error, /invite them first/);
@@ -494,6 +569,13 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, created_at, updated_at) VALUES ('c1', 'live', 'acct_unfinished', 0, ?, ?), ('c1', 'test', 'acct_test', 1, ?, ?)`).run(nowIso, nowIso, nowIso, nowIso);
   main.prepare(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c1', 'u1', 5000, ?)`).run(nowIso);
   main.prepare(`INSERT INTO company_identity (company_id, name, email, updated_at) VALUES ('c1', 'Olive Owner', 'owner@example.com', ?)`).run(nowIso);
+  // A domain from the Registrar's sandbox doesn't count
+  main.prepare(
+    `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_s', 'sandbox-acme.com', 'c1', 'u1', 1, 'registered', 1, 0, 0, 0, '{}', ?, ?, ?)`
+  ).run(nowIso, nowIso, nowIso);
+  // An admin invite the owner made: it dies with their ownership
+  ginaInvite = (await tool(owner.token, "members", { action: "invite", email: "gina@example.com", role: "admin", company: "acme" })).data.url;
+  mails.length = 0;
   const r = await tool(owner.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" });
   assert.equal(r.isError, false, JSON.stringify(r.data));
   assert.match(r.data.url, new RegExp(`^${ORIGIN}${TRANSFER_PATH}opxf_`));
@@ -547,8 +629,14 @@ await test("transfer: with a free slot, the click moves it: owner, plan slot, ro
   assert.equal(mails[0].to, "owner@example.com");
   assert.equal(mails[0].subject, "Acme is bob@example.com's now");
   assert.ok(notes.some((n) => n.text === "owner@example.com handed the company over to bob@example.com; they are an admin now."));
+  // The old owner's open live Stripe cards are closed
+  assert.deepEqual(closedCards, [{ company: "c1", actions: STRIPE_OWNER_ACTIONS }]);
   // Used: the link is gone
   assert.equal((await call(ORIGIN + path, { headers: { cookie } })).status, 404);
+  // The admin invite the old owner made stopped with their ownership
+  const gina = await call(ORIGIN + new URL(ginaInvite).pathname, { method: "POST", headers: sameSite(await sessionCookie("u6")) });
+  assert.equal(gina.status, 410);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u6'`)[0].n, 0);
 });
 
 await test("after the transfer: the new owner has the owner's rights, the old one an admin's", async () => {
@@ -564,23 +652,79 @@ await test("after the transfer: the new owner has the owner's rights, the old on
   assert.equal((await tool(owner.token, "deleteSecret", { name: "X", company: "acme" })).isError, false, "an admin's");
 });
 
+await test("an app the owner allowed to move live money: only the owner changes or runs its live version; preview stays open", async () => {
+  assert.equal(liveCodeApp("deployApp", { name: "shop" }), null);
+  assert.equal(liveCodeApp("deployApp", { name: "shop", goLive: true }), "shop");
+  assert.equal(liveCodeApp("runAppScript", { app: "shop", env: "preview" }), null);
+  assert.equal(liveCodeApp("runAppCron", { app: "shop" }), "shop", "no env: production");
+  main.prepare(`INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('r1', 'c1', 'shop', 'refund', ?)`).run(nowIso);
+  doCalls.length = 0;
+  // owner@ is an admin of Acme now
+  for (const [name, args] of [["promoteApp", { name: "shop" }], ["deployApp", { name: "shop", goLive: true }], ["rollbackApp", { name: "shop" }], ["runAppScript", { app: "shop", script: "s.js", env: "production" }], ["runAppCron", { app: "shop", name: "n", env: "production" }]] as [string, any][]) {
+    const r = await tool(owner.token, name, { ...args, company: "acme" });
+    assert.equal(r.isError, true, name);
+    assert.match(r.data.error, /shop may move live money on its own .* only the owner changes or runs its live version/, name);
+  }
+  assert.equal(doCalls.length, 0);
+  assert.equal((await tool(owner.token, "deployApp", { name: "shop", company: "acme" })).isError, false, "a preview");
+  assert.equal((await tool(owner.token, "promoteApp", { name: "site", company: "acme" })).isError, false, "another app");
+  assert.equal((await tool(bob.token, "promoteApp", { name: "shop", company: "acme" })).isError, false, "the owner");
+  main.prepare(`UPDATE stripe_app_rule SET revoked_at = ? WHERE id = 'r1'`).run(nowIso);
+  assert.equal((await tool(owner.token, "promoteApp", { name: "shop", company: "acme" })).isError, false, "rule revoked");
+});
+
 await test("transfer of an unpaid company moves at once; cancelTransfer withdraws one; an expired link is refused", async () => {
   // Beta (inactive on u1's plan) to Carol, a member of it
   const inv = await tool(owner.token, "members", { action: "invite", email: "carol@example.com", company: "beta" });
   const cc = await sessionCookie("u3");
   await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cc) });
   const t1 = await tool(owner.token, "members", { action: "transfer", email: "carol@example.com", company: "beta" });
+  assert.ok(t1.data.moves, JSON.stringify(t1.data));
   assert.match(t1.data.moves.plan, /takes the new owner's plan \(free plan: its limits\)/);
   const c = await tool(owner.token, "members", { action: "cancelTransfer", company: "beta" });
-  assert.equal(c.isError, false);
+  assert.equal(c.isError, false, JSON.stringify([t1.data, c.data]));
   assert.equal((await call(ORIGIN + new URL(t1.data.url).pathname, { headers: { cookie: cc } })).status, 404, "withdrawn");
   const t2 = await tool(owner.token, "members", { action: "transfer", email: "carol@example.com", company: "beta" });
   main.prepare(`UPDATE company_transfer SET expires_at = ?`).run(Date.now() - 1);
   assert.equal((await call(ORIGIN + new URL(t2.data.url).pathname, { headers: { cookie: cc } })).status, 410);
   main.prepare(`UPDATE company_transfer SET expires_at = ?`).run(Date.now() + 3600_000);
+  // The blockers are in the move itself: live payments set up after the
+  // page's check, or a real domain bought here, and nothing moves
+  const hash = q(`SELECT token_hash FROM company_transfer WHERE company_id = 'c2'`)[0].token_hash;
+  main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, created_at, updated_at) VALUES ('c2', 'live', 'acct_c2', 1, ?, ?)`).run(nowIso, nowIso);
+  assert.equal(await completeTransfer(DB, "c2", hash, "u3"), null);
+  main.prepare(`DELETE FROM stripe_account WHERE company_id = 'c2'`).run();
+  main.prepare(
+    `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_b', 'beta.com', 'c2', 'u1', 1, 'paid', 0, 0, 0, 0, '{}', ?, ?, ?)`
+  ).run(nowIso, nowIso, nowIso);
+  assert.equal(await completeTransfer(DB, "c2", hash, "u3"), null);
+  main.prepare(`UPDATE domain_registration SET state = 'refunded' WHERE id = 'dr_b'`).run();
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c2'`)[0].user_id, "u1");
+  // The check fails closed when it can't read
+  const broken = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 down"); }, all: async () => { throw new Error("D1 down"); } }) }) } as any;
+  assert.match((await transferBlockers(broken, "c2"))[0], /couldn't check/);
   const done = await call(ORIGIN + new URL(t2.data.url).pathname, { method: "POST", headers: sameSite(cc) });
   assert.match(await done.text(), /Beta is yours/);
   assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c2'`)[0], { user_id: "u3", active: null });
+});
+
+await test("after a transfer, a failing step is tried twice, then the ops alert names it; the wallet cap stays until the month is closed", async () => {
+  main.prepare(`INSERT INTO wallet_company (company_id, user_id, cap_cents, updated_at) VALUES ('c3', 'u4', 2000, ?)`).run(nowIso);
+  let tries = 0;
+  mails.length = 0;
+  const broken = {
+    ...env,
+    ADMIN_EMAILS: "ops@example.com",
+    COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ ...COMPANY_DO.get(id), appWalletFinal: async () => (tries++, Promise.reject(new Error("DO down"))) }) }
+  };
+  const failed = await afterTransfer(broken, "c3", "Dave Co", "u4", { id: "u2", email: "bob@example.com", name: "Bob" });
+  assert.equal(tries, 2, "tried twice");
+  assert.deepEqual(failed, ["booking the wallet's month", "resetting the wallet cap (skipped: the month isn't closed)"]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM wallet_company WHERE company_id = 'c3'`)[0].n, 1, "the cap stays");
+  const alert = mails.find((m) => m.to === "ops@example.com");
+  assert.ok(alert, "the ops alert went out");
+  assert.match(alert!.subject, /Ownership transfer: steps failed for company c3/);
+  main.prepare(`DELETE FROM wallet_company WHERE company_id = 'c3'`).run();
 });
 
 // ---------- Both brands, deletion ----------

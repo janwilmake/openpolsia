@@ -75,7 +75,9 @@ import {
   type MemberRow,
   type Role
 } from "../platform/members";
-import type { Env } from "../platform/types";
+import { escapeHtml, type Env } from "../platform/types";
+import { alertOwner } from "../platform/owner-alert";
+import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 
 export const INVITE_PATH = "/invite/";
 export const TRANSFER_PATH = "/transfer/";
@@ -88,7 +90,7 @@ const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(n
 export const MEMBERS_TOOL: McpToolDef = {
   name: "members",
   description:
-    `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps, email, test payments, proposing cards), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). Seats are free, up to ${MEMBERS_MAX} people besides the owner. ` +
+    `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). Seats are free, up to ${MEMBERS_MAX} people besides the owner. ` +
     `action "list": people, open invites, a transfer waiting. "invite" (email, role: member or admin; admins invite members, the owner admins too): we email them a link, the answer has it too; only their own Google account of that email can join with it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. "revoke" (email): withdraws an open invite. "remove" (email): takes someone out (your own email: leave); their social accounts are disconnected. "role" (email, role): the owner makes someone admin or member. ` +
     `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer says what moves. "cancelTransfer". Only on the founder's word: invites email people and a transfer gives the company away. company: slug or id (default: this session's).`,
   inputSchema: {
@@ -110,7 +112,12 @@ const article = (r: Role) => (r === "admin" ? "an admin" : r === "owner" ? "the 
 const NOT_ON = "Teams aren't switched on yet. Try again later.";
 const mask = (email: string) => email.replace(/^(.)[^@]*(@.*)$/, "$1***$2");
 
-type Stub = { teamNote(text: string): Promise<void>; teamOwner(email: string, name: string): Promise<void>; appWalletFinal(): Promise<unknown> };
+type Stub = {
+  teamNote(text: string): Promise<void>;
+  teamOwner(email: string, name: string): Promise<void>;
+  teamCloseCards(actions: string[], why: string): Promise<number>;
+  appWalletFinal(): Promise<unknown>;
+};
 const stubOf = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as Stub;
 /** A line in the company's log, with who did it (best effort). */
 async function teamNote(env: Env, companyId: string, text: string): Promise<void> {
@@ -375,9 +382,13 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   if (row.email.toLowerCase() !== user.email.toLowerCase()) {
     return pageOf("Another account", `This invite is for ${mask(row.email)}. You're signed in as ${user.email}: sign in with that Google account.`, 403);
   }
+  // Google says the address is theirs (Better Auth's emailVerified)
+  const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => null);
+  if (!verified?.v) return pageOf("Email not verified", `Your sign-in doesn't prove ${user.email} is yours. Sign in with the Google account of that address.`, 403);
   if (mine) return pageOf(`You're in ${row.name}`, `As ${article(mine)}. ${connect}`);
   const inviterRole = await roleOf(env.DB, row.company_id, row.invited_by);
-  if (!atLeast(inviterRole, "admin")) return pageOf("Invite withdrawn", "Whoever invited you no longer manages this company. Ask for a new invite.", 410);
+  // An admin invite stays valid only while its inviter is the owner
+  if (!atLeast(inviterRole, "admin") || (row.role === "admin" && inviterRole !== "owner")) return pageOf("Invite withdrawn", "Whoever invited you no longer manages this company. Ask for a new invite.", 410);
   const role = isMemberRole(row.role) ? row.role : "member";
   if (request.method === "GET") {
     return pageOf(`Join ${row.name}?`, `${row.inviter || "Its owner"} invited you, ${user.email}, as ${article(role)}.`, 200, {
@@ -436,43 +447,52 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
       button: { label: `Take over ${t.name}`, action: url.pathname }
     });
   }
-  const done = await completeTransfer(env.DB, t.company_id, hash, user.id);
+  // One batch: nothing moved when it fails
+  const done = await completeTransfer(env.DB, t.company_id, hash, user.id).catch((e) => {
+    console.error("transfer failed", String((e as Error)?.message || e).slice(0, 200));
+    return "error" as const;
+  });
+  if (done === "error") return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   if (!done) return pageOf("Not done", "Something changed in the meantime: open the link again.", 409);
   ctx.waitUntil(afterTransfer(env, t.company_id, t.name, done.fromUser, user));
   return pageOf(`${t.name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team.");
 }
 
-/** After a transfer: the DO learns its new owner's address; the wallet's
- *  month is booked and closed (the old owner's hold back) and its cap
- *  reset; an unfinished live Stripe onboarding (the old owner's identity)
- *  is dropped; the log and the old owner are told. Each step best effort. */
-export async function afterTransfer(env: Env, companyId: string, name: string, fromUser: string, to: { id: string; email: string; name: string | null }): Promise<void> {
+/** After a transfer (the batch did the owner, roles, the company's details
+ *  and an unfinished Stripe onboarding: members.ts completeTransfer): the DO
+ *  learns its new owner's address and rejects the old owner's open live
+ *  Stripe cards; the wallet's month is booked and closed (the old owner's
+ *  hold back), and only then its cap reset; the log and the old owner are
+ *  told. A step that fails is tried once more; still failing, the ops
+ *  alert says which, for the company (never silently). */
+export async function afterTransfer(env: Env, companyId: string, name: string, fromUser: string, to: { id: string; email: string; name: string | null }): Promise<string[]> {
   const db = env.DB;
   const stub = stubOf(env, companyId);
-  const step = async (what: string, p: () => Promise<unknown>) => {
-    try {
-      await p();
-    } catch (e) {
-      console.error(`transfer: ${what} failed`, String((e as Error)?.message || e).slice(0, 160));
+  const failed: string[] = [];
+  const step = async (what: string, p: () => Promise<unknown>): Promise<boolean> => {
+    for (let i = 0; i < 2; i++) {
+      try {
+        await p();
+        return true;
+      } catch (e) {
+        console.error(`transfer: ${what} failed`, String((e as Error)?.message || e).slice(0, 160));
+      }
     }
+    failed.push(what);
+    return false;
   };
-  await step("owner", () => stub.teamOwner(to.email, to.name || ""));
-  await step("wallet booking", () => stub.appWalletFinal());
-  await step("wallet close", () => closeCompanyWalletStatement(db, companyId).run());
-  await step("wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
-  // The company's saved details (company-identity.ts) are usually the old
-  // owner's own name, phone and address: the new owner sets theirs
-  await step("company details", () => db.prepare(`DELETE FROM company_identity WHERE company_id = ?`).bind(companyId).run());
-  await step("stripe onboarding", () =>
-    db.batch([
-      db.prepare(`DELETE FROM stripe_account WHERE company_id = ? AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0`).bind(companyId),
-      db.prepare(`DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = 'live'`).bind(companyId)
-    ])
-  );
-  const from = await userOf(db, fromUser);
-  await step("note", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
+  await step("the company's owner address", () => stub.teamOwner(to.email, to.name || ""));
+  await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards(STRIPE_OWNER_ACTIONS, "Closed: the company changed owner. The new owner asks again if they want it."));
+  const booked = await step("booking the wallet's month", () => stub.appWalletFinal());
+  const closed = booked && (await step("closing the wallet's month", () => closeCompanyWalletStatement(db, companyId).run()));
+  // The cap only once the month is closed: else the company's next draws
+  // would come from the old owner's wallet at the default cap
+  if (closed) await step("resetting the wallet cap", () => db.prepare(`DELETE FROM wallet_company WHERE company_id = ?`).bind(companyId).run());
+  else failed.push("resetting the wallet cap (skipped: the month isn't closed)");
+  const from = await userOf(db, fromUser).catch(() => null);
+  await step("the log", () => stub.teamNote(`${from?.email || "The owner"} handed the company over to ${to.email}; they are an admin now.`));
   if (from?.email) {
-    await step("email", () =>
+    await step("the old owner's email", () =>
       companyBrand(db, companyId).then((brand) =>
         sendPlatformEmail(
           env.RESEND_API_KEY,
@@ -487,5 +507,15 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
       )
     );
   }
-  console.log(JSON.stringify({ team: "transferred" }));
+  if (failed.length) {
+    await alertOwner(
+      env,
+      `team-transfer:${companyId}`,
+      `Ownership transfer: steps failed for company ${companyId}`,
+      `<p>Company <code>${escapeHtml(companyId)}</code> moved to its new owner, but these steps failed (tried twice):</p><ul>${failed.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul><p>Do them by hand (mcp-members.ts afterTransfer).</p>`,
+      0
+    ).catch((e) => console.error("transfer alert failed", String(e).slice(0, 120)));
+  }
+  console.log(JSON.stringify({ team: "transferred", failed: failed.length }));
+  return failed;
 }

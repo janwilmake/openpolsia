@@ -70,7 +70,7 @@ import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
 import { getPlan, isInactive } from "../platform/plan";
 import { PLAN_PRICE, trialEndsAtOf, trialEndsIn } from "../platform/paywall";
-import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, monthText } from "../capabilities/payments/stripe-tools";
+import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_OWNER_ACTIONS, monthText } from "../capabilities/payments/stripe-tools";
 import { SECRET_REQUEST_ACTION } from "../platform/secrets";
 import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
@@ -950,6 +950,12 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const card = (await x.stub.mcpAppData(company, "cards")).cards.find((c) => c.id === id);
   if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
   const action = actionOf(card);
+  // The live Stripe account is the owner's identity (members.ts): its cards
+  // (a live request, verification, an app's live rule, live branding) are
+  // approved or edited only by the owner; anyone else may only reject them
+  if (decision !== "reject" && STRIPE_OWNER_ACTIONS.includes(action) && x.company.role !== "owner") {
+    return fail("This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideCard). You can reject it.");
+  }
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
   const cardNets: string[] = card.kind === "post" && Array.isArray((card.payload as any)?.channels) ? networksOf((card.payload as any).channels) : [];
   if (tiktok && !cardNets.includes("tiktok")) {
@@ -970,8 +976,6 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // call can't tell the founder's tap in the view from the model's own
   // call, so approving here gives a link
   if (decision === "approve" && LINK_ONLY_ACTIONS.includes(action)) {
-    // Live money: only the owner's click (their confirm link; members.ts)
-    if (x.company.role && x.company.role !== "owner") return fail("Live money waits for the owner: only they can approve this card (their own agent's decideCard gives them the confirm link). You can reject it.");
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
     if ("error" in link) return fail(link.error);
     const view = cardView(card, x.origin);

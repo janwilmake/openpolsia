@@ -36,7 +36,7 @@ import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { brandOfHost } from "../platform/brand";
-import { companyWithRole } from "../platform/members";
+import { companyWithRole, type Role } from "../platform/members";
 import { chatNote } from "../platform/chat-note";
 import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "../platform/secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
@@ -93,6 +93,9 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       const exists = !![...ctx.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
       const bad = exists ? secretNameError(name) : newSecretNameError(name);
       if (bad) return { error: bad };
+      // Replacing a key apps already use (a payment or mail key) can send
+      // money or data elsewhere: admins and the owner only (members.ts)
+      if (exists && ctx.mcp.role === "member") return { error: `${name} exists already: replacing it needs an admin or the owner. A member adds new secrets only.` };
       if (!exists && Number(([...ctx.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any)?.n) >= MAX_SECRETS) {
         return { error: `The company has ${MAX_SECRETS} secrets, the most there can be. Delete one first (deleteSecret).` };
       }
@@ -117,7 +120,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
 export type SecretSaveAnswer = { ok: true; name: string; setAt: string } | { ok: false; error: string };
 /** The company DO's method (company-do.ts). */
 export interface SecretStub {
-  mcpSecret(name: string, value: string): Promise<SecretSaveAnswer>;
+  mcpSecret(name: string, value: string, onlyNew?: boolean): Promise<SecretSaveAnswer>;
 }
 
 interface LinkRow {
@@ -180,6 +183,8 @@ interface LinkOwner {
   ownerId: string;
   ownerEmail: string;
   companyName: string;
+  /** The link maker's role now (members.ts) */
+  role: Role;
 }
 
 /** The grant behind a link, if it may still be used: live, and its user
@@ -191,7 +196,7 @@ async function linkOwner(db: D1Database, link: LinkRow): Promise<LinkOwner | nul
   if (!grant) return null;
   const co = await companyWithRole<{ name: string; email: string | null }>(db, link.company_id, grant.user_id, "member", `c.name, (SELECT email FROM "user" WHERE id = ?2) AS email`);
   if (!co) return null;
-  return { grant, ownerId: grant.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name) };
+  return { grant, ownerId: grant.user_id, ownerEmail: String(co.email ?? ""), companyName: String(co.name), role: co.role };
 }
 
 /** /mcp/secret/<token> on the platform host: GET the page, POST its form,
@@ -313,7 +318,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link${replaced}`;
         ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("routine link note failed", String((e as Error)?.name || "error").slice(0, 60))));
       }
-    } else out = await stub.mcpSecret(link.name, value);
+    } else out = await stub.mcpSecret(link.name, value, still.role === "member");
   } catch (e) {
     // It may have been saved: the link stays used
     threw = true;
@@ -361,7 +366,12 @@ export async function pruneMcpSecretLinks(db: D1Database): Promise<void> {
  *  grant): as the dashboard and the old setSecret did, then the same step
  *  after, and one note in the company chat (the name only). Once saved it
  *  answers ok, whatever fails after (the worker would give the link back). */
-export async function receiveSecret(d: McpDeps, name: string, value: string): Promise<SecretSaveAnswer> {
+export async function receiveSecret(d: McpDeps, name: string, value: string, onlyNew = false): Promise<SecretSaveAnswer> {
+  // A member's link adds new secrets only (members.ts): one that exists by
+  // now is an admin's or the owner's to replace
+  if (onlyNew && [...d.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", String(name).trim().toUpperCase())][0]) {
+    return { ok: false, error: "This secret exists now: replacing it needs an admin or the owner." };
+  }
   const out = await saveSecret(d.sql, d.env?.BETTER_AUTH_SECRET || "", d.companyId, { name, value });
   if ("error" in out) return { ok: false, error: out.error };
   try {

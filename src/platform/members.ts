@@ -12,12 +12,20 @@
 // and toolRole (the least role a tool call needs). Owner > admin > member.
 // - member: the work. Documents, apps (deploy, test, put live, roll back),
 //   repos, files, mail, cards proposed, Stripe in test mode and live reads,
-//   secrets added by link, the trash.
+//   new secrets added by link, the trash. Said plainly (terms, /docs): a
+//   member changes the live site and apps, their checkout links included,
+//   and their apps' use spends the owner's usage wallet up to the
+//   company's cap. Not: replacing an existing secret (admin), nor the live
+//   code of an app the owner let move live money on its own (stripeRule:
+//   liveRuleBlock, the owner).
 // - admin: also the company's settings and who is in it: members (invite
 //   members, remove members), name and slug, domains and email domains,
 //   secrets deleted, social accounts, routine triggers, deciding cards
 //   (posts and email in the company's name), restoring an app's database,
-//   deleting repos and sign-ups, revoking an app's live Stripe rule.
+//   deleting repos and sign-ups, revoking an app's live Stripe rule,
+//   replacing secrets. Any card on the live Stripe account (a live request,
+//   verification, an app's live rule, live branding) only the owner
+//   approves (mcp-apps.ts decide).
 // - owner: money and the company itself. Live Stripe writes and allowing an
 //   app's live rule (confirm links only the owner can open), setting up live
 //   payments, the plan, billing and the wallet (all the owner's own
@@ -229,11 +237,38 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   return Object.prototype.hasOwnProperty.call(TOOL_ROLES, name) ? TOOL_ROLES[name] : "owner";
 }
 
+/** The app whose live (production) code a call changes or runs, or null:
+ *  promoteApp, deployApp with goLive, rollbackApp, and production runs of
+ *  runAppScript and runAppCron. */
+export function liveCodeApp(name: string, args: Record<string, unknown>): string | null {
+  const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  if (name === "promoteApp" || name === "rollbackApp") return s(args.name);
+  if (name === "deployApp") return args.goLive === true ? s(args.name) : null;
+  if (name === "runAppScript" || name === "runAppCron") return (args.env ?? "production") === "production" ? s(args.app) : null;
+  return null;
+}
+
+/** For someone who isn't the owner: why a call may not touch an app's live
+ *  code, or null. An app the owner allowed a kind of live Stripe request
+ *  (stripeRule; it then moves live money without a card) has live code only
+ *  the owner changes or runs. Fails closed: a failed lookup refuses. */
+export async function liveRuleBlock(db: D1Database, companyId: string, name: string, args: Record<string, unknown>): Promise<string | null> {
+  const app = liveCodeApp(name, args);
+  if (!app) return null;
+  try {
+    const rule = await db.prepare(`SELECT 1 AS x FROM stripe_app_rule WHERE company_id = ? AND app = ? AND revoked_at IS NULL LIMIT 1`).bind(companyId, app).first();
+    if (!rule) return null;
+  } catch {
+    return `${name} on ${app}'s live version couldn't be checked against its live payment rules just now: try again, or ask the owner.`;
+  }
+  return `${app} may move live money on its own (a live Stripe rule the owner allowed), so only the owner changes or runs its live version. Ask the owner, or test it in preview.`;
+}
+
 /** What a role may do, in one line (switchCompany, whoami, the instructions). */
 export const ROLE_NOTE: Record<Role, string> = {
   owner: "The owner: everything, also money (live payments, the plan, the wallet), deleting the company and handing it over.",
   admin: "An admin: the work, plus the company's settings, domains, social accounts, deciding cards and members. Money, deleting and handing over are the owner's.",
-  member: "A member: the work (documents, apps, email, test payments, proposing cards). Settings, members and deciding cards are for admins; money for the owner."
+  member: "A member: the work (documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards); the apps' use counts against the company's usage wallet up to its cap. Settings, replacing secrets, members and deciding cards are for admins; money for the owner."
 };
 
 /** A call the caller's role doesn't allow: what to say (to the agent). */
@@ -323,7 +358,8 @@ export async function insertInvite(
 }
 
 /** Accept an invite, once, for this signed-in user (their email must be
- *  the invite's; the inviter must still be owner or admin; a seat is
+ *  the invite's and verified; the inviter must still be the owner, or an
+ *  admin for a member's invite; a seat is
  *  counted again without this invite). true: they are in now. */
 export async function acceptInvite(db: D1Database, tokenHash: string, user: { id: string }, now = Date.now()): Promise<boolean> {
   const at = new Date(now).toISOString();
@@ -334,9 +370,10 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
       .prepare(
         `UPDATE company_invite SET accepted_at = ?3, accepted_by = ?2
           WHERE token_hash = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?3
-            AND lower(email) = (SELECT lower(email) FROM "user" WHERE id = ?2)
+            AND lower(email) = (SELECT lower(email) FROM "user" WHERE id = ?2 AND emailVerified = 1)
             AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = company_invite.company_id AND c.user_id != ?2
-              AND (c.user_id = company_invite.invited_by OR EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = company_invite.invited_by AND m.role = 'admin')))
+              AND (c.user_id = company_invite.invited_by
+                OR (company_invite.role = 'member' AND EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = c.id AND m.user_id = company_invite.invited_by AND m.role = 'admin'))))
             AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = company_invite.company_id AND m.user_id = ?2)
             AND (SELECT COUNT(*) FROM company_member m WHERE m.company_id = company_invite.company_id) < ?4`
       )
@@ -387,26 +424,33 @@ export async function openTransfer(db: D1Database, companyId: string, now = Date
   );
 }
 
-/** What stops a transfer now, in words for the owner; [] when nothing.
- *  Live payments set up (the Stripe account is the owner's identity:
- *  Stripe verified them; never moved), and domains bought here (the owner
- *  is the registrant and their card pays renewals). */
+/** SQL: live payments are set up for company ?2 (the Stripe account is the
+ *  owner's identity: Stripe verified them; it never moves). */
+const LIVE_STRIPE_SQL = `EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1))`;
+/** SQL: company ?2 has a real domain bought here (the owner is its
+ *  registrant and their card pays renewals; the Registrar's sandbox doesn't
+ *  count) */
+const BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ?2 AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered'))`;
+
+/** What stops a transfer now, in words for the owner; [] when nothing. The
+ *  same conditions are in completeTransfer's UPDATE (the page's check can't
+ *  be raced). Fails closed: a query that fails is a blocker too. */
 export async function transferBlockers(db: D1Database, companyId: string): Promise<string[]> {
   const out: string[] = [];
-  const live = await db
-    .prepare(`SELECT details_submitted, charges_enabled FROM stripe_account WHERE company_id = ? AND mode = 'live'`)
-    .bind(companyId)
-    .first<{ details_submitted: number; charges_enabled: number }>()
-    .catch(() => null);
-  if (live && (live.details_submitted || live.charges_enabled)) {
-    out.push("Live payments are set up in the owner's name (Stripe verified them). A Stripe account can't change hands, and payments, refunds and payouts of it stay theirs: ask support to disconnect it first. Hand over before setupPayments next time.");
+  try {
+    const live = await db.prepare(`SELECT ${LIVE_STRIPE_SQL} AS x`).bind(null, companyId).first<{ x: number }>();
+    if (live?.x) {
+      out.push("Live payments are set up in the owner's name (Stripe verified them). A Stripe account can't change hands, and payments, refunds and payouts of it stay theirs: ask support to disconnect it first. Hand over before setupPayments next time.");
+    }
+    const { results } = await db
+      .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND sandbox = 0 AND state IN ('checkout', 'paid', 'registering', 'registered')`)
+      .bind(companyId)
+      .all<{ domain: string }>();
+    for (const d of results ?? []) out.push(`${d.domain} was bought here: the owner is its registrant and their card pays its renewals. Moving it is a registrar transfer: ask support first.`);
+  } catch (e) {
+    console.error("transfer blockers not read", String((e as Error)?.message || e).slice(0, 160));
+    return ["We couldn't check the company's live payments and domains just now. Try again in a minute."];
   }
-  const { results } = await db
-    .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state IN ('checkout', 'paid', 'registering', 'registered')`)
-    .bind(companyId)
-    .all<{ domain: string }>()
-    .catch(() => ({ results: [] as { domain: string }[] }));
-  for (const d of results ?? []) out.push(`${d.domain} was bought here: the owner is its registrant and their card pays its renewals. Moving it is a registrar transfer: ask support first.`);
   return out;
 }
 
@@ -429,13 +473,19 @@ export async function transferPlan(db: D1Database, companyId: string, toUser: st
 /**
  * Complete a transfer, once: true when this call did it. One D1 batch (a
  * transaction), each step only where this very transfer happened:
- * - the company's owner becomes the new one; active as a new company of
- *   theirs would be (plan.ts): a company on the old owner's paid plan moves
- *   only into a free slot of the new owner's (else nothing happens: the
- *   page sends them to billing first), any other company at once;
+ * - the company's owner becomes the new one, only while nothing blocks it
+ *   (no live payments set up, no real domain bought here: the same as
+ *   transferBlockers, checked in the same statement); active as a new
+ *   company of theirs would be (plan.ts): a company on the old owner's paid
+ *   plan moves only into a free slot of the new owner's (else nothing
+ *   happens: the page sends them to billing first), any other at once;
  * - the new owner's member row goes, the old owner becomes an admin;
+ * - the company's saved details (company-identity.ts: usually the old
+ *   owner's own name, phone and address) go;
+ * - a live Stripe onboarding never finished (in the old owner's name) goes,
+ *   so the new owner verifies in their own;
  * - the transfer row goes.
- * The caller does the rest (the DO, the wallet, Stripe: mcp-members.ts).
+ * The caller does the rest (the DO, the wallet: mcp-members.ts).
  */
 export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now()): Promise<{ fromUser: string } | null> {
   const t = await db
@@ -447,20 +497,21 @@ export async function completeTransfer(db: D1Database, companyId: string, tokenH
   // ?1 new owner, ?2 company, ?3 now (ISO), ?4 old owner, ?5 token hash
   const pending = `EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND to_user = ?1 AND from_user = ?4)`;
   const moved = `EXISTS (SELECT 1 FROM "company" WHERE id = ?2 AND user_id = ?1)`;
+  const bind = (sql: string) => db.prepare(sql).bind(toUser, companyId, at, t.from_user, tokenHash);
   const [took] = await db.batch([
-    db
-      .prepare(
-        `UPDATE "company" SET user_id = ?1, active = ${NEW_COMPANY_ACTIVE_SQL}, activated_at = CASE WHEN ${NEW_COMPANY_ACTIVE_SQL} = 1 THEN ?3 END
-          WHERE id = ?2 AND user_id = ?4 AND ${pending}
-            AND EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2 AND user_id = ?1)
-            AND (NOT ${PAID_NOW_SQL} OR ${NEW_COMPANY_ACTIVE_SQL} = 1)`
-      )
-      .bind(toUser, companyId, at, t.from_user, tokenHash),
-    db.prepare(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${moved} AND ${pending}`).bind(toUser, companyId, at, t.from_user, tokenHash),
-    db
-      .prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT ?2, ?4, 'admin', ?1, ?3 WHERE ${moved} AND ${pending}`)
-      .bind(toUser, companyId, at, t.from_user, tokenHash),
-    db.prepare(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND ${moved}`).bind(toUser, companyId, at, t.from_user, tokenHash)
+    bind(
+      `UPDATE "company" SET user_id = ?1, active = ${NEW_COMPANY_ACTIVE_SQL}, activated_at = CASE WHEN ${NEW_COMPANY_ACTIVE_SQL} = 1 THEN ?3 END
+        WHERE id = ?2 AND user_id = ?4 AND ${pending}
+          AND EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2 AND user_id = ?1)
+          AND (NOT ${PAID_NOW_SQL} OR ${NEW_COMPANY_ACTIVE_SQL} = 1)
+          AND NOT ${LIVE_STRIPE_SQL} AND NOT ${BOUGHT_DOMAIN_SQL}`
+    ),
+    bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${moved} AND ${pending}`),
+    bind(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT ?2, ?4, 'admin', ?1, ?3 WHERE ${moved} AND ${pending}`),
+    bind(`DELETE FROM company_identity WHERE company_id = ?2 AND ${moved} AND ${pending}`),
+    bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND ${moved} AND ${pending}`),
+    bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${moved} AND ${pending}`),
+    bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND ${moved}`)
   ]);
   return Number(took?.meta?.changes) > 0 ? { fromUser: t.from_user } : null;
 }

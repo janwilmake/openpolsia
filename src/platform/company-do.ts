@@ -727,6 +727,25 @@ export class CompanyDO extends DurableObject<Env> {
     if (chatNote(this.ctx.storage.sql, String(text).slice(0, 300), "team")) this.onTaskData("chat");
   }
 
+  /** An ownership transfer (mcp-members.ts): open cards of these actions
+   *  (the old owner's live Stripe ones) are rejected, so the new owner
+   *  can't approve what was asked in the old owner's name. The count. */
+  async teamCloseCards(actions: string[], why: string): Promise<number> {
+    await this.ensureInit();
+    const list = (Array.isArray(actions) ? actions : []).map(String).slice(0, 20);
+    if (!list.length) return 0;
+    const rows = [
+      ...this.ctx.storage.sql.exec(
+        `UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') IN (${list.map(() => "?").join(", ")}) RETURNING id`,
+        new Date().toISOString(),
+        String(why).slice(0, 300),
+        ...list
+      )
+    ];
+    if (rows.length) this.onTaskData("card");
+    return rows.length;
+  }
+
   /** A new owner (an ownership transfer, mcp-members.ts): the founder's
    *  address the company's own emails go to (weekly review, alerts). */
   async teamOwner(email: string, name: string): Promise<void> {
@@ -749,8 +768,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
    *  checked the link and its grant: stored as the dashboard stores it. */
-  async mcpSecret(name: string, value: string): Promise<SecretSaveAnswer> {
-    return receiveSecret(await this.mcpDeps(), String(name), String(value));
+  async mcpSecret(name: string, value: string, onlyNew?: boolean): Promise<SecretSaveAnswer> {
+    return receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true);
   }
 
   private analyticsReady = false;

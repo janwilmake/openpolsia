@@ -69,7 +69,7 @@ import { withToolMeta } from "./mcp-tool-meta";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
-import { ROLE_NOTE, atLeast, roleRefusal, toolRole } from "../platform/members";
+import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import {
@@ -526,6 +526,12 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         if (!refused && target && companyTool) {
           const need = toolRole(name, callArgs);
           if (need !== "self" && !atLeast(target.role, need)) refused = { content: [{ type: "text", text: JSON.stringify({ error: roleRefusal(name, target.role, need, target.name) }, null, 1) }], isError: true };
+          // Live code of an app the owner allowed to move live money on its
+          // own (stripeRule): only the owner changes or runs it
+          else if (target.role !== "owner") {
+            const blocked = await liveRuleBlock(env.DB, target.id, name, callArgs);
+            if (blocked) refused = { content: [{ type: "text", text: JSON.stringify({ error: blocked }, null, 1) }], isError: true };
+          }
         }
         // An agent trial (mcp-trial.ts): claimLink, and only the trial's
         // tools with the trial's arguments (trial-rules.ts: an allowlist,

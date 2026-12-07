@@ -61,6 +61,11 @@ export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
 export const STRIPE_BRANDING_ACTION = "stripe_branding_live";
 export const STRIPE_APP_RULE_ACTION = "stripe_app_rule";
+/** Every card that touches the live Stripe account, which is the owner's
+ *  identity (members.ts): only the owner approves or edits these; anyone
+ *  else with decideCard may only reject them. A transfer closes the open
+ *  ones (mcp-members.ts afterTransfer). */
+export const STRIPE_OWNER_ACTIONS = [STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_APP_RULE_ACTION, STRIPE_BRANDING_ACTION];
 /** What Stripe's verification asks an individual (measured in test mode:
  *  16 fields) takes about this long. */
 export const ONBOARDING_MINUTES = 5;
