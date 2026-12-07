@@ -721,7 +721,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="primary">Allow<\/button>/);
-  assert.match(html, /By allowing, you agree to the <a href="\/terms">Terms<\/a> and the <a href="\/privacy">Privacy policy<\/a>, and confirm you are 18 or older\./, "the terms, privacy and age under the buttons");
+  assert.match(html, /By allowing, you agree to the <a href="\/terms"[^>]*>Terms<\/a> and the <a href="\/privacy"[^>]*>Privacy policy<\/a>, and confirm you are 18 or older\./, "the terms, privacy and age under the buttons");
   assert.match(html, /For all your companies, it can:<\/p><ul><li>Start companies and switch between them<\/li>/);
   assert.match(html, /<li>Take payments with Stripe, and refund them<\/li>/);
   assert.match(html, /Live payments and refunds wait for your approval\. Paying OpenPolsia, changing your plan and deleting a company always take your click\./);

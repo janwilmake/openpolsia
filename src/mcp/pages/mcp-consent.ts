@@ -150,7 +150,7 @@ ${v.onboarding !== undefined ? onboardingHTML(v.onboarding) : ""}
 /** Under the consent form's buttons: the terms' own conditions (terms:
  *  18 or older; research/promises-check.md). Relative links: the page is
  *  on the brand's own site. */
-export const CONSENT_AGREE_HTML = 'By allowing, you agree to the <a href="/terms">Terms</a> and the <a href="/privacy">Privacy policy</a>, and confirm you are 18 or older.';
+export const CONSENT_AGREE_HTML = 'By allowing, you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>, and confirm you are 18 or older.';
 
 /** deleteCompany's confirm page (mcp-account.ts): the signed-in founder
  *  clicks "Delete <name>" (a POST to the same address). */

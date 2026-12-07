@@ -73,7 +73,7 @@ Email
 When you email us we keep the conversation to answer you, for {period} [CONFIRM].
 
 Who processes it for us
-- OpenPolsia (W, Groningen, the Netherlands): hosting of this site, visit counts and our email. It uses Cloudflare (hosting, databases, receiving email{, calls and their recordings}) and Resend (sending email){; Google for "Sign in with Google"}{; Anthropic, OpenAI or Google for the AI features}{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses: "meet", "auth", "ai", "phone".)
+- OpenPolsia (W, Groningen, the Netherlands): hosting of this site, visit counts and our email. It uses Cloudflare (hosting, databases, receiving email{, AI models}{, calls and their recordings}) and Resend (sending email){; Google for "Sign in with Google"}{; Anthropic, OpenAI or Google for the AI features}{; Twilio for phone calls and texts}. (Each app's openpolsia.json says which it uses: "meet", "auth", "ai", "phone".)
 - {If payments} Stripe: payments.
 - {Each other provider found in the site's code, and what it receives} [CONFIRM]
 Some of them process data outside the EU, under the EU Standard Contractual Clauses or the EU-US Data Privacy Framework.

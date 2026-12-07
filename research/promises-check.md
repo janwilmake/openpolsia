@@ -25,7 +25,7 @@
 | Domain: renewal ~35 days before, auto-renew off + email on failure; released when the plan ends | terms | **Backed** | `domain-sales.ts`, `domains.ts` |
 | Domain authorization code within 5 days | terms | **Partly (manual)**: a request alerts the owner | `domain-sales.ts` |
 | Download your documents, files and repos | terms | **Backed**, one item at a time (no account export) | readFile, fileLink, repoCloneLink |
-| Sessions stored with IP and browser, "until you ask us to delete" | privacy | **Partly → fixed**: expired sessions were never deleted; now 7 days after they end (daily cron) | `auth.ts` pruneSessions |
+| Sessions stored with IP and browser (no period named) | privacy | **Partly → fixed**: expired sessions were never deleted; now 7 days after they end (daily cron) | `auth.ts` pruneSessions |
 | Google access tokens not kept | privacy | **Backed** | `auth.ts` |
 | Tool-call log 30 days, secrets masked | privacy | **Backed**; but the daily rollup (tool names per account per day) is kept with no limit | `mcp.ts`, `retention.ts` |
 | Visits without cookies, totals 90 days; app logs 7 days | privacy | **Backed** (pruned on the company's daily upkeep alarm) | `analytics.ts`, `app-logs.ts` |
