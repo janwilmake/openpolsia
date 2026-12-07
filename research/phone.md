@@ -5,7 +5,7 @@
 ## How it works
 
 - **One subaccount per company.** It is made when a paid company turns phone on (`phone` action "on"). All usage bills to our main account. We charge the company's usage wallet.
-- **Prices.** We charge at cost: Twilio's own prices (`PHONE_MARKUP_BPS = 0` in phone.ts). This follows the rule for apps' usage (Cloudflare's list prices, 1:1) and for frontier AI (at cost).
+- **Prices.** Twilio's price + 10% (`PHONE_MARKUP_BPS = 1000` in phone.ts). Jan's rule (7 Dec 2026): every third-party service we resell carries a default 10% mark-up, like our 10% share on Stripe payments. It applies to everything phone charges: numbers' monthly fees, calls, texts, recordings, and Twilio's A2P and compliance fees (they come with the usage). The daily cap, the monthly wallet cap and the wallet check count our price too; Twilio's usage trigger is set at the cap less the mark-up (rounded up to the cent). A number's monthly price is rounded to the cent, so the price shown is the price charged.
   - Numbers: the first month is charged before buying. The next month is charged when the month is up.
   - Calls and texts: Twilio's usage records per subaccount and day, less the numbers' fees. They are charged daily for the last 3 days, so late numbers are caught up without charging twice.
 - **Guardrails.**

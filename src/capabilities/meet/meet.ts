@@ -39,6 +39,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { capDay, reserveDailyLimit } from "../../platform/caps";
+import { meetPriceText, MEET_MARKUP_BPS } from "../../platform/usage";
 import { ScopedFiles, FilesError } from "../files/files";
 
 declare module "../../platform/types" {
@@ -79,7 +80,7 @@ export const MEET_LIMITS = {
 /** RealtimeKit's standard presets every company may use (read-only). */
 export const SHARED_PRESETS = ["group_call_host", "group_call_participant", "group_call_guest", "webinar_presenter", "webinar_viewer"] as const;
 
-/** Cloudflare's list prices are in usage.ts (meet_minutes and friends). */
+/** The prices (RealtimeKit's list prices + MEET_MARKUP_BPS) are in usage.ts (meet_minutes and friends). */
 
 export class MeetError extends Error {
   constructor(
@@ -369,7 +370,7 @@ export function meetDeployNote(s: MeetAppSettings) {
     how:
       'const m = await env.MEET.createMeeting({ title, notes: true }); const p = await env.MEET.addParticipant(m.id, { name, preset_name: "group_call_guest" }); the browser joins with p.token (RealtimeKit\'s web UI kit or SDK). Presets: group_call_host, group_call_participant, group_call_guest (waiting room), webinar_presenter, webinar_viewer, or your own (createPreset). Recordings, transcripts and summaries land in the company\'s files under meetings/<meeting id>/ (env.MEET.files(id)); notes: true writes a meetings/<date>-<title>.md document. Recipe: skill add-meetings.',
     limits: `${MEET_LIMITS.participants.production} people per call (${MEET_LIMITS.participants.preview} in a preview), ${MEET_LIMITS.dailyMinutes.toLocaleString("en-US")} participant minutes a day per company, tokens last ${MEET_LIMITS.tokenHours} hours, recordings at most ${MEET_LIMITS.recordingMaxSeconds / 3600} hours.`,
-    cost: "Billed to the monthly budget: $0.002 per minute per person, $0.01 per recorded minute, transcription $0.001 per minute per person.",
+    cost: `Billed to the monthly budget (RealtimeKit's price + ${MEET_MARKUP_BPS / 100}%): ${meetPriceText("meet_minutes")} per minute per person, ${meetPriceText("meet_recording_minutes")} per recorded minute, transcription ${meetPriceText("meet_transcript_minutes")} per minute per person, live captions ${meetPriceText("meet_caption_minutes")} per minute per person.`,
     ...(s.webhook ? { webhook: `RealtimeKit's events for this app's meetings go to ${s.webhook} (POST, JSON), with header ${MEET_SIGNATURE_HEADER}: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with env.MEET_WEBHOOK_SECRET>. Header x-openpolsia-event-id is the same on every try: skip a repeat. Check it, and answer 2xx.` } : {})
   };
 }

@@ -5,7 +5,7 @@ description: "Give the founder's company a phone number: calls forwarded to the 
 
 # Add phone
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's prices) and the app "phone", from a tested template in this skill. template.md holds its three files (config.js, openpolsia.json, index.js). Copy them exactly; change only config.js.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give the company a phone line: a number bought through the platform (Twilio, billed to the usage wallet at Twilio's price + 10%) and the app "phone", from a tested template in this skill. template.md holds its three files (config.js, openpolsia.json, index.js). Copy them exactly; change only config.js.
 
 Rules:
 
