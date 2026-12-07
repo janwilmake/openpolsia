@@ -93,6 +93,7 @@ function mainDb() {
     CREATE TABLE usage_event (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, company_id TEXT, kind TEXT NOT NULL, model TEXT, input_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0, quantity INTEGER NOT NULL DEFAULT 1, estimated INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE revenue_event (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL NOT NULL, kind TEXT NOT NULL, billing_reason TEXT);
     CREATE TABLE task_event (id INTEGER PRIMARY KEY AUTOINCREMENT, company_id TEXT, title TEXT, setup INTEGER, status TEXT, model TEXT, created_at TEXT);
+    CREATE TABLE admin_device (device_code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'pending', client TEXT, token TEXT, token_expires_at TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
     CREATE TABLE admin_token (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
     CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT);
   `);
@@ -196,6 +197,17 @@ async function main() {
     ok(out.status === 200 && out.data?.ok === true, "DELETE /admin/api/token logs out", out.data);
     ok((await call("GET", "/admin/api/eval/companies", { token: T2 })).status === 401, "a logged-out token is refused");
     ok((await call("GET", "/admin/api/eval/companies")).status === 200, "logout revokes only its own token");
+    // The request opadmin.sh logout sends gets past the write guard; without the JSON type it would not
+    const logoutReq = (type?: string) =>
+      new Request("https://openpolsia.com/admin/api/token", { method: "DELETE", headers: { authorization: `Bearer ${T2}`, ...(type ? { "content-type": type } : {}) }, body: "{}" });
+    ok(adminWriteRefusal(logoutReq("application/json"), new URL("https://openpolsia.com/admin/api/token"), env) === null, "logout as opadmin.sh sends it passes the guard");
+    ok(adminWriteRefusal(logoutReq(), new URL("https://openpolsia.com/admin/api/token"), env)?.status === 415, "logout without the JSON type is refused (the script must send it)");
+    // Device pickup: the token is derived, never stored, and handed out once
+    main.prepare(`INSERT INTO admin_device (device_code, user_code, status, client, token_expires_at, created_at, expires_at) VALUES ('dev1', 'AAAA-BBBB', 'approved', 'x', '2999-01-01', '2026-11-01', '2999-01-01')`).run();
+    const pick = await call("POST", "/admin/api/device/token", { token: null, body: { device_code: "dev1" } });
+    ok(pick.status === 200 && /^opa_[A-Za-z0-9_-]{40,}$/.test(pick.data?.token), "device pickup hands out an opa_ token", pick.data);
+    ok(main.prepare(`SELECT token, status FROM admin_device WHERE device_code = 'dev1'`).get()?.status === "used", "... marks the login used");
+    ok((await call("POST", "/admin/api/device/token", { token: null, body: { device_code: "dev1" } })).status === 400, "... only once");
     const anon = await call("DELETE", "/admin/api/token", { token: null });
     ok(anon.status === 401 || anon.status === 403, `logout needs a token (${anon.status})`);
   }

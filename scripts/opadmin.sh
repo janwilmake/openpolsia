@@ -66,9 +66,11 @@ case "${1:-}" in
     echo "Timed out" >&2; exit 1 ;;
   logout)
     [ -f "$TOKEN_FILE" ] || { echo "Not logged in"; exit 0; }
-    curl -s -X DELETE -H "Authorization: Bearer $(sed -n 1p "$TOKEN_FILE")" "$BASE/admin/api/token" >/dev/null || true
-    rm -f "$TOKEN_FILE"
-    echo "Logged out" ;;
+    if curl -sf -o /dev/null -X DELETE -H "Authorization: Bearer $(sed -n 1p "$TOKEN_FILE")" -H 'Content-Type: application/json' -d '{}' "$BASE/admin/api/token"; then
+      rm -f "$TOKEN_FILE"; echo "Logged out (token revoked)"
+    else
+      echo "Revoke failed; the token is kept in $TOKEN_FILE so you can try again" >&2; exit 1
+    fi ;;
   get)
     curl -s -H "Authorization: Bearer $(token)" "$BASE$2" ;;
   post)
