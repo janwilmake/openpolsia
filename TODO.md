@@ -62,7 +62,8 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] Multiplayer steps 2–3: attribution and audit, approval permissions ([multiplayer-and-team.md](research/multiplayer-and-team.md)).
 - [ ] Recipe batches A (support, waitlist, short links + QR, forms) and B (customer list, shop, bookkeeping, brand kit) ([tools-roi.md](research/tools-roi.md)).
 - [ ] VAT for founders' sales (Stripe Tax, OSS report); newsletter sequences ([business-types.md](research/business-types.md)).
-- [ ] Before 2 Jan: test one month of fee refunds in Stripe test mode, with one lost test dispute. Later: a sweep for lost disputes whose webhook never came.
+- [ ] Early January: check the first real monthly fee check for December (cron, /admin/metrics), and a test dispute lost after its month ended ([fee-refund-test.md](research/fee-refund-test.md)).
+- [ ] Later: a sweep for lost disputes whose webhook never came.
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Split `src/capabilities/hosting/apps.ts` (5,000+ lines).
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
