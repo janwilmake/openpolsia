@@ -401,9 +401,34 @@ export async function createAppKey(creds: TwilioCreds, companyId: string): Promi
     k = await make(PHONE_KEY_POLICY);
   } catch (e) {
     if (!(e instanceof TwilioError) || e.status !== 400) throw e;
-    console.error("phone: full key policy refused, using the core", String(e.message).slice(0, 200));
+    // Twilio may have made the key before refusing its policy: deleted
+    const half = /SK[0-9a-f]{32}/.exec(e.message)?.[0];
+    if (half) await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${half}`).catch(() => {});
     policy = "core";
     k = await make(PHONE_KEY_POLICY_CORE);
+    // Then each group of the rest added on its own: what Twilio takes stays
+    let allow = [...PHONE_KEY_POLICY_CORE];
+    const groups = new Map<string, string[]>();
+    for (const p of PHONE_KEY_POLICY.filter((p) => !allow.includes(p))) {
+      const g = p.split("/").slice(0, 4).join("/");
+      groups.set(g, [...(groups.get(g) || []), p]);
+    }
+    const refused: string[] = [];
+    let lastOk = true;
+    for (const [g, list] of groups) {
+      try {
+        await twilio(creds, "POST", `${TWILIO_HOSTS.iam}/Keys/${k.sid}`, { Policy: JSON.stringify({ allow: [...allow, ...list] }) });
+        allow = [...allow, ...list];
+        lastOk = true;
+      } catch (err) {
+        if (!(err instanceof TwilioError) || err.status !== 400) throw err;
+        refused.push(g);
+        lastOk = false;
+      }
+    }
+    // A refused update may have left the key as it was or not: set what holds
+    if (!lastOk) await twilio(creds, "POST", `${TWILIO_HOSTS.iam}/Keys/${k.sid}`, { Policy: JSON.stringify({ allow }) });
+    console.error("phone: key policy refused by Twilio for", refused.join(" "));
   }
   if (!k?.sid || !k?.secret) throw new TwilioError(500, null, "Twilio made no key.");
   return { sid: k.sid, secret: k.secret, policy };

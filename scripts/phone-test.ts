@@ -108,7 +108,8 @@ interface Call {
 let tw: {
   calls: Call[];
   accountStatus: string;
-  keyRefuse: number;
+  badPerms?: string[];
+  keyPolicy?: string[];
   buyRefuse: boolean;
   dayUsage: Record<string, { total: number; numbers: number }>;
   today: number;
@@ -125,7 +126,7 @@ function resetTwilio() {
   tw = {
     calls: [],
     accountStatus: "active",
-    keyRefuse: 0,
+
     buyRefuse: false,
     dayUsage: {},
     today: 0,
@@ -242,12 +243,17 @@ globalThis.fetch = (async (input: any, init?: any) => {
     }
   }
   if (url.hostname === "iam.twilio.com" && /^\/v1\/Keys\/SK\w+$/.test(p) && req.method === "DELETE") return new Response(null, { status: 204 });
+  // A policy with a name Twilio doesn't take (tw.badPerms): refused, the key made anyway (as live)
+  const badPolicy = () => (tw.badPerms || []).some((b) => (JSON.parse(form.get("Policy") || "{}").allow || []).some((x: string) => x.startsWith(b)));
+  if (url.hostname === "iam.twilio.com" && /^\/v1\/Keys\/SK\w+$/.test(p) && req.method === "POST") {
+    if (badPolicy()) return bad(400, `bad request when creating policy/assignment for key ${p.split("/").pop()}`, 70002);
+    tw.keyPolicy = JSON.parse(form.get("Policy") || "{}").allow;
+    return Response.json({ sid: p.split("/").pop() });
+  }
   if (url.hostname === "iam.twilio.com" && p === "/v1/Keys") {
     if (form.get("AccountSid") !== SUB || form.get("KeyType") !== "restricted") return bad(400, "bad key request");
-    if (tw.keyRefuse > 0) {
-      tw.keyRefuse--;
-      return bad(400, "Invalid permission");
-    }
+    if (badPolicy()) return bad(400, `bad request when creating policy/assignment for key SK${"e".repeat(32)}`, 70002);
+    tw.keyPolicy = JSON.parse(form.get("Policy") || "{}").allow;
     return Response.json({ sid: "SK" + "c".repeat(32), secret: "restricted-key-secret-xyz" });
   }
   if (url.hostname === "pricing.twilio.com") return Response.json({ price_unit: "USD", phone_number_prices: [{ number_type: "local", base_price: "1.15", current_price: "1.15" }, { number_type: "toll free", base_price: "2.15", current_price: "2.15" }] });
@@ -402,14 +408,18 @@ await test("phone on: a setup that stopped continues where it stopped; a key pol
   assert.ok((await enablePhone(env, "c1")).ok);
   assert.equal(callsTo(/Accounts\.json$/, "POST").length, before, "no second subaccount");
   assert.equal(callsTo(/iam\.twilio\.com/).length, 1, "no second key");
-  // The core policy
+  // A policy Twilio refuses: the half-made key deleted, the core, then each group it takes
   resetTwilio();
   const f = freshDb();
-  tw.keyRefuse = 1;
+  tw.badPerms = ["/twilio/voice/insights.", "/twilio/monitor/"];
   assert.ok((await enablePhone(envOf(f.d1), "c1")).ok);
-  const keys = callsTo(/iam\.twilio\.com/);
-  assert.equal(keys.length, 2);
-  assert.deepEqual(JSON.parse(keys[1].form.get("Policy")!), { allow: PHONE_KEY_POLICY_CORE });
+  assert.equal(callsTo(/iam\.twilio\.com\/v1\/Keys\/SKe+$/, "DELETE").length, 1, "the half-made key deleted");
+  assert.deepEqual(JSON.parse(callsTo(/iam\.twilio\.com\/v1\/Keys$/, "POST")[1].form.get("Policy")!), { allow: PHONE_KEY_POLICY_CORE });
+  assert.deepEqual(
+    [...tw.keyPolicy!].sort(),
+    PHONE_KEY_POLICY.filter((p) => !p.startsWith("/twilio/voice/insights.") && !p.startsWith("/twilio/monitor/")).sort(),
+    "every group Twilio takes, none it refuses"
+  );
   // A subaccount made before whose answer was lost: found by its name, not made again
   resetTwilio();
   tw.lostAccount = true;
