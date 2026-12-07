@@ -224,7 +224,12 @@ export const TOOL_ROLES: Record<string, Need> = {
   // these are their least-safe answers)
   setupPayments: "owner",
   stripeWrite: "owner",
-  stripeRule: "owner"
+  stripeRule: "owner",
+  // Phone (phone-tools.ts): the wallet pays, and the paperwork holds the
+  // business's and its representative's details; reads by toolRole
+  phone: "owner",
+  phoneNumber: "owner",
+  phoneCompliance: "owner"
 };
 
 /** The least role one call needs: by tool, and for two tools by what it
@@ -233,6 +238,10 @@ export const TOOL_ROLES: Record<string, Need> = {
 export function toolRole(name: string, args: Record<string, unknown> = {}): Need {
   if (name === "stripeWrite") return args.mode === "test" ? "member" : "owner";
   if (name === "stripeRule") return args.action === "revoke" ? "admin" : "owner";
+  // Phone: looking is for members; buying, turning on, caps and paperwork the owner's
+  if (name === "phone") return args.action === undefined || args.action === "status" ? "member" : "owner";
+  if (name === "phoneNumber") return args.action === "search" ? "member" : "owner";
+  if (name === "phoneCompliance") return args.action === "requirements" ? "member" : "owner";
   // The company's details (company-identity.ts) are often the owner's own
   // name, phone and address, and the registrant of domains they buy
   if (name === "updateCompany" && (args.identity !== undefined || args.clearIdentity !== undefined)) return "owner";
