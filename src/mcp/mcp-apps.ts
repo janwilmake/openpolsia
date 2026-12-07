@@ -774,7 +774,7 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
       case STRIPE_LIVE_REQUEST_ACTION:
         return a("Live Stripe", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.`, { money: true });
       case ADS_CAMPAIGN_ACTION:
-        return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there reserves the total cap from the usage wallet and launches the campaign.`, { money: true });
+        return a("Ad campaign", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there reserves the total cap from the company's ad balance and launches the campaign.`, { money: true });
       case STRIPE_APP_RULE_ACTION:
         return a("Live Stripe rule", "Allow", `Opens a confirm page on ${linkSite(origin).host} (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (stripeRule).`, {
           confirmReject: true,
@@ -967,9 +967,9 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision !== "reject" && STRIPE_OWNER_ACTIONS.includes(action) && x.company.role !== "owner") {
     return fail("This card touches the live Stripe account, which is the owner's: only the owner approves it (their own agent's decideCard). You can reject it.");
   }
-  // An ad campaign is paid from the owner's wallet: only the owner approves it
+  // An ad campaign is paid from the owner's ad balance: only the owner approves it
   if (decision !== "reject" && action === ADS_CAMPAIGN_ACTION && x.company.role !== "owner") {
-    return fail("This ad campaign is paid from the owner's usage wallet: only the owner approves it (their own agent's decideCard). You can reject it.");
+    return fail("This ad campaign is paid from the owner's ad balance: only the owner approves it (their own agent's decideCard). You can reject it.");
   }
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
   const cardNets: string[] = card.kind === "post" && Array.isArray((card.payload as any)?.channels) ? networksOf((card.payload as any).channels) : [];
@@ -996,7 +996,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     const view = cardView(card, x.origin);
     if (action === ADS_CAMPAIGN_ACTION) {
       return answer(
-        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the wallet and launches. The card still waits: ${view.title} (id ${id}).`,
+        `Not approved here: an ad campaign is approved only by the founder in their browser. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, check the campaign and click Confirm; it then reserves the total cap from the ad balance and launches. The card still waits: ${view.title} (id ${id}).`,
         { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
       );
     }

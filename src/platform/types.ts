@@ -149,6 +149,13 @@ export interface Env {
    *  one advertiser per ad account, so every other company needs an account
    *  of its own there. Unset: nobody's ads use a shared account. */
   ADS_SHARED_ACCOUNT_COMPANY?: string;
+  /** The ad balance (ads-balance.ts): the BV's own Stripe account (secret
+   *  key, publishable key, its webhook's secret for /api/webhooks/ads-stripe).
+   *  ADS_STRIPE_TAX "1": VAT by Stripe Tax on the monthly invoices. */
+  ADS_STRIPE_SECRET_KEY?: string;
+  ADS_STRIPE_PUBLISHABLE_KEY?: string;
+  ADS_STRIPE_WEBHOOK_SECRET?: string;
+  ADS_STRIPE_TAX?: string;
   /** Google Ads: the service account's JSON key (secret) of the Cloud
    *  project with Google Ads API access, our manager account (no dashes),
    *  and, while the project can't create client accounts (Explorer

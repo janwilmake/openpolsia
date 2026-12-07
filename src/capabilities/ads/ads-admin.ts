@@ -5,7 +5,9 @@
 //   POST /admin/api/ads/tick                the 15-minute check now (numbers, caps, closes)
 //   POST /admin/api/ads/campaign            {action, ...}: draft {company, input}; approve,
 //        launch, pause, resume, stop, read (the network's numbers, nothing saved), sync, close,
-//        purge {id}; forget-account {company, network}; suspended {company, network, reason}
+//        purge {id}; forget-account {company, network}; suspended {company, network, reason};
+//        end-service {company, reason: stopped|error} (campaigns stop, the ad balance is refunded);
+//        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -28,6 +30,7 @@ import {
   launchCampaign,
   networksView,
   recordSuspension,
+  endCompanyAds,
   pauseCampaign,
   resumeCampaign,
   stopCampaign,
@@ -36,7 +39,8 @@ import {
   type CampaignRow
 } from "./ads";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
-import { msAuthorizeUrl, msExchangeCode } from "./ads-microsoft";
+import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
+import { invoiceCompany } from "./ads-balance";
 
 /** The networks whose token comes from an admin's sign-in: their
  *  registered redirect URIs (only these origins and paths). */
@@ -77,6 +81,24 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
   if (path === "/admin/api/ads/campaign" && method === "POST") {
     const b = (await request.json().catch(() => ({}))) as Record<string, any>;
     const action = String(b.action || "");
+    if (action === "probe") {
+      // Microsoft: who the signed-in user is and what it may use (nothing changed)
+      return json(await msProbe(e));
+    }
+    if (action === "invoice") {
+      // A company's invoice for a month now (the cron does it in the first days of the next month)
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
+      const period = String(b.period || "");
+      if (!company || !/^\d{4}-\d{2}$/.test(period)) return json({ error: "company and period (YYYY-MM)" }, 400);
+      return json({ invoice: await invoiceCompany(e as any, company.id, period) });
+    }
+    if (action === "end-service") {
+      // We stop the ads service of a company (reason "stopped") or after our error ("error"): campaigns stop, the rest is refunded
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
+      if (!company) return json({ error: "No such company" }, 404);
+      const why = b.reason === "error" ? "error" : "stopped";
+      return json({ ended: why, stopped: await endCompanyAds(e, company.id, why) });
+    }
     if (action === "suspended") {
       // A network suspended this company's account: recorded, no new account there for it or its owner
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();

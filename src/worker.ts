@@ -78,6 +78,8 @@ import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
 import { adsTick } from "./capabilities/ads/ads";
+import { invoiceMonth } from "./capabilities/ads/ads-balance";
+import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -145,6 +147,8 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   const p = url.pathname;
   if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
+  // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
+  if (p === ADS_STRIPE_HOOK_PATH) return false;
   // Meta's deauthorize and data deletion callbacks: server to server, the
   // signed_request is their proof (social-meta.ts)
   if (p.startsWith(META_PATH)) return false;
@@ -314,6 +318,8 @@ export default {
             .catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
         );
       }
+      // Ads (ads-balance.ts): last month's invoices from the BV, in the first days of a month
+      ctx.waitUntil(invoiceMonth(env as any).then((n) => n && console.log("ads invoices", n)).catch((e) => console.log("ads invoices failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets
       if (phoneConfigured(env)) ctx.waitUntil(meterPhoneUsage(env).then((r) => { if (r.micros) console.log("phone usage charged", r.companies, r.micros); }).catch((e) => console.log("phone metering failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
@@ -580,6 +586,9 @@ export default {
     if (url.pathname === MEET_WEBHOOK_PATH && request.method === "POST") {
       return handleMeetWebhook(request, meetEventDeps(env, (p) => ctx.waitUntil(p)));
     }
+
+    // --- The BV's Stripe webhook: the ad balance (no auth, signature verified; ads-stripe-hook.ts) ---
+    if (url.pathname === ADS_STRIPE_HOOK_PATH && request.method === "POST") return handleAdsStripeWebhook(request, env);
 
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {

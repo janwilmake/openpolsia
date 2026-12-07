@@ -232,7 +232,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   phoneCompliance: "owner",
   // Ads (ads-tools.ts): the wallet pays; reads by toolRole
   ads: "owner",
-  adCampaign: "owner"
+  adCampaign: "owner",
+  adBalance: "owner"
 };
 
 /** The least role one call needs: by tool, and for two tools by what it

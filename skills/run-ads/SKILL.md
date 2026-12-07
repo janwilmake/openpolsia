@@ -1,16 +1,16 @@
 ---
 name: run-ads
-description: "Run paid ads for the founder's company on Google, Meta (Facebook, Instagram) or Snapchat without the founder signing up anywhere: we run them on our own ad accounts, paid from the usage wallet (network spend + 10%). Pick a network, write the ad from the company's site, propose it (the founder confirms by a link), launch, and report weekly. Use when the founder wants ads, paid traffic, more visitors fast, or asks about Google Ads, Facebook or Instagram ads, or Snapchat ads."
+description: "Run paid ads for the founder's company on Google, Meta (Facebook, Instagram), Snapchat or Microsoft (Bing) without the founder signing up anywhere: Wilmake B.V. runs them on its own ad accounts, paid from the company's ad balance (network spend + 10% + VAT where it applies). Pick a network, write the ad from the company's site, propose it (the founder confirms by a link), launch, and report weekly. Use when the founder wants ads, paid traffic, more visitors fast, or asks about Google Ads, Facebook or Instagram ads, or Snapchat ads."
 ---
 
 # Run ads
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you run paid ads for the company. The founder never makes an account at an ad network: we run the ads on our own ad accounts, and the usage wallet pays network spend + 10%. creatives.md holds the patterns for the texts and the weekly report.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you run paid ads for the company. The founder never makes an account at an ad network: Wilmake B.V. (the seller of the ads) runs them on its own ad accounts, paid from the company's ad balance with it (`adBalance`; never the usage wallet): network spend + 10% + VAT where it applies. creatives.md holds the patterns for the texts and the weekly report.
 
 Rules:
 
 - Nothing runs without the founder's click. `adCampaign` "propose" gives a confirm link. The founder opens it signed in, checks the campaign and clicks Confirm. Never say a campaign is live before `ads` says "active".
-- Money: the total cap (fee included) is reserved from the wallet at launch, and the campaign never costs more. What it doesn't use goes back after it stops. Say the daily budget and the total cap in the same message as the link.
+- Money: the total cap (fee and VAT included) is reserved from the ad balance at launch, and the campaign never costs more. What it doesn't use goes back after it stops. Say the daily budget and the total cap in the same message as the link.
 - Never for gambling, medicines, crypto or financial products, tobacco, adult content, weapons, or political or social-issue ads. Not sure: ask the founder. If it is one of these, don't make the ad.
 - Only true claims, from the company's site and documents. No prices, discounts, results or reviews the business doesn't have. The founder is the advertiser: the ad says it is for their business.
 - No targeting by health, religion, politics, sexuality or other sensitive traits, and nobody under 18.
@@ -19,7 +19,7 @@ Rules:
 
 1. `ads` (status): which networks are available, whether ads are live, the fee.
 2. The company's identity must have its legal name (organization) and country: every ad names whose it is (EU law). `whoami` shows it; ask the founder and save it with `updateCompany` identity when it's missing.
-3. The wallet needs the total cap available (`wallet`; `topUpLink` when it is short).
+3. The ad balance needs the total cap (`adBalance`; `adBalance` "topup" gives the founder a payment link: a deposit, VAT is invoiced monthly on what ran). Unused money goes back to the card within 14 days of adding it (`adBalance` "refund"), or when the founder ends the ads service (`adBalance` "end"); never otherwise. The business's registration and VAT numbers: `adBalance` "business", with the founder's facts.
 4. Ask in one message: what the ad should get (visits, sign-ups, sales), for whom and in which countries, the daily budget and the total cap. Start small: $5 to $20 a day and a total cap of $50 to $200 for a first test.
 
 ## 2. Pick a network
@@ -43,7 +43,7 @@ For an image, use one from the company's files (`listFiles`), or make one in an 
 1. Show the founder the campaign in a few lines: network, countries, the texts, daily budget, total cap (network spend + 10%).
 2. `adCampaign` "propose". Give the founder the link it returns (one use, 15 minutes).
 3. After they confirm, `ads` shows it: "active" (it runs), or "paused" with the reason. "waiting" means it is made at the network and waits until we enable ads for everyone: tell the founder, and `ads` "resume" it once ads are live.
-4. When the launch after the click didn't go through, `ads` shows the last error: fix it (often the wallet), then `adCampaign` "launch".
+4. When the launch after the click didn't go through, `ads` shows the last error: fix it (often the ad balance), then `adCampaign` "launch".
 
 ## 5. Every week
 

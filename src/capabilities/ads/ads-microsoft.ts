@@ -247,6 +247,18 @@ export async function unzipOne(bytes: Uint8Array): Promise<string> {
   return new TextDecoder().decode(all);
 }
 
+/** For the admin: who the signed-in user is at Microsoft Advertising and
+ *  which customers and accounts it may use (GetUser, GetAccountsInfo). */
+export async function msProbe(env: AdsEnv): Promise<Record<string, unknown>> {
+  const u = await ms(env, CUSTOMER_API, "POST", "/User/Query", { UserId: null }).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 300) }));
+  const a = await ms(env, CUSTOMER_API, "POST", "/AccountsInfo/Query", { CustomerId: customer(env), OnlyParentAccounts: false }).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 300) }));
+  return {
+    user: u?.User ? { userName: u.User.UserName, customerId: u.User.CustomerId, lifeCycleStatus: u.User.UserLifeCycleStatus } : u,
+    roles: u?.CustomerRoles ?? null,
+    accounts: Array.isArray(a?.AccountsInfo) ? a.AccountsInfo.map((x: any) => ({ id: x.Id, name: x.Name, status: x.AccountLifeCycleStatus, pause: x.PauseReason })) : a
+  };
+}
+
 export const microsoftAds: AdNetwork = {
   id: "microsoft",
   label: "Microsoft Advertising",

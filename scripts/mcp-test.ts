@@ -630,7 +630,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // Phone on Twilio (phone-tools.ts): billed to the wallet
       "phone", "phoneNumber", "phoneCompliance",
       // Paid ads on our ad accounts (ads-tools.ts): paid from the wallet, each campaign confirmed by the founder
-      "ads", "adCampaign"
+      "ads", "adCampaign", "adBalance"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");
