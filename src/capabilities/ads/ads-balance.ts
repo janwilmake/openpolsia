@@ -310,8 +310,9 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   const p = await adProfile(db, companyId);
   if (p?.frozen_at) throw new Error("The ad balance is frozen: no refund.");
   // Credit we gave (admin corrections) is never paid out to a card: only what came from top-ups
-  const given = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind = 'adjustment' AND amount_micros > 0`).bind(companyId, userId).first<{ n: number }>();
-  let available = Math.min((await balanceOf(db, companyId, userId)) - (Number(given?.n) || 0), o.maxMicros ?? Infinity);
+  const given = await db.prepare(`SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? AND kind = 'adjustment'`).bind(companyId, userId).first<{ n: number }>();
+  const bal = await balanceOf(db, companyId, userId);
+  let available = Math.min(bal - Math.min(Math.max(0, Number(given?.n) || 0), Math.max(0, bal)), o.maxMicros ?? Infinity);
   const { results } = await db
     .prepare(`SELECT * FROM ad_topup WHERE company_id = ? AND user_id = ? AND status = 'paid' AND payment_intent IS NOT NULL ${o.recentOnly ? "AND paid_at > ?" : ""} ORDER BY paid_at DESC`)
     .bind(companyId, userId, ...(o.recentOnly ? [nowIso(now - AD_BALANCE.refundDays * DAY_MS)] : []))

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
-import { adsApprovalView, adsApprovalPageHTML, recordApproval } from "../src/capabilities/ads/ads-approval";
+import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
 import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
@@ -1128,7 +1128,7 @@ await test("the confirm page: seller, price with VAT, the ad-library notice, the
   // The card's action without the click's record: nothing approved
   assert.match(((await approveCampaign(e, "c1", row.id, row.spec_hash)) as any).error, /confirm page, with the declarations/);
   // The click: both boxes needed for a consumer
-  const click = (f: string) => recordApproval(e.DB, { companyId: "c1", campaignId: row.id, hash: row.spec_hash, userId: "u1", form: new URLSearchParams(f), ip: "203.0.113.9", userAgent: "test" });
+  const click = (f: string) => recordApproval(e.DB, { companyId: "c1", campaignId: row.id, hash: row.spec_hash, userId: "u1", form: new URLSearchParams(f + "&status=" + encodeURIComponent(statusKey(v))), ip: "203.0.113.9", userAgent: "test" });
   assert.match(((await click("decision=approve")) as any).error, /Tick the declarations/);
   assert.match(((await click("decision=approve&declare=yes")) as any).error, /Start now/);
   assert.ok((await click("decision=approve&declare=yes&start_now=yes")).ok);
@@ -1160,6 +1160,12 @@ await test("the confirm page: seller, price with VAT, the ad-library notice, the
   d.db.exec(`UPDATE company_identity SET country = 'NL' WHERE company_id = 'c1'`);
   const job = await draftCampaign(e, company, { ...googleDraft, category: "job", ageMin: 30 });
   assert.equal(JSON.parse((job as any).row.spec).ageMin, 18);
+  // No email could be sent: approved, but nothing starts (not even by the AI's launch) until it is
+  const r2 = await approved(e, googleDraft);
+  d.db.prepare(`UPDATE ad_approval SET emailed_at = NULL WHERE campaign_id = ?`).run(r2.id);
+  assert.match(((await approveCampaign(env(d), "c1", r2.id, r2.spec_hash)) as any).result, /starts once we could email you/);
+  assert.match(((await launchCampaign(env(d), "c1", r2.id)) as any).error, /confirmation email/);
+  assert.equal((await getCampaign(e.DB, "c1", r2.id))!.reserved_micros, 0);
 });
 
 // ---------- Status and the stubs ----------

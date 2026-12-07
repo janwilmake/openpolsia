@@ -19,6 +19,9 @@ import { adProfile } from "./ads-balance";
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 
+/** The status line's key, as shown on the page and checked at the click. */
+export const statusKey = (st: { consumer: boolean; country: string; registration?: string | null }) => `${st.consumer ? "consumer" : "business"}:${st.registration || ""}:${st.country}`;
+
 /** Countries where we sell ads to businesses only (VAT from the first sale: research/ads-legal.md). */
 export const BUSINESS_ONLY_COUNTRIES = ["GB", "CH"];
 export const GOOGLE_THIRD_PARTY_GUIDE = "https://support.google.com/adspolicy/answer/9457109";
@@ -90,6 +93,8 @@ export async function checkApproval(db: D1Database, o: ApprovalInput): Promise<{
   const st = await customerStatus(db, o.companyId);
   if (st.refused) return { ok: false, error: st.refused };
   if (row.status !== "proposed" || row.spec_hash !== o.hash) return { ok: false, error: "The campaign changed after this page was made: nothing was approved. Your agent proposes it again." };
+  // The status the page showed is the one declared (it may have changed since)
+  if (o.form.get("status") !== statusKey(st)) return { ok: false, error: "Your business details changed since this page was shown: open the link again to see them." };
   if (o.form.get("declare") !== "yes") return { ok: false, error: "Tick the declarations to confirm: nothing was approved." };
   if (st.consumer && o.form.get("start_now") !== "yes") return { ok: false, error: "Tick “Start now” to confirm: nothing was approved." };
   let advertiser = "";
@@ -179,6 +184,7 @@ export function adsApprovalPageHTML(page: (title: string, body: string) => strin
 <p><strong>Price:</strong> what ${escapeHtml(v.network)} charges us + ${ADS_FEE_BPS / 100}% + VAT where it applies, at most <strong>${escapeHtml(v.capUsd)} in total</strong>. We reserve ${escapeHtml(v.capUsd)} from ${escapeHtml(v.companyName)}'s ad balance now. What the campaign doesn't use goes back when it ends. You can pause or stop it at any time.</p>
 <p><strong>Shown on each ad:</strong> for <strong>${escapeHtml(v.advertiser)}</strong> · paid for by <strong>${escapeHtml(ADS_SELLER.name)}</strong>. The ad, these names and its targeting are published in the network's public ad library until at least a year after the ad last runs.</p></div>
 <form method="post" action="${escapeHtml(action)}">
+<input type="hidden" name="status" value="${escapeHtml(statusKey(v))}">
 <p><label><input type="checkbox" name="declare" value="yes" required> <strong>I declare that:</strong></label></p>
 <ul>${decl}</ul>
 <p class="muted">The <a href="/terms">Ads terms</a> apply.</p>

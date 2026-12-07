@@ -527,6 +527,12 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     return { ok: false, error: row.reserved_micros ? "The company changed owner since it was approved: stop it (ads action stop)." : `The approval is more than ${ADS.approvalHours} hours old or from another owner: it is a draft again; propose it again.` };
   }
   if (!row.reserved_micros) {
+    // Never before the founder has the confirmation of their approval (a durable medium, before it starts)
+    const conf = await db
+      .prepare(`SELECT p.emailed_at FROM ad_approval p JOIN "company" c ON c.id = p.company_id WHERE p.campaign_id = ? AND p.spec_hash = ? AND p.user_id = c.user_id ORDER BY p.id DESC LIMIT 1`)
+      .bind(id, row.spec_hash)
+      .first<{ emailed_at: string | null }>();
+    if (!conf?.emailed_at) return { ok: false, error: "It starts once the founder has the confirmation email of their approval (we try again every 15 minutes)." };
     if (!(await reserveDailyLimit(db, `ads_launch:${companyId}`, ADS.launchesPerDay))) return { ok: false, error: `${ADS.launchesPerDay} launches today, the most a day for one company.` };
     const open = await db.prepare(`SELECT COUNT(*) AS n FROM ad_campaign WHERE company_id = ? AND status IN ${OPEN}`).bind(companyId).first<{ n: number }>();
     if ((Number(open?.n) || 0) >= ADS.maxOpen) return { ok: false, error: `${ADS.maxOpen} campaigns are open already; stop one first.` };
@@ -857,7 +863,8 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   // Approved, its confirmation email not sent yet: sent, then launched (within the approval's 24 hours)
   const { results: unconfirmed } = await env.DB.prepare(
     `SELECT a.*, p.id AS approval_id FROM ad_campaign a JOIN ad_approval p ON p.campaign_id = a.id AND p.spec_hash = a.spec_hash
-      WHERE a.status = 'approved' AND a.reserved_micros = 0 AND p.emailed_at IS NULL AND a.approved_at > ? LIMIT 20`
+      WHERE a.status = 'approved' AND a.reserved_micros = 0 AND p.emailed_at IS NULL AND a.approved_at > ?
+        AND p.id = (SELECT MAX(id) FROM ad_approval q WHERE q.campaign_id = a.id AND q.spec_hash = a.spec_hash) LIMIT 20`
   )
     .bind(nowIso(now - ADS.approvalHours * 3600_000))
     .all<CampaignRow & { approval_id: number }>();
