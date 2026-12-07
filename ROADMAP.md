@@ -15,6 +15,16 @@ Per store and source (`?ref=`), the share of new connections that reach:
 
 Then paid companies, MRR and the platform fee. Stars and followers only as a side signal.
 
+## Milestones
+
+North star: **weekly active founders (WAF)**, founders who made at least one doing tool call that week (deploy, send, post, payment, write; not only reads). Not counted: us, eval accounts and unclaimed trial placeholders. Counted in /admin/metrics and the daily report (`src/platform/retention.ts`). (Jan, 6 Dec 2026.)
+
+| By | Goal |
+|---|---|
+| 31 Dec 2026 | 10 WAF, two weeks running |
+| January 2027 | 10 paying companies; the first founder other than Jan with live sales through us |
+| Q1 2027 | 50 WAF, 30 paying companies, about $1k MRR, at least 30% week-4 retention |
+
 ## Now
 
 ### Top priority: paid ads, first-party (decided 7 Dec 2026)
@@ -44,7 +54,7 @@ Connection → company → live site → sign-up → sale → week-2 active, per
 
 ### 4. First sale in one prompt
 
-- **Payments (done):** Stripe Connect Express, a Stripe account per company, a Stripe-identical API (`stripe.openpolsia.com/v1`, `env.STRIPE_KEY` in apps), test mode in previews. Live writes wait for the founder's click on a one-use confirm link (`src/stripe-approval-link.ts`). Fee by monthly revenue, like tax brackets: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe takes 20% and the difference is refunded early each month (`src/stripe-fee-rebates.ts`).
+- **Payments (done):** Stripe Connect Express, a Stripe account per company, a Stripe-identical API (`stripe.openpolsia.com/v1`, `env.STRIPE_KEY` in apps), test mode in previews. Live writes wait for the founder's click on a one-use confirm link (`src/stripe-approval-link.ts`). Fee on sales: 10% of each payment, at least €0.30, Stripe's fees included (`src/capabilities/payments/fee.ts`, Jan 6 Dec 2026); the earlier monthly brackets stay only for December 2026 and the 30-day notice month after the change (`stripe-fee-rebates.ts`). Big volume: a per-company rate by agreement.
 - **Email from apps (plan in progress: `research/email-from-apps.md`):** a confirmation to every sign-up, order confirmations, password resets, a "launch to your list" email at about 20 sign-ups. From the company's address, with limits and unsubscribe.
 
 ### 5. Tool waves, first-party first
@@ -56,7 +66,7 @@ Candidates, from the research of 30 Nov ([company-credits.md](research/company-c
 | Wall | Candidates |
 |---|---|
 | Traffic | Index gate (company sites noindex until real content and the founder's "go public"; `ugc` links; an alert on page floods). Sitemap, robots.txt, canonicals, IndexNow, schema.org. Search Console for openpolsia.com, fed to the **grow** skill. Posting to the founder's social accounts (first-party: LinkedIn profile and company page, X, Bluesky, Mastodon, TikTok, Threads, Instagram and Facebook Pages connected once per company, approve-to-post cards, `?ref=` per network; Bluesky and Mastodon work now, the others wait for their apps). Newsletter, review requests |
-| Getting paid | Booking page with paid bookings (invites from the company address, busy times from a secret iCal link). VAT through Stripe Tax and a quarterly OSS report. Domains through Cloudflare's Registrar API. Company credits (a balance the founder tops up; unlocks every paid item; first part built: the usage wallet for apps' use above the included $50, `src/wallet.ts`) |
+| Getting paid | Booking page with paid bookings (invites from the company address, busy times from a secret iCal link). VAT through Stripe Tax and a quarterly OSS report. Domains through Cloudflare's Registrar API. Company credits (a balance the founder tops up; unlocks every paid item; first part built: the usage wallet for apps' use above the included $10, `src/wallet.ts`) |
 | Delivering | Digital delivery (signed download links, licence keys, the EU withdrawal-waiver checkbox). Products the founder's agent makes after a payment (a plan, report or template; approved, then emailed). A video room per booking (RealtimeKit, with a transcript). An inbound "talk to us" voice button that says it's an AI. Phone numbers per company (Twilio sub-accounts). Print-on-demand (Printful, Gelato). Bookkeeping pack from Stripe data. Hire a human (Tendem, Prolific, Freelancer.com; paid from credits) |
 
 Decided 6 Dec 2026, from the Polsia comparison ([research/polsia-comparison.md](research/polsia-comparison.md)):

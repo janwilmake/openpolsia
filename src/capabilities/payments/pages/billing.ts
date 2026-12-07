@@ -8,6 +8,7 @@
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS, page } from "../../../mcp/pages/mcp-secret";
+import { PLAN_PRICE } from "../../../platform/paywall";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
@@ -29,14 +30,14 @@ export const FREE_PLAN_LIMITS = [
 
 /** The free plan's page for the signed-in founder. trialUsed: they had a
  *  subscription or a trial before (one trial per founder). */
-export function billingPageHTML(email: string, brand: Brand = DEFAULT_BRAND, trialUsed = false): string {
+export function billingPageHTML(email: string, brand: Brand = DEFAULT_BRAND, trialUsed = false, price = PLAN_PRICE): string {
   return page(
     `Billing — ${brand.name}`,
     `<h1>Free plan</h1>
 <p class="muted">${escapeHtml(email)}</p>
 <ul>${FREE_PLAN_LIMITS.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
 <form method="post" action="/billing"><button type="submit">Subscribe</button></form>
-<p class="can">Company plan, ${trialUsed ? "$50 a month per company" : "3-day free trial"}. <a href="/pricing">Pricing</a></p>`
+<p class="can">Company plan, ${trialUsed ? escapeHtml(price) : "3-day free trial"}. <a href="/pricing">Pricing</a></p>`
   );
 }
 

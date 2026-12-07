@@ -29,7 +29,8 @@
 //   which callers can't set, change or remove, so the webhook never
 //   returns that part again. Other refunds get it from the webhook
 //   (stripe-connect.ts: "OpenPolsia's fee on refunds"). A payment from a
-//   month that is over (fee-tiers.ts: settledMonth) gets neither: the
+//   bracket month that is over (fee-tiers.ts: settledMonth; none after the
+//   flat fee's notice period) gets neither: the
 //   webhook marks its month, and the monthly check (stripe-fee-rebates.ts)
 //   returns what the refund changes of the month's fee.
 //   Money-routing parameters (transfer_data, on_behalf_of, reverse_transfer)
@@ -70,7 +71,7 @@ import {
   FEE_BY_STRIPE,
   type StripeMode
 } from "./stripe-connect";
-import { settledMonth } from "./fee-tiers";
+import { settledMonth, feeBrackets } from "./fee-tiers";
 
 /** Who calls: the AI's bash and apps are answered in-process, for their
  *  own company only. */
@@ -798,8 +799,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // refunded part, whatever the caller sent (its own value was stripped
   // above), marked so the webhook leaves it to Stripe. A charge without a
   // fee, or one that can't be read, gets neither: the webhook returns what
-  // is owed. A payment from a month that is over gets neither: its fee is
-  // the monthly check's (stripe-fee-rebates.ts)
+  // is owed. A payment from a bracket month that is over gets neither: its
+  // fee is the monthly check's (stripe-fee-rebates.ts)
   if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path)) && (await refundedChargeHasFee(path, lists, secret, k.accountId, env))) {
     body.set("refund_application_fee", "true");
     body.set("metadata[openpolsia_fee]", FEE_BY_STRIPE);
@@ -960,10 +961,10 @@ async function refundCap(env: Env, k: { companyId: string; accountId: string | n
   return null;
 }
 
-/** The charge a refund request is for has an application fee and is from
- *  this month (or from before the brackets): read from Stripe (the charge,
- *  or the payment intent's latest charge). False when it can't be read. */
-async function refundedChargeHasFee(path: string, lists: URLSearchParams[], secret: string, accountId: string, env: Pick<Env, "FEE_TIERS_FROM">): Promise<boolean> {
+/** The charge a refund request is for has an application fee and isn't from
+ *  a bracket month that is over: read from Stripe (the charge, or the
+ *  payment intent's latest charge). False when it can't be read. */
+async function refundedChargeHasFee(path: string, lists: URLSearchParams[], secret: string, accountId: string, env: Pick<Env, "DB" | "FEE_TIERS_FROM" | "FEE_FLAT_FROM">): Promise<boolean> {
   const get = (name: string) => {
     for (const l of lists) for (const [key, v] of l) if (paramParts(key).join(".") === name) return v;
     return null;
@@ -980,7 +981,7 @@ async function refundedChargeHasFee(path: string, lists: URLSearchParams[], secr
     if (!r.ok) return false;
     const o = (await r.json()) as any;
     const ch = pi ? o?.latest_charge : o;
-    return !!ch && typeof ch === "object" && chargeHasFee(ch) && !settledMonth(env, Number(ch.created));
+    return !!ch && typeof ch === "object" && chargeHasFee(ch) && !settledMonth(await feeBrackets(env), Number(ch.created));
   } catch {
     return false;
   }

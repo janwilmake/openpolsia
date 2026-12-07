@@ -1049,6 +1049,9 @@ export interface AppsHostOptions {
   companyId: () => Promise<string>;
   /** The owner has an active trial or paid subscription */
   isPaid: () => Promise<boolean>;
+  /** A paid company's included usage (USD) by its plan's price (usage.ts
+   *  includedForPrice); without it the current plan's */
+  planIncluded?: () => Promise<number>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -1364,6 +1367,7 @@ export class CompanyApps {
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
+    await this.refreshPlanIncluded(tier);
     const raise = this.raiseAllowed(tier);
     const enforce = cloudEnforced(this.o.env);
     const month = monthOf(now);
@@ -1402,6 +1406,7 @@ export class CompanyApps {
   async setBudget(value: unknown, force = false): Promise<{ status: UsageStatus } | { error: string }> {
     const tier = await this.tier();
     await this.refreshReconciled(true);
+    await this.refreshPlanIncluded(tier);
     const out = this.usage.setCap(value, tier, this.raiseAllowed(tier), force);
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
@@ -1988,6 +1993,21 @@ export class CompanyApps {
    *  read, see ownDomains). */
   address(name: string, slug: string, env: AppEnv, token?: string | null): string {
     return appAddress(name, slug, env, token, this.ownCache?.value, this.sitesDomain());
+  }
+
+  private planIncludedAt = 0;
+  /** A paid company's included usage by its plan's price (usage.ts
+   *  includedForPrice: $50 while still on the old price), read with the
+   *  budget at most every 5 minutes (not with the tier: requests that only
+   *  need the tier never wait on it). */
+  private async refreshPlanIncluded(tier: Tier): Promise<void> {
+    if (tier !== "paid" || !this.o.planIncluded || Date.now() - this.planIncludedAt < 5 * 60_000) return;
+    this.planIncludedAt = Date.now();
+    try {
+      this.usage.paidIncluded = await this.o.planIncluded();
+    } catch (e) {
+      console.error("apps: plan's included usage not read", String(e).slice(0, 200));
+    }
   }
 
   /** Trial or paid (isTrialOrPaid), cached for 5 minutes. */

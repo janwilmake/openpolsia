@@ -13,6 +13,8 @@ import {
   CompanyUsage,
   UsageBuffer,
   USAGE_CAPS,
+  includedForPrice,
+  LEGACY_PLAN_CENTS,
   USAGE_PRICES,
   MONTH_MS,
   budgetReachedPage,
@@ -149,37 +151,37 @@ await test("a report id counts once; amounts add up per app and month", () => {
   assert.equal(u.isSeen(undefined), false, "no id: nothing to remember");
 });
 
-await test("the budget: $50 paid and $1 free by default; set by the admin API, lower only until raising is allowed; 80% warns, 100% is reached; a new month starts at zero", () => {
+await test("the budget: $10 paid (was $50) and $1 free by default; set by the admin API, lower only until raising is allowed; 80% warns, 100% is reached; a new month starts at zero", () => {
   const u = usage();
   const now = at("2026-12-10T10:00:00Z");
   assert.equal(u.status("paid", now).cap, USAGE_CAPS.paid);
   assert.equal(u.status("free", now).cap, USAGE_CAPS.free);
-  assert.equal(USAGE_CAPS.paid, 50);
+  assert.equal(USAGE_CAPS.paid, 10);
   assert.equal(USAGE_CAPS.free, 1);
   // Until reconciliation exists, only lower
-  assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$50/);
-  assert.match(String((u.setCap(51) as any).error), /RECONCILE_OK/);
+  assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$10/);
+  assert.match(String((u.setCap(11) as any).error), /RECONCILE_OK/);
   assert.match(String((u.setCap(2, "free") as any).error), /between \$1 and \$1/);
   assert.match(String((u.setCap("lots") as any).error), /between/);
-  assert.deepEqual(u.setCap(15), { cap: 15 });
+  assert.deepEqual(u.setCap(5), { cap: 5 });
   let s = u.status("free", now);
   assert.equal(s.cap, 1, "never above the plan's default");
   assert.equal(s.capMax, 1);
   s = u.status("paid", now);
-  assert.equal(s.cap, 15, "the owner's lower budget");
+  assert.equal(s.cap, 5, "the owner's lower budget");
   assert.equal(s.capSet, true);
-  assert.equal(s.capMax, 50);
-  u.add("shop", { rows_written: 12e6 }, now); // $12
+  assert.equal(s.capMax, 10);
+  u.add("shop", { rows_written: 4e6 }, now); // $4
   u.add("blog", { requests: 1e6 }, now); // $0.30
   s = u.status("paid", now);
-  near(s.cost, 12.3, "cost");
+  near(s.cost, 4.3, "cost");
   assert.equal(s.warn, true);
   assert.equal(s.reached, false);
   assert.deepEqual(s.apps.map((a) => a.app), ["shop", "blog"]);
   assert.equal(s.topDriver, "Database rows written");
   assert.equal(s.resetsAt, "2027-01-01T00:00:00.000Z");
-  u.add("shop", { rows_written: 3e6 }, now);
-  assert.equal(u.status("paid", now).reached, true, "$15.30 of $15");
+  u.add("shop", { rows_written: 1e6 }, now);
+  assert.equal(u.status("paid", now).reached, true, "$5.30 of $5");
   const next = u.status("paid", at("2027-01-01T00:00:01Z"));
   assert.equal(next.cost, 0);
   assert.equal(next.reached, false, "a new month");
@@ -261,7 +263,7 @@ await test("mirrorUsage: the DO's numbers written as they are (a repeat writes t
   assert.equal(byKey["shop:rows_written"], 2e6);
   assert.equal(byKey["shop:fetches"], 1000);
   near(byKey[":cost_usd"], 0.3 + 2 + 1000 * USAGE_PRICES.fetches, "the month's cost");
-  assert.equal(byKey[":cap_usd"], 50);
+  assert.equal(byKey[":cap_usd"], 10);
   // An hour later the file storage has grown by an hour of 1 GB
   await mirrorUsage(d1, "c1", u, "paid", now + 3600_000);
   near(u.rows("2026-12").find((r) => r.metric === "r2_byte_ms")!.amount, 1e9 * 3600_000, "an hour of 1 GB in R2");
@@ -276,29 +278,68 @@ await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), th
     (c.apps as any).o.onBudget = (kind: string, s: any) => told.push(`${kind} ${Math.round(s.ratio * 100)}%`);
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-    c.apps.usage.setCap(10);
-    c.apps.usage.add("shop", { rows_written: 8.25e6 }); // $8.25 of $10
+    c.apps.usage.setCap(5);
+    c.apps.usage.add("shop", { rows_written: 4.15e6 }); // $4.15 of $5
     await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { requests: 1 } }], id: "a" });
     assert.deepEqual(told, ["warn 83%"]);
     await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { requests: 1 } }], id: "b" });
     assert.deepEqual(told, ["warn 83%"], "once a month");
-    const answer = await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { rows_written: 2e6 } }], id: "c" });
+    const answer = await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { rows_written: 1e6 } }], id: "c" });
     assert.ok(answer.budget && Date.parse(answer.budget) > Date.now(), "the answer to the report that crossed it says reached, until when (within the second)");
     assert.deepEqual(told, ["warn 83%", "reached 103%"]);
     assert.match(String(((await c.apps.setBudget(100)) as any).error), /only be lowered/, "not above the default for now");
     assert.ok((await c.apps.record("shop", "production")).budget);
-    const raised = await c.apps.setBudget(20);
+    const raised = await c.apps.setBudget(10);
     assert.ok(!("error" in raised));
     assert.equal((await c.apps.record("shop", "production")).budget, undefined, "lifted at once");
     // The AI sees it, and can't change it
     const tools = appTools(c.apps, () => "acme") as any;
     const report = await tools.appUsage.execute({});
-    assert.equal(report.budget, "$20.00");
+    assert.equal(report.budget, "$10.00");
     assert.equal(report.apps[0].app, "shop");
     assert.match(report.uses[0].what, /rows written/);
     assert.ok(!Object.keys(tools).some((k) => /budget|cap/i.test(k)), "no tool sets the budget (owner only, on the dashboard)");
   } finally {
     c.cleanup();
+  }
+});
+
+await test("the included amount follows the plan's price: $50 while the subscription is on the old $50 price (or it isn't known), $10 once it moved to the $20 price; nobody's cut at deploy", async () => {
+  assert.equal(LEGACY_PLAN_CENTS, 5000);
+  assert.equal(includedForPrice(null), 50, "not known yet: every subscription before the change was $50");
+  assert.equal(includedForPrice(undefined), 50);
+  assert.equal(includedForPrice(5000), 50);
+  assert.equal(includedForPrice(2000), 10);
+  assert.equal(includedForPrice(1500), 10, "a lower price by agreement: the new plan's");
+  // Moved mid-month: the old $50 to the end of that month, then $10
+  const now0 = Date.UTC(2027, 0, 20);
+  assert.equal(includedForPrice(2000, "2027-02-01T00:00:00.000Z", now0), 50, "moved on 20 Jan: $50 to the end of January");
+  assert.equal(includedForPrice(2000, "2027-02-01T00:00:00.000Z", Date.UTC(2027, 1, 1)), 10, "from 1 February: $10");
+  assert.equal(includedForPrice(5000, "2027-02-01T00:00:00.000Z", Date.UTC(2027, 1, 2)), 50, "still on $50: $50");
+  // The budget's arithmetic with the old plan's amount
+  const u = usage();
+  const now = at("2026-12-10T10:00:00Z");
+  u.paidIncluded = 50;
+  u.add("shop", { rows_written: 30e6 }, now); // $30: fine on the old plan, over $10
+  let s = u.status("paid", now);
+  assert.deepEqual([s.included, s.cap, s.reached, s.capMax], [50, 50, false, 50]);
+  assert.match(String((u.setCap(60) as any).error), /only be lowered: between \$1 and \$50/);
+  assert.equal(u.status("free", now).cap, 1, "the free plan stays at $1");
+  u.paidIncluded = 10;
+  s = u.status("paid", now);
+  assert.deepEqual([s.included, s.reached], [10, true], "moved to $20: $10 from then on");
+  // Through CompanyApps: the company DO's planIncluded (by user_billing.plan_unit_cents)
+  for (const [included, cap] of [[50, 50], [10, 10]]) {
+    const c = fakeCompany({ planIncluded: included });
+    try {
+      c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+      assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+      c.apps.usage.add("shop", { rows_written: 12e6 }); // $12
+      const st = await c.apps.usageStatus(true);
+      assert.deepEqual([st.included, st.cap, st.reached], [cap, cap, cap === 10], `planIncluded ${included}`);
+    } finally {
+      c.cleanup();
+    }
   }
 });
 

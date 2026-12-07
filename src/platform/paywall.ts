@@ -20,7 +20,7 @@
 // subscription or a trial before (trialUsedOf here; Checkout also asks
 // Stripe) gets the plan without a trial. Who sees what:
 // - no subscription, never had one: the trial offer;
-// - no subscription now, had one or a trial before: subscribe, $50 a month;
+// - no subscription now, had one or a trial before: subscribe at the plan's price;
 // - a subscription whose last payment failed (past_due, unpaid): the
 //   billing page to fix the card, no new checkout;
 // - a subscriber whose plan doesn't cover this company: activateCompany or
@@ -35,7 +35,10 @@ import type { McpCallAnswer } from "../mcp/mcp-tools";
 import { billingUrl, pricingUrl } from "../mcp/mcp-chatgpt";
 
 export const TRIAL_DAYS = 3;
-export const PLAN_PRICE = "$50 a month per company";
+/** The plan's price in words when Stripe's can't be read: no amount, never a
+ *  guess. The founder and the AI are told the price Stripe charges
+ *  (stripe.ts planPriceText: $50 before the switch, $20 after). */
+export const PLAN_PRICE = "the plan's monthly price per company (shown at checkout)";
 
 /** Each paywall: one plain sentence the agent can say as it is. */
 export const PAYWALL_WHY = {
@@ -91,8 +94,8 @@ export async function trialUsedOf(db: D1Database, userId: string): Promise<boole
 
 /** The Company plan's offer for a founder on the free plan: the trial
  *  (never had one) or the plan itself (whoami, createCompany). */
-export function planOffer(origin: string, trialUsed: boolean, from?: string): Record<string, unknown> {
-  return trialUsed ? { link: subscribeLink(origin, from), price: PLAN_PRICE } : { link: trialLink(origin, from), days: TRIAL_DAYS, price: PLAN_PRICE };
+export function planOffer(origin: string, trialUsed: boolean, from?: string, price = PLAN_PRICE): Record<string, unknown> {
+  return trialUsed ? { link: subscribeLink(origin, from), price } : { link: trialLink(origin, from), days: TRIAL_DAYS, price };
 }
 
 export interface PlanState {
@@ -135,7 +138,8 @@ export async function planState(db: D1Database, userId: string, companyId: strin
 }
 
 /** The hint for one paywall, for this founder and connection. */
-export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origin: string; chatgpt?: boolean; claimUrl?: string }): Record<string, unknown> {
+export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origin: string; chatgpt?: boolean; claimUrl?: string; price?: string }): Record<string, unknown> {
+  const price = o.price || PLAN_PRICE;
   const why = PAYWALL_WHY[feature];
   // An agent trial nobody claimed yet: keeping the company comes first
   if (o.claimUrl) {
@@ -153,15 +157,15 @@ export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origi
     return {
       feature,
       why,
-      subscribe: { link: subscribeLink(o.origin, feature), price: PLAN_PRICE },
-      offer: `Offer the founder the Company plan now, in two lines: what it unlocks for this step and the link (subscribe: ${PLAN_PRICE}; their free trial was used). If they say no, go on with what works on the free plan.`
+      subscribe: { link: subscribeLink(o.origin, feature), price },
+      offer: `Offer the founder the Company plan now, in two lines: what it unlocks for this step and the link (subscribe: ${price}; their free trial was used). If they say no, go on with what works on the free plan.`
     };
   }
   return {
     feature,
     why,
-    trial: { link: trialLink(o.origin, feature), days: TRIAL_DAYS, price: PLAN_PRICE },
-    offer: `Offer the founder the ${TRIAL_DAYS}-day free trial now, in two lines: what it unlocks for this step and the link (card at checkout, nothing charged if they cancel within ${TRIAL_DAYS} days, then ${PLAN_PRICE}). If they say no, go on with what works on the free plan.`
+    trial: { link: trialLink(o.origin, feature), days: TRIAL_DAYS, price },
+    offer: `Offer the founder the ${TRIAL_DAYS}-day free trial now, in two lines: what it unlocks for this step and the link (card at checkout, nothing charged if they cancel within ${TRIAL_DAYS} days, then ${price}). If they say no, go on with what works on the free plan.`
   };
 }
 
@@ -179,7 +183,7 @@ export async function expandPaywall(
   /** userId: the company's owner (the plan is theirs); notOwner: the
    *  caller is in the team but isn't the owner (members.ts): no offer for
    *  them, only who to ask */
-  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }
+  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean; price?: () => Promise<string> }
 ): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
   if ("unknownTool" in answer) return { answer, feature: null };
   const first = answer.content[0];
@@ -194,7 +198,12 @@ export async function expandPaywall(
   if (!feature) return { answer, feature: null };
   const hint = o.notOwner
     ? { feature, why: PAYWALL_WHY[feature], askOwner: "This needs the Company plan, which the company's owner holds: tell the founder to ask the owner (members lists who)." }
-    : paywallHint(feature, await planState(o.db, o.userId, o.companyId).catch((): PlanState => ({ status: "none", trialEndsAt: null, covered: false })), o);
+    : await (async () => {
+        const plan = await planState(o.db, o.userId, o.companyId).catch((): PlanState => ({ status: "none", trialEndsAt: null, covered: false }));
+        // The price Stripe charges, read only for a paywall
+        const price = o.price ? await o.price().catch(() => undefined) : undefined;
+        return paywallHint(feature, plan, { ...o, price });
+      })();
   const text = JSON.stringify({ ...(out as Record<string, unknown>), [PAYWALL_KEY]: hint }, null, 1);
   return { answer: { ...answer, content: [{ type: "text", text }, ...answer.content.slice(1)] }, feature };
 }

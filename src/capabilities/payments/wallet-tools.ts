@@ -41,7 +41,7 @@ export const WALLET_TOOLS: McpToolDef[] = [
   {
     name: "wallet",
     description:
-      "The founder's usage wallet: prepaid credit (USD, one for all their companies) that pays what apps use above the $50 a month each paid company includes. Balance, this month per company (included used, wallet used, wallet cap), auto-recharge, recent ledger.",
+      "The founder's usage wallet: prepaid credit (USD, one for all their companies) that pays what apps use above the usage each paid company's plan includes (whoami appBudget.includedUsd). Balance, this month per company (included used, wallet used, wallet cap), auto-recharge, recent ledger.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {

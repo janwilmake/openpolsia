@@ -1,8 +1,8 @@
 // The usage wallet: one prepaid USD balance per user account, for what
 // their companies' apps use above the plan's included amount (usage.ts
-// USAGE_CAPS: $50 a month per paid company, at Cloudflare's list prices,
+// USAGE_CAPS: $10 a month per paid company, at Cloudflare's list prices,
 // 1:1). Decisions of 6 December 2026 (Jan):
-// - Per company and month the included $50 is spent first, then the
+// - Per company and month the included amount is spent first, then the
 //   wallet, up to the company's wallet cap (default $50, 0 to $1,000; the
 //   founder lowers it at once, raises it with a confirm link). The cap
 //   reached or the wallet empty: the budget stop (usage.ts
@@ -39,7 +39,7 @@
 // disputes of them debit it (it may go below zero: then no company draws,
 // and the ones that hold stop at what they used).
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
-import { dayOf, monthOf, monthStart, nextMonthStart } from "../../platform/usage";
+import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
 
 export const WALLET = {
   /** A company's monthly wallet cap (USD) without a setting, and the most */
@@ -285,20 +285,25 @@ export async function creditPayment(
 
 /** A refund of a top-up or recharge (charge.refunded: what was refunded so
  *  far, cents): the part not debited yet, never more than was credited.
- *  Null when the payment isn't a wallet payment or nothing is new. */
-export async function debitRefund(db: D1Database, o: { paymentIntent: string; charge: string; refundedCents: number; now?: number }): Promise<{ userId: string; micros: number } | null> {
+ *  paidCents: what the payment was; when it is more than the credit (VAT
+ *  on top), the refund debits its share of the credit (refunded × credit
+ *  / paid, rounded down). Null when the payment isn't a wallet payment or
+ *  nothing is new. */
+export async function debitRefund(db: D1Database, o: { paymentIntent: string; charge: string; refundedCents: number; paidCents?: number; now?: number }): Promise<{ userId: string; micros: number } | null> {
   const cum = Math.max(0, Math.floor(o.refundedCents)) * CENT;
+  const paid = Math.max(0, Math.floor(o.paidCents || 0)) * CENT;
   if (!o.paymentIntent || !cum) return null;
+  const share = "(CASE WHEN ?5 > c.amount_micros THEN CAST((?3 * c.amount_micros) / ?5 AS INTEGER) ELSE ?3 END)";
   const r = await db
     .prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, note, created_at)
-       SELECT c.user_id, 'refund', -(MIN(?3, c.amount_micros) - d.done), 'refund:' || ?2 || ':' || ?3, ?1, 'refunded at Stripe', ?4
+       SELECT c.user_id, 'refund', -(MIN(${share}, c.amount_micros) - d.done), 'refund:' || ?2 || ':' || ?3, ?1, 'refunded at Stripe', ?4
          FROM (SELECT user_id, amount_micros FROM wallet_ledger WHERE ref = 'pi:' || ?1) c,
               (SELECT COALESCE(-SUM(amount_micros), 0) AS done FROM wallet_ledger WHERE stripe_id = ?1 AND kind = 'refund') d
-        WHERE MIN(?3, c.amount_micros) > d.done
+        WHERE MIN(${share}, c.amount_micros) > d.done
        RETURNING user_id, amount_micros`
     )
-    .bind(o.paymentIntent, o.charge, cum, nowIso(o.now))
+    .bind(o.paymentIntent, o.charge, cum, nowIso(o.now), paid)
     .first<{ user_id: string; amount_micros: number }>();
   return r ? { userId: r.user_id, micros: -Number(r.amount_micros) } : null;
 }
@@ -306,18 +311,21 @@ export async function debitRefund(db: D1Database, o: { paymentIntent: string; ch
 /** A dispute on a top-up or recharge: its amount is debited at once (once
  *  per dispute), never more than was credited less what was refunded and
  *  disputed of it already; won (or an inquiry closed with a warning), it is
- *  credited back (once). */
-export async function debitDispute(db: D1Database, o: { paymentIntent: string; dispute: string; cents: number; now?: number }): Promise<{ userId: string } | null> {
+ *  credited back (once). paidCents: what the payment was; with VAT on top
+ *  of the credit, the dispute debits its share of the credit (disputed ×
+ *  credit / paid, rounded down). */
+export async function debitDispute(db: D1Database, o: { paymentIntent: string; dispute: string; cents: number; paidCents?: number; now?: number }): Promise<{ userId: string } | null> {
+  const share = "(CASE WHEN ?5 > c.amount_micros THEN CAST((?3 * c.amount_micros) / ?5 AS INTEGER) ELSE ?3 END)";
   const r = await db
     .prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, note, created_at)
-       SELECT c.user_id, 'dispute', -MIN(?3, c.amount_micros - d.done), 'dispute:' || ?2, ?1, 'disputed at Stripe', ?4
+       SELECT c.user_id, 'dispute', -MIN(${share}, c.amount_micros - d.done), 'dispute:' || ?2, ?1, 'disputed at Stripe', ?4
          FROM (SELECT user_id, amount_micros FROM wallet_ledger WHERE ref = 'pi:' || ?1) c,
               (SELECT COALESCE(-SUM(amount_micros), 0) AS done FROM wallet_ledger WHERE stripe_id = ?1 AND kind IN ('refund', 'dispute')) d
         WHERE c.amount_micros - d.done > 0 AND ?3 > 0
        RETURNING user_id`
     )
-    .bind(o.paymentIntent, o.dispute, Math.max(0, Math.floor(o.cents)) * CENT, nowIso(o.now))
+    .bind(o.paymentIntent, o.dispute, Math.max(0, Math.floor(o.cents)) * CENT, nowIso(o.now), Math.max(0, Math.floor(o.paidCents || 0)) * CENT)
     .first<{ user_id: string }>();
   return r ? { userId: r.user_id } : null;
 }
@@ -497,6 +505,15 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
     ledgerRows(db, userId, o.ledger ?? 10)
   ]);
   const subscribed = plan?.subscription_status === "active";
+  // A company without its usage row this month yet: the plan's own included amount (usage.ts includedForPrice: $50 on the old price)
+  const price = subscribed
+    ? await db
+        .prepare(`SELECT plan_unit_cents, plan_legacy_until FROM user_billing WHERE user_id = ?`)
+        .bind(userId)
+        .first<{ plan_unit_cents: number | null; plan_legacy_until: string | null }>()
+        .catch(() => null)
+    : null;
+  const paidIncluded = includedForPrice(price?.plan_unit_cents ?? null, price?.plan_legacy_until ?? null, now);
   const slugOf = new Map((companies.results ?? []).map((c) => [c.id, c.slug]));
   const cents = (n: number) => Math.round(n * 100) / 100;
   return {
@@ -509,7 +526,7 @@ export async function walletView(db: D1Database, userId: string, o: { allowed: b
     month,
     companies: (companies.results ?? []).map((c) => {
       const paid = subscribed;
-      const included = paid ? Number(c.included ?? 50) : Number(c.included ?? 1);
+      const included = paid ? Number(c.included ?? paidIncluded) : Number(c.included ?? USAGE_CAPS.free);
       const counted = Number(c.counted ?? c.cost ?? 0);
       return {
         company: c.slug,

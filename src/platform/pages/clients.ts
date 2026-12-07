@@ -150,7 +150,7 @@ export const CLIENTS: ClientGuide[] = [
       ["Which Claude plans can add it?", "Every plan can add a custom connector; the Free plan allows one. On Team and Enterprise an Owner adds it for the organization first."],
       ["Does it work on my phone?", "Yes. A connector you add on claude.ai is there in the desktop and mobile apps too."],
       ["Can Claude spend money or post without me?", "No. A live Stripe write waits for your click on a confirmation link, and a post goes out only when you approve its card."],
-      ["What does it cost?", 'Free to start. The Company plan (US$50 per company per month) adds apps with code, your own domain and payments. See <a href="/pricing">pricing</a>.']
+      ["What does it cost?", 'Free to start. The Company plan ({{PLAN_PRICE_TEXT}}) adds apps with code, your own domain and payments. See <a href="/pricing">pricing</a>.']
     ]
   },
   // ------------------------------------------------------------ Claude Code

@@ -4,9 +4,10 @@ import { recordRevenue } from "../../platform/metrics";
 import { releaseUserDomains } from "../domains/domains";
 import { releaseUserMailDomains } from "../email/mail-domain";
 import { planActive, wakeCompany } from "../../platform/plan";
+import { LEGACY_PLAN_CENTS } from "../../platform/usage";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
 import { handleDomainSaleEvent } from "../domains/domain-sales";
-import { recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
+import { PLAN_PRICE, recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
 import { alertOwner } from "../../platform/owner-alert";
 import type { StripeSubscriptionLite } from "../../platform/trial-funnel";
 
@@ -20,6 +21,29 @@ async function setTrialEnd(env: Env, where: { userId: string } | { subscriptionI
     else await env.DB.prepare(`UPDATE user_billing SET trial_ends_at = ? WHERE stripe_subscription_id = ?`).bind(at, where.subscriptionId).run();
   } catch (e) {
     console.error("trial end not stored", String(e).slice(0, 160));
+  }
+}
+
+/** The plan's price per company (user_billing.plan_unit_cents, migration
+ *  0069): it sets the apps' included usage (usage.ts includedForPrice).
+ *  Never fails the webhook (a deploy before the migration only keeps the
+ *  old included amount). */
+export async function setPlanPrice(env: Env, where: { userId: string } | { subscriptionId: string }, sub: { created?: number; items?: { data?: { price?: { unit_amount?: number | null } }[] } }, nowMs = Date.now()): Promise<void> {
+  const unit = sub.items?.data?.[0]?.price?.unit_amount;
+  if (!Number.isInteger(unit)) return;
+  try {
+    if ("userId" in where) await env.DB.prepare(`UPDATE user_billing SET plan_unit_cents = ? WHERE user_id = ?`).bind(unit, where.userId).run();
+    // A subscription that drops from the old price (5000 and up; unknown for one older than a day) to the new: the old
+    // included usage runs to the end of this month (as the plan move does: also when its own write failed)
+    else
+      await env.DB.prepare(
+        `UPDATE user_billing SET plan_legacy_until = CASE WHEN ?1 < ?4 AND (plan_unit_cents >= ?4 OR (plan_unit_cents IS NULL AND ?5 < ?6)) THEN COALESCE(plan_legacy_until, ?3) ELSE plan_legacy_until END,
+           plan_unit_cents = ?1 WHERE stripe_subscription_id = ?2`
+      )
+        .bind(unit, where.subscriptionId, new Date(Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth() + 1, 1)).toISOString(), LEGACY_PLAN_CENTS, Number(sub.created) || 0, Math.floor(nowMs / 1000) - 86400)
+        .run();
+  } catch (e) {
+    console.error("plan price not stored", String(e).slice(0, 160));
   }
 }
 
@@ -61,9 +85,112 @@ export async function createOrGetCustomer(
   return customer.id;
 }
 
+// ---------- VAT on our own sales (Stripe Tax) ----------
+// Jan, 6 Dec 2026: Stripe Tax on everything founders buy from us on our own
+// Stripe account (the Company plan, wallet top-ups and recharges), behind
+// STRIPE_TAX = "1" until Stripe Tax is set up in the Dashboard (head
+// office, NL and EU OSS registrations, default tax code). Prices are
+// exclusive of VAT: the Company plan's price (STRIPE_PRICE_COMPANY) must
+// have tax_behavior "exclusive". Checkout asks for the billing address
+// (kept on the customer, so off-session recharges can be taxed) and a tax
+// id: an EU business with a valid VAT id gets the reverse charge.
+// Founders' own sales (Connect accounts) are not touched: their tax is
+// their own setup.
+
+/** Stripe Tax on our own checkouts is on (Jan turns it on once the Dashboard is set up). */
+export const stripeTaxOn = (env: Pick<Env, "STRIPE_TAX">) => env.STRIPE_TAX === "1";
+/** Stripe's tax code for what we sell: Software as a service (SaaS) - business use */
+export const SAAS_TAX_CODE = "txcd_10103001";
+
+/** The Company plan's price as Stripe has it (STRIPE_PRICE_COMPANY): the
+ *  pages show its amount, and /admin/metrics warns when it isn't the $20
+ *  price (exclusive of tax). Unknown (no key, Stripe down): null. */
+export interface PlanPriceCheck {
+  id: string;
+  /** cents a month, USD; null when not a monthly USD price */
+  monthlyUsdCents: number | null;
+  taxBehavior: string | null;
+  /** $20.00 a month, tax exclusive */
+  ok: boolean;
+}
+export const PLAN_UNIT_CENTS = 2000;
+/** How long a read of the plan's price may take */
+export const PLAN_PRICE_TIMEOUT_MS = 2_500;
+let planPriceCache: { at: number; key: string; value: PlanPriceCheck | null } | null = null;
+/** For the tests: read the price again. */
+export const forgetPlanPrice = () => (planPriceCache = null);
+export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">, read = (id: string) => getStripe(env as Env).prices.retrieve(id), maxAgeMs = 10 * 60_000): Promise<PlanPriceCheck | null> {
+  if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return null;
+  if (planPriceCache && planPriceCache.key === env.STRIPE_PRICE_COMPANY && Date.now() - planPriceCache.at < maxAgeMs) return planPriceCache.value;
+  let value: PlanPriceCheck | null = null;
+  try {
+    // At most PLAN_PRICE_TIMEOUT_MS: a page or a tool never waits on Stripe longer (then: the last price, or no amount)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const p = await Promise.race([
+      read(env.STRIPE_PRICE_COMPANY),
+      new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${PLAN_PRICE_TIMEOUT_MS} ms`)), PLAN_PRICE_TIMEOUT_MS)))
+    ]).finally(() => clearTimeout(timer));
+    const monthly = p.currency === "usd" && p.recurring?.interval === "month" && (p.recurring?.interval_count ?? 1) === 1 && Number.isInteger(p.unit_amount) ? (p.unit_amount as number) : null;
+    value = { id: p.id, monthlyUsdCents: monthly, taxBehavior: p.tax_behavior ?? null, ok: monthly === PLAN_UNIT_CENTS && p.tax_behavior === "exclusive" };
+  } catch (e) {
+    console.error("plan price not read", String((e as Error)?.message || e).slice(0, 160));
+    // Stripe unreachable: the last price read stays (tried again in a
+    // minute); never a guess
+    const last = planPriceCache?.key === env.STRIPE_PRICE_COMPANY ? planPriceCache.value : null;
+    planPriceCache = { at: Date.now() - 9 * 60_000, key: env.STRIPE_PRICE_COMPANY, value: last };
+    return last;
+  }
+  planPriceCache = { at: Date.now(), key: env.STRIPE_PRICE_COMPANY, value };
+  return value;
+}
+
+/** A price in cents as text: "$20", "$19.99" */
+export const usdText = (cents: number) => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
+
+/** The plan's price in words for the founder and the AI ("$20 a month per
+ *  company"): the price Stripe charges (STRIPE_PRICE_COMPANY, or the last
+ *  one read), else PLAN_PRICE, which names no amount (never a guess). */
+export async function planPriceText(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">): Promise<string> {
+  const c = await planPriceCheck(env).catch(() => null);
+  const cents = c?.monthlyUsdCents;
+  return typeof cents === "number" && cents > 0 ? `${usdText(cents)} a month per company` : PLAN_PRICE;
+}
+
+/** The Checkout Session parameters for VAT (none while STRIPE_TAX is off). */
+export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
+  automatic_tax?: { enabled: true };
+  billing_address_collection?: "required";
+  tax_id_collection?: { enabled: true };
+  customer_update?: { address: "auto"; name: "auto" };
+} {
+  if (!stripeTaxOn(env)) return {};
+  return {
+    automatic_tax: { enabled: true },
+    billing_address_collection: "required",
+    tax_id_collection: { enabled: true },
+    customer_update: { address: "auto", name: "auto" }
+  };
+}
+
+/** The Company plan's Checkout Session (without the customer's URLs). */
+export function planCheckoutParams(env: Pick<Env, "STRIPE_PRICE_COMPANY" | "STRIPE_TAX">, customerId: string, quantity: number, returnUrl: string, opts: { trial?: boolean; priceTaxExclusive?: boolean } = {}) {
+  return {
+    customer: customerId,
+    mode: "subscription" as const,
+    line_items: [{ price: env.STRIPE_PRICE_COMPANY, quantity }],
+    ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
+    // VAT only on a price that says it is exclusive of tax (Checkout refuses automatic tax otherwise)
+    ...(opts.priceTaxExclusive === false ? {} : checkoutTaxParams(env)),
+    success_url: `${returnUrl}?billing=success`,
+    cancel_url: `${returnUrl}?billing=cancelled`
+  };
+}
+
 /** Checkout for the Company plan. trial: the 3-day trial (TRIAL_DAYS),
  *  only for a founder who never had a subscription or a trial
- *  (mcp-account.ts checkoutFor decides). */
+ *  (mcp-account.ts checkoutFor decides). With STRIPE_TAX on, VAT is added
+ *  (checkoutTaxParams) and the subscription keeps automatic tax on its
+ *  invoices. */
 export async function createCheckoutSession(
   env: Env,
   customerId: string,
@@ -72,19 +199,8 @@ export async function createCheckoutSession(
   opts: { trial?: boolean } = {}
 ): Promise<string> {
   const stripe = getStripe(env);
-  const session = await stripe.checkout.sessions.create({
-    customer: customerId,
-    mode: "subscription",
-    line_items: [
-      {
-        price: env.STRIPE_PRICE_COMPANY,
-        quantity,
-      },
-    ],
-    ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
-    success_url: `${returnUrl}?billing=success`,
-    cancel_url: `${returnUrl}?billing=cancelled`,
-  });
+  const check = stripeTaxOn(env) ? await planPriceCheck(env) : null;
+  const session = await stripe.checkout.sessions.create(planCheckoutParams(env, customerId, quantity, returnUrl, { ...opts, priceTaxExclusive: !stripeTaxOn(env) || check?.taxBehavior === "exclusive" }));
   return session.url!;
 }
 
@@ -259,6 +375,7 @@ export async function handleWebhook(
               .run();
             // The plan's companies become active (oldest first), and every
             // active company hears that the plan is on (paused app crons)
+            await setPlanPrice(env, { userId: billing.user_id }, subscription);
             await planActive(env, billing.user_id, quantity);
             // The funnel (paywall.ts): a trial started (or, without a
             // trial, a subscription that pays from the start)
@@ -326,6 +443,7 @@ export async function handleWebhook(
         .bind(status, quantity, sub.id)
         .run();
       await setTrialEnd(env, { subscriptionId: sub.id }, sub as any);
+      await setPlanPrice(env, { subscriptionId: sub.id }, sub);
       // Fewer companies on the plan: the newest active ones become inactive.
       // More: inactive ones fill the new slots (oldest first). Every active
       // company is woken (e.g. back from past_due: paused app crons resume)

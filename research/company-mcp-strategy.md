@@ -164,7 +164,7 @@ What we have today: a remote MCP server at `https://openpolsia.com/mcp` with OAu
 
 ### Pricing
 
-Postiz charges $29 to $99 and includes agent access in every plan, with a 7-day trial. We charge per company (free, or US$50 a month) plus a fee on revenue (20% to 5% by tier). Keep the shape: the fee ties our income to the founder's result, which is our whole pitch. Two things to test: a trial of the paid plan instead of a free tier with limits, and a lower first month, because a store visitor decides in minutes. Never charge for MCP access itself.
+Postiz charges $29 to $99 and includes agent access in every plan, with a 7-day trial. We charge per company (free, or US$20 a month; was $50 until 6 Dec 2026) plus a fee on revenue (a flat 10%; was 20% to 5% by tier). Keep the shape: the fee ties our income to the founder's result, which is our whole pitch. Two things to test: a trial of the paid plan instead of a free tier with limits, and a lower first month, because a store visitor decides in minutes. Never charge for MCP access itself.
 
 ### Metrics to watch
 

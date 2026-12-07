@@ -27,6 +27,8 @@ import { gapReport } from "./business-fit";
 import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/payments/stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
+import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../capabilities/payments/fee";
+import { planMove } from "../capabilities/payments/plan-move";
 import { adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
@@ -374,6 +376,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const subscriptions = env.STRIPE_SECRET_KEY ? await companyPlanSubscriptions(env).catch((e) => (console.error("trial funnel backfill: stripe failed", String(e).slice(0, 200)), null)) : null;
     return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions, after })) });
   }
+  // POST /admin/api/billing/plan-move {apply?: true, includePastDue?: true}:
+  // existing Company plan subscriptions onto the $20 price with at least 2
+  // companies (plan-move.ts). A dry run by default: per subscription the
+  // customer, current price and quantity, new price and quantity, and the
+  // monthly change; past-due ones flagged. apply: true moves active and
+  // trialing ones (and past-due ones with includePastDue), proration none,
+  // and our records follow at once. Refused while STRIPE_PRICE_COMPANY isn't
+  // the $20 price.
+  if (path === "/admin/api/billing/plan-move" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return json({ error: "Stripe isn't set up here" }, 400);
+    try {
+      const out = await planMove(env, { apply: b?.apply === true, includePastDue: b?.includePastDue === true });
+      return json(out, out.error && out.apply ? 409 : 200);
+    } catch (e) {
+      return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
+    }
+  }
   // Weekly active founders, cohorts and this week's founders (retention.ts)
   if (path === "/admin/api/retention" && method === "GET") {
     await audit(env, actor, request);
@@ -668,6 +689,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       } catch (e) {
         return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
       }
+    }
+
+    // POST /admin/api/company/:id/stripe/fee-rate {bps: 750 | null}: the
+    // company's own rate on its sales for a big-volume deal (fee.ts), in
+    // basis points from 0 to the standard 1000 (10%); null back to the
+    // standard. Only what the founder and the AI are told and what the
+    // estimate uses: Stripe takes what its Platform pricing rule for the
+    // account says, so set the deal there too (/admin/metrics lists
+    // payments where Stripe took more than the rate).
+    if (sub === "/stripe/fee-rate" && method === "POST") {
+      const bps = body?.bps;
+      if (bps !== null && !validFeeBps(bps)) return json({ error: `bps is a whole number from 0 to ${FEE_BPS} (${percentText(FEE_BPS)}), or null for the standard fee` }, 400);
+      try {
+        await env.DB.prepare(`UPDATE "company" SET fee_bps = ? WHERE id = ?`).bind(bps, company.id).run();
+      } catch (e) {
+        return json({ error: `not saved (migration 0069 applied?): ${String((e as Error)?.message || e).slice(0, 200)}` }, 500);
+      }
+      const now = await companyFeeBps(env.DB, company.id);
+      return json({ company: company.id, feeBps: bps, fee: feeText(now), note: "Set the same rate for this company's Stripe account in Stripe's Platform pricing (live and test); Stripe takes what that rule says." });
     }
 
     // POST /admin/api/company/:id/stripe/fee-rebate {month: "2026-12", mode?: "live"|"test", apply?: true, calls?}:

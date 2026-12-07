@@ -24,6 +24,7 @@ import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { ROLE_NOTE } from "../../platform/members";
 import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
+import { planPriceText } from "../../capabilities/payments/stripe";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
@@ -369,6 +370,8 @@ async function trialView(
   // ChatGPT: no billing; an agent trial: its claim link comes first (mcp.ts withTrial)
   if (!plan || ctx.mcp?.chatgpt || ctx.mcp?.trial) return null;
   const origin = platformOrigin(ctx);
+  // The price Stripe charges (stripe.ts planPriceText)
+  const price = ctx.env ? await planPriceText(ctx.env) : PLAN_PRICE;
   if (tier === "paid" && plan.trialEndsAt) {
     const test = await ctx.db
       .prepare(`SELECT 1 AS x FROM stripe_charge WHERE company_id = ? AND mode = 'test' AND captured > 0 LIMIT 1`)
@@ -379,7 +382,7 @@ async function trialView(
     return {
       endsAt: plan.trialEndsAt,
       endsIn: trialEndsIn(plan.trialEndsAt),
-      atEnd: `Then ${PLAN_PRICE}. ${TRIAL_END_STOPS}`,
+      atEnd: `Then ${price}. ${TRIAL_END_STOPS}`,
       firstDay,
       ...(firstDay.some((s) => !s.done) ? { next: "Do the open firstDay steps with the founder now: they make the trial worth keeping. Mention endsIn once when under 24 hours are left." } : {})
     };
@@ -392,15 +395,15 @@ async function trialView(
   if (plan.trialUsed) {
     return {
       available: false,
-      subscribe: { link: subscribeLink(origin), price: PLAN_PRICE },
+      subscribe: { link: subscribeLink(origin), price },
       unlocks: TRIAL_UNLOCKS,
-      when: `Their free trial was used. Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the Company plan for it (subscribe: ${PLAN_PRICE}) in the same session.`
+      when: `Their free trial was used. Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the Company plan for it (subscribe: ${price}) in the same session.`
     };
   }
   return {
     available: true,
     days: TRIAL_DAYS,
-    price: PLAN_PRICE,
+    price,
     link: trialLink(origin),
     unlocks: TRIAL_UNLOCKS,
     when: "Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the trial for it in the same session."

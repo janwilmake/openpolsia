@@ -23,6 +23,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { handleAdmin } from "../src/platform/admin";
+import { planMoveStripe, planMoveOf, monthlyOf, type PlanSubscription } from "../src/capabilities/payments/plan-move";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
@@ -78,7 +79,7 @@ function d1(db: DatabaseSync): D1Database {
   });
   return {
     prepare: (q: string) => stmt(q),
-    batch: async (list: any[]) => list.map((s) => s._run())
+    batch: async (list: any[]) => list.map((s) => ({ meta: { changes: Number(s._run().changes) } }))
   } as unknown as D1Database;
 }
 
@@ -163,7 +164,8 @@ async function main() {
     ["POST", "/admin/api/eval/company"],
     ["GET", "/admin/api/eval/companies"],
     ["DELETE", "/admin/api/eval/company/co1"],
-    ["GET", "/admin/api/company/co1/apps/site/logs"]
+    ["GET", "/admin/api/company/co1/apps/site/logs"],
+    ["POST", "/admin/api/company/co1/stripe/fee-rate"]
   ];
   for (const [m, p] of NEW_ENDPOINTS) {
     const noAuth = await call(m, p, { token: null });
@@ -182,6 +184,72 @@ async function main() {
 
   const logs = await call("GET", "/admin/api/company/acme/apps/site/logs?env=preview&limit=500");
   ok(logs.status === 200 && logs.data.app === "site" && logs.data.env === "preview" && logs.data.limit === "200", "app logs: the app's lines (env and limit passed on, limit capped)", logs.data);
+  // A big-volume deal: the company's own rate (migration 0069), only through this route
+  main.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
+  const rate = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: 750 } });
+  ok(rate.status === 200 && rate.data.feeBps === 750 && /^7.5% of each payment/.test(rate.data.fee) && /Platform pricing/.test(rate.data.note), "fee rate: set, and says to set it in Stripe too", rate.data);
+  ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");
+  for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
+  const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
+  ok(cleared.status === 200 && cleared.data.fee === "10% of each payment (at least €0.30), Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
+
+  // Existing subscribers onto the $20 price with at least 2 companies (plan-move.ts), Stripe mocked
+  {
+    main.exec(`ALTER TABLE user_billing ADD COLUMN preferred_activate_id TEXT; ALTER TABLE user_billing ADD COLUMN last_company_switch_at TEXT;`); // (plan_unit_cents: migration 0069, applied above)
+    main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES ('u9', 'Mover', 'mover@example.com', '2026-11-01', '2026-11-01')`).run();
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at, active) VALUES ('pm1', 'u9', 'One', 'pm-one', '2026-11-01', 1), ('pm2', 'u9', 'Two', 'pm-two', '2026-11-02', 0)`).run();
+    main.prepare(`INSERT INTO user_billing (user_id, subscription_status, stripe_subscription_id, subscribed_company_count) VALUES ('u9', 'active', 'sub_1', 1)`).run();
+    const p50 = { id: "price_50", product: "prod_plan", unitAmount: 5000, currency: "usd", interval: "month", intervalCount: 1 };
+    let p20 = { id: "price_20", product: "prod_plan", unitAmount: 2000, currency: "usd", interval: "month", intervalCount: 1 };
+    const sub = (id: string, status: string, quantity: number, price = p50): PlanSubscription => ({ id, customer: `cus_${id}`, status, item: { id: `si_${id}`, quantity, price } });
+    const p19 = { ...p50, id: "price_19", unitAmount: 1900 };
+    const pYear = { ...p50, id: "price_year", unitAmount: 50000, interval: "year" };
+    const subs = [sub("sub_1", "active", 1), sub("sub_2", "trialing", 3), sub("sub_3", "past_due", 1), sub("sub_4", "active", 2, p20 as any), sub("sub_5", "active", 1, p20 as any), sub("sub_6", "active", 1, p19 as any), sub("sub_7", "active", 1, pYear as any)];
+    const updates: any[] = [];
+    planMoveStripe.price = async () => p20;
+    planMoveStripe.subscriptions = async (_env, product, statuses) => (ok(product === "prod_plan" && statuses.includes("past_due"), "plan move: the plan's product, past-due ones read too"), subs);
+    planMoveStripe.update = async (_env, o) => void updates.push(o);
+    env.STRIPE_SECRET_KEY = "sk_test_x";
+    env.STRIPE_PRICE_COMPANY = "price_20";
+    ok(monthlyOf({ ...p50, interval: "year", unitAmount: 60000 }, 1) === 5000 && monthlyOf({ ...p50, unitAmount: null }, 1) === null, "plan move: a yearly price per month; unknown stays unknown");
+    ok(planMoveOf(sub("sub_x", "unpaid", 5), p20 as any).action === "skip", "plan move: unpaid is skipped by default");
+    const dry = await call("POST", "/admin/api/billing/plan-move", { body: {} });
+    const by = (id: string) => dry.data.moves.find((m: any) => m.subscription === id);
+    ok(dry.status === 200 && dry.data.apply === false && !dry.data.error && updates.length === 0, "plan move: a dry run changes nothing", dry.data);
+    ok(
+      JSON.stringify([by("sub_1").from, by("sub_1").to, by("sub_1").monthlyChange, by("sub_1").action]) ===
+        JSON.stringify([{ price: "price_50", unitAmount: 5000, currency: "usd", quantity: 1, monthly: 5000 }, { price: "price_20", unitAmount: 2000, currency: "usd", quantity: 2, monthly: 4000 }, -1000, "move"]),
+      "plan move: 1 company for $50 becomes 2 for $40",
+      by("sub_1")
+    );
+    ok(by("sub_2").to.quantity === 3 && by("sub_2").to.monthly === 6000 && by("sub_2").monthlyChange === -9000, "plan move: 3 companies keep their count at $20 each");
+    ok(by("sub_3").action === "skip" && /past_due/.test(by("sub_3").flag) && by("sub_3").to.quantity === 2, "plan move: past-due listed and flagged, not moved by default");
+    ok(by("sub_4").action === "nothing to do", "plan move: already on $20 with 2 companies: nothing to do");
+    ok(by("sub_5").action === "nothing to do" && by("sub_5").to.quantity === 1 && by("sub_5").to.monthly === 2000 && by("sub_5").monthlyChange === 0, "plan move: $20 × 1 (started at $20) stays 1 company: nobody gets a second one they didn't ask for", by("sub_5"));
+    ok(by("sub_6").action === "nothing to do" && by("sub_6").to.quantity === 1, "plan move: a lower price a company stays as it is");
+    ok(by("sub_7").action === "skip" && /not a monthly USD price/.test(by("sub_7").flag), "plan move: a yearly price is left alone, flagged", by("sub_7"));
+    ok(dry.data.totals.toMove === 2 && dry.data.totals.monthlyChange === -10000, "plan move: totals", dry.data.totals);
+    // Not before STRIPE_PRICE_COMPANY is the $20 price
+    p20 = { ...p20, unitAmount: 5000 };
+    const early = await call("POST", "/admin/api/billing/plan-move", { body: { apply: true } });
+    ok(early.status === 409 && /isn't \$20\.00 a month yet/.test(early.data.error) && updates.length === 0, "plan move: refused while the price isn't $20", early.data);
+    p20 = { ...p20, unitAmount: 2000 };
+    // Apply: active and trialing; our slots follow, so the second company is active at once
+    const applied = await call("POST", "/admin/api/billing/plan-move", { body: { apply: true } });
+    ok(applied.status === 200 && JSON.stringify(updates) === JSON.stringify([{ subscription: "sub_1", item: "si_sub_1", price: "price_20", quantity: 2 }, { subscription: "sub_2", item: "si_sub_2", price: "price_20", quantity: 3 }]), "plan move: the item's price and quantity at Stripe", updates);
+    const moved = main.prepare(`SELECT subscribed_company_count AS n, plan_unit_cents AS unit, plan_legacy_until AS until FROM user_billing WHERE user_id = 'u9'`).get() as any;
+    const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString();
+    ok(moved.until === nextMonth, "plan move: the old $50 included usage runs to the end of this month", moved);
+    ok(moved.n === 2 && moved.unit === 2000, "plan move: our record has 2 slots and the $20 price (its included usage: $10)", moved);
+    ok((main.prepare(`SELECT active FROM "company" WHERE id = 'pm2'`).get() as any).active === 1, "plan move: the second company is active");
+    ok(applied.data.moves.filter((m: any) => m.done).length === 2 && !applied.data.moves.some((m: any) => m.error), "plan move: done, no errors", applied.data.moves);
+    updates.length = 0;
+    await call("POST", "/admin/api/billing/plan-move", { body: { apply: true, includePastDue: true } });
+    ok(updates.some((u) => u.subscription === "sub_3" && u.quantity === 2), "plan move: past-due ones only with includePastDue");
+    main.exec(`DELETE FROM "company" WHERE user_id = 'u9'; DELETE FROM user_billing WHERE user_id = 'u9'; DELETE FROM "user" WHERE id = 'u9';`);
+    delete env.STRIPE_SECRET_KEY;
+    delete env.STRIPE_PRICE_COMPANY;
+  }
   // Eval companies
   const made = await call("POST", "/admin/api/eval/company", { body: { name: "Kettle & Kiln", description: "Made-up pottery studio", tier: "paid", documents: [{ title: "a.md", content: "x" }] } });
   ok(made.status === 200 && /^ev-[0-9a-f]{10}$/.test(made.data.slug), "eval company made", made);

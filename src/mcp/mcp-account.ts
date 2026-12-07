@@ -48,7 +48,7 @@ import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } f
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
-import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions } from "../capabilities/payments/stripe";
+import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
@@ -374,7 +374,7 @@ async function founder(env: Env, userId: string): Promise<{ id: string; email: s
  *  that means and where to upgrade (ChatGPT: the pricing page, no billing
  *  link), said to the founder once the website is live; on a paid plan
  *  with a free slot: covered. */
-function newCompanyPlan(subscribed: boolean, state: McpState, trialUsed = false): Record<string, unknown> {
+function newCompanyPlan(subscribed: boolean, state: McpState, trialUsed = false, price = PLAN_PRICE): Record<string, unknown> {
   if (subscribed) return { name: "covered", means: "The founder's Company plan covers it." };
   const means = "Free plan: a static website (its sign-up form saves sign-ups) and one static app, apps' use up to $1 a month, 20 emails a day.";
   if (state.chatgpt) return { name: "free", means, plans: pricingUrl(state.origin) };
@@ -383,13 +383,13 @@ function newCompanyPlan(subscribed: boolean, state: McpState, trialUsed = false)
     ? {
         name: "free",
         means,
-        subscribe: { ...planOffer(state.origin, true), unlocks: TRIAL_UNLOCKS },
+        subscribe: { ...planOffer(state.origin, true, undefined, price), unlocks: TRIAL_UNLOCKS },
         next: "First the website live on the free plan. Then, in the same session, propose the next step the business needs (payments, its own domain, an app with data) and offer the Company plan for it with subscribe.link (their free trial was used)."
       }
     : {
         name: "free",
         means,
-        trial: { ...planOffer(state.origin, false), unlocks: TRIAL_UNLOCKS },
+        trial: { ...planOffer(state.origin, false, undefined, price), unlocks: TRIAL_UNLOCKS },
         next: "First the website live on the free plan. Then, in the same session, propose the next step the business needs (payments, its own domain, an app with data) and offer the trial for it with trial.link."
       };
 }
@@ -507,7 +507,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
         ...(isInactive(plan, c)
           ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
-          : { plan: newCompanyPlan(plan.subscribed, state, !plan.subscribed && (await trialUsedOf(db, userId))) })
+          : { plan: newCompanyPlan(plan.subscribed, state, !plan.subscribed && (await trialUsedOf(db, userId)), plan.subscribed ? PLAN_PRICE : await planPriceText(env)) })
       });
     }
 
@@ -578,7 +578,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
           trial: c.trial,
           note: c.trial
             ? `Give the founder this link: Stripe's own checkout page, with a ${TRIAL_DAYS}-day free trial (card at checkout; nothing is charged if they cancel within ${TRIAL_DAYS} days).`
-            : `Give the founder this link: Stripe's own checkout page for the Company plan, ${PLAN_PRICE}, charged at checkout (their free trial was used).`
+            : `Give the founder this link: Stripe's own checkout page for the Company plan, ${await planPriceText(env)}, charged at checkout (their free trial was used).`
         });
       }
       if (action === "portal") {
@@ -723,7 +723,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     await recordFunnel(env.DB, userId, "checkout", { feature: isPaywallFeature(from) ? from : "" });
   }
   if (request.method === "GET" && !hasSubscription && !straight) {
-    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname), await trialUsedOf(env.DB, userId)), { headers: BILLING_PAGE_HEADERS });
+    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname), await trialUsedOf(env.DB, userId), await planPriceText(env)), { headers: BILLING_PAGE_HEADERS });
   }
   if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
   const returnUrl = url.origin + "/dashboard";

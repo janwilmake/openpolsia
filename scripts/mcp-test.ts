@@ -142,7 +142,7 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
-import { PAYWALL_WHY, TRIAL_UNLOCKS } from "../src/platform/paywall";
+import { PAYWALL_WHY, PLAN_PRICE, TRIAL_UNLOCKS } from "../src/platform/paywall";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp/mcp-oauth";
@@ -1466,6 +1466,19 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.equal(who.connection.access, "full");
   assert.equal(who.planSettings, ORIGIN + "/billing", "the founder's billing page");
   assert.doesNotMatch(movedPageHTML({ user: "f", grants: await listCompanyGrants(DB, "c1"), notice: null }), /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
+});
+
+await test("before the pricing switch (FEE_FLAT_FROM, STRIPE_TAX unset; no price known): the instructions and every tool say no $20, no $10 included, no flat fee, no VAT", async () => {
+  const init = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
+  const texts: [string, string][] = [["instructions", String(init.result.instructions)], ...list.result.tools.map((t: any) => [`tool ${t.name}`, JSON.stringify(t)] as [string, string])];
+  for (const [what, text] of texts) {
+    assert.ok(!/\$20 (a month|per company)|US\$20/.test(text), `${what}: no $20 plan`);
+    assert.ok(!/\$10 (a month )?(of apps|included)|\$10 a month (each|included)/.test(text), `${what}: no $10 included`);
+    assert.ok(!/10% of each|flat 10%|at least €0\.30/.test(text), `${what}: no flat fee`);
+    assert.ok(!/excl\. VAT|plus VAT where applicable/.test(text), `${what}: no VAT`);
+  }
+  assert.match(String(init.result.instructions), /above the usage each paid company's plan includes/);
 });
 
 let blogLink = "";
@@ -2901,7 +2914,7 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   // The free plan: one short plan line, the billing page, said once the site is live
   assert.equal(r.json.plan.name, "free");
   assert.match(r.json.plan.means, /up to \$1 a month/);
-  assert.deepEqual(r.json.plan.trial, { link: ORIGIN + "/billing?start=trial", days: 3, price: "$50 a month per company", unlocks: TRIAL_UNLOCKS });
+  assert.deepEqual(r.json.plan.trial, { link: ORIGIN + "/billing?start=trial", days: 3, price: PLAN_PRICE, unlocks: TRIAL_UNLOCKS });
   assert.match(r.json.plan.next, /^First the website live on the free plan\. Then, in the same session, propose the next step/);
   assert.equal(r.json.inactive, undefined);
   // surprise with a link; existing with text
@@ -3210,7 +3223,7 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     const again = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
     assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]]);
     assert.equal(again.json.trial, false);
-    assert.match(again.json.note, /Company plan, \$50 a month per company, charged at checkout \(their free trial was used\)/);
+    assert.match(again.json.note, /Company plan, the plan's monthly price per company \(shown at checkout\), charged at checkout \(their free trial was used\)/);
     // Our own record of a trial counts too
     stripeSubs = { any: false, live: false };
     main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES ('u4', 'trial_started', '', '2026-11-01', '2026-11-01')`).run();
@@ -3380,7 +3393,7 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     calls.length = 0;
     assert.equal((await call(BILLING + "?start=subscribe&from=payments", { headers: { cookie: four } })).status, 303);
     assert.deepEqual(calls[1], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]);
-    assert.match(await (await call(BILLING, { headers: { cookie: four } })).text(), /Company plan, \$50 a month per company\./);
+    assert.match(await (await call(BILLING, { headers: { cookie: four } })).text(), /Company plan, the plan's monthly price per company \(shown at checkout\)\./);
     main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
     // Stripe still has a live subscription of theirs: the portal from the Subscribe button too
     stripeSubs = { any: true, live: true };
@@ -4349,7 +4362,7 @@ await test("domains: setupDomain and setupMailDomain need the Company plan and a
       assert.deepEqual(r.json.paywall, {
         feature,
         why: PAYWALL_WHY[feature],
-        trial: { link: `${ORIGIN}/billing?start=trial&from=${feature}`, days: 3, price: "$50 a month per company" },
+        trial: { link: `${ORIGIN}/billing?start=trial&from=${feature}`, days: 3, price: PLAN_PRICE },
         offer: r.json.paywall.offer
       });
       assert.match(r.json.paywall.offer, /^Offer the founder the 3-day free trial now/);
@@ -4382,14 +4395,14 @@ await test("the trial (paywall.ts): whoami and overview say when it ends and wha
     assert.equal(who.json.plan, "trial");
     assert.equal(who.json.trial.endsAt, ends);
     assert.equal(who.json.trial.endsIn, "trial ends in 31 hours");
-    assert.match(who.json.trial.atEnd, /^Then \$50 a month per company\. If the founder cancels or the payment fails/);
+    assert.match(who.json.trial.atEnd, /^Then the plan's monthly price per company \(shown at checkout\)\. If the founder cancels or the payment fails/);
     assert.deepEqual(who.json.trial.firstDay.map((s: any) => s.step.split(" ")[0]), ["Connect", "A", "A"]);
     assert.ok(who.json.trial.firstDay.every((s: any) => typeof s.done === "boolean"));
     freshMinute();
     const ov = (await callTool(build.access_token, "overview", {})).result;
     assert.equal(ov.structuredContent.plan.trialEndsAt, ends);
     const text = ov.content[0].text as string;
-    assert.match(text, /on the trial \(trial ends in 31 hours; then \$50 a month per company, or back to the free plan/);
+    assert.match(text, /on the trial \(trial ends in 31 hours; then the plan's monthly price per company \(shown at checkout\), or back to the free plan/);
   });
   assert.equal((await s7("whoami")).json.trial, undefined, "a paid plan: no trial line");
 });

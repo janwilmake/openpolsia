@@ -1,6 +1,6 @@
 // Tests for the usage wallet (src/wallet.ts, src/wallet-stripe.ts,
 // src/wallet-tools.ts, and its use in usage.ts and apps.ts): the included
-// $50 first, then the wallet up to the company's cap; holds that two
+// $10 first, then the wallet up to the company's cap; holds that two
 // companies (or two draws) at once can't take twice; spend booked once,
 // never more than held; the budget's stop reasons (included, paused while
 // reconciliation doesn't run, empty, cap) and its lifting after a top-up;
@@ -144,46 +144,46 @@ const reconciledNow = (db: DatabaseSync) =>
 
 // ---------- The budget's arithmetic (usage.ts) ----------
 
-await test("the plan includes $50 a month (free $1); above it the wallet's hold, never past the cap; 80% of the included amount warns; the stop says why", () => {
-  assert.equal(USAGE_CAPS.paid, 50);
+await test("the plan includes $10 a month (free $1; was $50 until 6 Dec 2026); above it the wallet's hold, never past the cap; 80% of the included amount warns; the stop says why", () => {
+  assert.equal(USAGE_CAPS.paid, 10);
   assert.equal(USAGE_CAPS.free, 1);
   const db = new DatabaseSync(":memory:");
   const u = new CompanyUsage(sqlShim(db));
   const now = Date.parse("2026-12-10T10:00:00Z");
-  u.add("shop", { rows_written: 39e6 }, now); // $39
+  u.add("shop", { rows_written: 7e6 }, now); // $7
   const w = { held: 0, cap: 50, allowed: true, frozen: false, empty: false };
   let s = u.status("paid", now, true, false, w);
-  assert.equal(s.included, 50);
-  assert.equal(s.cap, 50);
-  assert.equal(s.warn, false, "$39 of $50 included");
-  u.add("shop", { rows_written: 2e6 }, now); // $41
+  assert.equal(s.included, 10);
+  assert.equal(s.cap, 10);
+  assert.equal(s.warn, false, "$7 of $10 included");
+  u.add("shop", { rows_written: 2e6 }, now); // $9
   s = u.status("paid", now, true, false, w);
   assert.equal(s.warn, true, "80% of the included amount");
   assert.equal(s.wallet?.drawable, true);
-  u.add("shop", { rows_written: 11e6 }, now); // $52
+  u.add("shop", { rows_written: 3e6 }, now); // $12
   s = u.status("paid", now, true, false, w);
   assert.equal(s.reached, true);
   assert.equal(s.stop, "empty", "held 0 of a $50 cap: the company DO draws before it stops (apps.ts), so a stop here means nothing came");
   s = u.status("paid", now, true, false, { ...w, held: 50 });
-  assert.equal(s.stop, null, "$52 of $100");
+  assert.equal(s.stop, null, "$12 of $60");
   s = u.status("paid", now, true, false, { ...w, held: 1, empty: true });
-  assert.equal(s.cap, 51);
-  assert.equal(s.stop, "empty", "$52 of $51: the wallet had $1 for it");
+  assert.equal(s.cap, 11);
+  assert.equal(s.stop, "empty", "$12 of $11: the wallet had $1 for it");
   s = u.status("paid", now, true, false, { ...w, held: 4 });
-  assert.equal(s.cap, 54);
+  assert.equal(s.cap, 14);
   assert.equal(s.reached, false);
-  assert.equal(s.wallet?.used, 2, "the included $50 first, then $2 from the wallet");
+  assert.equal(s.wallet?.used, 2, "the included $10 first, then $2 from the wallet");
   // The cap wins over a larger hold (a cap lowered after the draw)
   s = u.status("paid", now, true, false, { ...w, held: 4, cap: 1 });
-  assert.equal(s.cap, 51);
+  assert.equal(s.cap, 11);
   assert.equal(s.stop, "cap");
   // Paused (reconciliation doesn't run): the included amount only
   s = u.status("paid", now, false, false, { ...w, held: 4, allowed: false });
-  assert.equal(s.cap, 50);
+  assert.equal(s.cap, 10);
   assert.equal(s.stop, "paused");
   // Frozen (balance below zero): what was used, no more
   s = u.status("paid", now, true, false, { ...w, held: 4, frozen: true });
-  assert.equal(s.cap, 52);
+  assert.equal(s.cap, 12);
   assert.equal(s.reached, true);
   assert.equal(s.stop, "empty");
   // The free plan: no wallet
@@ -245,7 +245,7 @@ await test("spend: booked once (a repeat and two at once book it once), never mo
 
 // ---------- The company DO (apps.ts) ----------
 
-await test("CompanyApps: at $50 the wallet holds more as it is used; empty, the apps stop; a top-up lifts it at once; the cap stops it again; paused without reconciliation; booked once a day", async () => {
+await test("CompanyApps: at $10 the wallet holds more as it is used; empty, the apps stop; a top-up lifts it at once; the cap stops it again; paused without reconciliation; booked once a day", async () => {
   const { db, d1 } = freshDb();
   const c = fakeCompany({ companyId: "c1" });
   try {
@@ -258,11 +258,11 @@ await test("CompanyApps: at $50 the wallet holds more as it is used; empty, the 
     (c.apps as any).o.onBudget = (kind: string, s: any) => told.push(`${kind}:${s.stop ?? ""}`);
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-    c.apps.usage.add("shop", { rows_written: 49.5e6 }); // $49.50
+    c.apps.usage.add("shop", { rows_written: 9.5e6 }); // $9.50
     let s = await c.apps.usageStatus(true);
     assert.equal(s.reached, false);
     assert.deepEqual(draws, ["u1:empty"], "near the limit: tried to draw, nothing there");
-    c.apps.usage.add("shop", { rows_written: 1e6 }); // $50.50
+    c.apps.usage.add("shop", { rows_written: 1e6 }); // $10.50
     s = await c.apps.usageStatus(true);
     assert.equal(s.reached, true);
     assert.equal(s.stop, "empty");
@@ -275,28 +275,28 @@ await test("CompanyApps: at $50 the wallet holds more as it is used; empty, the 
     assert.ok(s.wallet!.held >= 2 && s.wallet!.held <= 3.5, String(s.wallet!.held));
     assert.equal(draws.at(-1), "u1:drew");
     // Spending on: holds follow the cost
-    c.apps.usage.add("shop", { rows_written: 3e6 }); // $53.50
+    c.apps.usage.add("shop", { rows_written: 3e6 }); // $13.50
     s = await c.apps.usageStatus(true);
     assert.equal(s.reached, false);
     assert.ok(s.cap > s.cost, `${s.cap} > ${s.cost}`);
     // A $5 cap: lowered at once (D1 and the company told), then reached
     await setCompanyCap(d1, "u1", "c1", 500);
     await c.apps.walletChanged();
-    c.apps.usage.add("shop", { rows_written: 3e6 }); // $56.50
+    c.apps.usage.add("shop", { rows_written: 3e6 }); // $16.50
     s = await c.apps.usageStatus(true);
     assert.equal(s.reached, true);
     assert.equal(s.stop, "cap");
-    assert.equal(s.cap, 55);
+    assert.equal(s.cap, 15);
     // Reconciliation off: paused at the included amount, said so
     c.workerEnv.RECONCILE_OK = "false";
     s = await c.apps.usageStatus(true);
     assert.equal(s.stop, "paused");
-    assert.equal(s.cap, 50);
+    assert.equal(s.cap, 10);
     assert.match(String((await c.apps.usageReport()).note), /Wallet spending is paused/);
     c.workerEnv.RECONCILE_OK = "true";
     assert.ok(told.includes("warn:"), told.join());
     assert.ok(told.includes("reached:empty") && told.includes("reached:cap") && told.includes("reached:paused"), told.join());
-    // Booked once a day: what it used above $50 ($6.50, past the stop), at
+    // Booked once a day: what it used above $10 ($6.50, past the stop), at
     // most its hold: the hold drawn before the cap was lowered still counts
     // (lowering the cap never erases use), then the hold is trimmed
     const heldNow = (await companyWalletState(d1, "c1", monthOf(Date.now()))).held;
@@ -309,14 +309,14 @@ await test("CompanyApps: at $50 the wallet holds more as it is used; empty, the 
     assert.ok(Math.abs(await balance(d1) - (20 - heldNow / M)) < 1e-9);
     // The mirror has what the wallet tool reads
     const mirrored = Object.fromEntries(q(db, "SELECT metric, amount FROM company_usage WHERE company_id = 'c1' AND app = ''").map((r) => [r.metric, r.amount]));
-    assert.equal(mirrored.cap_usd, 50);
+    assert.equal(mirrored.cap_usd, 10);
     assert.ok(Math.abs(mirrored.wallet_usd - heldNow / M) < 1e-6, "the wallet's part as booked");
-    assert.ok(Math.abs(mirrored.counted_usd - 56.5) < 0.01, String(mirrored.counted_usd));
+    assert.ok(Math.abs(mirrored.counted_usd - 16.5) < 0.01, String(mirrored.counted_usd));
     // A month over: booked a last time, closed after WALLET.closeDays
     const month = monthOf(Date.now());
     const next = Date.parse(month + "-01T00:00:00Z") + 40 * 86400_000;
     const later = Date.UTC(new Date(next).getUTCFullYear(), new Date(next).getUTCMonth(), 1) + (WALLET.closeDays + 1) * 86400_000;
-    await c.apps.wallet.book(later, () => 70, 50);
+    await c.apps.wallet.book(later, () => 30, 10);
     assert.equal(q(db, "SELECT closed FROM wallet_month WHERE company_id = 'c1' AND month = ?", month)[0].closed, 1);
     assert.equal(q(db, "SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'spend'")[0].n, 1, "all of the hold booked: nothing more");
   } finally {
@@ -334,7 +334,7 @@ await test("CompanyApps: a debit that leaves the available credit below zero (a 
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
     await credit(d1, 10, "pi_f1");
-    c.apps.usage.add("shop", { rows_written: 50.5e6 }); // $50.50
+    c.apps.usage.add("shop", { rows_written: 10.5e6 }); // $10.50
     let s = await c.apps.usageStatus(true);
     assert.equal(s.reached, false);
     assert.ok(s.wallet!.held >= 2, "holds a couple of dollars");
@@ -342,7 +342,7 @@ await test("CompanyApps: a debit that leaves the available credit below zero (a 
     s = await c.apps.walletChanged();
     assert.equal(s.reached, true);
     assert.equal(s.stop, "empty");
-    assert.ok(Math.abs(s.cap - 50.5) < 1e-6, `stopped at what was used: ${s.cap}`);
+    assert.ok(Math.abs(s.cap - 10.5) < 1e-6, `stopped at what was used: ${s.cap}`);
     await credit(d1, 20, "pi_f2");
     s = await c.apps.walletChanged();
     assert.equal(s.reached, false, "a top-up lifts it");
@@ -512,6 +512,132 @@ await test("auto-recharge: below the threshold one recharge (two checks at once 
   assert.equal(emails[0].to, "ada@acme.example");
 });
 
+// ---------- VAT on our own sales (STRIPE_TAX, Stripe mocked) ----------
+
+await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters, no calculation)", async () => {
+  const { checkoutTaxParams, planCheckoutParams } = await import("../src/capabilities/payments/stripe");
+  const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
+  const brand = { name: "Firmkit" } as any;
+  assert.deepEqual(checkoutTaxParams({ STRIPE_TAX: undefined }), {});
+  assert.deepEqual(checkoutTaxParams({ STRIPE_TAX: "0" }), {});
+  const plan = planCheckoutParams({ STRIPE_PRICE_COMPANY: "price_company", STRIPE_TAX: "" }, "cus_ada", 2, "https://firmkit.cc/billing", { trial: true });
+  assert.deepEqual(plan, {
+    customer: "cus_ada",
+    mode: "subscription",
+    line_items: [{ price: "price_company", quantity: 2 }],
+    subscription_data: { trial_period_days: 3 },
+    success_url: "https://firmkit.cc/billing?billing=success",
+    cancel_url: "https://firmkit.cc/billing?billing=cancelled"
+  });
+  const top = topUpSessionParams({}, { customer: "cus_ada", cents: 2500, userId: "u1", saveCard: false, returnUrl: "https://firmkit.cc/dashboard", brand });
+  assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit" } });
+  assert.equal((top as any).automatic_tax, undefined);
+  const rc = rechargeParams({ customer: "cus_ada", paymentMethod: "pm_1", cents: 2000, userId: "u1", key: "rc_1", brand }, null);
+  assert.equal(rc.amount, 2000);
+  assert.equal((rc as any).hooks, undefined);
+  // The recharge asks for no calculation
+  const { d1, db } = freshDb();
+  const { env } = envOf(d1);
+  let calcs = 0;
+  walletStripe.taxCalculation = async () => (calcs++, { id: "taxcalc_x", amountTotal: 0 });
+  walletStripe.recharge = async (_env, o, tax) => pi("pi_notax", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key, ...(tax ? { amount_received: tax.amountTotal } : {}) });
+  await credit(d1, 3, "pi_seed_nt");
+  db.prepare("UPDATE wallet SET auto_on = 1, payment_method_id = 'pm_1', auto_month_max_cents = 10000").run();
+  assert.equal(await rechargeNow(env, "u1"), "charged");
+  assert.equal(calcs, 0);
+  assert.equal(await balance(d1), 23);
+});
+
+await test("STRIPE_TAX on: the plan's and top-ups' Checkout add VAT (billing address, tax ids, reverse charge), exclusive prices with the SaaS tax code; a recharge links a calculation and is charged credit + VAT; the credit and refunds never count the VAT", async () => {
+  const { checkoutTaxParams, planCheckoutParams, SAAS_TAX_CODE } = await import("../src/capabilities/payments/stripe");
+  const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
+  const { debitRefund } = await import("../src/capabilities/payments/wallet");
+  const brand = { name: "Firmkit" } as any;
+  const on = { STRIPE_TAX: "1" };
+  assert.equal(SAAS_TAX_CODE, "txcd_10103001");
+  const taxParams = { automatic_tax: { enabled: true }, billing_address_collection: "required", tax_id_collection: { enabled: true }, customer_update: { address: "auto", name: "auto" } };
+  assert.deepEqual(checkoutTaxParams(on), taxParams);
+  const plan = planCheckoutParams({ ...on, STRIPE_PRICE_COMPANY: "price_company20" }, "cus_ada", 1, "https://firmkit.cc/billing");
+  const notExclusive = planCheckoutParams({ ...on, STRIPE_PRICE_COMPANY: "price_company50" }, "cus_ada", 1, "https://firmkit.cc/billing", { priceTaxExclusive: false });
+  assert.equal((notExclusive as any).automatic_tax, undefined, "a price without tax behavior exclusive: no automatic tax (Checkout would refuse it)");
+  assert.deepEqual({ ...plan, success_url: undefined, cancel_url: undefined }, { customer: "cus_ada", mode: "subscription", line_items: [{ price: "price_company20", quantity: 1 }], ...taxParams, success_url: undefined, cancel_url: undefined });
+  const top = topUpSessionParams(on, { customer: "cus_ada", cents: 2500, userId: "u1", saveCard: true, returnUrl: "https://firmkit.cc/dashboard", brand });
+  assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit", tax_code: "txcd_10103001" }, tax_behavior: "exclusive" });
+  for (const [k, v] of Object.entries(taxParams)) assert.deepEqual((top as any)[k], v, k);
+  assert.equal(top.metadata.credit_cents, "2500", "the credit is the price without VAT");
+  const rc = rechargeParams({ customer: "cus_ada", paymentMethod: "pm_1", cents: 2000, userId: "u1", key: "rc_1", brand }, { id: "taxcalc_1", amountTotal: 2420 });
+  assert.equal(rc.amount, 2420, "credit + 21% VAT");
+  assert.deepEqual((rc as any).hooks, { inputs: { tax: { calculation: "taxcalc_1" } } }, "linked: Stripe records the transaction and refund reversals");
+  assert.equal(rc.metadata.credit_cents, "2000");
+  assert.equal(rc.metadata.tax_calculation, "taxcalc_1");
+
+  // A recharge: the calculation under the claim's key, then the charge; $20 credited for $24.20 paid
+  const { d1, db } = freshDb();
+  const { env } = envOf(d1, on);
+  const calcs: any[] = [];
+  walletStripe.taxCalculation = async (_env, o) => (calcs.push(o), { id: `taxcalc_${o.key}`, amountTotal: Math.round(o.cents * 1.21) });
+  const sent: any[] = [];
+  walletStripe.recharge = async (_env, o, tax) => {
+    sent.push({ o, tax });
+    const p = pi("pi_tax1", { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+    p.amount_received = tax!.amountTotal;
+    return p;
+  };
+  await credit(d1, 3, "pi_seed_t");
+  db.prepare("UPDATE wallet SET auto_on = 1, payment_method_id = 'pm_1', auto_month_max_cents = 10000").run();
+  assert.equal(await rechargeNow(env, "u1"), "charged");
+  assert.equal(calcs.length, 1);
+  assert.deepEqual({ customer: calcs[0].customer, cents: calcs[0].cents }, { customer: "cus_ada", cents: 2000 });
+  assert.equal(calcs[0].key, sent[0].o.key, "the claim's key: a retry sends the same calculation");
+  assert.equal(sent[0].tax.amountTotal, 2420);
+  assert.equal(await balance(d1), 23, "$20 of credit, not $24.20");
+  // Refunds: the share of the credit (refunded × credit / paid), never the VAT
+  let r = await debitRefund(d1, { paymentIntent: "pi_tax1", charge: "ch_tax1", refundedCents: 1210, paidCents: 2420 });
+  assert.equal(r!.micros, 10 * M, "half the payment: half the credit");
+  r = await debitRefund(d1, { paymentIntent: "pi_tax1", charge: "ch_tax1", refundedCents: 2420, paidCents: 2420 });
+  assert.equal(r!.micros, 10 * M, "the rest");
+  assert.equal(await balance(d1), 3);
+  assert.equal(await debitRefund(d1, { paymentIntent: "pi_tax1", charge: "ch_tax1", refundedCents: 2420, paidCents: 2420 }), null, "once");
+  // Through the webhook: charge.refunded carries the charge's amount
+  await credit(d1, 20, "pi_tax2");
+  await webhook(env, "charge.refunded", { id: "ch_tax2", object: "charge", payment_intent: "pi_tax2", amount: 2420, amount_refunded: 605 });
+  assert.equal(await balance(d1), 18, "a quarter of the payment: $5 of the credit");
+  // A partial dispute of a taxed payment: its share of the credit (the payment read from Stripe)
+  await credit(d1, 20, "pi_tax3");
+  pi("pi_tax3", { cents: 2000 }).amount_received = 2420;
+  await webhook(env, "charge.dispute.created", { id: "dp_tax3", object: "dispute", payment_intent: "pi_tax3", charge: "ch_tax3", amount: 1210 });
+  assert.equal(await balance(d1), 28, "half the payment disputed: $10 of the $20 credit");
+  await webhook(env, "charge.dispute.created", { id: "dp_other", object: "dispute", payment_intent: "pi_not_ours", charge: "ch_other", amount: 1000 });
+  assert.equal(await balance(d1), 28, "another product's dispute: nothing, and no Stripe read");
+
+  // No address saved to tax by: the saved card's country
+  const noAddress = Object.assign(new Error("We could not determine the customer's tax location"), { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid" });
+  const byCountry: any[] = [];
+  walletStripe.taxCalculation = async (_env, o) => {
+    if (!o.country) throw noAddress;
+    byCountry.push(o);
+    return { id: `taxcalc_${o.country}`, amountTotal: Math.round(o.cents * 1.21) };
+  };
+  walletStripe.cardCountry = async (_env, pm) => (pm === "pm_1" ? "NL" : null);
+  walletStripe.recharge = async (_env, o, tax) => {
+    sent.push({ o, tax });
+    const p = pi(`pi_rc_country${sent.length}`, { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+    p.amount_received = tax!.amountTotal;
+    return p;
+  };
+  await drawHold(d1, "c1", monthOf(Date.now()), 26 * M);
+  assert.equal(await rechargeNow(env, "u1"), "charged");
+  assert.deepEqual([byCountry.length, byCountry[0].country, sent.at(-1).tax.id], [1, "NL", "taxcalc_NL"]);
+  // Neither an address nor a card country: auto-recharge off, one email
+  emails.length = 0;
+  walletStripe.cardCountry = async () => null;
+  await drawHold(d1, "c2", monthOf(Date.now()), 20 * M);
+  assert.equal(await rechargeNow(env, "u1"), "failed");
+  assert.equal((await walletSettings(d1, "u1")).autoOn, false);
+  assert.equal(emails.filter((e) => /Auto-recharge failed/.test(e.subject)).length, 1);
+  assert.match(emails.find((e) => /Auto-recharge failed/.test(e.subject))!.text, /no billing address or card country for VAT/);
+});
+
 await test("wallet low (auto-recharge off): one email a month, only for a wallet that had credit", async () => {
   const { d1 } = freshDb();
   const { env } = envOf(d1);
@@ -572,6 +698,14 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
   const acme = w.json.companies.find((x: any) => x.company === "acme");
   assert.deepEqual(acme, { company: "acme", plan: "paid", includedUsd: 50, includedUsedUsd: 50, walletUsedUsd: 1.25, walletCapUsd: 50, walletHeldUsd: 2 });
   assert.ok(!w.json.companies.some((x: any) => x.company === "other"), "only the founder's companies");
+  // A company without its usage row this month yet: the plan's own included amount ($50 on the old price, and before migration 0069), $10 on the new
+  assert.equal(w.json.companies.find((x: any) => x.company === "beta").includedUsd, 50);
+  db.exec("ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER; ALTER TABLE user_billing ADD COLUMN plan_legacy_until TEXT");
+  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "price not known yet: $50");
+  db.exec("UPDATE user_billing SET plan_unit_cents = 2000 WHERE user_id = 'u1'");
+  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 10, "on the $20 price: $10");
+  db.exec("UPDATE user_billing SET plan_legacy_until = '2999-01-01T00:00:00.000Z' WHERE user_id = 'u1'");
+  assert.equal((await call(env, caller(d1), "wallet", {})).json.companies.find((x: any) => x.company === "beta").includedUsd, 50, "moved this month: $50 to its end");
   assert.equal(w.json.ledger[0].kind, "topup");
   assert.equal(w.json.autoRecharge.on, false);
   // Gate off: said plainly
@@ -682,9 +816,9 @@ await test("review 1: lowering the cap (even to $0) before the day's booking nev
   // The budget stops at the cap at once (the lower of hold and cap)
   const u = new CompanyUsage(sqlShim(new DatabaseSync(":memory:")));
   const now = Date.parse("2026-12-10T10:00:00Z");
-  u.add("shop", { rows_written: 53e6 }, now);
+  u.add("shop", { rows_written: 13e6 }, now);
   const s = u.status("paid", now, true, false, { held: 4, cap: 0, allowed: true, frozen: false, empty: false });
-  assert.equal(s.cap, 50);
+  assert.equal(s.cap, 10);
   assert.equal(s.stop, "cap");
   // What was used ($3) is booked in full, then the hold goes down to it
   assert.equal(await bookSpend(d1, { companyId: "c1", month, day: "2026-12-10", used: 3 * M }), 3 * M);
@@ -705,7 +839,7 @@ await test("review 2: deleting a company books its apps' last wallet use and rel
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
     await credit(d1, 10);
-    c.apps.usage.add("shop", { rows_written: 51.5e6 }); // $1.50 above the included $50
+    c.apps.usage.add("shop", { rows_written: 11.5e6 }); // $1.50 above the included $10
     const s = await c.apps.usageStatus(true);
     assert.ok(s.wallet!.held > 1.5, String(s.wallet!.held));
     assert.ok((await walletNumbers(d1, "u1")).reserved > 0);

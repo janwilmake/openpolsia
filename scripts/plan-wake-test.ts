@@ -111,6 +111,25 @@ await test("webhook: a subscription back to active (from past_due) wakes the act
   assert.ok(!woken.includes("other"), "another user's company");
 });
 
+await test("webhook: the plan's price per company is kept (it sets the included usage: usage.ts includedForPrice); without migration 0069 nothing fails", async () => {
+  const { db, env } = setup();
+  const priced = (unit: number) => ({ ...sub("active", 2), items: { data: [{ quantity: 2, price: { unit_amount: unit } }] } });
+  assert.equal((await webhook(env, "customer.subscription.updated", priced(5000))).status, 200, "no column yet: still 200");
+  db.exec("ALTER TABLE user_billing ADD COLUMN plan_unit_cents INTEGER; ALTER TABLE user_billing ADD COLUMN plan_legacy_until TEXT");
+  await webhook(env, "customer.subscription.updated", priced(5000));
+  assert.equal((db.prepare("SELECT plan_unit_cents AS u FROM user_billing WHERE user_id = 'u1'").get() as any).u, 5000);
+  await webhook(env, "customer.subscription.updated", priced(2000));
+  assert.equal((db.prepare("SELECT plan_unit_cents AS u FROM user_billing WHERE user_id = 'u1'").get() as any).u, 2000);
+  const next = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString();
+  assert.equal((db.prepare("SELECT plan_legacy_until AS t FROM user_billing WHERE user_id = 'u1'").get() as any).t, next, "from $50 to $20: the old included usage to the end of the month (also when the plan move's own write failed)");
+  // A new subscriber (no price known yet, made just now) gets no old amount
+  db.exec("UPDATE user_billing SET plan_unit_cents = NULL, plan_legacy_until = NULL");
+  await webhook(env, "customer.subscription.updated", { ...priced(2000), created: Math.floor(Date.now() / 1000) });
+  assert.equal((db.prepare("SELECT plan_legacy_until AS t FROM user_billing WHERE user_id = 'u1'").get() as any).t, null);
+  await webhook(env, "customer.subscription.updated", sub("active", 2));
+  assert.equal((db.prepare("SELECT plan_unit_cents AS u FROM user_billing WHERE user_id = 'u1'").get() as any).u, 2000, "an event without the price changes nothing");
+});
+
 await test("webhook: trialing counts as active", async () => {
   const { env, woken } = setup();
   await webhook(env, "customer.subscription.updated", sub("trialing", 3));

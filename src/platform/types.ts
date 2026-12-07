@@ -77,6 +77,9 @@ export interface Env {
   /** The first month ("2026-12", UTC) whose platform fee goes by monthly
    *  revenue (fee-tiers.ts); unset: Stripe's 20% stands, nothing refunded */
   FEE_TIERS_FROM?: string;
+  /** From when (ISO time: when Stripe's Platform pricing rule became 10%)
+   *  the flat fee applies (fee.ts: feeFlatFrom); unset: when migration 0069 ran */
+  FEE_FLAT_FROM?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */
@@ -101,7 +104,7 @@ export interface Env {
    *  zones live in), never the platform's: a leaked registrar token can't
    *  touch openpolsia.com. Required; there is no fallback. */
   CF_REGISTRAR_ACCOUNT_ID?: string;
-  /** "1": Stripe Tax on our own checkouts (domain-sales.ts: Checkout with
+  /** "1": Stripe Tax on our own checkouts: the plan, wallet top-ups and recharges (stripe.ts checkoutTaxParams), domains (domain-sales.ts: Checkout with
    *  automatic tax, renewals through the Tax Calculation API); prices are
    *  then excl. VAT */
   STRIPE_TAX?: string;

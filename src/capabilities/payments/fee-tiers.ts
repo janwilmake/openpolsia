@@ -1,14 +1,26 @@
-// OpenPolsia's platform fee by monthly revenue, counted like tax brackets:
-// 20% of the first €100 a company takes in a calendar month (UTC), 10% of
-// the part up to €1,000, 7.5% up to €10,000 and 5% above. €150 in a month
-// costs 20% × 100 + 10% × 50 = €25.
+// OpenPolsia's earlier platform fee, by monthly revenue, counted like tax
+// brackets: 20% of the first €100 a company takes in a calendar month (UTC),
+// 10% of the part up to €1,000, 7.5% up to €10,000 and 5% above. €150 in a
+// month costs 20% × 100 + 10% × 50 = €25.
+//
+// Retired (Jan, 6 Dec 2026): the fee is a flat 10% of each payment from
+// feeFlatFrom on (fee.ts). The brackets stay for the months that need them
+// (bracketMonths): from FEE_TIERS_FROM ("2026-12") to the month
+// FEE_NOTICE_DAYS after the flat start. In those months the monthly check
+// (stripe-fee-rebates.ts) refunds what was taken above the brackets: the
+// payments before the flat start (Stripe took 20% of them) keep the
+// brackets, and no month in the notice period costs more than the brackets
+// of its whole revenue. Later months are still checked once over
+// (checkedMonth), without the brackets: what Stripe took above each
+// payment's fee by the company's rate comes back (a deal's rate, a
+// Dashboard rule set wrong). The tables stay.
 //
 // Stripe can't take this itself: its Platform pricing tool has no rule on
 // an account's volume, and per-account pricing is set in the Dashboard
 // only; a fee set per payment (application_fee_amount) can't follow the
 // month either for payment links and subscription renewals. So Stripe's
-// Platform pricing keeps taking 20% of every payment, and early each
-// month OpenPolsia refunds the difference for the month before
+// Platform pricing took 20% of every payment, and early each month
+// OpenPolsia refunds the difference for the month before
 // (stripe-fee-rebates.ts). This file is the arithmetic and the months,
 // with no Stripe calls.
 //
@@ -23,11 +35,12 @@
 // the payments settle in (the connected account's balance), which for
 // almost every company is one currency. In euros it is exact; another
 // currency is converted with the rate Stripe used for OpenPolsia's fees on
-// those payments (their balance transactions), or, without one, left at
-// 20% (never refunded on a guess).
+// those payments (their balance transactions), or, without one, left as
+// Stripe took it (never refunded on a guess).
 
 import type { Env } from "../../platform/types";
 import type { StripeMode } from "./stripe-connect";
+import { FEE_NOTICE_DAYS, feeFlatFrom } from "./fee";
 
 /** The brackets: up to `upTo` euro cents a month, `bps` basis points
  *  (2000 = 20%) of the part in that bracket. */
@@ -38,8 +51,8 @@ export const FEE_BRACKETS: { upTo: number; bps: number }[] = [
   { upTo: Infinity, bps: 500 }
 ];
 /** The brackets in words, for the founder and the AI */
-export const FEE_TEXT = "20% of the first €100 a month, 10% of the part up to €1,000, 7.5% up to €10,000 and 5% above";
-/** What Stripe takes of every payment (the Platform pricing tool's rule) */
+export const BRACKETS_TEXT = "20% of the first €100 a month, 10% of the part up to €1,000, 7.5% up to €10,000 and 5% above";
+/** What Stripe took of every payment under the brackets (the Platform pricing tool's rule then) */
 export const STRIPE_FEE_BPS = 2000;
 
 /** The month's fee for `revenue` (smallest unit of the currency), rounded
@@ -125,15 +138,77 @@ export function feeTiersFrom(env: Pick<Env, "FEE_TIERS_FROM">): string | null {
   return isMonth(v) ? v : null;
 }
 
+/** The months that go by the brackets: from FEE_TIERS_FROM to `until`, the
+ *  month FEE_NOTICE_DAYS after the flat fee's start (null while it has no
+ *  start: no end). Null when no month does. */
+export interface BracketMonths {
+  from: string;
+  until: string | null;
+}
+export function bracketMonths(env: Pick<Env, "FEE_TIERS_FROM">, flatFrom: number): BracketMonths | null {
+  const from = feeTiersFrom(env);
+  if (!from) return null;
+  const until = Number.isFinite(flatFrom) ? monthOf(flatFrom + FEE_NOTICE_DAYS * 86400) : null;
+  if (until && until < from) return null;
+  return { from, until };
+}
+/** bracketMonths with the flat fee's start read (fee.ts: feeFlatFrom) */
+export async function feeBrackets(env: Pick<Env, "DB" | "FEE_TIERS_FROM" | "FEE_FLAT_FROM">): Promise<BracketMonths | null> {
+  return bracketMonths(env, await feeFlatFrom(env));
+}
+export const inBrackets = (b: BracketMonths | null, month: string): boolean => !!b && month >= b.from && (!b.until || month <= b.until);
+/** A month the monthly check looks at: every month from FEE_TIERS_FROM on
+ *  (the bracket months with the brackets as a ceiling, later ones by each
+ *  payment's own fee alone). */
+export const checkedMonth = (b: BracketMonths | null, month: string): boolean => !!b && month >= b.from;
+
+/** The checked month a payment made at `created` is in, once that month is
+ *  over: a refund or lost dispute of it marks the month for another check
+ *  (in a bracket month the check returns the fee; later, the refund already
+ *  got its share back at once and the check only settles what is left). */
+export function checkedMonthOver(b: BracketMonths | null, created: number, nowMs = Date.now()): string | null {
+  if (!b || !Number.isFinite(created) || created <= 0) return null;
+  const month = monthOf(created);
+  return checkedMonth(b, month) && month < monthOf(nowMs / 1000) ? month : null;
+}
+
 /** The month a payment made at `created` (unix seconds) is counted in, when
  *  that month is over and goes by the brackets: its fee is the monthly
- *  job's (a refund on it changes the month's fee, not 20% of the refund).
- *  Null for this month's payments and those from before the brackets. */
-export function settledMonth(env: Pick<Env, "FEE_TIERS_FROM">, created: number, nowMs = Date.now()): string | null {
-  const from = feeTiersFrom(env);
-  if (!from || !Number.isFinite(created) || created <= 0) return null;
+ *  job's (a refund on it changes the month's fee, not a share of the
+ *  refund). Null for this month's payments and those of months outside the
+ *  brackets (before them, or after the flat fee's notice period). */
+export function settledMonth(b: BracketMonths | null, created: number, nowMs = Date.now()): string | null {
+  if (!b || !Number.isFinite(created) || created <= 0) return null;
   const month = monthOf(created);
-  return month >= from && month < monthOf(nowMs / 1000) ? month : null;
+  return inBrackets(b, month) && month < monthOf(nowMs / 1000) ? month : null;
+}
+
+/** "January 2027" */
+export const monthName = (month: string) => new Date(monthRange(month).start * 1000).toLocaleString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+/** "8 December 2026" (UTC) */
+export const dayName = (seconds: number) => new Date(seconds * 1000).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+/** "8 December 2026, 09:00 UTC": the exact switch, so a payment that day is clear */
+export const switchName = (seconds: number) => `${dayName(seconds)}, ${new Date(seconds * 1000).toISOString().slice(11, 16)} UTC`;
+
+/** While bracket months are still being settled (up to a month after the
+ *  last one): what they mean, for the founder and the AI. Null after. */
+export async function bracketNote(env: Pick<Env, "DB" | "FEE_TIERS_FROM" | "FEE_FLAT_FROM">, nowMs = Date.now()): Promise<string | null> {
+  const flatFrom = await feeFlatFrom(env);
+  const b = bracketMonths(env, flatFrom);
+  if (!b || (b.until && monthOf(nowMs / 1000) > monthOf(monthRange(b.until).end))) return null;
+  const start = Number.isFinite(flatFrom) ? switchName(flatFrom) : "the change";
+  return `Payments from before ${start} went by the earlier monthly brackets (${BRACKETS_TEXT}). Up to ${b.until ? `the end of ${monthName(b.until)}` : "30 days after the change"} no month costs more than those brackets would: what Stripe took above them comes back early the next month.`;
+}
+
+/** The terms page's dates (public/terms.html): {{FEE_FLAT_DATE}}, the flat
+ *  fee's start, and {{FEE_BRACKETS_UNTIL}}, the last bracket month. */
+export async function withFeeDates(html: string, env: Pick<Env, "DB" | "FEE_TIERS_FROM" | "FEE_FLAT_FROM">): Promise<string> {
+  if (!html.includes("{{FEE_")) return html;
+  const flatFrom = await feeFlatFrom(env);
+  const b = bracketMonths(env, flatFrom);
+  return html
+    .replaceAll("{{FEE_FLAT_DATE}}", Number.isFinite(flatFrom) ? switchName(flatFrom) : "the date we announce by email")
+    .replaceAll("{{FEE_BRACKETS_UNTIL}}", b?.until ? monthName(b.until) : "the month 30 days after that date");
 }
 
 /** The month's fee is checked again (soon): a refund or capture of one of
