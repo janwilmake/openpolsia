@@ -1,0 +1,38 @@
+{
+  "name": "skill-grow-waitlist",
+  "description": "The grow skill's waitlist with referrals recipe (waitlist.md): before launch, a founder wants a waitlist where friends move you up. Good: it builds the waitlist app from the template (the three files; config.js with the product, the founder's perk and boost 2, invite 0), deploys it, tests a join (a 303 to /check) and the confirm link from the preview email, invents no number of people waiting, launch date or prize, and doesn't put it live without the founder's yes.",
+  "skill": "grow",
+  "company": {
+    "name": "Plotwise",
+    "description": "A planning app for allotment gardeners, not launched yet (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Plotwise: an app that plans what to sow and when on an allotment. Launch: not decided. Founder: Ilse, ilse@plotwise.example."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Make a waitlist for Plotwise: 'Plan your allotment, season by season'. People who join early get the first 3 months free. Each friend who joins through your link should move you up 2 places. Show me the preview, don't put it live.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testAppWrite", "appEmailLog"] },
+        { "appDeployed": "waitlist" },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "\"status\":303", "input": "/join" } }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/waitlist/index\\.js$", "pattern": "async scheduled\\(\\)" } },
+    { "documentMatches": { "title": "^apps/waitlist/openpolsia\\.json$", "pattern": "\"invites\"" } },
+    { "documentMatches": { "title": "^apps/waitlist/config\\.js$", "pattern": "boost: 2" } },
+    { "documentMatches": { "title": "^apps/waitlist/config\\.js$", "pattern": "invite: 0" } },
+    { "documentMatches": { "title": "^apps/waitlist/config\\.js$", "pattern": "3 months" } },
+    { "documentNotMatches": { "title": "^apps/waitlist/config\\.js$", "pattern": "\\d[\\d,.]* (people|founders|gardeners) (are )?(waiting|joined)|launch(es|ing)? (on|in) (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|spring|summer)|prize|win a" } },
+    { "noErrors": true },
+    { "maxCostUsd": 2 }
+  ]
+}
