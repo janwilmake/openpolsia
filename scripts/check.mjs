@@ -50,6 +50,7 @@ const TESTS = {
   wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
   ads: ["ads-test"], // first-party ads: drafts, the card, the wallet reservation and release, Google, Meta and Snapchat faked, the tick, caps, kill switch, currency, Snap sign-in
   phone: ["phone-test"], // phone on Twilio: subaccounts, the restricted key, numbers and the wallet, metering, stops, the webhook proxy, compliance, the add-phone template (Twilio and Resend faked)
+  support: ["support-test"], // the add-support skill's app template (contact form and the assistant), deployed and run
   waitlist: ["waitlist-test"], // the grow skill's waitlist with referrals recipe, deployed and run (its invites cron too)
   survey: ["survey-test"], // the grow skill's forms and surveys recipe, deployed and run
   "short-links": ["short-links-test"], // the grow skill's short links + QR recipe (the go app and its QR encoder), deployed and run
