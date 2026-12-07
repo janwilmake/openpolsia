@@ -2,6 +2,7 @@
 # OpenPolsia admin API from the terminal (e.g. a Claude Code session).
 #
 #   scripts/opadmin.sh login             # prints a link; approve it with your passkey
+#   scripts/opadmin.sh logout            # revokes the token and deletes it here
 #   scripts/opadmin.sh get /admin/api/companies?q=prep
 #   scripts/opadmin.sh get /admin/api/company/<id or slug>
 #   scripts/opadmin.sh delete /admin/api/eval/company/<id>
@@ -13,7 +14,8 @@
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
 #
-# <company> is a company id or slug. The token lasts 12 hours and is kept in
+# <company> is a company id or slug. The token lasts 30 days (or until its email
+# leaves ADMIN_EMAILS, or logout) and is kept in
 # ~/.openpolsia/admin-token (mode 600). Requests: bearer token and JSON, no
 # Origin (src/admin-guard.ts). Every call is in the admin audit log.
 set -euo pipefail
@@ -62,6 +64,11 @@ case "${1:-}" in
       echo "$res" | jq -e '.status == "pending"' >/dev/null 2>&1 || { echo "Login failed: $res" >&2; exit 1; }
     done
     echo "Timed out" >&2; exit 1 ;;
+  logout)
+    [ -f "$TOKEN_FILE" ] || { echo "Not logged in"; exit 0; }
+    curl -s -X DELETE -H "Authorization: Bearer $(sed -n 1p "$TOKEN_FILE")" "$BASE/admin/api/token" >/dev/null || true
+    rm -f "$TOKEN_FILE"
+    echo "Logged out" ;;
   get)
     curl -s -H "Authorization: Bearer $(token)" "$BASE$2" ;;
   post)

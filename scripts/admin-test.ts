@@ -127,6 +127,7 @@ async function main() {
   const FACTS: Record<string, { live: boolean; signup: boolean } | "boom"> = {};
   const env: any = {
     DB,
+    ADMIN_EMAILS: "admin@example.com",
     BETTER_AUTH_URL: "https://openpolsia.com",
     BETTER_AUTH_SECRET: "s",
     COMPANY_DO: {
@@ -178,6 +179,25 @@ async function main() {
       const form = await call(m, p, { type: "text/plain" });
       ok(form.status === 415, `${m} ${p}: refused without a JSON body`);
     }
+  }
+  // A 30-day token: it ends when its user leaves ADMIN_EMAILS, and logout revokes it
+  {
+    const T2 = "opa_secondtoken_456";
+    main.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk2', ?, 'admin1', '2026-11-01', '2999-01-01')`).run(await sha256hex(T2));
+    const T3 = "opa_notadmin_789";
+    main.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk3', ?, 'u1', '2026-11-01', '2999-01-01')`).run(await sha256hex(T3));
+    ok((await call("GET", "/admin/api/eval/companies", { token: T3 })).status === 401, "a token whose user is not in ADMIN_EMAILS is refused");
+    ok((await call("GET", "/admin/api/eval/companies", { token: T2 })).status === 200, "a second admin token works");
+    const was = env.ADMIN_EMAILS;
+    env.ADMIN_EMAILS = "other@example.com";
+    ok((await call("GET", "/admin/api/eval/companies", { token: T2 })).status === 401, "a token stops working when its email leaves ADMIN_EMAILS");
+    env.ADMIN_EMAILS = was;
+    const out = await call("DELETE", "/admin/api/token", { token: T2 });
+    ok(out.status === 200 && out.data?.ok === true, "DELETE /admin/api/token logs out", out.data);
+    ok((await call("GET", "/admin/api/eval/companies", { token: T2 })).status === 401, "a logged-out token is refused");
+    ok((await call("GET", "/admin/api/eval/companies")).status === 200, "logout revokes only its own token");
+    const anon = await call("DELETE", "/admin/api/token", { token: null });
+    ok(anon.status === 401 || anon.status === 403, `logout needs a token (${anon.status})`);
   }
   ok(adminWriteRefusal(new Request("https://openpolsia.com/admin/api/eval/company", { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" } }), new URL("https://openpolsia.com/admin/api/eval/company"), env) === null, "a bearer JSON write without Origin goes through the guard");
   ok(doCalls.length === 0, "nothing reached a company before auth", doCalls);
