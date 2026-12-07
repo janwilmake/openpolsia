@@ -44,7 +44,7 @@
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
-import { grantForAccessToken, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -529,6 +529,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           callArgs = rest;
           if (ref !== undefined && ref !== null) {
             named = await findCompany(env.DB, grant.user_id, ref);
+            // An eval run's grant: only its own eval company (isEvalGrant)
+            if (named && isEvalGrant(grant) && named.id !== grant.company_id) named = null;
             if (!named) refused = notFound(ref);
           }
         }

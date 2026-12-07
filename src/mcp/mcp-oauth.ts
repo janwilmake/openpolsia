@@ -696,6 +696,49 @@ export async function createConnectionToken(db: D1Database, userId: string, labe
   return { token, grantId };
 }
 
+/** The grant's client_id of an eval run's token (no OAuth client row) */
+export const EVAL_CLIENT_ID = "eval-runner";
+/** An eval run's grant: it works only on the eval company it was made for
+ *  (grant.company_id, which never changes: no switchCompany, createCompany
+ *  or fallback to another company; mcp-account.ts, mcp.ts). */
+export const isEvalGrant = (grant: { client_id: string }) => grant.client_id === EVAL_CLIENT_ID;
+/** An eval run's token lives this long (a scenario takes minutes) */
+export const EVAL_TOKEN_TTL_MS = 3 * 3600_000;
+
+/** An eval run's MCP token (admin API, POST /admin/api/eval/company/<id>/
+ *  mcp-token; scripts/evals/run.mjs): a grant of the eval user pinned to the
+ *  eval company, with one access token and no refresh. The caller checks
+ *  that the company is an eval company and the user its eval owner. An
+ *  earlier eval grant of the same company is revoked first (one at a time);
+ *  deleting the eval company revokes it too (revokeEvalGrants). */
+export async function issueEvalToken(db: D1Database, userId: string, companyId: string, issuer: string): Promise<string> {
+  await revokeEvalGrants(db, companyId, userId);
+  const grantId = crypto.randomUUID();
+  const token = randomToken("opev_");
+  const now = Date.now();
+  await db.batch([
+    db
+      .prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`)
+      .bind(grantId, userId, companyId, MCP_SCOPE, EVAL_CLIENT_ID, "Eval runner", new Date(now).toISOString()),
+    db
+      .prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`)
+      .bind(await hashOf(token), grantId, EVAL_CLIENT_ID, resourceOf(issuer), now + EVAL_TOKEN_TTL_MS, now)
+  ]);
+  return token;
+}
+
+/** The eval grants that work on this company, and with `userId` also that
+ *  eval user's eval grants whose token has ended (one that switched to
+ *  another company): revoked (their tokens and sessions go). */
+export async function revokeEvalGrants(db: D1Database, companyId: string, userId?: string): Promise<void> {
+  const ended = new Date(Date.now() - EVAL_TOKEN_TTL_MS).toISOString();
+  const { results } = await db
+    .prepare(`SELECT id FROM mcp_grant WHERE client_id = ?1 AND revoked_at IS NULL AND (company_id = ?2 OR (user_id = ?3 AND created_at < ?4))`)
+    .bind(EVAL_CLIENT_ID, companyId, userId ?? null, ended)
+    .all<{ id: string }>();
+  for (const g of results ?? []) await revokeGrant(db, g.id);
+}
+
 /** An agent trial's one access token (mcp-trial.ts): no code, no refresh
  *  token; it ends with the trial. Stored as a hash like every token, so
  *  grantForAccessToken checks it as any other. The prefix optr_ makes a

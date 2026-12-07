@@ -1,5 +1,5 @@
 // Eval companies: made by the admin API (POST /admin/api/eval/company) to
-// run test scenarios against the company AI (scripts/eval.mjs). They belong
+// run the skill eval scenarios with the founder's Claude (scripts/evals/run.mjs). They belong
 // to two internal users, one per plan tier (billing is per user), that no
 // one can sign in as (no Google account row) and whose email addresses are
 // on a reserved, undeliverable domain (.invalid). Their companies are listed

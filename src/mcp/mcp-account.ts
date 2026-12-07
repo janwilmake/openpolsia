@@ -44,7 +44,7 @@ import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
 import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
 import { b64url, sha256Hex } from "../platform/encode";
-import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
+import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
@@ -159,7 +159,8 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
  *  and the company it starts on. The grant's last company follows, for
  *  requests without a session. */
 export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
-  const company = await defaultCompany(db, grant.user_id);
+  // An eval run's grant stays on its eval company (isEvalGrant)
+  const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id);
   const now = new Date().toISOString();
   let id: string | null = null;
   if (await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY)) {
@@ -192,6 +193,8 @@ export async function findSession(db: D1Database, id: string, grantId: string): 
  *  the user no longer owns (deleted, another owner) falls back to the
  *  default choice, which the session (or the grant) then keeps. */
 export async function requestCompany(db: D1Database, grant: Grant, session: { hash: string; companyId: string | null } | null): Promise<McpCompany | null> {
+  // An eval run's grant: only its eval company, no fallback (isEvalGrant)
+  if (isEvalGrant(grant)) return companyAccess(db, grant.user_id, grant.company_id);
   const want = session ? session.companyId : grant.company_id;
   const owned = await companyAccess(db, grant.user_id, want);
   if (owned) return owned;
@@ -415,6 +418,17 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
   if (extra.length) return fail(`Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`);
+  // An eval run's grant stays on its eval company: a company made here
+  // wouldn't be an eval company (its mail would really go out), and a
+  // company named in the call must be its own
+  if (isEvalGrant(state.grant)) {
+    if (name === "switchCompany" || name === "createCompany") return fail("This is an eval run's connection: it works only on its eval company.");
+    for (const ref of [a.company, a.replace]) {
+      if (ref === undefined || ref === null) continue;
+      const c = await findCompany(db, userId, ref);
+      if (!c || c.id !== state.grant.company_id) return notFound(ref);
+    }
+  }
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
@@ -448,7 +462,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         () => db.prepare(`SELECT ${OWNER_COLUMNS}, ${ownerPlan} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<Row>()
       );
       return answer({
-        companies: (results ?? []).map((c) => ({
+        // (an eval run's grant: only its eval company)
+        companies: (results ?? []).filter((c) => !isEvalGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
           ...companyView(c),
           active: !(c.owner_subscribed && c.active !== 1),
           paid: !!c.owner_subscribed && c.active === 1,

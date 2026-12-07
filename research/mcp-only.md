@@ -77,7 +77,7 @@ Each step is one PR that works on its own. Steps 1 to 7 come before the move; st
    - Dependencies gone: `@ai-sdk/anthropic`, `just-bash`. `ai` stays (the tools), `zod` comes with it.
    - Kept: `/dashboard` (the moved screen), `/dashboard/:id/domain` and its domain and mail-domain routes, the billing portal, Stripe onboarding, the user's grant revoke, the repos host, the admin API (with the eval company endpoints and `scripts/evals/skill-*.json`).
    - Left to do:
-     - The eval runner (`scripts/eval.mjs`) went with the admin chat it drove; the skill scenarios and `scenario.mjs` stay, with no runner yet.
+     - The eval runner (`scripts/eval.mjs`) went with the admin chat it drove; the skill scenarios and `scenario.mjs` stay; `scripts/evals/run.mjs` runs them with Claude Code as the founder's Claude.
      - `/app-serve` (`forwardToApp`, `serveFromWorker`): only the company AI's bash called it; still served, tested in `app-edge-test`.
      - The AI's Stripe keys (`AI_HOLDER`, `AI_LIVE_HOLDER`, `aiKey`) stay: `stripeRead` and `stripeWrite` use them.
      - `listTasks` still reads the old task table, for setup-routines.

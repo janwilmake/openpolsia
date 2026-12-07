@@ -53,7 +53,8 @@ import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
-import { sendPlatformEmail } from "../capabilities/email/mail";
+import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
+import { isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { companyAccounts, disconnectAccount } from "../capabilities/social/social";
 import { CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
@@ -167,6 +168,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!["list", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"].includes(action)) return fail('action: "list", "invite", "revoke", "remove", "role", "transfer" or "cancelTransfer"');
   const c = a.company !== undefined ? await findCompany(db, userId, a.company) : state.company;
   if (!c) return a.company !== undefined ? notFound(a.company) : noCompanyAnswer();
+  // An eval run (isEvalGrant): the invite and handover emails aren't sent
+  // (as all mail of eval companies); the answer says "give them the link"
+  const sendPlatformEmail: typeof sendMail = isEvalGrant(state.grant) ? async () => false : sendMail;
   const role = c.role;
   const me = await userOf(db, userId);
   if (!me) return fail("The founder's account couldn't be read. Try again in a minute.");
@@ -549,7 +553,7 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   if (from?.email) {
     await step("the old owner's email", () =>
       companyBrand(db, companyId).then((brand) =>
-        sendPlatformEmail(
+        sendMail(
           env.RESEND_API_KEY,
           {
             to: from.email,

@@ -148,7 +148,7 @@ import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
-import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
+import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS, TRIAL_LINK_CHECKOUTS_PER_DAY } from "../src/mcp/mcp-account";
 import { syncActiveCompanies } from "../src/platform/plan";
 import { movedPageHTML } from "../src/platform/pages/moved";
@@ -2906,6 +2906,32 @@ await test("the owner is checked on every request: a company that changes hands 
   main.exec(`UPDATE "company" SET last_used_at = CASE id WHEN 'a2' THEN '2026-02-01T00:00:00.000Z' ELSE '2026-01-01T00:00:00.000Z' END WHERE user_id = 'u3'`);
   assert.equal(await workingOn(sw.access_token, s), "a2");
   assert.equal(q(`SELECT company_id FROM mcp_session WHERE grant_id = ? ORDER BY last_used_at DESC LIMIT 1`, sw.grant)[0].company_id, "a2", "the session keeps the new choice");
+});
+
+await test("an eval run's token (admin API) stays on its eval company: no switch, no new company, no other company by argument", async () => {
+  // (u3's last used company is a2: a normal session would start there)
+  const token = await issueEvalToken(DB, "u3", "a1", ORIGIN);
+  const s = (await initSession(token)).sid;
+  assert.equal(await workingOn(token, s), "a1", "starts on the company it was made for");
+  assert.equal(await workingOn(token, ""), "a1", "also without a session");
+  const sw = await sessionTool(token, s, "switchCompany", { company: "beta" });
+  assert.equal(sw.isError, true);
+  assert.match(sw.json.error, /eval run/);
+  const made = await sessionTool(token, s, "createCompany", { method: "idea", text: "x" });
+  assert.equal(made.isError, true, "no company that isn't an eval company");
+  const before = q(`SELECT COUNT(*) AS n FROM "company"`)[0].n;
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company"`)[0].n, before);
+  const l = await sessionTool(token, s, "listCompanies");
+  assert.deepEqual(l.json.companies.map((c: any) => c.slug), ["alpha"], "lists only its company");
+  const other = await sessionTool(token, s, "listMail", { company: "beta" });
+  assert.equal(other.isError, true, "another company by argument: refused");
+  for (const [tool, args] of [["members", { action: "list", company: "beta" }], ["wallet", { company: "beta" }], ["activateCompany", { company: "beta" }], ["deleteCompany", { company: "beta" }]] as const) {
+    const r = await sessionTool(token, s, tool, args);
+    assert.equal(r.isError, true, `${tool} on another company: refused`);
+  }
+  assert.equal(await workingOn(token, s), "a1");
+  await revokeEvalGrants(DB, "a1");
+  assert.equal((await rpc(token, ping, { "mcp-session-id": s })).status, 401, "revoked with its company");
 });
 
 await test("migration 0042 revokes every grant made before it (consented for one company): tokens and unused codes go", () => {

@@ -38,7 +38,7 @@ import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDo
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
-import { forgetMcpCompany } from "../mcp/mcp-oauth";
+import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetSocialAccounts } from "../capabilities/social/social";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
@@ -582,7 +582,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ companies: results ?? [], limit, offset });
   }
 
-  // ---------- Eval companies (evals.ts, scripts/eval.mjs) ----------
+  // ---------- Eval companies (evals.ts, scripts/evals/run.mjs) ----------
   // POST /admin/api/eval/company {name, description?, tier: "free"|"paid", documents?: [{title, content}]}
   if (path === "/admin/api/eval/company" && method === "POST") {
     const b = jsonObject(await request.text());
@@ -640,6 +640,22 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     ).all();
     return json({ companies: results ?? [] });
   }
+  // POST /admin/api/eval/company/<id>/mcp-token: an MCP access token for this
+  // eval company (its eval owner, pinned to it; scripts/evals/run.mjs runs
+  // the founder's Claude with it). Only eval companies, never a customer's.
+  const evalToken = path.match(/^\/admin\/api\/eval\/company\/([^/]+)\/mcp-token$/);
+  if (evalToken && method === "POST") {
+    const row = await env.DB.prepare(
+      `SELECT c.id, c.user_id FROM eval_company e JOIN "company" c ON c.id = e.id WHERE (c.id = ?1 OR c.slug = ?1) AND e.deleted_at IS NULL AND c.user_id IN (?2, ?3)`
+    )
+      .bind(evalToken[1], EVAL_USER_IDS.free, EVAL_USER_IDS.paid)
+      .first<{ id: string; user_id: string }>();
+    await audit(env, actor, request, row?.id ?? null);
+    if (!row) return json({ error: "No eval company with this id (customer companies get no token here)" }, 404);
+    const issuer = issuerOf(env, url);
+    const token = await issueEvalToken(env.DB, row.user_id, row.id, issuer);
+    return json({ token, mcp: resourceOf(issuer), expiresAt: new Date(Date.now() + EVAL_TOKEN_TTL_MS).toISOString() });
+  }
   // DELETE /admin/api/eval/company/<id>: only eval companies, never a customer's
   const evalDel = path.match(/^\/admin\/api\/eval\/company\/([^/]+)$/);
   if (evalDel && method === "DELETE") {
@@ -650,6 +666,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       .first<{ id: string }>();
     await audit(env, actor, request, row?.id ?? null);
     if (!row) return json({ error: "No eval company with this id (customer companies can't be deleted here)" }, 404);
+    await revokeEvalGrants(env.DB, row.id).catch((e) => console.log("eval company eval grants revoke failed", String(e).slice(0, 120)));
     await forgetMcpCompany(env.DB, row.id).catch((e) => console.log("eval company mcp forget failed", String(e).slice(0, 120)));
     await forgetRoutineTriggers(env.DB, row.id).catch((e) => console.log("eval company routine triggers forget failed", String(e).slice(0, 120)));
     await forgetSocialAccounts(env, row.id).catch((e) => console.log("eval company social accounts forget failed", String(e).slice(0, 120)));
