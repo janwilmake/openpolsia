@@ -279,6 +279,13 @@ export async function memberSender(db: D1Database, companyId: string, mail: Para
   return null;
 }
 
+/** The owner or someone in the team really sent it (isFromOwner, memberSender). */
+async function teamSender(db: D1Database, company: Pick<Company, "id" | "user_id">, mail: Parameters<typeof isFromOwner>[0]): Promise<boolean> {
+  const owner = await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string | null }>().catch(() => null);
+  if (owner?.email && isFromOwner(mail, owner.email.toLowerCase())) return true;
+  return !!(await memberSender(db, company.id, mail));
+}
+
 export function isFromOwner(
   mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "cloudflareAuth" | "authentication" | "resendFrom">,
   ownerEmail: string
@@ -753,9 +760,11 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
       if (route?.action === "forward" && route.forwardTo && route.confirmed) {
         const fw = await forwardInbound(env, company, mail, route.forwardTo, id);
         if (fw.forwarded) {
-          // Its sender wrote to the company: known, when authenticated (outreach.ts)
+          // Its sender wrote to the company: known, when authenticated
+          // (outreach.ts); not someone in the company's own team
           const who = fromAuthenticated(mail);
-          if (who) await outreachDoor(env, company.id).outreachContact(who, "forward").catch((e) => console.log("forward contact not recorded", String(e).slice(0, 120)));
+          const team = !!who && (await teamSender(env.DB, company, mail));
+          if (who && !team) await outreachDoor(env, company.id).outreachContact(who, "forward").catch((e) => console.log("forward contact not recorded", String(e).slice(0, 120)));
           continue;
         }
         console.log("mail forward skipped, to the inbox:", fw.why);
