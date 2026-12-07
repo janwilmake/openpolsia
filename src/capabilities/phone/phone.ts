@@ -35,7 +35,7 @@ import { companyBrand, brandOf, ALL_BRANDS } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import { chargeWallet, companyCap, walletNumbers, MICROS, money } from "../payments/wallet";
 import { walletCheck } from "../payments/wallet-stripe";
-import { mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
+import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 
@@ -138,7 +138,7 @@ export function priceMicros(usd: unknown): number {
 
 export type PhoneEnv = Pick<
   Env,
-  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "PHONE" | "TWILIO_PRIMARY_PROFILE_SID"
+  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "TWILIO_AUTH_TOKEN" | "PHONE" | "TWILIO_PRIMARY_PROFILE_SID"
 > &
   Partial<Env>;
 
@@ -264,7 +264,10 @@ async function update(db: D1Database, companyId: string, sets: Record<string, un
  */
 export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.now()): Promise<{ ok: true; row: PhoneAccountRow } | { ok: false; error: string }> {
   const main = mainCreds(env);
-  if (!main) return { ok: false, error: "Phone isn't available yet." };
+  // The Accounts resource: the main account's own token when set (only it
+  // gets a subaccount's auth token back), else the Main key
+  const owner = accountsCreds(env);
+  if (!main || !owner) return { ok: false, error: "Phone isn't available yet." };
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
@@ -281,7 +284,7 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
     row = (await phoneAccount(env.DB, companyId))!;
   }
   try {
-    // 1. The subaccount (our Main key); its auth token comes with it
+    // 1. The subaccount, and its auth token
     if (!row.account_sid || row.account_sid.startsWith("pending:")) {
       // One maker at a time (two calls at once would make two
       // subaccounts): a claim on the row, taken over after 5 minutes
@@ -298,27 +301,25 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
         // either brand: a company's brand may differ from when it was made),
         // not made twice
         const name = `${(await companyBrand(env.DB, companyId)).name} company ${companyId}`.slice(0, 64);
-        a = await findSubaccount(main, companyId);
-        if (!a) a = await twilio(main, "POST", `${TWILIO_HOSTS.api}/Accounts.json`, { FriendlyName: name });
+        a = await findSubaccount(owner, companyId);
+        if (!a) a = await twilio(owner, "POST", `${TWILIO_HOSTS.api}/Accounts.json`, { FriendlyName: name });
         if (!/^AC[0-9a-f]{32}$/.test(String(a?.sid))) throw new TwilioError(500, null, "Twilio made no subaccount.");
       } catch (e) {
         await env.DB.prepare(`UPDATE phone_account SET account_sid = NULL WHERE company_id = ? AND account_sid = 'pending:' || company_id`).bind(companyId).run();
         throw e;
       }
-      // Its SID kept at once; its token too when Twilio gave it (an API key gets none)
+      // Its SID kept at once; its token too when Twilio gave it (never to an API key)
       await update(env.DB, companyId, { account_sid: a.sid, auth_token_sealed: a.auth_token ? await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) : null }, now);
       row = (await phoneAccount(env.DB, companyId))!;
     }
     let creds = await subCreds(env, row);
     if (!creds) {
-      // No token yet (Twilio's answer to the create may lack it), or it
-      // can't be opened after a rotated platform secret: the account read
-      // again, then the list (which carries it)
-      let a = await twilio(main, "GET", `${acct(row.account_sid!)}.json`).catch(() => null);
-      if (!a?.auth_token) a = (await findSubaccount(main, companyId, row.account_sid!)) || a;
+      // No token yet, or it can't be opened after a rotated platform
+      // secret: the account read again (Twilio blanks the token for API keys)
+      const a = await twilio(owner, "GET", `${acct(row.account_sid!)}.json`);
       if (!a?.auth_token) {
-        console.error("phone: no subaccount auth token in Twilio's answers", companyId, Object.keys(a || {}).join(","));
-        throw new TwilioError(500, null, "Twilio gave no auth token for the subaccount.");
+        console.error("phone: no subaccount auth token", companyId, env.TWILIO_AUTH_TOKEN ? "with the main token" : "TWILIO_AUTH_TOKEN unset");
+        throw new TwilioError(500, null, "Twilio gave no auth token for the subaccount (the platform needs the main account's auth token).");
       }
       await update(env.DB, companyId, { auth_token_sealed: await seal(env.BETTER_AUTH_SECRET, companyId, PHONE_AUTH_NAME, a.auth_token) }, now);
       row = (await phoneAccount(env.DB, companyId))!;
@@ -352,13 +353,17 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
  *  name it was made with under any brand ("<brand> company <id>"); the
  *  list's entries carry the auth token. */
 async function findSubaccount(main: TwilioCreds, companyId: string, sid?: string): Promise<any | null> {
+  let found: any = null;
   for (const brand of ALL_BRANDS) {
     const name = `${brand.name} company ${companyId}`.slice(0, 64);
     const list = await twilioList(main, `${TWILIO_HOSTS.api}/Accounts.json`, "accounts", { FriendlyName: name, PageSize: 20 }, 20);
     const hit = list.find((x) => x?.status !== "closed" && (sid ? x?.sid === sid : x?.friendly_name === name));
-    if (hit?.sid) return hit;
+    if (hit?.sid) {
+      found = hit;
+      break;
+    }
   }
-  return null;
+  return found;
 }
 
 /** Inheritance off; our countries' ordinary numbers on, every high-risk
@@ -510,7 +515,7 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   const creds = await subCreds(env, row);
   if (creds) await endCalls(creds, row.account_sid, undefined, main);
   try {
-    await twilio(main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
+    await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
   } catch (e) {
     console.error("phone: suspend failed", companyId, String(e).slice(0, 200));
     return false;
@@ -584,7 +589,7 @@ export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.n
   const row = await phoneAccount(env.DB, companyId);
   if (!main || !row?.account_sid || row.status !== "suspended") return false;
   try {
-    await twilio(main, "POST", `${acct(row.account_sid)}.json`, { Status: "active" });
+    await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "active" });
   } catch (e) {
     console.error("phone: resume failed", companyId, String(e).slice(0, 200));
     return false;
@@ -614,7 +619,7 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
       }
     }
     try {
-      await twilio(main, "POST", `${acct(row.account_sid)}.json`, { Status: "closed" });
+      await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "closed" });
     } catch (e) {
       if (!(e instanceof TwilioError && e.status === 404)) {
         console.error("phone: close failed", companyId, String(e).slice(0, 200));
