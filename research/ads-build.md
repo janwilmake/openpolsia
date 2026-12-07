@@ -43,12 +43,12 @@ The founder's AI drafts a campaign, and the founder confirms it by a link. On co
   - Meta: the ad set gets `dsa_beneficiary` = the company identity's legal name and `dsa_payor` = Wilmake B.V.
   - Snapchat: the creative's `brand_name` is the business.
   - Google: shows the advertiser's verified name; advertiser verification has no API.
-  - Who counts as the payor: ask a lawyer.
+  - The payor is the BV (decided: [ads-legal.md](ads-legal.md#dsa-and-ttpa)).
 - **Banned categories:** a prompt rule and an attestation (`notRestricted`), not a detector.
 - **The confirm page** says:
   - the founder is the advertiser;
   - the cap is never exceeded;
-  - the right of withdrawal ends once the service starts.
+  - the right of withdrawal ends once the service starts. **Wrong**: it ends only when a campaign has fully run; the new card, button and email are in [ads-terms-draft.md](ads-terms-draft.md).
 - **Google's third-party policy:** the report gives the network's account id, and the network cost apart from our fee.
 
 ## Networks
@@ -77,5 +77,5 @@ The Marketing API makes at most 5 ad accounts per business, so for now every com
 ## Open
 
 - The fee (10%): Jan.
-- The lawyer and the accountant questions in ads.md: who is the payor, VAT on ad resale.
+- The lawyer's and the accountant's answers: [ads-legal.md](ads-legal.md). Its "Product changes" list is the next build (the BV's ad balance and Stripe instead of the usage wallet, card wording, KYC, sanctions, rising limits).
 - Billing for Google client accounts (each needs billing before it serves), our Facebook Page, Snap's Public Profile allowlist.
