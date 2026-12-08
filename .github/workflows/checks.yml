@@ -67,7 +67,7 @@ jobs:
           - group: apps
             sets: app-build app-wrangler do-import-workerd firmkit-move app-edge app-host app-platform app-crons app-logs app-scripts secret-levels app-auth app-mail files repos sites trash move-company
           - group: payments
-            sets: stripe wallet ads usage reconcile funnel domain-sales catchall mail-domain plan-wake phone
+            sets: stripe wallet ads usage reconcile funnel domain-sales catchall dns-move mail-domain plan-wake phone
           - group: recipes
             sets: booking client-work meetings meet support brand-kit books shop customers waitlist survey short-links newsletter
           - group: account

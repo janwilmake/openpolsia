@@ -716,9 +716,14 @@ export async function handleCatchallAdmin(request: Request, env: Env, url: URL):
   if (p === "/admin/api/domains/catchalls" && request.method === "GET") {
     const { results } = await env.DB.prepare(`SELECT c.*, k.slug FROM domain_catchall c LEFT JOIN "company" k ON k.id = c.company_id ORDER BY c.zone`).all<CatchallRow & { slug: string | null }>();
     const { results: zones } = await env.DB.prepare(`SELECT o.*, k.slug FROM owned_zone o LEFT JOIN "company" k ON k.id = o.company_id ORDER BY o.zone`).all();
+    // Use Firmkit DNS (domain-dns-move.ts, migration 0104)
+    const { results: moves } = await env.DB.prepare(`SELECT m.zone, m.state, m.name_servers, m.created_at, m.activated_at, k.slug FROM dns_move m LEFT JOIN "company" k ON k.id = m.company_id ORDER BY m.zone`)
+      .all()
+      .catch(() => ({ results: [] }));
     return json({
       catchalls: (results || []).map((r) => ({ zone: r.zone, company: r.slug || r.company_id, app: r.app_name, account: r.account, state: r.state, error: r.error, syncedAt: r.synced_at })),
-      grantedZones: zones || []
+      grantedZones: zones || [],
+      dnsMoves: moves || []
     });
   }
   if (p !== "/admin/api/domains/edge-deploy" && p !== "/admin/api/domains/zone-grant") return null;

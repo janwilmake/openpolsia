@@ -38,6 +38,7 @@ const TESTS = {
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
   catchall: ["catchall-test"], // the catch-all (every subdomain to one app): the edge forward's signature, ownership, the route and * record (Cloudflare mocked), routing through the real worker, removal, the tools and the page
+  "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)
   files: ["files-test"],
   funnel: ["paywall-test"], // free -> trial -> paid: the paywall helper and each tool's marker, the funnel queries and backfill, sign-ups on static sites
   "mail-domain": ["mail-domain-test"],

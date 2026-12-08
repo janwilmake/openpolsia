@@ -330,6 +330,27 @@ export async function zoneFor(env: Env, domain: string): Promise<{ ok: true; id:
   return { ok: true, id: made.result.id, status: made.result.status };
 }
 
+/** A new zone in the registrar account (Use Firmkit DNS): its id, status
+ *  and the 2 nameservers Cloudflare gave it. */
+export async function createZone(env: Env, domain: string): Promise<CfAnswer<{ id: string; status?: string; name_servers?: string[] }>> {
+  return call(env, "POST", "/zones", { name: domain, account: { id: env.CF_REGISTRAR_ACCOUNT_ID }, type: "full" });
+}
+
+/** A zone of the registrar account by id: its status (pending, active, moved) */
+export async function getZone(env: Env, zoneId: string): Promise<CfAnswer<{ id: string; name: string; status?: string; name_servers?: string[] }>> {
+  return call(env, "GET", `/zones/${encodeURIComponent(zoneId)}`);
+}
+
+/** Ask Cloudflare to check a pending zone's nameservers now (rate-limited there) */
+export async function activationCheck(env: Env, zoneId: string): Promise<CfAnswer<{ id: string }>> {
+  return call(env, "PUT", `/zones/${encodeURIComponent(zoneId)}/activation_check`);
+}
+
+/** Delete a zone of the registrar account (a DNS move dropped while pending) */
+export async function deleteZone(env: Env, zoneId: string): Promise<CfAnswer<{ id: string }>> {
+  return call(env, "DELETE", `/zones/${encodeURIComponent(zoneId)}`);
+}
+
 /** Every record of a zone (pages of 100, at most 50). */
 export async function listDns(env: Env, zoneId: string): Promise<CfAnswer<DnsRecord[]>> {
   const all: DnsRecord[] = [];

@@ -187,12 +187,34 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
 
 // ---------- The DNS copy before a move ----------
 
-type CopyRecord = Pick<DnsRecord, "type" | "name" | "content" | "ttl" | "proxied" | "priority" | "comment" | "data">;
-const show = (r: CopyRecord) => `${r.type} ${r.name} ${r.content}${r.priority !== undefined && r.priority !== null ? ` (${r.priority})` : ""}${r.proxied ? " proxied" : ""}`;
-const keyOf = (r: CopyRecord) => {
+export type CopyRecord = Pick<DnsRecord, "type" | "name" | "content" | "ttl" | "proxied" | "priority" | "comment" | "data">;
+export const show = (r: CopyRecord) => `${r.type} ${r.name} ${r.content}${r.priority !== undefined && r.priority !== null ? ` (${r.priority})` : ""}${r.proxied ? " proxied" : ""}`;
+export const keyOf = (r: CopyRecord) => {
   const content = r.type === "TXT" ? txtText(r.content) : String(r.content || "").toLowerCase().replace(/\.$/, "");
   return [r.type, r.name.toLowerCase(), content, r.type === "MX" ? (r.priority ?? "") : ""].join("|");
 };
+
+/** Records added to a zone of the registrar account as they are (proxied,
+ *  TTL, priority, comment): copyDns and Use Firmkit DNS (domain-dns-move.ts). */
+export async function addRecords(env: Env, zoneId: string, add: CopyRecord[]): Promise<{ added: string[]; failed: string[] }> {
+  const added: string[] = [];
+  const failed: string[] = [];
+  for (const r of add) {
+    const body = {
+      type: r.type,
+      name: r.name,
+      ttl: r.ttl || 1,
+      ...(r.data ? { data: r.data } : { content: r.content }),
+      ...(["A", "AAAA", "CNAME"].includes(r.type) ? { proxied: !!r.proxied } : {}),
+      ...(typeof r.priority === "number" ? { priority: r.priority } : {}),
+      ...(r.comment ? { comment: String(r.comment).slice(0, 100) } : {})
+    };
+    const a = await addDns(env, zoneId, body as Omit<DnsRecord, "id">);
+    if (a.ok) added.push(show(r));
+    else failed.push(`${show(r)}: ${a.error?.message || a.status}`);
+  }
+  return { added, failed };
+}
 
 /** Why a source record isn't copied, or null. */
 function notCopied(r: DnsRecord, domain: string): string | null {
@@ -270,22 +292,7 @@ export async function copyDns(env: Env, b: Record<string, unknown>): Promise<Out
   }
   const z = await zoneFor(env, domain);
   if (!z.ok) return { ok: false, error: `The zone couldn't be made in the registrar account: ${z.error}`, status: 502 };
-  const added: string[] = [];
-  const failed: string[] = [];
-  for (const r of add) {
-    const body = {
-      type: r.type,
-      name: r.name,
-      ttl: r.ttl || 1,
-      ...(r.data ? { data: r.data } : { content: r.content }),
-      ...(["A", "AAAA", "CNAME"].includes(r.type) ? { proxied: !!r.proxied } : {}),
-      ...(typeof r.priority === "number" ? { priority: r.priority } : {}),
-      ...(r.comment ? { comment: String(r.comment).slice(0, 100) } : {})
-    };
-    const a = await addDns(env, z.id, body as Omit<DnsRecord, "id">);
-    if (a.ok) added.push(show(r));
-    else failed.push(`${show(r)}: ${a.error?.message || a.status}`);
-  }
+  const { added, failed } = await addRecords(env, z.id, add);
   const after = await findRegistrarZone(env, domain);
   const zone = after.ok && after.zone ? after.zone : { id: z.id, status: z.status };
   return {

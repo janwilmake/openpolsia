@@ -37,6 +37,8 @@ import { moveText } from "../capabilities/domains/domain-move";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
 import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/domains/domain-catchall";
+import { dnsMoveView, getDnsMove, startDnsMove } from "../capabilities/domains/domain-dns-move";
+import { getDomain } from "tldts";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
@@ -202,7 +204,10 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   // The catch-all of the domain (domain-catchall.ts): every subdomain to one app
   const c = (await companyCatchalls(ctx.db, ctx.companyId)).filter((x) => zones.has(x.zone) || host.endsWith("." + x.zone)).map(catchallView)[0];
   const catchAll = c && { ...c, status: c.live ? `live: every subdomain of ${c.zone} (one level) goes to ${c.app}` : `not live yet${c.problem ? `: ${c.problem}` : ""} (we retry by ourselves)` };
-  if (!addresses.length && !wildcards.length && !mail && !catchAll) {
+  // Use Firmkit DNS (domain-dns-move.ts): the move of the domain's DNS here
+  const moveRow = await getDnsMove(ctx.db, getDomain(host) || host);
+  const dnsMove = moveRow && moveRow.company_id === ctx.companyId ? dnsMoveView(moveRow) : undefined;
+  if (!addresses.length && !wildcards.length && !mail && !catchAll && !dnsMove) {
     const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
     return {
       domain: host,
@@ -216,6 +221,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     addresses,
     ...(wildcards.length ? { wildcard: wildcards } : {}),
     ...(catchAll ? { catchAll } : {}),
+    ...(dnsMove ? { firmkitDns: dnsMove } : {}),
     ...(mail ? { email: mail } : {}),
     note:
       (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
@@ -307,12 +313,24 @@ export function mcpDashboardTools(ctx: ToolContext) {
         bare: z.boolean().default(true).describe("example.com itself (redirects to www when www is ticked)"),
         preview: z.boolean().default(false),
         wildcard: z.boolean().default(false).describe('"*": apps on subdomains without a step for the founder'),
-        email: z.boolean().default(false).describe("Email on the domain (website only); setupMailDomain does the same with a chosen address")
+        email: z.boolean().default(false).describe("Email on the domain (website only); setupMailDomain does the same with a chosen address"),
+        firmkitDns: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Only this: move the DNS of a domain registered elsewhere to Firmkit. We make its zone, copy the records public DNS shows (MX, SPF, DKIM, DMARC, www, usual names, the addresses connected here) and answer with 2 nameservers: the founder sets those at the registrar, nothing else changes. Once active (minutes to a day) the domain is the company's here: the catch-all (assignDomain *.example.com) works on it. Asked again: the status"
+          )
       }),
-      execute: async ({ app, domain, www, bare, preview, wildcard, email }) => {
+      execute: async ({ app, domain, www, bare, preview, wildcard, email, firmkitDns }) => {
         if (!ctx.env) return noEnv;
         const p = await planOf(ctx);
         if (!p.eligible) return p.refusal;
+        if (firmkitDns) {
+          const m = await startDnsMove(ctx.env, ctx.companyId, domain, { actor: ctx.runBy || "chat" });
+          if (!m.ok) return { error: m.error };
+          const { ok: _ok, ...rest } = m;
+          return rest;
+        }
         const name = cleanAppName(app);
         if (!name) return { error: "Unknown app name." };
         if (name !== MAIN_APP && !ctx.apps?.hasApp(name)) return { error: `There is no app called ${name}.` };

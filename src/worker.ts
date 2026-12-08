@@ -39,6 +39,7 @@ import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
 import { catchallTarget, catchallTick } from "./capabilities/domains/domain-catchall";
+import { dnsMoveTick } from "./capabilities/domains/domain-dns-move";
 import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
 import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
@@ -397,6 +398,8 @@ const worker = {
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       // Catch-alls (domain-catchall.ts): settings not at Cloudflare yet, removals, zones no longer the company's
       ctx.waitUntil(catchallTick(env).catch((e) => console.log("catch-all tick failed", String(e).slice(0, 120))));
+      // Use Firmkit DNS (domain-dns-move.ts): pending zones turned active become the company's
+      ctx.waitUntil(dnsMoveTick(env).catch((e) => console.log("dns move tick failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesActive(env).then((on) => (on ? domainSalesTick(env) : undefined)).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
