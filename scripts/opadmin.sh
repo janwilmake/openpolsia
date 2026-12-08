@@ -13,6 +13,12 @@
 #
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
+#   scripts/opadmin.sh runtimes
+#       app versions per runtime in all companies (moves those on insecure or
+#       retired runtimes first); a kept runtime with 0 can be retired
+#   scripts/opadmin.sh runtime-upgrade <company> <app> [--force] [--path /x ...]
+#       an app to the current runtime after its check (GET "/" and each --path
+#       answer the same on both runtimes); --force skips the check
 #   scripts/opadmin.sh domains-unclaimed                 registrations without a row here
 #   CF_SOURCE_TOKEN=... scripts/opadmin.sh copy-dns <domain> [--apply]
 #       a zone's records from another account into the registrar account (dry run first)
@@ -105,6 +111,36 @@ case "${1:-}" in
     if [ $raw = 1 ]; then echo "$out"; else
       echo "$out" | jq -r 'if .error then "Error: \(.error)" elif (.lines | length) == 0 then "No log lines" else .lines[] | [.at, .level, (.status // "" | tostring), .text] | map(tostring) | map(select(. != "")) | join("  ") end' 2>/dev/null || echo "$out"
     fi ;;
+  runtimes)
+    kept=$(api GET /admin/api/runtimes)
+    echo "$kept" | jq -r '"current \(.current), baseline \(.baseline), kept: \(.kept | join(" "))" + (if (.insecure | length) > 0 then ", insecure: \(.insecure | keys | join(" "))" else "" end)'
+    after=""; total='{}'; moved='{}'; failed=0; companies=0
+    while :; do
+      page=$(api POST /admin/api/runtimes/count "$(jq -cn --arg a "$after" '{after: $a, limit: 100}')")
+      echo "$page" | jq -e .versions >/dev/null 2>&1 || { echo "Error: $page" >&2; exit 1; }
+      total=$(jq -cn --argjson t "$total" --argjson p "$(echo "$page" | jq -c .versions)" '$t as $a | reduce ($p | to_entries[]) as $e ($a; .[$e.key] += $e.value)')
+      moved=$(jq -cn --argjson t "$moved" --argjson p "$(echo "$page" | jq -c .moved)" '$t as $a | reduce ($p | to_entries[]) as $e ($a; .[$e.key] += $e.value)')
+      failed=$((failed + $(echo "$page" | jq '.failed | length')))
+      companies=$((companies + $(echo "$page" | jq .companies)))
+      after=$(echo "$page" | jq -r '.next // empty')
+      [ -n "$after" ] || break
+    done
+    echo "$companies companies, $failed not reached"
+    echo "$kept" | jq -r --argjson t "$total" '.kept[] as $k | "  \($k)  \($t[$k] // 0) versions" + (if ($t[$k] // 0) == 0 and $k != .current and $k != .baseline then "  (can be retired)" else "" end)'
+    [ "$moved" = '{}' ] || echo "moved to the current runtime: $moved" ;;
+  runtime-upgrade)
+    [ $# -ge 3 ] || { echo "Usage: $0 runtime-upgrade <company> <app> [--force] [--path /x ...]" >&2; exit 1; }
+    company="$2"; app="$3"; shift 3
+    force=false; paths='[]'
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --force) force=true ;;
+        --path) paths=$(jq -cn --argjson p "$paths" --arg x "${2:-/}" '$p + [$x]'); shift ;;
+        *) echo "Unknown option $1" >&2; exit 1 ;;
+      esac
+      shift
+    done
+    api POST "/admin/api/company/$(enc "$company")/apps/$(enc "$app")/runtime" "$(jq -cn --argjson f "$force" --argjson p "$paths" '{force: $f} + (if ($p | length) > 0 then {paths: $p} else {} end)')" ;;
   domains-unclaimed)
     api GET /admin/api/domains/unclaimed ;;
   copy-dns)

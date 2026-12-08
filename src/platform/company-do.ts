@@ -324,6 +324,21 @@ export class CompanyDO extends DurableObject<Env> {
   /** The apps' monthly budget, set from the admin API only (founders have no
    *  field for it): lower than the plan's default, or above it up to $500
    *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
+  /** Admin: the app versions per runtime (runtimes/index.ts), after moving
+   *  those on an insecure or retired runtime to the current one. */
+  async appRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> {
+    if (!this.hasApps()) return { runtimes: {}, moved: {} };
+    await this.ensureInit();
+    return this.apps.settleRuntimes();
+  }
+
+  /** Admin: move an app to the current runtime after its check (apps.ts upgradeRuntime). */
+  async appUpgradeRuntime(app: string, opts: { force?: boolean; paths?: string[] } = {}): Promise<Record<string, unknown>> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    await this.ensureInit();
+    return this.apps.upgradeRuntime(String(app), { force: opts?.force === true, paths: Array.isArray(opts?.paths) ? opts.paths.map(String) : undefined });
+  }
+
   async appSetBudget(value: unknown, force = false): Promise<{ usage: UsageStatus } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();

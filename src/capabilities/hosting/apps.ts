@@ -215,7 +215,6 @@ import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, TRIAL_SITES_DOMAIN, onPlatformDomai
 import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "../../platform/brand";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "../../platform/slugs";
 import {
-  RUNTIME_VERSION,
   KV_CLASS,
   KV_LIMITS,
   QUEUE_CLASS,
@@ -231,9 +230,7 @@ import {
   SIGNUP_HEADER,
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
-  wrapperSource,
   exportedClasses,
-  runtimeModuleSource,
   servableFiles,
   readOnlyQueryError,
   isServerModule,
@@ -241,6 +238,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./app-runtime";
+import { RUNTIMES, runtimeFor, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -752,7 +750,10 @@ export function ensureAppTables(sql: any) {
     ["app_script_run", "obj", "TEXT"],
     // What the version's wrangler config and openpolsia.json add (app-config.ts:
     // assets, Durable Object bindings, vars); NULL: deployed before, served as then
-    ["app_version", "config", "TEXT"]
+    ["app_version", "config", "TEXT"],
+    // The runtime (app-runtime.ts, runtimes/index.ts) it was deployed with
+    // and runs on; NULL: deployed before runtimes were recorded (BASELINE_RUNTIME)
+    ["app_version", "runtime", "TEXT"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -883,6 +884,8 @@ interface VersionRow {
   created_at: string;
   /** app-config.ts AppConfig as JSON (a preview version's; NULL before) */
   config?: string | null;
+  /** The runtime it runs on (runtimes/index.ts runtimeFor); NULL: the baseline */
+  runtime?: string | null;
 }
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -1267,6 +1270,8 @@ export interface AppsHostOptions {
   onAppMailPaused?: (reason: string) => void;
   /** A newsletter was approved (newsletter.ts): the alarm sends it */
   onNewsletterQueued?: () => void;
+  /** The app runtimes (runtimes/index.ts); tests give their own */
+  runtimes?: RuntimeRegistry;
 }
 
 export interface AppView {
@@ -2728,7 +2733,8 @@ export class CompanyApps {
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
     const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
-    if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson) {
+    // (a preview on an older runtime is deployed again: deploys get the current one)
+    if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson && this.runtimeOf(current).id === this.runtimes.current) {
       const out: Record<string, unknown> = {
         name,
         kind,
@@ -2756,7 +2762,7 @@ export class CompanyApps {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at, config) VALUES (?, ?, 'preview', ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at, config, runtime) VALUES (?, ?, 'preview', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       kind,
@@ -2766,7 +2772,8 @@ export class CompanyApps {
       bytes,
       JSON.stringify(sizes),
       now,
-      configJson
+      configJson,
+      this.runtimes.current
     );
     for (const f of stored) this.sql.exec("INSERT INTO app_file (version_id, path, content) VALUES (?, ?, ?)", id, f.path, f.content);
     // Re-read the app row: another deploy may have created it meanwhile
@@ -2834,7 +2841,7 @@ export class CompanyApps {
         : {}),
       previewUrl: this.address(name, slug, "preview", this.app(name)?.preview_token),
       previewNote: "The preview address is secret: give it only to the founder.",
-      version: { id, created_at: now, files: files.length, bytes }
+      version: { id, created_at: now, files: files.length, bytes, runtime: this.runtimes.current }
     };
     // Free: say what the trial adds before the agent builds around it (an
     // AI model in the visitor's browser, a key in the page)
@@ -2850,24 +2857,27 @@ export class CompanyApps {
     };
   }
 
-  /** Make a preview version live: a production version that points at it.
-   *  Synchronous, so nothing can change in between. */
-  private makeLive(name: string, v: VersionRow): string {
+  /** Make a preview version live: a production version that points at it,
+   *  on its runtime. (upgradeRuntime: `v` may be a live version, `runtime`
+   *  the one the copy runs on.) Synchronous, so nothing can change in
+   *  between. */
+  private makeLive(name: string, v: VersionRow, runtime?: string): string {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config, runtime) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       v.kind,
       v.hash,
-      v.id,
+      v.source_version || v.id,
       v.has_app_class,
       v.file_count,
       v.bytes,
       v.files,
       now,
-      v.config ?? null
+      v.config ?? null,
+      runtime ?? v.runtime ?? null
     );
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", id, name);
     this.prune(name);
@@ -3452,6 +3462,116 @@ export class CompanyApps {
     return row ? row.content : null;
   }
 
+  // ----- Runtimes (runtimes/index.ts; the rules: app-runtime.ts) -----
+
+  private get runtimes(): RuntimeRegistry {
+    return this.o.runtimes || RUNTIMES;
+  }
+
+  /** The runtime a version runs on: the one it was deployed with, or the
+   *  current one when that is insecure or no longer kept. */
+  private runtimeOf(v: Pick<VersionRow, "runtime">) {
+    return runtimeFor(this.runtimes, v.runtime);
+  }
+
+  private runtimesSettled = false;
+
+  /** Versions on an insecure or no longer kept runtime are moved to the
+   *  current one in the table (they run on it already: runtimeOf), with a
+   *  log line per runtime. Once per instance (record), and for the admin's
+   *  count. Returns the versions per runtime, and how many moved. */
+  async settleRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> {
+    const companyId = await this.o.companyId();
+    const reg = this.runtimes;
+    const runtimes: Record<string, number> = {};
+    const moved: Record<string, number> = {};
+    for (const r of [...this.sql.exec("SELECT runtime, COUNT(*) AS n FROM app_version GROUP BY runtime")] as { runtime: string | null; n: number }[]) {
+      const rt = runtimeFor(reg, r.runtime);
+      const n = Number(r.n) || 0;
+      runtimes[rt.id] = (runtimes[rt.id] || 0) + n;
+      if (!rt.moved) continue;
+      if (r.runtime === null) this.sql.exec("UPDATE app_version SET runtime = ? WHERE runtime IS NULL", rt.id);
+      else this.sql.exec("UPDATE app_version SET runtime = ? WHERE runtime = ?", rt.id, r.runtime);
+      moved[rt.from!] = (moved[rt.from!] || 0) + n;
+      if (rt.moved === "insecure") console.warn(`apps: runtime ${rt.from} is insecure (${reg.insecure[rt.from!]}): ${n} versions of company ${companyId} moved to ${rt.id}`);
+      else console.error(`apps: runtime ${rt.from} isn't kept any more: ${n} versions of company ${companyId} moved to ${rt.id}`);
+    }
+    this.runtimesSettled = true;
+    return { runtimes, moved };
+  }
+
+  /** GET paths of a worker version (one environment), as testApp sends
+   *  them: status and the error, if any. upgradeRuntime's check. */
+  private async runtimeCheck(a: AppRow, env: AppEnv, v: VersionRow, paths: string[]): Promise<{ path: string; status: number; error?: string }[]> {
+    const out: { path: string; status: number; error?: string }[] = [];
+    const mask = await this.masker();
+    for (const path of paths) {
+      try {
+        const res = await this.runWorker(a, env, v, new Request(`https://${a.name}.openpolsia.internal${path}`), undefined, undefined, "runtime check: ");
+        await res.body?.cancel().catch(() => {});
+        out.push({ path, status: res.status });
+      } catch (e) {
+        // The app threw (runCaptured), or its sandbox didn't load
+        out.push({ path, status: 0, error: mask(String((e as Error)?.message || e)).slice(0, 200) });
+      }
+    }
+    return out;
+  }
+
+  /** Move an app to the current runtime (admin, opadmin.sh runtime-upgrade).
+   *  The preview: its paths (GET, default "/") run on its runtime and then
+   *  on the current one, and it moves only when every path answers the
+   *  same status (else it stays). The live version: when it is that
+   *  preview's, the tested preview goes live again (a new live version on
+   *  the current runtime: rollbackApp goes back); when live has other
+   *  files than the preview, only with force. force: no check (a security
+   *  fix). Static apps run no code: they just move. */
+  async upgradeRuntime(name: string, opts: { force?: boolean; paths?: string[] } = {}): Promise<Record<string, unknown>> {
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a) return { error: noApp(name) };
+    const cur = this.runtimes.current;
+    const paths = [...new Set((opts.paths?.length ? opts.paths : ["/"]).filter((p) => typeof p === "string" && p.startsWith("/") && p.length <= 500))].slice(0, 10);
+    if (!paths.length) return { error: 'paths are paths of the app, e.g. ["/", "/api/health"].' };
+    const out: Record<string, unknown> = { name, runtime: cur };
+    let prev = this.version(a.preview_version);
+    if (prev && this.runtimeOf(prev).id !== cur) {
+      const from = this.runtimeOf(prev).id;
+      const stored = prev.runtime ?? null;
+      const check = !opts.force && prev.kind === "worker";
+      const before = check ? await this.runtimeCheck(a, "preview", prev, paths) : [];
+      // Synchronous from the re-read to the move: the preview it tested
+      const still = this.app(name);
+      if (!still || still.preview_version !== prev.id) return { error: `${name} changed while its runtime was checked; try again.` };
+      this.sql.exec("UPDATE app_version SET runtime = ? WHERE id = ?", cur, prev.id);
+      this.changed();
+      prev = this.version(prev.id)!;
+      if (check) {
+        const after = await this.runtimeCheck(a, "preview", prev, paths);
+        const failed = after.filter((r, i) => r.status !== before[i].status || (r.error && !before[i].error));
+        if (failed.length) {
+          this.sql.exec("UPDATE app_version SET runtime = ? WHERE id = ?", stored, prev.id);
+          this.changed();
+          console.warn(`apps: runtime upgrade of ${name} to ${cur} failed its check: ${JSON.stringify(failed).slice(0, 300)}`);
+          return { error: `On ${cur} the preview answers differently, so ${name} stays on ${from}.`, before, after };
+        }
+        out.check = after;
+      }
+      out.preview = { from, to: cur };
+    }
+    const live = this.version(this.app(name)?.production_version ?? null);
+    if (live && this.runtimeOf(live).id !== cur) {
+      const from = this.runtimeOf(live).id;
+      if (prev && live.source_version === prev.id) this.makeLive(name, prev);
+      else if (opts.force) this.makeLive(name, live, cur);
+      else return { ...out, error: `Live isn't the current preview, so it wasn't checked and stays on ${from}: promoteApp puts the preview (on ${cur}) live, or force: true moves live without a check.` };
+      console.log(`apps: ${name} live moved from runtime ${from} to ${cur}${opts.force ? " (forced)" : ""}`);
+      out.live = { from, to: cur };
+    }
+    if (!out.preview && !out.live) return { ...out, upToDate: true };
+    return out;
+  }
+
   /** The sandbox id (Worker Loader) of a version: one sandbox per company,
    *  app, environment, version content, plan, runtime, secrets and payment
    *  key. Preview and live never share memory, a plan change gets new
@@ -3474,7 +3594,7 @@ export class CompanyApps {
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** A version's sandbox without its bindings: its modules (behind the
@@ -3487,6 +3607,8 @@ export class CompanyApps {
     const paths = new Set(files.map((f) => f.path));
     const config = this.configOf(v);
     const meta = this.metaOf(v);
+    // The version's own runtime (runtimes/index.ts): its wrapper and helper module
+    const runtime = this.runtimeOf(v).build;
     for (const f of files) {
       // A file a built copy replaces (app-build.ts) isn't loaded
       if (supersededBy(f.path, paths)) continue;
@@ -3507,13 +3629,13 @@ export class CompanyApps {
     }
     // The helper module (serveFiles, handleSignup), only when imported
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
-      modules[RUNTIME_MODULE] = { js: runtimeModuleSource(servableFiles(files)) };
+      modules[RUNTIME_MODULE] = { js: runtime.runtimeModuleSource(servableFiles(files)) };
     }
     // Every worker app runs behind a wrapper (log capture for all; for its
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2, queues: config?.queues }) };
+    modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2, queues: config?.queues }) };
     if (script) modules[script.path] = { js: script.source };
     const secretEnv = await this.appSecretValues(name, this.secretsOf(v));
     // STRIPE_KEY and friends (an app that asks for "stripe" can't also
@@ -3590,6 +3712,7 @@ export class CompanyApps {
     // (read from D1 at most once a minute)
     await this.phoneKey().catch(() => null);
     await this.accountSecrets().catch(() => null);
+    if (!this.runtimesSettled) await this.settleRuntimes().catch((e) => console.error("apps: runtimes not settled", String(e).slice(0, 200)));
     const tier = await this.tier();
     const companyId = await this.o.companyId();
     let used = 0;
