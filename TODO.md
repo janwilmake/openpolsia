@@ -16,7 +16,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 | Microsoft | account 189418403 (on hold), developer token, Entra app, adapter; API user karsens@outlook.com (Super Admin); paused live test passed 8 Dec, twice (campaign, ad group, ad) | advertiser identity verification (Jan); Aggregator role later |
 | TikTok | Business Center | developer review (waiting); then the Marketing API app and adapter (Claude) |
 
-- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay); the BV's VAT number (Jan). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
+- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay; Meta and Snapchat have the BV's card, only the VAT number NL870221140B01 left to enter). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
 - [ ] **By 20 Dec**: approve [ads-terms-draft.md](research/ads-terms-draft.md) and the 30-day notice (Jan); Jan's "Before the first real euro" list in [ads-legal.md](research/ads-legal.md) (KvK activity, W–BV agreement, Stripe Tax on the BV, Snap's written OK to resell); `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
 - [ ] **By 31 Dec**: `ADS` open to every paid company, low caps for new companies; TikTok as soon as access comes.
 
