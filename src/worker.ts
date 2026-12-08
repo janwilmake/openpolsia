@@ -10,6 +10,7 @@ import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
+import { MOVE_KIT_PATH, moveKitResponse } from "./capabilities/hosting/move-kit";
 import { handleAdmin } from "./platform/admin";
 import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
@@ -516,6 +517,10 @@ const worker = {
     // The logo as PNG (stores, home screens; logo.ts)
     const logo = logoResponse(url.pathname);
     if (logo) return logo;
+    // The move kit for an old Cloudflare Worker (importAppData from
+    // "durable-object", uploadSecretLink names): public, this host's origin
+    // in it (secret links go only there; move-kit.ts)
+    if (url.pathname === MOVE_KIT_PATH && (request.method === "GET" || request.method === "HEAD")) return moveKitResponse(url.origin);
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser (mcpPageWanted) signed in gets its connected agents, signed

@@ -135,7 +135,9 @@ export function fakeStorage() {
       if (typeof key === "string") kv.set(key, structuredClone(value));
       else for (const [k, v] of Object.entries(key)) kv.set(k, structuredClone(v));
     },
-    async delete(key: string) {
+    // One key (true when it was there) or many (how many were there), as the runtime does
+    async delete(key: string | string[]) {
+      if (Array.isArray(key)) return key.filter((k) => kv.delete(k)).length;
       return kv.delete(key);
     },
     async list(o: { start?: string; startAfter?: string; limit?: number; prefix?: string } = {}) {

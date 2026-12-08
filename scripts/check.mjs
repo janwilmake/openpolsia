@@ -17,7 +17,8 @@ const TESTS = {
   analytics: ["analytics-test"],
   "app-auth": ["app-auth-test"], // Sign in with Google for apps: the broker, Google mocked, the token at the gateway, the helper end to end, email links
   "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
-  "app-wrangler": ["app-wrangler-test", "app-bindings-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers
+  "app-wrangler": ["app-wrangler-test", "app-bindings-test", "do-import-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers; do-import-test: the move kit on the old worker, Durable Object data and secrets moved here
+  "do-import": ["do-import-test"], // the move kit (move-kit.ts) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
