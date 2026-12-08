@@ -153,7 +153,7 @@ import { platformCall, getAccount, recordManualDelivery, type StripeMode } from 
 import { filesCleanupPending, ScopedFiles } from "../files/files";
 import { importKvFromCloudflare, importKvFromFile, importR2FromCloudflare, ImportError, HEX32, IMPORT_LIMITS, type KvEntry } from "./app-import";
 import { DO_IMPORT_LIMITS, exportBaseError, exportRequest, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
-import { MOVE_KIT_PATH, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
+import { MOVE_KIT_INSTALL, MOVE_KIT_WIRING, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -5571,17 +5571,16 @@ export class CompanyApps {
       }
     }
 
-    const kit = input.origin ? `${input.origin}${MOVE_KIT_PATH}` : `${MOVE_KIT_PATH} on the host of this connection`;
     if (!input.exportUrl) {
       return {
         ...head,
         setup: [
-          `In the old worker's repo, next to its entry file: curl -sS -o firmkit-move.js ${input.origin ? kit : "<this connection's host>" + MOVE_KIT_PATH}. Wire it as its notes say: firmkitRoute(request, env) first in the worker's fetch; firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none).`,
+          `In the old worker's repo: ${MOVE_KIT_INSTALL}. Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch); and firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none). Its README has the details.`,
           `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only.`,
           "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: what its constructor stores then makes the import need \"replace\": true.",
           `importAppData {"from": "durable-object", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]}: the names the old code passes to idFromName. Names not known: "list": true (a Cloudflare token with Workers Scripts Read, accountId, script) gives the ids; import "ids" then.`,
           `The last changes: deploy the old worker with --var FIRMKIT_FREEZE:1 (writes get 503; skip its crons while set), importAppData again with "onlyChanged": true (only objects whose data changed are copied again), then put the domain on this app (setupDomain). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
-          `After the switch: remove firmkit-move.js and the secret there (wrangler secret delete ${MOVE_TOKEN_SECRET}), and deleteSecret ${MOVE_TOKEN_SECRET} here.`
+          `After the switch: npm rm firmkit-move and its wiring, and the secret there (wrangler secret delete ${MOVE_TOKEN_SECRET}), and deleteSecret ${MOVE_TOKEN_SECRET} here.`
         ],
         secrets: `The worker's own secret values move with the kit too: uploadSecretLink {"names": [...]} gives one link per name and the request to send to the old worker's /__firmkit/secrets. Third-party keys: better make new ones at the provider and paste them with uploadSecretLink.`
       };
@@ -5591,7 +5590,7 @@ export class CompanyApps {
     const tokenName = String(input.tokenSecret || MOVE_TOKEN_SECRET);
     if (secretNameError(tokenName)) return { error: `tokenSecret ${JSON.stringify(tokenName).slice(0, 70)} isn't a secret name.` };
     const token = (await readSecret(tokenName)).trim();
-    if (!token) return { error: `No secret ${tokenName}: make the move kit's token (${kit}, step 1) and set it there (wrangler secret put) and here (uploadSecretLink {"name": "${tokenName}"}), then call again.` };
+    if (!token) return { error: `No secret ${tokenName}: make the move kit's token (importAppData {"from": "durable-object"} without exportUrl, step 2) and set it there (wrangler secret put) and here (uploadSecretLink {"name": "${tokenName}"}), then call again.` };
     // Not a company's app on its own domain here either
     try {
       const own = await this.o.env.DB?.prepare("SELECT 1 FROM custom_domain WHERE hostname = ?").bind(new URL(base.base).hostname).first();
@@ -6124,7 +6123,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "for the binding of that name in the app's wrangler config (kv_namespaces, r2_buckets). from \"cloudflare\": the founder's own account, with a read-only API token the founder pastes with uploadSecretLink (secret CLOUDFLARE_IMPORT_TOKEN, or tokenSecret; never ask for it in chat; deleteSecret after), and accountId plus namespaceId (KV) or bucket (R2, default the config's bucket_name). " +
         `KV values come as text (Cloudflare's bulk read has no binary: export binary values with base64 into a file). from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
         "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data). " +
-        "from \"durable-object\": a Durable Object binding's objects (their SQLite tables and storage keys), which Cloudflare can't read from outside: the old worker runs the move kit (call without exportUrl for the steps: a file it downloads, a token on both sides, wrangler deploy), then each object named in objects (the names it gives idFromName) or ids (list: true lists them, with a Cloudflare token with Workers Scripts Read) is copied, emptied here first, and checked. " +
+        "from \"durable-object\": a Durable Object binding's objects (their SQLite tables and storage keys), which Cloudflare can't read from outside: the old worker runs the move kit (call without exportUrl for the steps: npm i firmkit-move, a token on both sides, wrangler deploy), then each object named in objects (the names it gives idFromName) or ids (list: true lists them, with a Cloudflare token with Workers Scripts Read) is copied, emptied here first, and checked. " +
         "Final delta: FIRMKIT_FREEZE on the old worker, then onlyChanged: true copies only objects whose data changed since their last import; then switch the domain. " +
         "An object here with data of its own (not imported, written by the app since, or the old worker has none) is never emptied unless replace: true; the answer lists what an import emptied (wiped).",
       inputSchema: z.object({

@@ -14,7 +14,7 @@
 //   document or a company file; IMPORT_LIMITS.fileEntries entries a call.
 //
 // - from "durable-object": do-import.ts (the old worker runs the move kit,
-//   move-kit.ts, since Durable Object storage isn't readable from outside).
+//   packages/firmkit-move, since Durable Object storage isn't readable from outside).
 //
 // Each answer has `cursor` while there is more: call again with it. Writes
 // go through the namespace's object (its write guard, limits and metering)

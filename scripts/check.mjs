@@ -21,7 +21,8 @@ const TESTS = {
   "app-wrangler": ["app-wrangler-test", "app-bindings-test", "app-queues-test", "do-import-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers; app-queues-test: queues (producers, consumers, retries, the dead-letter queue); do-import-test: the move kit on the old worker, Durable Object data and secrets moved here
   "app-queues": ["app-queues-test"], // also in app-wrangler
   "do-import-workerd": ["do-import-workerd-test"], // the import's schema checks and MOVE_IMPORT_OP's phases in workerd itself (Miniflare, headless)
-  "do-import": ["do-import-test"], // the move kit (move-kit.ts) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing; also in app-wrangler
+  "firmkit-move": ["packages/firmkit-move"], // the move kit's npm package, its own tests in workerd (Miniflare): the token, the export pages and types, the digest, the freeze, secrets only to Firmkit's sites
+  "do-import": ["do-import-test"], // the move kit (packages/firmkit-move) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing; also in app-wrangler
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
@@ -90,6 +91,12 @@ const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
 try {
   for (const test of TESTS[name]) {
+    // A package of its own (packages/<name>): its tests as they are (node --test)
+    if (test.startsWith("packages/")) {
+      const r = spawnSync(process.execPath, ["--test"], { stdio: "inherit", cwd: join(root, test) });
+      if (r.status !== 0) failed = true;
+      continue;
+    }
     const out = join(dir, test + ".mjs");
     await build({
       entryPoints: [join(root, `scripts/${test}.ts`)],
