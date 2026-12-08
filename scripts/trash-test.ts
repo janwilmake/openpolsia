@@ -787,7 +787,8 @@ await test("no card approves a deletion: deleteApp and deleteRepo make none, and
   const { c } = await appCompany();
   try {
     assert.ok(!("delete_app" in c.apps.cardActions()) && !("promote_app" in c.apps.cardActions()));
-    assert.deepEqual(Object.keys(c.apps.cardActions()).sort(), ["allow_script_without_undo", "restore_app_db"]);
+    // The app cards that exist (a newsletter send is approved by its card too); none deletes or promotes
+    assert.deepEqual(Object.keys(c.apps.cardActions()).sort(), ["allow_script_without_undo", "newsletter_send", "newsletter_send:rejected", "restore_app_db"]);
   } finally {
     c.cleanup();
   }
