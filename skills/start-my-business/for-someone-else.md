@@ -12,19 +12,20 @@ The founder (here: the maker) starts a business for another person: a client, a 
 
 What is set up in the maker's name stays theirs, and it blocks the handover. Live payments and a domain go in the other person's name, or wait for them:
 
-- Live payments: never `setupPayments` without `for` (Stripe would verify the maker in person). With the maker's yes: first `members` action "invite" with the other person's email (exactly their Google account's, Gmail with its dots, an address they read outside OpenPolsia: not a company address here). Then `setupPayments` with `for` {email, name}: after the maker approves the card, we email them Stripe's verification; the account and payouts are theirs, the maker never sees their details, and they move with the handover. Until then the maker runs the shop (prices, refunds, checkout). Test mode is fine meanwhile.
+- Live payments: never `setupPayments` without `for` (Stripe would verify the maker in person). With the maker's yes: first `members` action "invite" with the other person's email (as member, or as owner if the maker wants to hand it over now; exactly their Google account's, Gmail with its dots, an address they read outside OpenPolsia: not a company address here). Then `setupPayments` with `for` {email, name}: after the maker approves the card, we email them Stripe's verification; the account and payouts are theirs, the maker never sees their details, and they move with the handover. Until then the maker runs the shop (prices, refunds, checkout). Test mode is fine meanwhile.
 - A domain bought here (the buy link of `checkDomain`): on the page, under "Whose name is the domain in?", choose "The client's" and fill in their details and their own email (the registrar emails them to confirm). It moves with the handover; their card pays the renewals from then on. In the maker's name it blocks. Or use the free address.
 - Social accounts stay with whoever connected them: the new owner connects their own (`connectSocial`) after the handover.
 - Never make an account, sign in or accept terms or a consent screen for them, and never fill in Stripe's form for them: each person does that themselves. A domain's registrant details: only the ones they gave for it.
 
 ## The handover
 
-When the maker says so:
+When the maker says so: `members` action "invite" with role "owner" and the other person's email. One step:
 
-1. `members` action "invite" with the other person's email. We email them a link; they join signed in with Google as that email (7 days).
-2. `members` action "transfer" with the same email. They accept on the emailed link, signed in (7 days). Nothing changes until they do. The answer says what moves; when it lists blockers, say them plainly.
-3. The plan: on the maker's free plan the company moves at once (the free plan's limits). On the maker's Company plan it needs a free slot on the new owner's own Company plan first (the link sends them there).
-4. The maker stays an admin to keep helping. To leave: `members` action "remove" with the maker's own email.
+1. We email them a link (7 days). They sign in with Google as that email and accept: they own the company and the maker is an admin, at once. Nothing changes until they accept.
+2. The answer says what moves (plan, wallet, live payments, domains); the email and the page say it to them too. When it lists blockers, say them plainly.
+3. The plan: on the maker's free plan the company moves at once (the free plan's limits). On the maker's Company plan it moves only into a free slot of the new owner's own Company plan (the link sends them to billing first; until then it keeps running on the maker's plan).
+4. One handover at a time. `members` action "revoke" with their email withdraws it. Someone already in the team: the same call makes it a transfer; they accept the same way.
+5. The maker stays an admin to keep helping. To leave: `members` action "remove" with the maker's own email.
 
 ## After the handover
 
@@ -38,6 +39,6 @@ Fill it in and show the maker; they send it themselves:
 
 ## Limits
 
-- The transfer waits while live payments are set up or a domain was bought here in the maker's name; then only support can disconnect or move them. In the other person's name they move, but only to the Google account of exactly that email.
+- The handover waits while live payments are set up or a domain was bought here in the maker's name; then only support can disconnect or move them. In the other person's name they move, but only to the Google account of exactly that email.
 - Each step needs the other person's own Google account of that email.
 - What the company's apps used until the handover is paid from the maker's wallet; from the next month, the new owner's.

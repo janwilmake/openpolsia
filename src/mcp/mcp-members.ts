@@ -4,7 +4,7 @@
 //
 // members actions: list (anyone in the company), activity (who did what:
 // the owner and admins everyone's, a member their own; audit.ts), invite and revoke (admins:
-// members; the owner: admins too), remove (admins remove members, the owner
+// members; the owner: admins and owners too), remove (admins remove members, the owner
 // anyone, anyone themselves: leave), role and transfer, cancelTransfer (the
 // owner). Every write is noted in the company's log with who did it.
 //
@@ -14,9 +14,14 @@
 // them a member, while the inviter is still owner or admin and a seat is
 // free. Their own agent then sees the company in listCompanies.
 //
-// /transfer/<token>: the owner proposed a member as the new owner; only
-// that person, signed in, can accept (7 days). What moves (also in the PR
-// and research/multiplayer-and-team.md):
+// The handover, two ways, one at a time per company, one batch at the end
+// (members.ts handOver), the same page (handoverPage):
+// - invite with role "owner" (the owner only; a client who isn't in the
+//   team yet): /invite/<token>; accepting makes them the owner and the
+//   inviter an admin at once. Someone in the team already: a transfer.
+// - /transfer/<token>: the owner proposed a member as the new owner; only
+//   that person, signed in, can accept (7 days).
+// What moves (also in the PR and research/multiplayer-and-team.md):
 // - The company, its apps, documents, email, domains connected to it, repos,
 //   files, secrets and cards: they are the company's, nothing to move.
 // - The plan: the company leaves the old owner's plan (their slot frees)
@@ -72,10 +77,15 @@ import {
   TRANSFER_TTL_MS,
   acceptInvite,
   atLeast,
+  cancelHandover,
   companyPeople,
+  completeOwnerInvite,
   completeTransfer,
   deleteMember,
+  insertTransfer,
+  isInviteRole,
   isMemberRole,
+  openHandover,
   openInvites,
   openTransfer,
   roleOf,
@@ -107,14 +117,15 @@ export const MEMBERS_TOOL: McpToolDef = {
   name: "members",
   description:
     `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). Seats are free, up to ${MEMBERS_MAX} people besides the owner. ` +
-    `action "list": people, open invites, a transfer waiting. "activity": who changed what, newest first (each change through an agent, a link or a page, a year; the owner and admins see everyone's, a member their own; email: one person's; did: one tool or event; done: only what went through; before: the next page's cursor). "invite" (email, role: member or admin; admins invite members, the owner admins too): we email them a link, the answer has it too; only their own Google account of that email can join with it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. "revoke" (email): withdraws an open invite. "remove" (email): takes someone out (your own email: leave); their social accounts are disconnected. "role" (email, role): the owner makes someone admin or member. ` +
-    `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block. "cancelTransfer". Only on the founder's word: invites email people and a transfer gives the company away. company: slug or id (default: this session's).`,
+    `action "list": people, open invites, a transfer waiting. "activity": who changed what, newest first (each change through an agent, a link or a page, a year; the owner and admins see everyone's, a member their own; email: one person's; did: one tool or event; done: only what went through; before: the next page's cursor). "invite" (email, role: member, admin or owner; admins invite members, the owner admins too): we email them a link, the answer has it too; only their own Google account of that email can join with it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. ` +
+    `role "owner" (the owner only): the handover in one step, e.g. a company built for a client: they accept on the link and own it, the founder stays as an admin. Someone in the team already: the same as transfer. One handover open at a time. "revoke" (email): withdraws an open invite (also an owner invite, or a transfer to them). "remove" (email): takes someone out (your own email: leave); their social accounts are disconnected. "role" (email, role: member or admin): the owner makes someone admin or member. ` +
+    `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer (of an owner invite too) says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block. "cancelTransfer": withdraws the open handover. Only on the founder's word: invites email people and a handover gives the company away. company: slug or id (default: this session's).`,
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ["list", "activity", "invite", "revoke", "remove", "role", "transfer", "cancelTransfer"] },
       email: { type: "string", description: "The person's email (invite, revoke, remove, role, transfer; activity: only theirs)" },
-      role: { type: "string", enum: ["member", "admin"], description: "invite (default member) and role" },
+      role: { type: "string", enum: ["member", "admin", "owner"], description: "invite (default member; owner: the handover) and role (member or admin)" },
       did: { type: "string", description: "activity: only this tool or event (e.g. deployApp, card.approve)" },
       done: { type: "boolean", description: "activity: only what went through (no refused or failed calls)" },
       before: { type: "number", description: "activity: older than this cursor (the last answer's next)" },
@@ -130,6 +141,72 @@ const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ er
 const article = (r: Role) => (r === "admin" ? "an admin" : r === "owner" ? "the owner" : "a member");
 const NOT_ON = "Teams aren't switched on yet. Try again later.";
 const mask = (email: string) => email.replace(/^(.)[^@]*(@.*)$/, "$1***$2");
+/** An owner invite, in list and in invite's answer */
+const HANDOVER_INVITE = "invited as owner (handover)";
+
+// ---------- What a handover moves, in words (the tool's answer, the email, the page) ----------
+
+type HandoverPlan = Awaited<ReturnType<typeof transferPlan>>;
+type HandoverCarries = Awaited<ReturnType<typeof transferCarries>>;
+/** What needs the Company plan (paywall.ts), for "what stops" */
+const PLAN_ONLY = "apps with code, their databases, scheduled jobs and the phone";
+
+/** The plan, for the old owner (from) or the new one (you). The plan's rules
+ *  themselves: members.ts transferPlan and the SQL next to it. */
+function planLine(p: HandoverPlan, to: "owner" | "new", from: string, origin: string): string {
+  if (to === "owner") {
+    if (p.paidNow && p.slot) return "It leaves the founder's plan (a slot frees) and takes a free slot of the new owner's.";
+    if (p.paidNow) return `It is on the founder's paid plan: the new owner needs a free slot on their own plan first (the link says how). Until they accept it keeps running here; nothing stops.`;
+    if (p.slot) return "It leaves the founder's account and takes a free slot of the new owner's Company plan.";
+    if (p.subscribed) return `It leaves the founder's account for the new owner's Company plan, paused until they add a company slot (${PLAN_ONLY} wait until then).`;
+    return `It leaves the founder's account and takes the new owner's plan (free plan: its limits). On the free plan ${PLAN_ONLY} stop until they subscribe.`;
+  }
+  if (p.paidNow && p.slot) return "It takes a slot of your Company plan; theirs frees.";
+  if (p.paidNow) return `It is on ${from}'s Company plan and moves only into a free company slot of yours: ${p.subscribed ? "add one" : "subscribe"} at ${billingUrl(origin)} first. Until then nothing moves; it keeps running on their plan.`;
+  if (p.slot) return "It moves to your Company plan.";
+  if (p.subscribed) return `It moves to your plan, paused until you add a company slot (${PLAN_ONLY} wait until then).`;
+  return `It moves to your account on the free plan: ${PLAN_ONLY} need the Company plan (${billingUrl(origin)}).`;
+}
+
+/** Live payments: whether they come along (blockers were checked before). */
+function paymentsLine(c: HandoverCarries, to: "owner" | "new"): string {
+  if (to === "owner")
+    return c.payments === "live"
+      ? "Test mode stays. Live payments are in their name already (they verified with Stripe through our link): they stay on, nothing changes at Stripe; the owner's live powers move to them."
+      : c.payments === "pending"
+        ? "Test mode stays. Live payments: the Stripe link we emailed them stays theirs to finish."
+        : "Test mode stays. Live payments are set up by the new owner in their own name (setupPayments).";
+  return c.payments === "live"
+    ? "Live payments are in your name already (you verified with Stripe): they stay on."
+    : c.payments === "pending"
+      ? "Live payments: finish Stripe's verification on the link we emailed you."
+      : "Live payments: you set them up in your own name (setupPayments).";
+}
+
+/** What moves, for the old owner (the tool's answer). */
+function movesForOwner(p: HandoverPlan, c: HandoverCarries, origin: string) {
+  return {
+    plan: planLine(p, "owner", "", origin),
+    wallet: "Usage so far is booked to the founder's wallet. The rest of this month: the included amount only. From next month: the new owner's wallet pays its phone and app usage.",
+    payments: paymentsLine(c, "owner"),
+    ...(c.domains.length
+      ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Your card is no longer charged for renewals: we ask them to add theirs before the renewal date (else auto-renew turns off then, with notice).` }
+      : {}),
+    you: "You stay in the team as an admin; the new owner can change that."
+  };
+}
+
+/** What moves, for the new owner (the email and the page), one line each. */
+function movesForNew(p: HandoverPlan, c: HandoverCarries, from: string, origin: string): string[] {
+  return [
+    "Its apps, documents, email, domains, files and repos stay as they are.",
+    planLine(p, "new", from, origin),
+    `From next month your wallet pays its phone and app usage above what's included; until then ${from}'s.`,
+    paymentsLine(c, "new"),
+    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals go on your card from now on: add one on the domains page before the renewal date.`] : []),
+    `${from === "the owner" ? "The owner" : from} stays as an admin to keep helping; to remove them, ask your AI (members remove with their email).`
+  ];
+}
 
 type Stub = {
   teamNote(text: string): Promise<void>;
@@ -175,7 +252,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       company: view,
       you: role,
       people: people.map((p) => ({ email: p.email, name: p.name, role: p.role, since: p.since.slice(0, 10) })),
-      ...(invites.length ? { invites: invites.map((i) => ({ email: i.email, role: i.role, expiresAt: new Date(i.expires_at).toISOString() })) } : {}),
+      ...(invites.length ? { invites: invites.map((i) => ({ email: i.email, role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString() })) } : {}),
       ...(transfer ? { transfer: { to: people.find((p) => p.user_id === transfer.to_user)?.email ?? null, expiresAt: new Date(transfer.expires_at).toISOString() } } : {}),
       seats: { used: people.length - 1 + invites.length, max: MEMBERS_MAX, price: "free" },
       ...(on ? {} : { note: NOT_ON })
@@ -216,17 +293,118 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!on) return fail(NOT_ON);
   const email = typeof a.email === "string" ? a.email.trim().toLowerCase() : "";
   const wantRole = a.role === undefined ? undefined : a.role;
-  if (wantRole !== undefined && !isMemberRole(wantRole)) return fail('role: "member" or "admin"');
+  if (wantRole !== undefined && !isInviteRole(wantRole)) return fail('role: "member", "admin" or (invite only) "owner"');
   if (action !== "cancelTransfer" && (!email || email.length > 254 || !EMAIL.test(email))) return fail("email: the person's email address.");
   const person: MemberRow | undefined = people.find((p) => p.email.toLowerCase() === email);
   const by = `${me.email}`;
+  const meLabel = me.name ? `${me.name} (${me.email})` : me.email;
+  const days = INVITE_TTL_MS / 86400_000;
+
+  /** The handover email: what moves, the link, who may use it. */
+  const handoverMail = (to: string, url: string, plan: HandoverPlan, carries: HandoverCarries) => ({
+    to,
+    subject: `Take over ${c.name}?`,
+    text: [
+      "Hi,",
+      "",
+      `${meLabel} wants to hand ${c.name} over to you on OpenPolsia: you would own it.`,
+      "",
+      "What moves to you:",
+      ...movesForNew(plan, carries, me.name || me.email, state.origin).map((l) => `- ${l}`),
+      "",
+      `Review and accept: ${url}`,
+      "",
+      `Sign in with Google as ${to}. The link works ${TRANSFER_TTL_MS / 86400_000} days. Nothing changes until you accept.`,
+      "",
+      "Don't know them? Ignore this email.",
+      "",
+      "OpenPolsia"
+    ].join("\n")
+  });
+
+  /** One handover at a time: the open one (other than to this email), in words, or null. */
+  const otherHandover = async (): Promise<string | null> => {
+    const h = await openHandover(db, c.id);
+    if (!h) return null;
+    if (h.kind === "invite") return h.email === email ? null : `An owner invite to ${h.email} is open: one handover at a time. revoke (their email) or cancelTransfer withdraws it.`;
+    const to = people.find((p) => p.user_id === h.toUser)?.email ?? "someone";
+    return to === email ? null : `A transfer to ${to} waits: one handover at a time. cancelTransfer withdraws it.`;
+  };
+
+  /** transfer, and invite with role owner for someone in the team already */
+  const proposeTransfer = async (p: MemberRow): Promise<McpCallAnswer> => {
+    if (p.role === "owner") return fail(p.user_id === userId ? "You own it already." : "They own it already.");
+    const busy = await otherHandover();
+    if (busy) return fail(busy);
+    const blockers = await transferBlockers(db, c.id, p.user_id);
+    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${p.email}'s.`, { blockers });
+    const carries = await transferCarries(db, c.id, p.user_id);
+    if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
+    const token = randomToken("opxf_");
+    const now = Date.now();
+    if (!(await insertTransfer(db, { companyId: c.id, tokenHash: await hashOf("transfer", token), fromUser: userId, toUser: p.user_id }, now))) {
+      return fail((await otherHandover()) || "Another handover opened just now: list shows it.");
+    }
+    const url = state.origin + TRANSFER_PATH + token;
+    const plan = await transferPlan(db, c.id, p.user_id);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, plan, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
+    waitUntil(teamNote(env, c.id, `${by} proposed ${p.email} as the new owner.`));
+    return answer({
+      proposed: p.email,
+      ...(action === "invite" ? { already: `${p.email} is in the team already (${p.role}): this is a transfer.` } : {}),
+      url,
+      expiresAt: new Date(now + TRANSFER_TTL_MS).toISOString(),
+      emailed,
+      moves: movesForOwner(plan, carries, state.origin),
+      note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Nothing changes until they accept, signed in. cancelTransfer withdraws it.`
+    });
+  };
+
+  /** invite with role owner: the handover in one step, for someone not in the team */
+  const inviteOwner = async (): Promise<McpCallAnswer> => {
+    const busy = await otherHandover();
+    if (busy) return fail(busy);
+    // Someone with an account already: their plan, and their verified email
+    const known = await db.prepare(`SELECT id FROM "user" WHERE lower(email) = ? AND emailVerified = 1`).bind(email).first<{ id: string }>().catch(() => null);
+    const blockers = await transferBlockers(db, c.id, known?.id ?? null, email);
+    if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${email}'s.`, { blockers });
+    const carries = await transferCarries(db, c.id, known?.id ?? null, email);
+    if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
+    if (!(await reserveDailyLimit(db, `team_invite_user:${userId}`, INVITES_PER_USER_DAY))) return fail(`Limit: ${INVITES_PER_USER_DAY} invites a day. Try again tomorrow (UTC).`);
+    if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} handovers a day. Try again tomorrow (UTC).`);
+    const token = randomToken("opiv_");
+    const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
+    const now = Date.now();
+    if (!(await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: "owner", invitedBy: userId }, now))) {
+      return fail((await otherHandover()) || `"${c.name}" has ${MEMBERS_MAX} people besides the owner (with open invites), the most for now: remove someone or revoke an invite first.`);
+    }
+    const url = state.origin + INVITE_PATH + token;
+    const plan = await transferPlan(db, c.id, known?.id ?? null);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, plan, carries), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
+    waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
+    return answer({
+      invited: email,
+      role: HANDOVER_INVITE,
+      url,
+      expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
+      emailed,
+      moves: movesForOwner(plan, carries, state.origin),
+      note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only their Google account of ${email} can accept it; then they own "${c.name}" and you are an admin, at once. Nothing changes until then. revoke (their email) withdraws it.`
+    });
+  };
 
   switch (action) {
     case "invite": {
       const r = wantRole ?? "member";
+      if (r === "owner") {
+        if (role !== "owner") return fail(`Only the owner hands "${c.name}" over (invite with role owner): you are ${article(role)}.`);
+        return person ? proposeTransfer(person) : inviteOwner();
+      }
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can invite people to "${c.name}": you are ${article(role)}.`);
       if (r === "admin" && role !== "owner") return fail("Only the owner invites admins. Invite them as a member; the owner can make them an admin (role).");
       if (person) return fail(`${email} is in "${c.name}" already, as ${article(person.role)}.`);
+      const handover = await openHandover(db, c.id);
+      if (handover?.kind === "invite" && handover.email === email) return fail(`${email} has an owner invite open (handover). revoke (their email) withdraws it first.`);
       if (!(await reserveDailyLimit(db, `team_invite:${c.id}`, INVITES_PER_DAY))) return fail(`Limit: ${INVITES_PER_DAY} invites a day for this company. Try again tomorrow (UTC).`);
       if (!(await reserveDailyLimit(db, `team_invite_user:${userId}`, INVITES_PER_USER_DAY))) return fail(`Limit: ${INVITES_PER_USER_DAY} invites a day. Try again tomorrow (UTC).`);
       const token = randomToken("opiv_");
@@ -235,7 +413,6 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!made) return fail(`"${c.name}" has ${MEMBERS_MAX} people besides the owner (with open invites), the most for now: remove someone or revoke an invite first.`);
       const url = state.origin + INVITE_PATH + token;
       const brand = await companyBrand(db, c.id);
-      const days = INVITE_TTL_MS / 86400_000;
       const emailed = await sendPlatformEmail(
         env.RESEND_API_KEY,
         {
@@ -244,7 +421,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
           text: [
             "Hi,",
             "",
-            `${me.name ? `${me.name} (${me.email})` : me.email} invited you to work on ${c.name} on OpenPolsia, as ${article(r)}.`,
+            `${meLabel} invited you to work on ${c.name} on OpenPolsia, as ${article(r)}.`,
             "",
             `Join: ${url}`,
             "",
@@ -272,7 +449,23 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "revoke": {
       if (!atLeast(role, "admin")) return fail(`Only an admin or the owner can withdraw invites: you are ${article(role)}.`);
       const open = (await openInvites(db, c.id)).find((i) => i.email === email);
+      // A transfer to them (an owner invite to someone in the team): the same as cancelTransfer
+      if (!open && person) {
+        const t = await openTransfer(db, c.id);
+        if (t?.to_user === person.user_id) {
+          if (role !== "owner") return fail("Only the owner withdraws a handover.");
+          await cancelHandover(db, c.id);
+          waitUntil(teamNote(env, c.id, `${by} withdrew the ownership transfer.`));
+          return answer({ revoked: email, cancelled: "transfer", note: "The link works no more." });
+        }
+      }
       if (!open) return fail(`No open invite for ${email}. list shows them.`);
+      if (open.role === "owner") {
+        if (role !== "owner") return fail("Only the owner withdraws an owner invite (handover).");
+        await cancelHandover(db, c.id);
+        waitUntil(teamNote(env, c.id, `${by} withdrew the owner invite (handover) of ${email}.`));
+        return answer({ revoked: email, role: HANDOVER_INVITE, note: "The link works no more; nothing moved." });
+      }
       if (open.role === "admin" && role !== "owner") return fail("Only the owner withdraws an admin's invite.");
       await db.prepare(`UPDATE company_invite SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`).bind(Date.now(), open.id).run();
       waitUntil(teamNote(env, c.id, `${by} withdrew the invite of ${email}.`));
@@ -300,6 +493,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "role": {
       if (role !== "owner") return fail(`Only the owner changes roles: you are ${article(role)}.`);
       if (!wantRole) return fail('role: "member" or "admin"');
+      if (!isMemberRole(wantRole)) return fail('role: "member" or "admin". To make them the owner: transfer (or invite with role owner).');
       if (!person) return fail(`${email} isn't in "${c.name}". list shows who is.`);
       if (person.role === "owner") return fail("That's the owner: to hand the company over, use transfer.");
       if (person.role === wantRole) return answer({ email, role: wantRole, note: "Unchanged." });
@@ -310,78 +504,20 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
     case "transfer": {
       if (role !== "owner") return fail(`Only the owner hands "${c.name}" over: you are ${article(role)}.`);
-      if (!person) return fail(`${email} isn't in "${c.name}": invite them first (they accept, then transfer).`);
-      if (person.role === "owner") return fail("They own it already.");
-      const blockers = await transferBlockers(db, c.id, person.user_id);
-      if (blockers.length) return fail(`Not yet: something here is in someone else's name than ${person.email}'s.`, { blockers });
-      const carries = await transferCarries(db, c.id, person.user_id);
-      if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
-      const token = randomToken("opxf_");
-      const now = Date.now();
-      await db
-        .prepare(`INSERT OR REPLACE INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(c.id, await hashOf("transfer", token), userId, person.user_id, new Date(now).toISOString(), now + TRANSFER_TTL_MS)
-        .run();
-      const url = state.origin + TRANSFER_PATH + token;
-      const plan = await transferPlan(db, c.id, person.user_id);
-      const emailed = await sendPlatformEmail(
-        env.RESEND_API_KEY,
-        {
-          to: person.email,
-          subject: `Take over ${c.name}?`,
-          text: [
-            "Hi,",
-            "",
-            `${me.name ? `${me.name} (${me.email})` : me.email} wants to hand ${c.name} over to you on OpenPolsia: you would be its owner, and its plan and billing would be yours.`,
-            "",
-            `Review and accept: ${url}`,
-            "",
-            `Signed in as ${person.email}. The link works ${TRANSFER_TTL_MS / 86400_000} days.`,
-            "",
-            "OpenPolsia"
-          ].join("\n"),
-          brand: await companyBrand(db, c.id)
-        },
-        `team-transfer:${c.id}:${now}`
-      ).catch(() => false);
-      waitUntil(teamNote(env, c.id, `${by} proposed ${person.email} as the new owner.`));
-      return answer({
-        proposed: person.email,
-        url,
-        expiresAt: new Date(now + TRANSFER_TTL_MS).toISOString(),
-        emailed,
-        moves: {
-          plan: plan.paidNow
-            ? plan.slot
-              ? "It leaves the founder's plan (a slot frees) and takes a free slot of the new owner's."
-              : "It is on the founder's paid plan: the new owner needs a free slot on their own plan first (the link says how). Until they accept it keeps running here."
-            : "It leaves the founder's account and takes the new owner's plan (free plan: its limits).",
-          wallet: "Usage so far is booked to the founder's wallet. The rest of this month: the included amount only. From next month: the new owner's wallet.",
-          payments:
-            carries.payments === "live"
-              ? "Test mode stays. Live payments are in their name already (they verified with Stripe through our link): they stay on, nothing changes at Stripe; the owner's live powers move to them."
-              : carries.payments === "pending"
-                ? "Test mode stays. Live payments: the Stripe link we emailed them stays theirs to finish."
-                : "Test mode stays. Live payments are set up by the new owner in their own name (setupPayments).",
-          ...(carries.domains.length
-            ? { domains: `${carries.domains.join(", ")}: registered in their name, so they come along. Your card is no longer charged for renewals: we ask them to add theirs before the renewal date (else auto-renew turns off then, with notice).` }
-            : {}),
-          you: "You stay in the team as an admin; the new owner can change that."
-        },
-        note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Nothing changes until they accept, signed in. cancelTransfer withdraws it.`
-      });
+      if (!person) return fail(`${email} isn't in "${c.name}": invite them with role owner (the handover in one step).`);
+      return proposeTransfer(person);
     }
 
     case "cancelTransfer": {
       if (role !== "owner") return fail(`Only the owner can do this: you are ${article(role)}.`);
-      const gone = await db.prepare(`DELETE FROM company_transfer WHERE company_id = ? RETURNING to_user`).bind(c.id).first<{ to_user: string }>();
-      if (!gone) return fail("No transfer waits.");
-      waitUntil(teamNote(env, c.id, `${by} withdrew the ownership transfer.`));
+      if (!(await cancelHandover(db, c.id))) return fail("No handover waits (no transfer, no owner invite).");
+      waitUntil(teamNote(env, c.id, `${by} withdrew the ownership handover.`));
       return answer({ cancelled: true });
     }
   }
   return fail("Unknown action.");
 }
+
 
 // ---------- The pages ----------
 
@@ -439,6 +575,19 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => "error" as const);
   if (verified === "error") return pageOf("Try again", "Something went wrong on our side. Try again in a minute.", 503);
   if (!verified?.v) return switchPage("Email not verified", `Your sign-in doesn't prove ${user.email} is yours.`);
+  // An owner invite: the handover, only while its inviter is still the owner
+  if (row.role === "owner") {
+    if (mine === "owner") return pageOf(`${row.name} is yours`, connect);
+    if ((await roleOf(env.DB, row.company_id, row.invited_by)) !== "owner") return pageOf("Invite withdrawn", "Whoever invited you no longer owns this company. Ask for a new invite.", 410);
+    return handoverPage(request, env, ctx, url, {
+      companyId: row.company_id,
+      name: row.name,
+      from: row.inviter || "the owner",
+      user,
+      complete: () => completeOwnerInvite(env.DB, hash, user.id),
+      detail: { invite: true }
+    });
+  }
   if (mine) return pageOf(`You're in ${row.name}`, `As ${article(mine)}. ${connect}`);
   const inviterRole = await roleOf(env.DB, row.company_id, row.invited_by);
   // An admin invite stays valid only while its inviter is the owner
@@ -482,49 +631,58 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
   if (!t || t.to_user !== user.id) return pageOf("Unknown link", "This link doesn't exist anymore, or it is for another account.", 404);
   if (t.expires_at <= Date.now()) return pageOf("Link expired", "Ask the owner to propose it again.", 410);
   if (t.owner !== t.from_user || (await roleOf(env.DB, t.company_id, user.id)) === null) return pageOf("Not anymore", "The company changed hands or you left it in the meantime.", 410);
-  const blockers = await transferBlockers(env.DB, t.company_id, user.id);
+  return handoverPage(request, env, ctx, url, {
+    companyId: t.company_id,
+    name: t.name,
+    from: t.from_email || "the owner",
+    user,
+    complete: () => completeTransfer(env.DB, t.company_id, hash, user.id),
+    detail: {}
+  });
+}
+
+/** The handover's page, both ways (a transfer, an owner invite), once the
+ *  link is theirs and open: what blocks it, the plan's slot (else billing
+ *  first), what moves (GET), the move (POST: members.ts handOver, then
+ *  afterTransfer). */
+async function handoverPage(
+  request: Request,
+  env: Env,
+  ctx: Pick<ExecutionContext, "waitUntil">,
+  url: URL,
+  v: { companyId: string; name: string; from: string; user: { id: string; email: string; name: string | null }; complete: () => Promise<{ fromUser: string } | null>; detail: Record<string, unknown> }
+): Promise<Response> {
+  const { companyId, name, from, user } = v;
+  const blockers = await transferBlockers(env.DB, companyId, user.id);
   if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
-  const plan = await transferPlan(env.DB, t.company_id, user.id);
-  const carries = await transferCarries(env.DB, t.company_id, user.id);
+  const plan = await transferPlan(env.DB, companyId, user.id);
+  const carries = await transferCarries(env.DB, companyId, user.id);
   if (plan.paidNow && !plan.slot) {
-    return pageOf(`Take over ${t.name}?`, `It is on ${t.from_email || "the owner"}'s Company plan. To take it over without a pause, your plan needs a free company slot.`, 200, {
+    return pageOf(`Take over ${name}?`, `It is on ${from}'s Company plan. To take it over without a pause, your plan needs a free company slot. Until then nothing moves; it keeps running on their plan.`, 200, {
       box: `${plan.subscribed ? "Add a company to your plan" : "Subscribe"} at ${billingUrl(url.origin)}, then open this link again.`
     });
   }
   if (request.method === "GET") {
-    return pageOf(`Take over ${t.name}?`, `${t.from_email || "Its owner"} hands it over to you, ${user.email}.`, 200, {
-      points: [
-        "Its apps, documents, email, domains, files and repos stay as they are.",
-        plan.paidNow ? "It takes a slot of your Company plan; theirs frees." : plan.subscribed ? "It moves to your plan." : "It moves to your account on the free plan (its limits apply).",
-        "Your wallet pays its usage above what's included from next month.",
-        carries.payments === "live"
-          ? "Live payments are in your name already (you verified with Stripe): they stay on."
-          : carries.payments === "pending"
-            ? "Live payments: finish Stripe's verification on the link we emailed you."
-            : "Live payments: you set them up in your own name (setupPayments).",
-        ...(carries.domains.length
-          ? [`${carries.domains.join(", ")}: registered in your name. Renewals go on your card from now on: add one on the domains page before the renewal date.`]
-          : []),
-        `${t.from_email || "The old owner"} stays as an admin to keep helping; to remove them, ask your AI (members remove with their email).`
-      ],
-      button: { label: `Take over ${t.name}`, action: url.pathname }
+    return pageOf(`Take over ${name}?`, `${from === "the owner" ? "The owner" : from} hands it over to you, ${user.email}.`, 200, {
+      points: movesForNew(plan, carries, from, url.origin),
+      button: { label: `Take over ${name}`, action: url.pathname }
     });
   }
   // A live account nobody finished: dropped by the batch unless it was sent
   // to the new owner; then it is retired at Stripe too (below)
   const unfinished = await env.DB.prepare(`SELECT account_id FROM stripe_account WHERE company_id = ? AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0`)
-    .bind(t.company_id)
+    .bind(companyId)
     .first<{ account_id: string }>()
     .catch(() => null);
   // One batch: nothing moved when it fails
-  const done = await completeTransfer(env.DB, t.company_id, hash, user.id).catch((e) => {
-    console.error("transfer failed", String((e as Error)?.message || e).slice(0, 200));
+  const done = await v.complete().catch((e) => {
+    console.error("handover failed", String((e as Error)?.message || e).slice(0, 200));
     return "error" as const;
   });
   if (done === "error") return pageOf("Not done", "Something went wrong on our side and nothing moved. Try again in a minute.", 503);
   if (!done) return pageOf("Not done", "Something changed in the meantime: open the link again.", 409);
-  ctx.waitUntil(afterTransfer(env, t.company_id, t.name, done.fromUser, user));
-  ctx.waitUntil(recordAudit(env.DB, { companyId: t.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser }) }));
+  ctx.waitUntil(afterTransfer(env, companyId, name, done.fromUser, user));
+  ctx.waitUntil(recordAudit(env.DB, { companyId, kind: "user", actorId: user.id, label: user.email, via: "link", action: "transfer.accept", detail: JSON.stringify({ from: done.fromUser, ...v.detail }) }));
   if (unfinished) {
     ctx.waitUntil(
       env.DB.prepare(`SELECT 1 AS x FROM stripe_account WHERE account_id = ?`)
@@ -534,7 +692,7 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
         .catch(() => null)
     );
   }
-  return pageOf(`${t.name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team.");
+  return pageOf(`${name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team.");
 }
 
 /** After a transfer (the batch did the owner, roles, the company's details

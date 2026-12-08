@@ -694,7 +694,7 @@ export function stripeTools(c: StripeToolsContext) {
           ...(client
             ? {
                 liveInNameOf: client.verified
-                  ? `${client.email} (they verified with Stripe through the link we emailed them; we can't check who filled it in beyond that address). Stripe's form for more details goes to them: setupPayments with for {"email": "${client.email}"}. A transfer to the owner with this verified email keeps them (members transfer).`
+                  ? `${client.email} (they verified with Stripe through the link we emailed them; we can't check who filled it in beyond that address). Stripe's form for more details goes to them: setupPayments with for {"email": "${client.email}"}. A handover to the owner with this verified email keeps them (members invite with role owner).`
                   : `${client.email}: we emailed them the link to Stripe's verification; not done yet. setupPayments with for {"email": "${client.email}"} sends it again.`
               }
             : {}),
@@ -725,7 +725,7 @@ export function stripeTools(c: StripeToolsContext) {
     setupPayments: tool({
       description:
         `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in pendingApprovals that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell). ` +
-        `Building the business for a client (an agency, a friend)? Pass for {email, name} of the business's owner: once the founder approves the card, we email them the link to Stripe's verification (${SETUP_LINK_DAYS} days, a fresh Stripe link on every click), the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over to them (members transfer) with live payments on. Without for, the payments are the founder's own and stay with them.`,
+        `Building the business for a client (an agency, a friend)? Pass for {email, name} of the business's owner: once the founder approves the card, we email them the link to Stripe's verification (${SETUP_LINK_DAYS} days, a fresh Stripe link on every click), the payments are in their name from day 1, the founder never sees their details, and the company can later be handed over to them in one step (members invite with role owner) with live payments on. Without for, the payments are the founder's own and stay with them.`,
       inputSchema: z.object({
         country: z.string().describe("Two-letter country of the business (e.g. NL, DE, US): the founder's, or with for the client's; it can't change later. Ask when you don't know it."),
         for: z
@@ -764,7 +764,7 @@ export function stripeTools(c: StripeToolsContext) {
             {
               kind: "decision",
               title: `Take payments in ${name}'s name: we email them Stripe's verification`,
-              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (members transfer) with payments on. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}.`,
+              body: `We email ${who.email} a link to Stripe's verification (about ${ONBOARDING_MINUTES} minutes for them: name, date of birth, address, phone, bank account, what the business sells). The live payments and payouts are theirs; you don't see their details. You can hand the company over to them later (members invite with role owner) with payments on. OpenPolsia's fee is ${flatFeeOn(env) ? FEE_TEXT : "20% of the first €100 a month, less above (down to 5%)"}.`,
               payload: { country: cc, for: who.email, _for_email: who.email, ...(who.name ? { _for_name: who.name } : {}), _action: STRIPE_ONBOARD_ACTION }
             },
             "operator",

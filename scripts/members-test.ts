@@ -33,7 +33,7 @@ import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
 import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
 import { INVITE_PATH, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
-import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeTransfer, forgetMembers, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
+import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
@@ -333,7 +333,7 @@ await test("invite: the owner invites by email; we email the link; the answer ha
 await test("invite: a bad email, the owner, someone in already, a role that isn't one, a stranger's company: refused", async () => {
   assert.match((await tool(owner.token, "members", { action: "invite", email: "not an email", company: "acme" })).data.error, /email/);
   assert.match((await tool(owner.token, "members", { action: "invite", email: "owner@example.com", company: "acme" })).data.error, /already/);
-  assert.match((await tool(owner.token, "members", { action: "invite", email: "x@example.com", role: "owner", company: "acme" })).data.error, /role/);
+  assert.match((await tool(owner.token, "members", { action: "invite", email: "x@example.com", role: "boss", company: "acme" })).data.error, /role/);
   assert.equal((await tool(owner.token, "members", { action: "invite", email: "x@example.com", company: "dave-co" })).isError, true);
   assert.equal((await tool(owner.token, "members", { action: "invite", email: "x@example.com", extra: 1, company: "acme" } as any)).isError, true);
 });
@@ -775,7 +775,7 @@ let transferUrl = "";
 let ginaInvite = "";
 await test("transfer: only the owner, only to someone in the team; live payments or a domain bought here stop it", async () => {
   assert.match((await tool(bob.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" })).data.error, /Only the owner hands/);
-  assert.match((await tool(owner.token, "members", { action: "transfer", email: "stranger@example.com", company: "acme" })).data.error, /invite them first/);
+  assert.match((await tool(owner.token, "members", { action: "transfer", email: "stranger@example.com", company: "acme" })).data.error, /invite them with role owner/);
   main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, created_at, updated_at) VALUES ('c1', 'live', 'acct_live', 1, ?, ?)`).run(nowIso, nowIso);
   const live = await tool(owner.token, "members", { action: "transfer", email: "bob@example.com", company: "acme" });
   assert.equal(live.isError, true);
@@ -1057,6 +1057,264 @@ await test("in the client's name: an unfinished onboarding sent to the new owner
   assert.ok(await completeTransfer(DB, "c6", "t_c6", "u6"));
   assert.deepEqual(q(`SELECT company_id FROM stripe_account WHERE company_id IN ('c5', 'c6') AND mode = 'live'`), [{ company_id: "c5" }]);
   assert.deepEqual(q(`SELECT company_id FROM stripe_setup_link WHERE company_id IN ('c5', 'c6')`), [{ company_id: "c5" }]);
+});
+
+// ---------- The handover in one step: invite with role owner ----------
+// Hank and Ivy have no part in any company yet. Delta is on Olive's paid
+// plan (active), Echo isn't (inactive), Foxtrot for withdrawing. Bob is an
+// admin of Delta, Carol a member of Delta and Foxtrot.
+
+for (const [id, email, name] of [["u7", "hank@example.com", "Hank"], ["u8", "ivy@example.com", "Ivy"]]) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, name, email, nowIso, nowIso);
+}
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c7', 'u1', 'Delta', 'delta', 'describe', ?, 1)`).run(nowIso);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c8', 'u1', 'Echo', 'echo', 'describe', ?)`).run(nowIso);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c9', 'u1', 'Foxtrot', 'foxtrot', 'describe', ?)`).run(nowIso);
+main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c7', 'u2', 'admin', ?), ('c7', 'u3', 'member', ?), ('c9', 'u3', 'member', ?)`).run(nowIso, nowIso, nowIso);
+// The daily limits are checked above; here they'd only be in the way
+main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'team_%'`).run();
+const ivy = connect("u8");
+const ownerHash = (company: string) => q(`SELECT token_hash FROM company_invite WHERE company_id = ? AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL`, company)[0]?.token_hash;
+const ownerOf = (company: string) => q(`SELECT user_id FROM "company" WHERE id = ?`, company)[0].user_id;
+let hankInvite = "";
+let ivyInvite = "";
+
+await test("owner invite: only the owner; the answer and list say \"invited as owner (handover)\"; the email says what moves", async () => {
+  for (const who of [bob, carol]) {
+    const r = await tool(who.token, "members", { action: "invite", email: "hank@example.com", role: "owner", company: "delta" });
+    assert.equal(r.isError, true);
+    assert.match(r.data.error, /Only the owner hands "Delta" over/);
+  }
+  assert.match((await tool(owner.token, "members", { action: "role", email: "bob@example.com", role: "owner", company: "delta" })).data.error, /To make them the owner: transfer/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'c7'`)[0].n, 0);
+  mails.length = 0;
+  const r = await tool(owner.token, "members", { action: "invite", email: "Hank@Example.com", role: "owner", company: "delta" });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  assert.equal(r.data.invited, "hank@example.com");
+  assert.equal(r.data.role, "invited as owner (handover)");
+  assert.match(r.data.url, new RegExp(`^${ORIGIN}${INVITE_PATH}opiv_[A-Za-z0-9_-]{43}$`));
+  hankInvite = r.data.url;
+  assert.match(r.data.moves.plan, /needs a free slot on their own plan first.*nothing stops/);
+  assert.match(r.data.moves.wallet, /the new owner's wallet pays its phone and app usage/);
+  assert.match(r.data.moves.payments, /^Test mode stays\. Live payments are set up by the new owner/);
+  assert.match(r.data.moves.you, /You stay in the team as an admin/);
+  assert.match(r.data.note, /Only their Google account of hank@example\.com can accept it; then they own "Delta" and you are an admin, at once/);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "hank@example.com");
+  assert.equal(mails[0].subject, "Take over Delta?");
+  assert.ok(mails[0].text.includes(hankInvite), "the email has the link");
+  assert.match(mails[0].text, /What moves to you:\n- Its apps, documents, email, domains, files and repos stay as they are\./);
+  assert.match(mails[0].text, /\n- It is on Olive Owner's Company plan and moves only into a free company slot of yours: subscribe at https:\/\/openpolsia\.com\/billing first\. Until then nothing moves; it keeps running on their plan\./);
+  assert.match(mails[0].text, /\n- From next month your wallet pays its phone and app usage above what's included; until then Olive Owner's\./);
+  assert.match(mails[0].text, /\n- Live payments: you set them up in your own name/);
+  assert.match(mails[0].text, /\n- Olive Owner stays as an admin/);
+  assert.match(mails[0].text, /Sign in with Google as hank@example\.com\. The link works 7 days\. Nothing changes until you accept\./);
+  const list = await tool(owner.token, "members", { action: "list", company: "delta" });
+  assert.deepEqual(list.data.invites.map((i: any) => [i.email, i.role]), [["hank@example.com", "invited as owner (handover)"]]);
+  assert.equal(list.data.seats.used, 3, "it takes a seat: the old owner stays as an admin");
+  assert.ok(notes.some((n) => n.company === "c7" && n.text === "owner@example.com invited hank@example.com as the owner (handover)."));
+  assert.equal(ownerOf("c7"), "u1", "nothing moved");
+});
+
+await test("owner invite: one handover at a time; a member's invite can't replace it; the same email again replaces it", async () => {
+  assert.match((await tool(owner.token, "members", { action: "invite", email: "ivy@example.com", role: "owner", company: "delta" })).data.error, /An owner invite to hank@example\.com is open: one handover at a time/);
+  assert.match((await tool(owner.token, "members", { action: "transfer", email: "bob@example.com", company: "delta" })).data.error, /An owner invite to hank@example\.com is open/);
+  assert.match((await tool(owner.token, "members", { action: "invite", email: "bob@example.com", role: "owner", company: "delta" })).data.error, /An owner invite to hank@example\.com is open/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_transfer WHERE company_id = 'c7'`)[0].n, 0);
+  assert.match((await tool(bob.token, "members", { action: "invite", email: "hank@example.com", company: "delta" })).data.error, /hank@example\.com has an owner invite open/);
+  // The statements hold it too (two calls at once)
+  assert.equal(await insertInvite(DB, { id: "inv_x", tokenHash: "h_x", companyId: "c7", email: "ivy@example.com", role: "owner", invitedBy: "u1" }), false);
+  assert.equal(await insertInvite(DB, { id: "inv_y", tokenHash: "h_y", companyId: "c7", email: "hank@example.com", role: "member", invitedBy: "u2" }), false);
+  assert.equal(await insertInvite(DB, { id: "inv_z", tokenHash: "h_z", companyId: "c8", email: "ivy@example.com", role: "owner", invitedBy: "u2" }), false, "only by the owner");
+  assert.equal(await insertTransfer(DB, { companyId: "c7", tokenHash: "h_t", fromUser: "u1", toUser: "u2" }), false);
+  assert.equal(ownerHash("c7") !== undefined && q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'c7' AND revoked_at IS NULL`)[0].n, 1);
+  // An admin can't withdraw it
+  assert.match((await tool(bob.token, "members", { action: "revoke", email: "hank@example.com", company: "delta" })).data.error, /Only the owner withdraws an owner invite/);
+  // The same email again: a new link; the old one works no more
+  const again = await tool(owner.token, "members", { action: "invite", email: "hank@example.com", role: "owner", company: "delta" });
+  assert.equal(again.isError, false, JSON.stringify(again.data));
+  const old = await call(ORIGIN + new URL(hankInvite).pathname, { headers: { cookie: await sessionCookie("u7") } });
+  assert.equal(old.status, 410);
+  hankInvite = again.data.url;
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'c7' AND role = 'owner' AND revoked_at IS NULL`)[0].n, 1);
+});
+
+await test("owner invite: another account, an email Google didn't verify, or the member's Join can't take it", async () => {
+  const path = new URL(hankInvite).pathname;
+  const hash = ownerHash("c7");
+  const carolCookie = await sessionCookie("u3");
+  const page = await call(ORIGIN + path, { headers: { cookie: carolCookie } });
+  assert.equal(page.status, 403);
+  assert.match(await page.text(), /This invite is for h\*\*\*@example\.com/);
+  assert.equal((await call(ORIGIN + path, { method: "POST", headers: sameSite(carolCookie) })).status, 403);
+  // The batch checks the email itself, whatever the page did
+  assert.equal(await completeOwnerInvite(DB, hash, "u3"), null);
+  assert.equal(await acceptInvite(DB, hash, { id: "u7" }), false, "never as a member");
+  main.prepare(`UPDATE "user" SET emailVerified = 0 WHERE id = 'u7'`).run();
+  const unverified = await call(ORIGIN + path, { headers: { cookie: await sessionCookie("u7") } });
+  assert.equal(unverified.status, 403);
+  assert.match(await unverified.text(), /Email not verified/);
+  assert.equal(await completeOwnerInvite(DB, hash, "u7"), null);
+  main.prepare(`UPDATE "user" SET emailVerified = 1 WHERE id = 'u7'`).run();
+  assert.equal(ownerOf("c7"), "u1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id IN ('u7', 'u1') AND company_id = 'c7'`)[0].n, 0);
+});
+
+await test("owner invite: an expired link does nothing", async () => {
+  const hash = ownerHash("c7");
+  main.prepare(`UPDATE company_invite SET expires_at = ? WHERE token_hash = ?`).run(Date.now() - 1, hash);
+  const page = await call(ORIGIN + new URL(hankInvite).pathname, { headers: { cookie: await sessionCookie("u7") } });
+  assert.equal(page.status, 410);
+  assert.match(await page.text(), /Invite expired/);
+  assert.equal(await completeOwnerInvite(DB, hash, "u7"), null);
+  assert.equal(ownerOf("c7"), "u1");
+  assert.equal((await tool(owner.token, "members", { action: "list", company: "delta" })).data.invites, undefined, "not open anymore");
+  main.prepare(`UPDATE company_invite SET expires_at = ? WHERE token_hash = ?`).run(Date.now() + 86400_000, hash);
+});
+
+await test("owner invite: live payments or a domain in someone else's name block it: the invite, the page and the move", async () => {
+  // In the maker's own name: the invite itself is refused
+  main.prepare(`INSERT INTO stripe_account (company_id, mode, account_id, details_submitted, charges_enabled, created_at, updated_at) VALUES ('c8', 'live', 'acct_echo', 1, 1, ?, ?)`).run(nowIso, nowIso);
+  const r = await tool(owner.token, "members", { action: "invite", email: "ivy@example.com", role: "owner", company: "echo" });
+  assert.equal(r.isError, true);
+  assert.match(r.data.blockers[0], /Live payments are in Olive Owner's name/);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE company_id = 'c8'`)[0].n, 0);
+  // Verified in the client's name (her email; she has an account, or not): fine, they come along
+  main.prepare(`UPDATE stripe_account SET onboarding_for_email = 'ivy@example.com', onboarded_by_email = 'ivy@example.com' WHERE account_id = 'acct_echo'`).run();
+  const ok = await tool(owner.token, "members", { action: "invite", email: "ivy@example.com", role: "owner", company: "echo" });
+  assert.equal(ok.isError, false, JSON.stringify(ok.data));
+  assert.match(ok.data.moves.payments, /Live payments are in their name already/);
+  assert.match(ok.data.moves.plan, /takes the new owner's plan \(free plan: its limits\)\. On the free plan apps with code, their databases, scheduled jobs and the phone stop until they subscribe/);
+  assert.match(mails.at(-1)!.text, /- Live payments are in your name already/);
+  ivyInvite = ok.data.url;
+  // A domain bought in the maker's name after the invite: the page and the move stop
+  main.prepare(
+    `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES ('dr_e', 'echo.com', 'c8', 'u1', 1, 'registered', 0, 0, 0, 0, '{}', ?, ?, ?)`
+  ).run(nowIso, nowIso, nowIso);
+  const cookie = await sessionCookie("u8");
+  const page = await call(ORIGIN + new URL(ivyInvite).pathname, { headers: { cookie } });
+  assert.equal(page.status, 409);
+  assert.match(await page.text(), /echo\.com is registered in Olive Owner(&#39;|')s name/);
+  assert.equal(await completeOwnerInvite(DB, ownerHash("c8"), "u8"), null);
+  assert.equal(ownerOf("c8"), "u1");
+  main.prepare(`UPDATE domain_registration SET state = 'transferred_out' WHERE id = 'dr_e'`).run();
+});
+
+await test("owner invite accepted: a company not on a paid plan moves at once; she owns it, the inviter is an admin, the invite is used", async () => {
+  const path = new URL(ivyInvite).pathname;
+  const cookie = await sessionCookie("u8");
+  const page = await call(ORIGIN + path, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Take over Echo\?/);
+  assert.match(html, /owner@example\.com hands it over to you, ivy@example\.com\./);
+  assert.match(html, /It moves to your account on the free plan: apps with code, their databases, scheduled jobs and the phone need the Company plan/);
+  assert.match(html, /Live payments are in your name already/);
+  assert.match(html, /<button type="submit" class="primary">Take over Echo<\/button>/);
+  mails.length = 0;
+  owners.length = 0;
+  walletFinals.length = 0;
+  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  assert.equal(done.status, 200);
+  assert.match(await done.text(), /Echo is yours/);
+  assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c8'`)[0], { user_id: "u8", active: null });
+  assert.deepEqual(q(`SELECT user_id, role, invited_by FROM company_member WHERE company_id = 'c8'`), [{ user_id: "u1", role: "admin", invited_by: "u8" }]);
+  const inv = q(`SELECT accepted_by, accepted_at, revoked_at FROM company_invite WHERE company_id = 'c8' AND role = 'owner'`);
+  assert.equal(inv.length, 1);
+  assert.equal(inv[0].accepted_by, "u8");
+  assert.ok(inv[0].accepted_at && !inv[0].revoked_at);
+  assert.deepEqual(q(`SELECT account_id FROM stripe_account WHERE company_id = 'c8' AND mode = 'live'`), [{ account_id: "acct_echo" }], "live payments in her name stay on");
+  // The steps after the batch, as after a transfer
+  assert.deepEqual(owners, [{ company: "c8", email: "ivy@example.com" }]);
+  assert.deepEqual(walletFinals, ["c8"]);
+  assert.ok(mails.some((m) => m.to === "owner@example.com" && m.subject === "Echo is ivy@example.com's now"));
+  assert.ok(notes.some((n) => n.company === "c8" && n.text === "owner@example.com handed the company over to ivy@example.com; they are an admin now."));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE company_id = 'c8' AND action = 'transfer.accept' AND actor_id = 'u8' AND detail LIKE '%"invite":true%'`)[0].n, 1);
+  // Used: once
+  assert.equal(await completeOwnerInvite(DB, ownerHash("c8") ?? "none", "u8"), null);
+  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /You&#39;re in Echo|You're in Echo/);
+  // Her agent has the owner's rights; Olive's an admin's
+  doCalls.length = 0;
+  assert.equal((await tool(ivy.token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", company: "echo" })).isError, false);
+  assert.equal(doCalls[0].caller.role, "owner");
+  assert.match((await tool(owner.token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", company: "echo" })).data.error, /needs the owner/);
+  assert.equal((await tool(owner.token, "members", { action: "list", company: "echo" })).data.you, "admin");
+});
+
+await test("owner invite of a paid company: billing first, nothing moves; one failing step moves nothing; with a free slot the click moves it all at once", async () => {
+  const path = new URL(hankInvite).pathname;
+  const cookie = await sessionCookie("u7");
+  const hash = ownerHash("c7");
+  const html = await (await call(ORIGIN + path, { headers: { cookie } })).text();
+  assert.match(html, /on owner@example\.com(&#39;|')s Company plan/);
+  assert.match(html, /Until then nothing moves; it keeps running on their plan\./);
+  assert.match(html, /Subscribe at https:\/\/openpolsia\.com\/billing/);
+  assert.doesNotMatch(html, /<form/);
+  await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  assert.equal(await completeOwnerInvite(DB, hash, "u7"), null, "the batch holds the plan's rule too");
+  assert.equal(ownerOf("c7"), "u1");
+  main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u7', 'active', 1)`).run();
+  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /It takes a slot of your Company plan; theirs frees\./);
+  // An old transfer of Olive's (expired) goes with the handover
+  main.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c7', 'h_old', 'u1', 'u2', ?, ?)`).run(nowIso, Date.now() - 1);
+  // One statement of the batch fails: nothing at all moved
+  main.exec(`ALTER TABLE stripe_account_attempt RENAME TO stripe_account_attempt_x`);
+  const failed = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  main.exec(`ALTER TABLE stripe_account_attempt_x RENAME TO stripe_account_attempt`);
+  assert.equal(failed.status, 503);
+  assert.match(await failed.text(), /nothing moved/);
+  assert.equal(ownerOf("c7"), "u1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c7' AND user_id = 'u1'`)[0].n, 0);
+  assert.equal(ownerHash("c7"), hash, "the invite is still open");
+  const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
+  assert.match(await done.text(), /Delta is yours/);
+  assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c7'`)[0], { user_id: "u7", active: 1 });
+  assert.deepEqual(q(`SELECT user_id, role FROM company_member WHERE company_id = 'c7' ORDER BY user_id`), [
+    { user_id: "u1", role: "admin" },
+    { user_id: "u2", role: "admin" },
+    { user_id: "u3", role: "member" }
+  ]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_transfer WHERE company_id = 'c7'`)[0].n, 0);
+  assert.equal(await completeOwnerInvite(DB, hash, "u7"), null, "once");
+});
+
+await test("owner invite to someone in the team: a transfer; revoke with their email cancels it; cancelTransfer withdraws an owner invite; a changed owner withdraws it", async () => {
+  const r = await tool(owner.token, "members", { action: "invite", email: "carol@example.com", role: "owner", company: "foxtrot" });
+  assert.equal(r.isError, false, JSON.stringify(r.data));
+  assert.equal(r.data.proposed, "carol@example.com");
+  assert.match(r.data.already, /carol@example\.com is in the team already \(member\): this is a transfer\./);
+  assert.match(r.data.url, new RegExp(`^${ORIGIN}${TRANSFER_PATH}opxf_`));
+  assert.ok(r.data.moves.plan);
+  assert.equal((await tool(owner.token, "members", { action: "list", company: "foxtrot" })).data.transfer.to, "carol@example.com");
+  assert.match((await tool(owner.token, "members", { action: "invite", email: "hank@example.com", role: "owner", company: "foxtrot" })).data.error, /A transfer to carol@example\.com waits: one handover at a time/);
+  assert.match((await tool(owner.token, "members", { action: "invite", email: "owner@example.com", role: "owner", company: "foxtrot" })).data.error, /You own it already/);
+  const rv = await tool(owner.token, "members", { action: "revoke", email: "carol@example.com", company: "foxtrot" });
+  assert.equal(rv.isError, false, JSON.stringify(rv.data));
+  assert.equal(rv.data.cancelled, "transfer");
+  assert.equal((await call(ORIGIN + new URL(r.data.url).pathname, { headers: { cookie: await sessionCookie("u3") } })).status, 404);
+  // An owner invite: cancelTransfer withdraws it, as revoke does
+  const inv = await tool(owner.token, "members", { action: "invite", email: "hank@example.com", role: "owner", company: "foxtrot" });
+  assert.equal(inv.isError, false, JSON.stringify(inv.data));
+  assert.equal((await tool(owner.token, "members", { action: "cancelTransfer", company: "foxtrot" })).isError, false);
+  const gone = await call(ORIGIN + new URL(inv.data.url).pathname, { headers: { cookie: await sessionCookie("u7") } });
+  assert.equal(gone.status, 410);
+  assert.match(await gone.text(), /Invite withdrawn/);
+  const inv2 = await tool(owner.token, "members", { action: "invite", email: "hank@example.com", role: "owner", company: "foxtrot" });
+  const rv2 = await tool(owner.token, "members", { action: "revoke", email: "hank@example.com", company: "foxtrot" });
+  assert.equal(rv2.isError, false, JSON.stringify(rv2.data));
+  assert.equal(rv2.data.role, "invited as owner (handover)");
+  assert.equal((await call(ORIGIN + new URL(inv2.data.url).pathname, { headers: { cookie: await sessionCookie("u7") } })).status, 410);
+  assert.match((await tool(owner.token, "members", { action: "cancelTransfer", company: "foxtrot" })).data.error, /No handover waits/);
+  // Its inviter no longer the owner: withdrawn, also in the batch
+  const inv3 = await tool(owner.token, "members", { action: "invite", email: "hank@example.com", role: "owner", company: "foxtrot" });
+  assert.equal(inv3.isError, false, JSON.stringify(inv3.data));
+  main.prepare(`UPDATE "company" SET user_id = 'u4' WHERE id = 'c9'`).run();
+  const page = await call(ORIGIN + new URL(inv3.data.url).pathname, { headers: { cookie: await sessionCookie("u7") } });
+  assert.equal(page.status, 410);
+  assert.match(await page.text(), /no longer owns this company/);
+  assert.equal(await completeOwnerInvite(DB, ownerHash("c9"), "u7"), null);
+  main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c9'`).run();
+  assert.equal(ownerOf("c9"), "u1");
 });
 
 // ---------- Both brands, deletion ----------
