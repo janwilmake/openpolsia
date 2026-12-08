@@ -303,29 +303,68 @@ export interface DnsRecord {
   ttl?: number;
   priority?: number;
   comment?: string | null;
-  meta?: { read_only?: boolean } | null;
+  /** SRV, CAA and the like: their fields */
+  data?: Record<string, unknown> | null;
+  meta?: { read_only?: boolean; origin_worker_id?: string; email_routing?: boolean } | null;
+}
+
+/** The zone of a domain in the registrar account, without making one:
+ *  null when there is none. */
+export async function findRegistrarZone(env: Env, domain: string): Promise<{ ok: true; zone: { id: string; status?: string; name_servers?: string[] } | null } | { ok: false; error: string }> {
+  const a = await accountId(env);
+  if (!a) return { ok: false, error: "The Cloudflare account isn't configured." };
+  const found = await call<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(env, "GET", `/zones?name=${encodeURIComponent(domain)}&account.id=${encodeURIComponent(a)}&per_page=5`);
+  if (!found.ok) return { ok: false, error: found.error?.message || "Cloudflare refused." };
+  const z = (found.result || []).find((x) => String(x.name).toLowerCase() === domain);
+  return { ok: true, zone: z ? { id: z.id, status: z.status, name_servers: z.name_servers } : null };
 }
 
 /** The zone of a domain bought here: found in our account, or made (a
  *  registration through the dashboard makes it; the API may not). */
 export async function zoneFor(env: Env, domain: string): Promise<{ ok: true; id: string; status?: string } | { ok: false; error: string }> {
-  const a = await accountId(env);
-  if (!a) return { ok: false, error: "The Cloudflare account isn't configured." };
-  const found = await call<{ id: string; name: string; status?: string }[]>(env, "GET", `/zones?name=${encodeURIComponent(domain)}&account.id=${encodeURIComponent(a)}&per_page=5`);
-  if (!found.ok) return { ok: false, error: found.error?.message || "Cloudflare refused." };
-  const z = (found.result || []).find((x) => String(x.name).toLowerCase() === domain);
-  if (z) return { ok: true, id: z.id, status: z.status };
-  const made = await call<{ id: string; status?: string }>(env, "POST", "/zones", { name: domain, account: { id: a }, type: "full" });
+  const f = await findRegistrarZone(env, domain);
+  if (!f.ok) return f;
+  if (f.zone) return { ok: true, id: f.zone.id, status: f.zone.status };
+  const made = await call<{ id: string; status?: string }>(env, "POST", "/zones", { name: domain, account: { id: env.CF_REGISTRAR_ACCOUNT_ID }, type: "full" });
   if (!made.ok || !made.result?.id) return { ok: false, error: made.error?.message || "Cloudflare refused." };
   return { ok: true, id: made.result.id, status: made.result.status };
 }
 
+/** Every record of a zone (pages of 100, at most 50). */
 export async function listDns(env: Env, zoneId: string): Promise<CfAnswer<DnsRecord[]>> {
-  return call(env, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100`);
+  const all: DnsRecord[] = [];
+  for (let page = 1; page <= 50; page++) {
+    const r = await call<DnsRecord[]>(env, "GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100&page=${page}`);
+    if (!r.ok) return r;
+    all.push(...(r.result || []));
+    if (!r.info?.total_pages || page >= r.info.total_pages || !(r.result || []).length) break;
+  }
+  return { ok: true, status: 200, result: all };
 }
 
-export async function addDns(env: Env, zoneId: string, rec: Omit<DnsRecord, "id">): Promise<CfAnswer<DnsRecord>> {
+export async function addDns(env: Env, zoneId: string, rec: Omit<DnsRecord, "id"> & { data?: unknown }): Promise<CfAnswer<DnsRecord>> {
   return call(env, "POST", `/zones/${encodeURIComponent(zoneId)}/dns_records`, rec);
+}
+
+/** PATCH a record: only the fields given change. */
+export async function updateDns(env: Env, zoneId: string, id: string, rec: Partial<Omit<DnsRecord, "id">>): Promise<CfAnswer<DnsRecord>> {
+  return call(env, "PATCH", `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`, rec);
+}
+
+// ---------- Another Cloudflare account (the DNS copy before a move) ----------
+
+/** A read of another Cloudflare account with a token given at run time
+ *  (domain-admin.ts copyDns). The token is never stored, logged or put in
+ *  an error: failures say only the status. */
+export async function sourceCall<T>(token: string, path: string): Promise<CfAnswer<T>> {
+  try {
+    const res = await fetch(API + path, { headers: { Authorization: `Bearer ${token}` } });
+    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; result_info?: ResultInfo; errors?: { code?: number; message?: string }[] } | null;
+    if (!res.ok || !data?.success) return { ok: false, status: res.status, result: null, error: { code: data?.errors?.[0]?.code, message: `Cloudflare answered ${res.status} for the source account` } };
+    return { ok: true, status: res.status, result: (data.result as T) ?? null, info: data.result_info ?? null };
+  } catch {
+    return { ok: false, status: 0, result: null, error: { message: "Couldn't reach Cloudflare." } };
+  }
 }
 
 export async function deleteDns(env: Env, zoneId: string, id: string): Promise<CfAnswer<{ id: string }>> {

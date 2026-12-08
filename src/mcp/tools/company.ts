@@ -99,7 +99,7 @@ export function companyInfoTools(ctx: ToolContext) {
       ? tool({
           description:
             "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
-            "With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + $3 a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page (you can't buy). For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.",
+            "With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page (you can't buy). For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.",
           inputSchema: z.object({
             app: z.string().optional().describe('App name; leave out for the main website ("site")'),
             env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
@@ -455,7 +455,7 @@ export function whoamiTool(ctx: ToolContext) {
         ? []
         : ((
             await ctx.db
-              .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND payment_method_id IS NULL AND auto_renew = 1 AND handed_over_at IS NOT NULL ORDER BY domain`)
+              .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND payment_method_id IS NULL AND auto_renew = 1 AND (handed_over_at IS NOT NULL OR imported_at IS NOT NULL) ORDER BY domain`)
               .bind(ctx.companyId)
               .all<{ domain: string }>()
               .catch(() => null)
@@ -473,7 +473,7 @@ export function whoamiTool(ctx: ToolContext) {
         stage,
         ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
         ...(needCard.length
-          ? { domainRenewals: `No card is saved for the renewal of ${needCard.join(", ")} (came with the company): add one on the domains page (checkDomain with the name says by when), or auto-renew turns off then.` }
+          ? { domainRenewals: `No card is saved for the renewal of ${needCard.join(", ")} (came with the company or moved in): add one on the domains page (checkDomain with the name says by when), or auto-renew turns off then.` }
           : {}),
         nextSkill: nextSkill(stage),
         ...(weekly

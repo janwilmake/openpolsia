@@ -11,6 +11,7 @@
 import { forgetAudit } from "./audit";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
+import { handleDomainsAdmin } from "../capabilities/domains/domain-admin";
 import { handleNoticesAdmin } from "./notices";
 import { publishVersion, termsReport } from "./terms-versions";
 import {
@@ -384,6 +385,14 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/ads" || path.startsWith("/admin/api/ads/")) {
     await audit(env, actor, request);
     return (await handleAdsAdmin(request, env, url, actor)) || json({ error: "Not found" }, 404);
+  }
+
+  // Domains moved into the registrar account (domain-admin.ts): unclaimed,
+  // the DNS copy before a move (the source token is in the body only: the
+  // audit keeps the path), the import
+  if (path.startsWith("/admin/api/domains/")) {
+    await audit(env, actor, request);
+    return (await handleDomainsAdmin(request, env, url)) || json({ error: "Not found" }, 404);
   }
 
   // Notices to every account (notices.ts): drafts, the dry run, batches, the log

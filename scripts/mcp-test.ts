@@ -596,7 +596,7 @@ const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
 const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listMailRoutes", "setMailRoute", "removeMailRoute", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "connectionToken", "createCompany", "deleteCompany", "exportAccount", "deleteAccount", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge", "members", "domains"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
 const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
@@ -6523,7 +6523,7 @@ await test("company argument: every company tool's schema has it (added in one p
     const tools = sid ? (await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": sid })).json() as any).result.tools : (await modern(pick.access_token, 2, "tools/list")).body.result.tools;
     for (const t of tools) {
       const prop = t.inputSchema.properties?.company;
-      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(["switchCompany", "activateCompany", "deleteCompany", "setWalletCap", "members"].includes(t.name) ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
+      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(["switchCompany", "activateCompany", "deleteCompany", "setWalletCap", "members", "domains"].includes(t.name) ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
       else {
         assert.equal(prop?.type, "string", `${t.name} takes company`);
         assert.ok(!(t.inputSchema.required ?? []).includes("company"), `${t.name}: optional`);
