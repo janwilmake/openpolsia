@@ -753,9 +753,11 @@ export async function searchNumbers(env: PhoneEnv, companyId: string, q: { count
   } catch (e) {
     // Twilio offers no numbers of this type there (seen live: NL local): say which types it has
     if (e instanceof TwilioError && e.status === 404) {
-      const types = await offeredTypes(a.creds, country).catch(() => null);
-      if (types && !types.length) return { error: `Twilio offers no numbers in ${country} to buy through the API. Try another country.` };
-      return { error: `Twilio offers no ${type} numbers in ${country} to buy through the API.${types?.length ? ` It has: ${types.join(", ")}; search with that type.` : " Try another type (mobile, tollfree)."}` };
+      const types = await offeredTypes(a.creds, country).catch((err) => (err instanceof TwilioError && err.status === 404 ? ([] as string[]) : null));
+      // None at all (or no such country), or the type is listed after all (the 404 was another one's): no advice on types
+      if ((types && !types.length) || types?.includes(type)) return { error: `Twilio offers no ${types?.length ? `${type} numbers` : "numbers"} in ${country} to buy through the API right now. Check the country code (two letters), or try another country.` };
+      const others = types ?? Object.keys(TYPE_PATH).filter((t) => t !== type);
+      return { error: `Twilio offers no ${type} numbers in ${country} to buy through the API. ${types ? "It has" : "Try"}: ${others.join(", ")}; search with that type.` };
     }
     return { error: String((e as Error).message).slice(0, 300) };
   }

@@ -216,6 +216,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     // As Twilio live (8 Dec 2026): no NL local numbers in the API, mobile ones there
     if (rest === "/AvailablePhoneNumbers/NL/Local.json") return bad(404, `The requested resource /2010-04-01/Accounts/${SUB}${rest} was not found`, 20404);
     if (rest === "/AvailablePhoneNumbers/NL.json") return Response.json({ country_code: "NL", subresource_uris: { mobile: "/m.json", toll_free: "/t.json" } });
+    if (rest.startsWith("/AvailablePhoneNumbers/XX")) return bad(404, `The requested resource /2010-04-01/Accounts/${SUB}${rest} was not found`, 20404);
     if (rest.startsWith("/AvailablePhoneNumbers/NL/Mobile.json")) return Response.json({ available_phone_numbers: [{ phone_number: "+3197010259755", iso_country: "NL", address_requirements: "any", capabilities: { voice: true, SMS: true } }] });
     if (rest.startsWith("/AvailablePhoneNumbers/US/Local.json") && form.get("AreaCode") === "999") return Response.json({ available_phone_numbers: [] });
     if (rest.startsWith("/AvailablePhoneNumbers/US/Local.json")) {
@@ -972,6 +973,9 @@ await test("number search answers: a type Twilio doesn't offer names the ones it
   assert.ok((await enablePhone(env, "c1")).ok);
   const nl = (await searchNumbers(env, "c1", { country: "NL", type: "local" })) as any;
   assert.equal(nl.error, "Twilio offers no local numbers in NL to buy through the API. It has: mobile, tollfree; search with that type.");
+  const xx = (await searchNumbers(env, "c1", { country: "XX", type: "mobile" })) as any;
+  assert.equal(xx.error, "Twilio offers no numbers in XX to buy through the API right now. Check the country code (two letters), or try another country.");
+  assert.doesNotMatch(JSON.stringify([nl, xx]), /AC[0-9a-f]{32}/, "no subaccount SID");
   const mob = (await searchNumbers(env, "c1", { country: "NL", type: "mobile" })) as any;
   assert.equal(mob.numbers.length, 1);
   assert.equal(mob.monthly, "$8.47");
