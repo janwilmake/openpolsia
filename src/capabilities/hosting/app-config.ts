@@ -36,6 +36,48 @@ export interface AppConfig {
   server?: string[];
   /** Every request goes on to this address (https://host[/path], no query) */
   redirect?: string;
+  /** The assets folder's .assetsignore lines (never served, as on Cloudflare) */
+  ignore?: string[];
+}
+
+/** The lines of an .assetsignore (gitignore-like): no comments, blanks or
+ *  "!" lines (un-ignoring isn't done: those files stay unserved). */
+export function assetsIgnoreLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !l.startsWith("!"))
+    .slice(0, 200);
+}
+
+/** Whether a path inside the assets folder (relative to it) is matched by
+ *  an .assetsignore line: "name" anywhere (a file or a folder), "/name"
+ *  from the folder's top, "dir/" a folder, * within a name, ** across. */
+export function assetsIgnored(rel: string, lines: string[]): boolean {
+  const parts = rel.split("/");
+  for (const raw of lines) {
+    let l = raw;
+    const dirOnly = l.endsWith("/");
+    if (dirOnly) l = l.replace(/\/+$/, "");
+    const anchored = l.startsWith("/") || l.replace(/^\/+/, "").includes("/");
+    l = l.replace(/^\/+/, "");
+    if (!l) continue;
+    const re = new RegExp(
+      "^" +
+        l
+          .split("**")
+          .map((s) => s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]"))
+          .join(".*") +
+        "$"
+    );
+    // A match on a folder ignores all under it; a file only when not "dir/"
+    const upto = dirOnly ? parts.length - 1 : parts.length;
+    for (let i = 1; i <= upto; i++) {
+      const head = parts.slice(0, i).join("/");
+      if (anchored ? re.test(head) : re.test(parts[i - 1])) return true;
+    }
+  }
+  return false;
 }
 
 /** "redirect" of openpolsia.json: an https address to send every request
@@ -255,6 +297,10 @@ export function appConfigOf(
   if (config.assets) {
     const dir = config.assets.dir;
     if (dir && ![...have.keys()].some((p) => p.startsWith(dir + "/"))) return { error: `assets.directory "${dir}" has no files in the app folder. Upload the folder's files too (the built ones, if a build makes them).` };
+    const ignore = have.get(dir ? dir + "/.assetsignore" : ".assetsignore");
+    if (ignore !== undefined && assetsIgnoreLines(ignore).length) config.ignore = assetsIgnoreLines(ignore);
+    const rules = ["_headers", "_redirects"].filter((f) => have.has(dir ? `${dir}/${f}` : f));
+    if (rules.length) notes.push(`${rules.join(" and ")} in the assets folder ${rules.length > 1 ? "are" : "is"} not applied here (served as plain files): set headers and redirects in the code.`);
   }
   return { config, notes, file: w ? w.file : null };
 }
@@ -275,10 +321,15 @@ export function storedConfig(text: string | null | undefined): AppConfig | null 
  *  assets folder, or (the folder is the app folder itself) anything but
  *  the code, the settings and the built modules. `isPrivate`: the
  *  settings files (app-runtime.ts isPrivateFile). */
-export function isPublicAsset(path: string, c: Pick<AppConfig, "assets" | "server">, isPrivate: (p: string) => boolean): boolean {
+export function isPublicAsset(path: string, c: Pick<AppConfig, "assets" | "server" | "ignore">, isPrivate: (p: string) => boolean): boolean {
   const a = c.assets;
   if (!a) return false;
-  if (path === ".assetsignore" || path.endsWith("/.assetsignore")) return false;
-  if (a.dir) return path.startsWith(a.dir + "/");
-  return !isPrivate(path) && !path.startsWith("__openpolsia") && !/\.(m?ts|tsx|jsx|cjs)$/i.test(path) && !(c.server || []).includes(path);
+  if (a.dir && !path.startsWith(a.dir + "/")) return false;
+  const rel = a.dir ? path.slice(a.dir.length + 1) : path;
+  // As on Cloudflare: never .assetsignore, its lines, or a Pages worker
+  if (rel === ".assetsignore" || rel === "_worker.js" || rel.startsWith("_worker.js/") || rel === "_routes.json") return false;
+  if (c.ignore && assetsIgnored(rel, c.ignore)) return false;
+  // Never the code the entry imports, the settings or the built modules
+  if ((c.server || []).includes(path) || isPrivate(path) || path.startsWith("__openpolsia")) return false;
+  return !!a.dir || !/\.(m?ts|tsx|jsx|cjs)$/i.test(path);
 }

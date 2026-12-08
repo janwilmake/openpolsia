@@ -745,13 +745,21 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
   // A form of the old website that sends with GET (no method): the email
   // would only end up in the address bar, so say it wasn't sent. The query
   // isn't logged or counted.
-  if (opts.main && file && /\.html?$/i.test(file) && new URL(request.url).searchParams.has("email")) {
+  if (opts.main && file && status === 200 && /\.html?$/i.test(file) && new URL(request.url).searchParams.has("email")) {
     const res = page(200, "This form can't be sent", "This form can't be sent yet. Your email address was not saved; please try again later.");
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
     return res;
   }
   if (!file) return page(404, "Page not found", "This page doesn't exist.");
   return fileResponse(v, file, status, request.method, deps);
+}
+
+function safeDecode(pathname: string): string | null {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
 }
 
 /** The answer of an app that redirects: 301 (308 for a method other than
@@ -900,9 +908,12 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   const read = request.method === "GET" || request.method === "HEAD";
   const pathname = new URL(request.url).pathname;
   // An assets folder (app-assets.ts): its files before the code, unless
-  // run_worker_first says the code goes first; a single-page app's page
-  // loads of other paths get its index.html
-  if (v.assets && read && !workerFirst(v.assets, pathname)) {
+  // run_worker_first says the code goes first (matched on the decoded path,
+  // the one the files are found by: /admin%2Fx is /admin/x); a single-page
+  // app's page loads of other paths get its index.html. Only while the code
+  // may run: a paused app is paused, files and all.
+  const decoded = safeDecode(pathname);
+  if (v.assets && read && rec.tier === "paid" && decoded !== null && !workerFirst(v.assets, decoded)) {
     const has = (p: string) => isAsset(v, p);
     const file = findAsset(pathname, v.assets, has) || (v.assets.notFound === "single-page-application" && isNavigation(request) ? notFoundAsset(pathname, v.assets, has)?.path : null);
     if (file) return { response: await fileResponse(v, file, 200, request.method, deps), kind: "static", lines };

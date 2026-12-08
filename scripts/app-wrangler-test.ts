@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { findAsset, notFoundAsset, workerFirst } from "../src/capabilities/hosting/app-assets";
-import { appConfigOf, parseRedirect, readWrangler } from "../src/capabilities/hosting/app-config";
+import { appConfigOf, assetsIgnored, parseRedirect, readWrangler } from "../src/capabilities/hosting/app-config";
 import { indexNowKey } from "../src/capabilities/hosting/app-seo";
 
 let passed = 0;
@@ -136,6 +136,19 @@ await test("the wrangler config: TOML and JSON with comments, assets, Durable Ob
   assert.match((parseRedirect("https://example.com/?a=1", "f") as any).error, /query/);
 });
 
+await test(".assetsignore: names anywhere, /anchored, dir/, * and **", () => {
+  const ig = (rel: string, ...lines: string[]) => assetsIgnored(rel, lines);
+  assert.equal(ig("_worker.js/index.js", "_worker.js"), true);
+  assert.equal(ig("a/b/secret.txt", "secret.txt"), true);
+  assert.equal(ig("a/secret.txt", "/secret.txt"), false);
+  assert.equal(ig("secret.txt", "/secret.txt"), true);
+  assert.equal(ig("src/x.ts", "src/"), true);
+  assert.equal(ig("src", "src/"), false, "dir/ is only a folder");
+  assert.equal(ig("a/x.map", "*.map"), true);
+  assert.equal(ig("a/b/c.map", "a/**/*.map"), true);
+  assert.equal(ig("ab.map", "a.map"), false);
+});
+
 // ---------- Assets before the code ----------
 
 await test("assets: the folder's files before the code, a browser module served (never loaded as code), run_worker_first, a single-page app's page loads, other methods to the code; the source stays hidden", async () => {
@@ -252,6 +265,55 @@ await test("a version deployed before (no stored settings) is served as then: no
     const again = (await t.c.apps.deploy({ name: "demo" }, "acme")) as any;
     assert.notEqual(again.unchanged, true);
     assert.equal((await t.get("/")).text, "<h1>spa</h1>");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("assets: a framework's server bundle in the assets folder (.assetsignore, _worker.js) is code, never a file; run_worker_first can't be passed by an encoded path; a paused app serves no assets", async () => {
+  const t = await deployed({
+    "wrangler.jsonc": JSON.stringify({ main: "./dist/_worker.js/index.js", assets: { directory: "./dist", binding: "ASSETS", run_worker_first: ["/admin/*"] } }),
+    "dist/_worker.js/index.js": 'import { render } from "./chunks/render.js";\nexport default { fetch: (r) => new Response(render(new URL(r.url).pathname)) };',
+    "dist/_worker.js/chunks/render.js": "export const render = (p) => 'ssr ' + p;",
+    "dist/.assetsignore": "_worker.js\n_routes.json\nprivate/\n",
+    "dist/_routes.json": "{}",
+    "dist/private/notes.txt": "secret",
+    "dist/admin/secret.html": "<h1>admin</h1>",
+    "dist/index.html": "<h1>home</h1>",
+    "dist/_headers": "/*\n  X-Frame-Options: DENY"
+  });
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    assert.match(t.out.config.notes.join(" "), /_headers in the assets folder is not applied/);
+    assert.equal((await t.get("/")).text, "<h1>home</h1>");
+    for (const p of ["/_worker.js/index.js", "/_worker.js/chunks/render.js", "/_routes.json", "/private/notes.txt", "/.assetsignore"]) assert.equal((await t.get(p)).text, "ssr " + p, p);
+    assert.equal((await t.get("/admin/secret.html")).text, "ssr /admin/secret.html");
+    for (const p of ["/admin%2Fsecret.html", "/%61dmin/secret.html"]) assert.match((await t.get(p)).text, /^ssr /, p);
+  } finally {
+    t.c.cleanup();
+  }
+  const paused = await deployed({ "wrangler.toml": 'main = "index.js"\n[assets]\ndirectory = "public"', "index.js": "export default { fetch: () => new Response('code') };", "public/index.html": "<h1>x</h1>" });
+  try {
+    assert.equal((await paused.get("/")).text, "<h1>x</h1>");
+    // The plan ends (the tier is cached: drop it)
+    (paused.c.apps as any).o.isPaid = async () => false;
+    (paused.c.apps as any).paidCache = null;
+    paused.c.apps.recordsChanged();
+    const r = await paused.get("/");
+    assert.equal(r.status, 503);
+    assert.match(r.text, /App paused/);
+  } finally {
+    paused.c.cleanup();
+  }
+});
+
+await test("the website without assets, as before: a missing page with ?email gets its 404.html (404), a page with ?email the notice", async () => {
+  const t = await deployed({ "index.html": "<h1>home</h1>", "404.html": "<h1>gone</h1>" }, "site");
+  try {
+    const miss = await t.get("/missing?email=a@b.c");
+    assert.equal(miss.status, 404);
+    assert.equal(miss.text, "<h1>gone</h1>");
+    assert.match((await t.get("/?email=a@b.c")).text, /This form can't be sent/);
   } finally {
     t.c.cleanup();
   }
