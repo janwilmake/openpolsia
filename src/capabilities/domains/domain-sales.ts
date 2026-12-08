@@ -2463,8 +2463,15 @@ export async function requestTransferOut(env: Env, o: { companyId: string; domai
 
 // ---------- DNS records (the domain page) ----------
 
-const DNS_TYPES = new Set(["A", "AAAA", "CNAME", "TXT", "MX"]);
+const DNS_TYPES = new Set(["A", "AAAA", "CNAME", "TXT", "MX", "SRV", "CAA"]);
 const PROXIABLE = new Set(["A", "AAAA", "CNAME"]);
+/** Records Cloudflare keeps as fields (data), not one value */
+const DATA_TYPES = new Set(["SRV", "CAA"]);
+
+/** What the DNS tools need of a domain: a registration here, or a zone
+ *  moved here by Use Firmkit DNS (domain-dns-move.ts; state 'registered'
+ *  while it is the company's) */
+export type DnsRow = Pick<RegRow, "domain" | "zone_id" | "state" | "sandbox" | "company_id">;
 
 /** A TXT value as one string: quotes and the split into 255-character
  *  strings ("a" "b") taken away, so ours match however Cloudflare shows them. */
@@ -2516,7 +2523,7 @@ export type ShownRecord = DnsRecord & { ours: boolean; neededFor?: string };
 
 /** The records of a domain's zone here: those the platform needs marked
  *  (ours, with why). */
-export async function dnsOf(env: Env, row: RegRow): Promise<{ records: ShownRecord[] } | { error: string }> {
+export async function dnsOf(env: Env, row: DnsRow): Promise<{ records: ShownRecord[] } | { error: string }> {
   if (!row.zone_id) return { error: row.sandbox ? "Sandbox domains have no DNS." : "Its DNS zone isn't made yet." };
   const r = await listDns(env, row.zone_id);
   if (!r.ok) return { error: "Cloudflare didn't list the records. Try again in a minute." };
@@ -2530,11 +2537,12 @@ export async function dnsOf(env: Env, row: RegRow): Promise<{ records: ShownReco
 }
 
 /** A record from the page's form or the AI's call, checked: type (A, AAAA,
- *  CNAME, TXT, MX), name (@, a label, or the full name under the domain),
- *  value, MX priority, proxied (A, AAAA, CNAME; off by default). */
-function cleanRecord(row: RegRow, f: Record<string, unknown>): { rec: Omit<DnsRecord, "id"> } | { error: string } {
+ *  CNAME, TXT, MX, SRV, CAA), name (@, a label, or the full name under the
+ *  domain), value, MX priority, proxied (A, AAAA, CNAME; off by default).
+ *  SRV's value: "priority weight port target"; CAA's: 'flags tag "value"'. */
+function cleanRecord(row: Pick<DnsRow, "domain">, f: Record<string, unknown>): { rec: Omit<DnsRecord, "id"> } | { error: string } {
   const type = String(f.type || "").toUpperCase();
-  if (!DNS_TYPES.has(type)) return { error: "Type: A, AAAA, CNAME, TXT or MX." };
+  if (!DNS_TYPES.has(type)) return { error: "Type: A, AAAA, CNAME, TXT, MX, SRV or CAA." };
   const short = String(f.name ?? "").trim().toLowerCase().replace(/\.$/, "");
   const name = !short || short === "@" ? row.domain : short === row.domain || short.endsWith("." + row.domain) ? short : `${short}.${row.domain}`;
   if (name.length > 253 || !/^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9-]+\.[a-z0-9-]+$/.test(name)) return { error: "That name doesn't look right." };
@@ -2543,6 +2551,17 @@ function cleanRecord(row: RegRow, f: Record<string, unknown>): { rec: Omit<DnsRe
   if (type === "A" && !/^\d{1,3}(\.\d{1,3}){3}$/.test(content)) return { error: "An A record's value is an IPv4 address." };
   if (type === "AAAA" && !/^[0-9a-f:]+$/i.test(content)) return { error: "An AAAA record's value is an IPv6 address." };
   if ((type === "CNAME" || type === "MX") && !/^[a-z0-9._-]+\.[a-z0-9-]+\.?$/i.test(content)) return { error: "The value is a host name." };
+  if (type === "SRV") {
+    const m = content.match(/^(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s+([a-z0-9._-]+\.[a-z0-9-]+|\.)\.?$/i);
+    if (!m || [m[1], m[2], m[3]].some((n) => Number(n) > 65535)) return { error: 'An SRV record\'s value is "priority weight port target", e.g. 10 5 5060 sip.example.com.' };
+    if (!/^_[a-z0-9-]+\._(tcp|udp|tls)\./.test(name)) return { error: "An SRV record's name is _service._protocol, e.g. _sip._tcp." };
+    return { rec: { type, name, content, ttl: 1, data: { priority: Number(m[1]), weight: Number(m[2]), port: Number(m[3]), target: m[4].toLowerCase() } } };
+  }
+  if (type === "CAA") {
+    const m = content.match(/^(\d{1,3})\s+(issue|issuewild|iodef)\s+"?([^"\s]{1,255})"?$/i);
+    if (!m || Number(m[1]) > 255) return { error: 'A CAA record\'s value is \'flags tag "value"\', e.g. 0 issue "letsencrypt.org".' };
+    return { rec: { type, name, content, ttl: 1, data: { flags: Number(m[1]), tag: m[2].toLowerCase(), value: m[3] } } };
+  }
   const priority = type === "MX" ? Math.min(65535, Math.max(0, Math.floor(Number(f.priority) || 10))) : undefined;
   const proxied = PROXIABLE.has(type) && (f.proxied === true || f.proxied === "1" || f.proxied === "true");
   return { rec: { type, name, content, ttl: 1, proxied, ...(priority !== undefined ? { priority } : {}) } };
@@ -2552,17 +2571,18 @@ const NO_DNS = "This domain has no DNS here.";
 const refused = (r: { error?: { message: string }; status: number }) => ({ ok: false as const, error: `Cloudflare refused: ${r.error?.message || r.status}` });
 
 /** Add a record (A, AAAA, CNAME, TXT, MX) to a domain's zone here. */
-export async function addRecord(env: Env, row: RegRow, f: Record<string, unknown>): Promise<{ ok: true; id?: string } | { ok: false; error: string }> {
+export async function addRecord(env: Env, row: DnsRow, f: Record<string, unknown>): Promise<{ ok: true; id?: string } | { ok: false; error: string }> {
   if (!row.zone_id || row.state !== "registered") return { ok: false, error: NO_DNS };
   const c = cleanRecord(row, f);
   if ("error" in c) return { ok: false, error: c.error };
-  const r = await addDns(env, row.zone_id, c.rec);
+  const { content: _value, ...fields } = c.rec;
+  const r = await addDns(env, row.zone_id, (DATA_TYPES.has(c.rec.type) ? fields : c.rec) as Omit<DnsRecord, "id">);
   if (r.ok && c.rec.proxied) await resyncCatchallZone(env, row.domain);
   return r.ok ? { ok: true, id: r.result?.id } : refused(r);
 }
 
 /** The record `id` of the zone, if the platform doesn't need it. */
-async function changeable(env: Env, row: RegRow, id: string): Promise<{ rec: ShownRecord } | { error: string }> {
+async function changeable(env: Env, row: DnsRow, id: string): Promise<{ rec: ShownRecord } | { error: string }> {
   // Only while it is ours (a domain transferred out or lapsed keeps its zone, not to be touched)
   if (row.state !== "registered" || !row.zone_id) return { error: NO_DNS };
   const list = await dnsOf(env, row);
@@ -2576,10 +2596,11 @@ async function changeable(env: Env, row: RegRow, id: string): Promise<{ rec: Sho
 
 /** Change a record (any of type, name, value, priority, proxied; the rest
  *  as it was), unless the platform needs it. */
-export async function updateRecord(env: Env, row: RegRow, id: string, f: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function updateRecord(env: Env, row: DnsRow, id: string, f: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
   const c0 = await changeable(env, row, id);
   if ("error" in c0) return { ok: false, error: c0.error };
   const old = c0.rec;
+  if (DATA_TYPES.has(old.type) || DATA_TYPES.has(String(f.type || "").toUpperCase())) return { ok: false, error: "SRV and CAA records aren't changed in place: delete it and add it again." };
   const merged = {
     type: f.type ?? old.type,
     name: f.name ?? old.name,
@@ -2597,7 +2618,7 @@ export async function updateRecord(env: Env, row: RegRow, id: string, f: Record<
 
 /** Delete a record, unless the platform needs it (the app's CNAMEs while
  *  an app is on it, the email records while email runs on it). */
-export async function removeRecord(env: Env, row: RegRow, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function removeRecord(env: Env, row: DnsRow, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const c = await changeable(env, row, id);
   if ("error" in c) return { ok: false, error: c.error };
   const r = await deleteDns(env, row.zone_id!, id);

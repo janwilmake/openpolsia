@@ -40,3 +40,9 @@ export async function alertOwner(
   await sendOwnerEmail(env, subject, html);
   return true;
 }
+
+/** An email to the admins (ADMIN_EMAILS) when the platform needs a person;
+ *  nothing when no admin or no Resend key is set, never throws */
+export async function alertAdmins(env: { ADMIN_EMAILS?: string; RESEND_API_KEY?: string }, subject: string, html: string): Promise<void> {
+  if (env.ADMIN_EMAILS && env.RESEND_API_KEY) await sendOwnerEmail({ ADMIN_EMAILS: env.ADMIN_EMAILS, RESEND_API_KEY: env.RESEND_API_KEY }, subject, html).catch(() => {});
+}

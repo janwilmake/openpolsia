@@ -18,7 +18,7 @@
 import type { Env } from "../../platform/types";
 import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
-import { DOMAIN_SALES, connectBought, getReg, nextRenewalPriceCents, regView, type RegRow } from "./domain-sales";
+import { DOMAIN_SALES, connectBought, getReg, nextRenewalPriceCents, regView, type DnsRow, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
 
 const DAY = 86_400_000;
@@ -43,6 +43,35 @@ export async function ownedReg(db: D1Database, userId: string, domain: string): 
   if (!r) return null;
   const { co_slug, co_name, ...row } = r;
   return { row: row as RegRow, company: { id: row.company_id, slug: co_slug, name: co_name } };
+}
+
+/** A domain registered elsewhere whose DNS was moved here (Use Firmkit DNS,
+ *  domain-dns-move.ts), in a company the founder owns: only its DNS records
+ *  are managed here. The same ownership as ownedReg (the company's owner),
+ *  read from owned_zone (written only once Cloudflare saw the nameservers). */
+export async function ownedDnsZone(db: D1Database, userId: string, domain: string): Promise<{ row: DnsRow; company: { id: string; slug: string; name: string } } | null> {
+  const d = String(domain || "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "").replace(/\.$/, "");
+  if (!d) return null;
+  const r = await db
+    .prepare(
+      `SELECT o.zone, o.zone_id, o.company_id, c.slug, c.name FROM owned_zone o JOIN "company" c ON c.id = o.company_id
+       WHERE o.zone = ? AND o.source = 'dns-move' AND o.account = 'registrar' AND c.user_id = ? LIMIT 1`
+    )
+    .bind(d, userId)
+    .first<{ zone: string; zone_id: string; company_id: string; slug: string; name: string }>()
+    .catch(() => null);
+  if (!r) return null;
+  return { row: { domain: r.zone, zone_id: r.zone_id, state: "registered", sandbox: 0, company_id: r.company_id }, company: { id: r.company_id, slug: r.slug, name: r.name } };
+}
+
+/** The founder's zones moved here by Use Firmkit DNS (domains list) */
+export async function ownerDnsZones(db: D1Database, userId: string): Promise<{ domain: string; company: string }[]> {
+  const { results } = await db
+    .prepare(`SELECT o.zone, c.slug FROM owned_zone o JOIN "company" c ON c.id = o.company_id WHERE o.source = 'dns-move' AND c.user_id = ? ORDER BY o.zone`)
+    .bind(userId)
+    .all<{ zone: string; slug: string }>()
+    .catch(() => ({ results: [] as { zone: string; slug: string }[] }));
+  return (results || []).map((r) => ({ domain: r.zone, company: r.slug }));
 }
 
 /** The app addresses of a company under a domain (custom hostnames and bare domains). */

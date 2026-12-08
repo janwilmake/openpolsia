@@ -27,8 +27,10 @@
 #   scripts/opadmin.sh edge-deploy <registrar|platform>
 #       (re)deploy the catch-all's edge worker in that Cloudflare account,
 #       with the platform's EDGE_FORWARD_SECRET (domain-catchall.ts)
-#   scripts/opadmin.sh zone-grant <zone> <company> [--remove]
-#       a zone of the platform's account belongs to that company (catch-all allowed)
+#   scripts/opadmin.sh zone-grant <zone> <company> [--remove] [--force] [--registrar]
+#       a zone of ours belongs to that company (catch-all allowed); --force
+#       takes a founder's DNS move; an orphaned one keeps its DNS editing
+#       (still pending at Cloudflare: a pending move of that company again)
 #   scripts/opadmin.sh catchalls                         every catch-all and granted zone
 #
 # <company> is a company id or slug. The token lasts 30 days (or until its email
@@ -159,13 +161,14 @@ case "${1:-}" in
     case "${2:-}" in registrar|platform) ;; *) echo "Usage: $0 edge-deploy <registrar|platform>" >&2; exit 1 ;; esac
     api POST /admin/api/domains/edge-deploy "$(jq -cn --arg a "$2" '{account: $a}')" ;;
   zone-grant)
-    [ $# -ge 3 ] || { echo "Usage: $0 zone-grant <zone> <company> [--remove]" >&2; exit 1; }
-    remove=false; [ "${4:-}" = "--remove" ] && remove=true
-    api POST /admin/api/domains/zone-grant "$(jq -cn --arg z "$2" --arg c "$3" --argjson r "$remove" '{zone: $z, company: $c, remove: $r}')" ;;
+    [ $# -ge 3 ] || { echo "Usage: $0 zone-grant <zone> <company> [--remove] [--force] [--registrar]" >&2; exit 1; }
+    remove=false; force=false; acct=platform
+    for f in "${@:4}"; do case "$f" in --remove) remove=true ;; --force) force=true ;; --registrar) acct=registrar ;; esac; done
+    api POST /admin/api/domains/zone-grant "$(jq -cn --arg z "$2" --arg c "$3" --argjson r "$remove" --argjson f "$force" --arg a "$acct" '{zone: $z, company: $c, remove: $r, force: $f, account: $a}')" ;;
   catchalls)
     api GET /admin/api/domains/catchalls ;;
   logout)
     rm -f "$TOKEN_FILE"; echo "Logged out" ;;
   *)
-    sed -n 2,31p "$0"; exit 1 ;;
+    sed -n 2,33p "$0"; exit 1 ;;
 esac

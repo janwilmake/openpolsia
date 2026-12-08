@@ -692,23 +692,48 @@ export async function grantZone(env: Env, b: Record<string, unknown>): Promise<O
   if (!company) return { ok: false, error: `No company ${ref}`, status: 404 };
   const reg = await env.DB.prepare(`SELECT company_id FROM domain_registration WHERE domain = ? AND state = 'registered' AND sandbox = 0 LIMIT 1`).bind(zone).first<{ company_id: string }>();
   if (reg) return { ok: false, error: `${zone} is registered here (company ${reg.company_id}): it is that company's already`, status: 409 };
+  // A zone moved here by Use Firmkit DNS (domain-dns-move.ts): its founder
+  // edits its DNS (source 'dns-move'). Taken from a company only with force;
+  // an orphaned one (its company deleted) is given with that source kept
+  const move = await env.DB.prepare(`SELECT company_id, state FROM dns_move WHERE zone = ?`)
+    .bind(zone)
+    .first<{ company_id: string; state: string }>()
+    .catch(() => null);
+  if (move && move.state !== "orphaned" && move.company_id !== company.id && b.force !== true)
+    return { ok: false, error: `${zone} is a DNS move of company ${move.company_id} (${move.state}): its founder manages its DNS. Add --force to take it over (they lose that).`, status: 409 };
   const acct = edgeAccount(env, which);
   if (!acct) return { ok: false, error: `The ${which} account isn't configured`, status: 400 };
   const found = await findZone(which, acct, zone);
   if (!found.ok) return { ok: false, error: found.error, status: found.denied ? 403 : 502 };
   if (!found.result) return { ok: false, error: `No zone ${zone} in the ${which} account`, status: 404 };
+  // A DNS move given back (orphaned, or to its own company): it stays one, with DNS editing
+  const givenBack = !!move && which === "registrar" && (move.state === "orphaned" || move.company_id === company.id);
+  const now = new Date().toISOString();
+  if (givenBack && found.result.status !== "active") {
+    // Not active yet at Cloudflare: a pending move of that company, with a fresh 14 days; the cron makes
+    // it theirs (with DNS editing) once active, and the founder gets the reminder as usual
+    if (move.state === "orphaned")
+      await env.DB.prepare(`UPDATE dns_move SET company_id = ?, state = 'pending', created_at = ?, checked_at = NULL, ns_away_at = NULL, reminded_at = NULL, activated_at = NULL WHERE zone = ?`)
+        .bind(company.id, now, zone)
+        .run();
+    return { ok: true, granted: zone, company: company.slug, account: which, zoneStatus: found.result.status || null, dnsMove: "pending: the company's once its nameservers point here (DNS editing then)" };
+  }
+  const keepsMove = givenBack;
   await env.DB.prepare(
-    `INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?1, ?2, ?3, ?4, 'admin', ?5)
-     ON CONFLICT(zone) DO UPDATE SET company_id = ?2, account = ?3, zone_id = ?4, source = 'admin', created_at = ?5`
+    `INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?1, ?2, ?3, ?4, ?6, ?5)
+     ON CONFLICT(zone) DO UPDATE SET company_id = ?2, account = ?3, zone_id = ?4, source = ?6, created_at = ?5`
   )
-    .bind(zone, company.id, which, found.result.id, new Date().toISOString())
+    .bind(zone, company.id, which, found.result.id, now, keepsMove ? "dns-move" : "admin")
     .run();
-  return { ok: true, granted: zone, company: company.slug, account: which, zoneStatus: found.result.status || null };
+  if (keepsMove) await env.DB.prepare(`UPDATE dns_move SET company_id = ?, state = 'active', activated_at = COALESCE(activated_at, ?), checked_at = ? WHERE zone = ?`).bind(company.id, now, now, zone).run();
+  // Taken over with force: the move isn't that company's anymore
+  else if (move) await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ?`).bind(zone).run();
+  return { ok: true, granted: zone, company: company.slug, account: which, zoneStatus: found.result.status || null, ...(keepsMove ? { dnsMove: "kept: the company's founder edits its DNS" } : {}) };
 }
 
 /** The admin's routes (admin.ts runs them, audited; scripts/opadmin.sh):
  *   POST /admin/api/domains/edge-deploy  {account: registrar | platform}
- *   POST /admin/api/domains/zone-grant   {zone, company, account?, remove?}
+ *   POST /admin/api/domains/zone-grant   {zone, company, account?, remove?, force?}
  *   GET  /admin/api/domains/catchalls    every catch-all, its state and problem */
 export async function handleCatchallAdmin(request: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
@@ -716,9 +741,14 @@ export async function handleCatchallAdmin(request: Request, env: Env, url: URL):
   if (p === "/admin/api/domains/catchalls" && request.method === "GET") {
     const { results } = await env.DB.prepare(`SELECT c.*, k.slug FROM domain_catchall c LEFT JOIN "company" k ON k.id = c.company_id ORDER BY c.zone`).all<CatchallRow & { slug: string | null }>();
     const { results: zones } = await env.DB.prepare(`SELECT o.*, k.slug FROM owned_zone o LEFT JOIN "company" k ON k.id = o.company_id ORDER BY o.zone`).all();
+    // Use Firmkit DNS (domain-dns-move.ts, migration 0104)
+    const { results: moves } = await env.DB.prepare(`SELECT m.zone, m.state, m.name_servers, m.created_at, m.activated_at, k.slug FROM dns_move m LEFT JOIN "company" k ON k.id = m.company_id ORDER BY m.zone`)
+      .all()
+      .catch(() => ({ results: [] }));
     return json({
       catchalls: (results || []).map((r) => ({ zone: r.zone, company: r.slug || r.company_id, app: r.app_name, account: r.account, state: r.state, error: r.error, syncedAt: r.synced_at })),
-      grantedZones: zones || []
+      grantedZones: zones || [],
+      dnsMoves: moves || []
     });
   }
   if (p !== "/admin/api/domains/edge-deploy" && p !== "/admin/api/domains/zone-grant") return null;
