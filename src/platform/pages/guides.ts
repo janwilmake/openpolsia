@@ -44,7 +44,7 @@ import { capabilitiesPage } from "./compare";
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
 
-const FOOTER: FooterLinks = {
+export const FOOTER: FooterLinks = {
   clients: CLIENTS.map((c) => ({ path: c.path, name: c.name })),
   capabilities: CAPABILITIES.map((c) => ({ path: c.path, name: c.name }))
 };

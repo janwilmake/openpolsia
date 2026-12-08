@@ -7036,7 +7036,8 @@ await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 o
       const html = await res.text();
       assert.match(html, /Version 2027-02-01, in force from 1 February 2027/);
       assert.match(html, /&#79;penPolsia and Firmkit are made and run by Wilmake B\.V\./);
-      assert.ok(html.includes(`</svg>${name}</h1>`), `${site}: the brand's name`);
+      // In the site's look (info-pages.ts): the brand in the menu
+      assert.ok(html.includes(`</svg>${name}</a>`), `${site}: the brand's name`);
       assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
     }
     assert.match(await (await call(`${site}/terms`)).text(), /made and run by W, a sole proprietorship/, "until 1 Feb 2027");

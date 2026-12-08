@@ -107,6 +107,7 @@ import docsPageHTML from "../public/docs.html";
 import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
 import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingHTML } from "./platform/pages/landing";
+import { INFO_PAGES, inSiteLook } from "./platform/pages/info-pages";
 /** The landing page with its shared parts (pages/landing.ts), once */
 const LANDING_HTML = landingHTML(mcpPageHTML);
 
@@ -812,7 +813,8 @@ const worker = {
     // /privacy/<id> (terms-versions.ts), in the host's brand
     const version = request.method === "GET" || request.method === "HEAD" ? versionPage(url.pathname) : null;
     if (version) {
-      return new Response(brandText(await renderLegalPage(version.page, version.html, env), brandOfHost(hostname)), {
+      // In the site's look (info-pages.ts); the text, and its hash, as written
+      return new Response(brandText(inSiteLook(await renderLegalPage(version.page, version.html, env), url.pathname), brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       });
     }
@@ -840,7 +842,10 @@ const worker = {
       // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
       // pages, nothing from the request in them
       // Pricing and terms say what is true now: the plan's price, VAT, the fee's start (price-pages.ts)
-      const html = await renderPricePage(url.pathname, staticPage, env);
+      const rendered = await renderPricePage(url.pathname, staticPage, env);
+      // Terms, privacy, security, DPA and docs in the site's look, their text as written (info-pages.ts)
+      const info = INFO_PAGES[url.pathname];
+      const html = info ? inSiteLook(rendered, url.pathname, info) : rendered;
       return withFirstTouch(request, url, new Response(brandText(html, brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));
