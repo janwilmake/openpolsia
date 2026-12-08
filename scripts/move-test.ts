@@ -371,7 +371,8 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
         if (host === "firmkit.cc" && path === "/pricing") assert.ok(/Firmkit/.test(html) && !/Open Polsia/.test(html), "firmkit.cc renders in Firmkit's brand");
         const at = `${host}${path}`;
         assert.ok(!html.includes("{{") && !html.includes("<!--if:"), `${at}: no marker left`);
-        assert.ok(!/\$20\b|US\$20/.test(html), `${at}: no $20`);
+        // /capabilities quotes other products' prices (Vercel Pro is $20); our own are checked on the other pages
+        if (path !== "/capabilities") assert.ok(!/\$20\b|US\$20/.test(html), `${at}: no $20`);
         assert.ok(!/\$10 (a month )?(of apps|included)|\$10 a month included/.test(html), `${at}: no $10 included`);
         assert.ok(!/10% of each|flat 10%|at least €0\.30|Talk to us for a lower rate/.test(html), `${at}: no flat fee`);
         assert.ok(!/excl\. VAT|reverse charge|plus VAT where applicable/.test(html), `${at}: no VAT`);
