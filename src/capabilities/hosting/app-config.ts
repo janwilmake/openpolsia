@@ -13,14 +13,23 @@
 //   to another address, path and query kept (301): an old domain put on
 //   it with setupDomain needs no redirect worker.
 //
+// - kv_namespaces [{binding}]: env.<binding> is a KV namespace (the Workers
+//   KV API, app-runtime.ts KV_JS), kept in a Durable Object of the app per
+//   namespace. openpolsia.json: "kv": ["CACHE"].
+// - r2_buckets [{binding, bucket_name}]: env.<binding> is an R2 bucket on
+//   env.FILES (its files under r2/<bucket_name>/; app-runtime.ts R2_JS).
+// - [triggers] crons: the app's crons (app-crons.ts wranglerCrons), unless
+//   openpolsia.json lists "crons".
+//
 // The result is stored with the version (app_version.config): a version
 // deployed before this existed has none and is served as before. Other
-// bindings of the wrangler config (KV, D1, R2, queues, services) aren't set
+// bindings of the wrangler config (D1, queues, services, ...) aren't set
 // up here: deployApp names them.
 
 import { parse as parseToml } from "smol-toml";
 import { parseJsonc } from "./app-build";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
+import { wranglerCrons, type CronSpec } from "./app-crons";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -38,7 +47,19 @@ export interface AppConfig {
   redirect?: string;
   /** The assets folder's .assetsignore lines (never served, as on Cloudflare) */
   ignore?: string[];
+  /** KV namespaces: their env names (one Durable Object of class KV_CLASS each) */
+  kv?: string[];
+  /** R2 buckets: env name -> bucket name (a folder of env.FILES) */
+  r2?: Record<string, string>;
+  /** The wrangler config's cron triggers (used when openpolsia.json lists none) */
+  crons?: CronSpec[];
 }
+
+/** KV namespaces and R2 buckets per app */
+export const MAX_KV_NAMESPACES = 20;
+export const MAX_R2_BUCKETS = 20;
+/** An R2 bucket's name (Cloudflare's rule): 3-63 lowercase letters, digits and -. */
+const BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 /** The lines of an .assetsignore (gitignore-like): no comments, blanks or
  *  "!" lines (un-ignoring isn't done: those files stay unserved). */
@@ -105,10 +126,9 @@ const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 /** Bindings of a wrangler config that OpenPolsia doesn't set up: their key
  *  and what they are, for deployApp's note. */
 const OTHER_BINDINGS: [string, string][] = [
-  ["kv_namespaces", "KV namespace"],
   ["d1_databases", "D1 database"],
-  ["r2_buckets", "R2 bucket"],
   ["queues.producers", "queue"],
+  ["queues.consumers", "queue consumer"],
   ["services", "service"],
   ["analytics_engine_datasets", "Analytics Engine dataset"],
   ["hyperdrive", "Hyperdrive"],
@@ -219,6 +239,38 @@ export function parseVars(raw: unknown, file: string): { value: Record<string, u
   return { value: out };
 }
 
+/** A binding name that is also an object name (no $): KV namespaces. */
+const BINDING_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** KV namespaces: wrangler's [{binding, id}] or openpolsia.json's ["CACHE"]. */
+export function parseKv(raw: unknown, file: string, wrangler: boolean): { value: string[] } | { error: string } {
+  const example = wrangler ? `[[kv_namespaces]] binding = "CACHE"` : `"kv": ["CACHE"]`;
+  if (!Array.isArray(raw)) return { error: `${wrangler ? "kv_namespaces" : '"kv"'} in ${file} must be a list, like ${example}.` };
+  const out: string[] = [];
+  for (const b of raw) {
+    const name = wrangler ? (isPlainObject(b) ? b.binding : undefined) : b;
+    if (typeof name !== "string" || !BINDING_NAME.test(name)) return { error: `A KV namespace in ${file} needs a binding name for env (a letter, then letters, digits and _), like ${example}.` };
+    if (!out.includes(name)) out.push(name);
+  }
+  if (out.length > MAX_KV_NAMESPACES) return { error: `${file} binds ${out.length} KV namespaces; at most ${MAX_KV_NAMESPACES} per app.` };
+  return { value: out };
+}
+
+/** R2 buckets of a wrangler config: [{binding, bucket_name}]. */
+export function parseR2(raw: unknown, file: string): { value: Record<string, string> } | { error: string } {
+  const example = `[[r2_buckets]] binding = "BUCKET" bucket_name = "my-bucket"`;
+  if (!Array.isArray(raw)) return { error: `r2_buckets in ${file} must be a list, like ${example}.` };
+  const out: Record<string, string> = {};
+  for (const b of raw) {
+    if (!isPlainObject(b) || typeof b.binding !== "string" || !ENV_NAME.test(b.binding)) return { error: `An R2 bucket in ${file} needs a binding name for env, like ${example}.` };
+    const bucket = typeof b.bucket_name === "string" && b.bucket_name ? b.bucket_name : b.binding.toLowerCase().replace(/_/g, "-");
+    if (!BUCKET_NAME.test(bucket)) return { error: `The R2 bucket ${b.binding} in ${file}: "${bucket}" isn't a bucket name (3-63 lowercase letters, digits and -).` };
+    out[b.binding] = bucket;
+  }
+  if (Object.keys(out).length > MAX_R2_BUCKETS) return { error: `${file} binds ${Object.keys(out).length} R2 buckets; at most ${MAX_R2_BUCKETS} per app.` };
+  return { value: out };
+}
+
 /** A dotted key of an object ("queues.producers"). */
 function at(o: Record<string, any>, key: string): unknown {
   return key.split(".").reduce<any>((v, k) => (v && typeof v === "object" ? v[k] : undefined), o);
@@ -259,15 +311,28 @@ export function appConfigOf(
       if ("error" in v) return v;
       if (Object.keys(v.value).length) config.vars = v.value;
     }
+    if (d.kv_namespaces !== undefined) {
+      const k = parseKv(d.kv_namespaces, w.file, true);
+      if ("error" in k) return k;
+      if (k.value.length) config.kv = k.value;
+    }
+    if (d.r2_buckets !== undefined) {
+      const r = parseR2(d.r2_buckets, w.file);
+      if ("error" in r) return r;
+      if (Object.keys(r.value).length) config.r2 = r.value;
+    }
     const other: string[] = [];
     for (const [key, what] of OTHER_BINDINGS) {
       const list = at(d, key);
-      for (const b of Array.isArray(list) ? list : []) other.push(`${what} ${String(b?.binding || b?.name || "?")}`);
+      for (const b of Array.isArray(list) ? list : []) other.push(`${what} ${String(b?.binding || b?.name || b?.queue || "?")}`);
     }
     for (const key of ["ai", "browser"]) if (isPlainObject(d[key]) && d[key].binding) other.push(`${key} ${String(d[key].binding)} (use "${key}": true in openpolsia.json: env.${key.toUpperCase()})`);
-    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. env.FILES (files), class App or env.OBJECTS (SQLite in Durable Objects) are the ways to keep data.`);
-    const crons = at(d, "triggers.crons");
-    if (Array.isArray(crons) && crons.length) notes.push(`${w.file} has cron triggers: list them in openpolsia.json "crons" ([{"name", "schedule"}]) to run them here.`);
+    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. A Durable Object (class App or env.OBJECTS, SQLite) takes the place of D1; queues and service bindings don't exist here yet.`);
+    if (at(d, "triggers.crons") !== undefined) {
+      const c = wranglerCrons(at(d, "triggers.crons"), w.file);
+      if (c.crons.length) config.crons = c.crons;
+      notes.push(...c.notes);
+    }
     if (isPlainObject(d.env) && Object.keys(d.env).length) notes.push(`${w.file}: only the top-level settings are read, not [env.${Object.keys(d.env)[0]}].`);
   }
   if (settings) {
@@ -286,6 +351,14 @@ export function appConfigOf(
       if ("error" in v) return v;
       config.vars = { ...config.vars, ...v.value };
     }
+    if (settings.kv !== undefined) {
+      const k = parseKv(settings.kv, "openpolsia.json", false);
+      if ("error" in k) return k;
+      config.kv = [...new Set([...(config.kv || []), ...k.value])];
+      if (config.kv.length > MAX_KV_NAMESPACES) return { error: `The app binds ${config.kv.length} KV namespaces; at most ${MAX_KV_NAMESPACES}.` };
+    }
+    // openpolsia.json's own crons replace the wrangler config's
+    if (Array.isArray(settings.crons) && settings.crons.length) delete config.crons;
     if (settings.redirect !== undefined) {
       const r = parseRedirect(settings.redirect, "openpolsia.json");
       if ("error" in r) return r;
@@ -294,6 +367,7 @@ export function appConfigOf(
   }
   if (config.objects && !Object.keys(config.objects).length) delete config.objects;
   if (config.vars && !Object.keys(config.vars).length) delete config.vars;
+  if (config.kv && !config.kv.length) delete config.kv;
   if (config.assets) {
     const dir = config.assets.dir;
     if (dir && ![...have.keys()].some((p) => p.startsWith(dir + "/"))) return { error: `assets.directory "${dir}" has no files in the app folder. Upload the folder's files too (the built ones, if a build makes them).` };

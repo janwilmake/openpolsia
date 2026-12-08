@@ -422,7 +422,9 @@ export class ScopedFiles {
 
   async list(options: { prefix?: string; cursor?: string; limit?: number; folders?: boolean } = {}): Promise<FileList> {
     const sub = typeof options?.prefix === "string" ? options.prefix.normalize("NFC") : options?.prefix ?? "";
-    const bad = folderError(sub);
+    // A folder ("reports/"), or the start of paths ("reports/q", the R2
+    // adapter's prefixes: app-runtime.ts R2_JS)
+    const bad = typeof sub === "string" && sub && !sub.endsWith("/") ? filePathError(sub) : folderError(sub);
     if (bad) throw new FilesError(400, bad);
     const limit = Math.min(Math.max(1, Math.floor(Number(options?.limit) || MAX_LIST)), MAX_LIST);
     await this.op("read");

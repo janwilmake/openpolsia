@@ -150,7 +150,8 @@ import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_E
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
-import { filesCleanupPending } from "../files/files";
+import { filesCleanupPending, ScopedFiles } from "../files/files";
+import { importKvFromCloudflare, importKvFromFile, importR2FromCloudflare, ImportError, HEX32, IMPORT_LIMITS, type KvEntry } from "./app-import";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -210,6 +211,8 @@ import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "../../plat
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "../../platform/slugs";
 import {
   RUNTIME_VERSION,
+  KV_CLASS,
+  KV_LIMITS,
   WRAPPER_MODULE,
   RUNTIME_MODULE,
   OP_HEADER,
@@ -910,9 +913,9 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  // "assets", "objects", "vars" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "redirect"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "redirect"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -1061,9 +1064,13 @@ function configEnvError(
   const named: [string, string][] = [
     ...Object.keys(c.vars || {}).map((n): [string, string] => [n, "a var"]),
     ...Object.keys(c.objects || {}).map((n): [string, string] => [n, "a Durable Object binding"]),
+    ...(c.kv || []).map((n): [string, string] => [n, "a KV namespace"]),
+    ...Object.keys(c.r2 || {}).map((n): [string, string] => [n, "an R2 bucket"]),
     ...(c.assets?.binding ? [[c.assets.binding, "the assets binding"] as [string, string]] : [])
   ];
   for (const [n, what] of named) {
+    // An R2 bucket named FILES is env.FILES (the R2 API on the app's files)
+    if (n === "FILES" && what === "an R2 bucket") continue;
     if (n.startsWith("__") || own.has(n)) return `env.${n} (${what}) is a name OpenPolsia sets itself here; rename it.`;
     if (secrets.includes(n)) return `env.${n} is both ${what} and a secret in ${APP_SETTINGS_FILE}: keep one (a key belongs in secrets: uploadSecretLink).`;
     const before = seen.get(n);
@@ -1073,12 +1080,26 @@ function configEnvError(
   return null;
 }
 
+/** importAppData's answer for one page. */
+function importAnswer(app: string, env: AppEnv, binding: string, r: { imported: number; skipped?: number; cursor: string | null }, what: string): Record<string, unknown> {
+  return {
+    app,
+    env,
+    binding,
+    imported: r.imported,
+    ...(r.skipped ? { skipped: r.skipped, skippedNote: "expired, expiring within a minute, or deleted meanwhile" } : {}),
+    ...(r.cursor ? { cursor: r.cursor, next: `More ${what} wait: call importAppData again with this cursor.` } : { done: true })
+  };
+}
+
 /** deployApp's note on what a config (app-config.ts) set up. */
 function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
   const a = c.assets;
   const env = [
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
     ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
+    ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object: about 1,000 calls a second, every read current, billed as its requests, rows and storage)`),
+    ...Object.entries(c.r2 || {}).map(([n, b]) => `${n}: R2 bucket ${b} on env.FILES (folder r2/${b}/; get, head, put, delete, list; only contentType is kept of httpMetadata, no customMetadata; keys follow file names: letters, digits, spaces and . _ - ( ) + , = @ ~ and /; env.FILES' limits)`),
     ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
   ];
   const assets = a
@@ -1853,7 +1874,9 @@ export class CompanyApps {
   private cronsOf(v: VersionRow): CronSpec[] {
     if (v.kind !== "worker") return [];
     const f = this.file(v, APP_SETTINGS_FILE);
-    return f ? runtimeSettings(f.content).crons : [];
+    const own = f ? runtimeSettings(f.content).crons : [];
+    // Else the wrangler config's cron triggers (app-config.ts)
+    return own.length ? own : lenientCrons(this.configOf(v)?.crons);
   }
 
   /** Whether a version asks for payments (worker apps only; read
@@ -2460,9 +2483,12 @@ export class CompanyApps {
     const configNotes = [...cfg.notes];
     if (kind === "static") {
       // Nothing runs: only the files count
-      if (config.vars || config.objects) configNotes.push("vars and Durable Object bindings are left out: a static app runs no code.");
+      if (config.vars || config.objects || config.kv || config.r2 || config.crons) configNotes.push("vars, bindings and cron triggers are left out: a static app runs no code.");
       delete config.vars;
       delete config.objects;
+      delete config.kv;
+      delete config.r2;
+      delete config.crons;
       if (config.assets) {
         delete config.assets.binding;
         delete config.assets.first;
@@ -2590,7 +2616,14 @@ export class CompanyApps {
       // Crons need a handler (a static check of the code; a run without one
       // also fails with a clear error)
       const serverCode = build.built ? [...files.filter((f) => isServerModule(f.path, f.content)), ...build.appModules] : files.filter((f) => isServerModule(f.path, f.content));
-      if (appCrons.length && !hasScheduledHandler(serverCode)) {
+      // openpolsia.json's crons, else the wrangler config's (app-config.ts)
+      if (!appCrons.length && config.crons?.length) {
+        appCrons = config.crons;
+        // The static check can miss a handler (a framework's): the wrangler
+        // config's crons stay, with a note (a run without one says so)
+        if (!hasScheduledHandler(serverCode)) configNotes.push(`${cfg.file} has cron triggers, but no scheduled handler was found in the code: export default { fetch, async scheduled(event, env, ctx) { ... } }. Test one with runAppCron.`);
+      }
+      if (appCrons.length && !appCrons[0].cron && !hasScheduledHandler(serverCode)) {
         return {
           error: `${prefix}${APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
         };
@@ -2715,7 +2748,7 @@ export class CompanyApps {
         : {}),
       ...(appMeet ? { meet: meetDeployNote(appMeet) } : {}),
       ...(appCrons.length
-        ? { crons: appCrons, cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
+        ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
       previewUrl: this.address(name, slug, "preview", this.app(name)?.preview_token),
       previewNote: "The preview address is secret: give it only to the founder.",
@@ -3303,7 +3336,8 @@ export class CompanyApps {
         // A worker's exported classes: its Durable Object classes (App
         // first when it has one), env.OBJECTS; and the classes its
         // wrangler config binds (app-config.ts)
-        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {})])].filter((c) => c !== "Main").sort() : []
+        // (and KV namespaces' own class, app-runtime.ts)
+        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {}), ...(config?.kv?.length ? [KV_CLASS] : [])])].filter((c) => c !== "Main").sort() : []
       };
       if (this.versionMeta.size >= 100) this.versionMeta.clear();
       this.versionMeta.set(filesId, m);
@@ -3377,7 +3411,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects }) };
+    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2 }) };
     if (script) modules[script.path] = { js: script.source };
     const wanted = this.secretsOf(v);
     const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
@@ -5075,7 +5109,7 @@ export class CompanyApps {
       const req = new Request("https://openpolsia.internal/__openpolsia/scheduled", {
         method: "POST",
         headers: { [OP_HEADER]: SCHEDULED_OP, "Content-Type": "application/json" },
-        body: JSON.stringify({ name: spec.name, cron: spec.schedule, scheduledTime: Math.round(scheduledAt) })
+        body: JSON.stringify({ name: spec.name, cron: spec.cron || spec.schedule, scheduledTime: Math.round(scheduledAt) })
       });
       const settled = (async (): Promise<Record<string, any>> => {
         try {
@@ -5123,6 +5157,108 @@ export class CompanyApps {
       if (holdUntil) holdUntil.then(release, release);
       else release();
       this.changed();
+    }
+  }
+
+  /** importAppData: one page of a worker repo's data into a KV namespace or
+   *  an R2 bucket of one app environment (app-import.ts), from the
+   *  founder's Cloudflare account (a token in a secret) or, for KV, a file
+   *  in wrangler's `kv bulk put` format. */
+  async importAppData(input: {
+    app: string;
+    env: string;
+    binding: string;
+    from: string;
+    accountId?: string;
+    namespaceId?: string;
+    bucket?: string;
+    tokenSecret?: string;
+    file?: string;
+    cursor?: string;
+  }): Promise<Record<string, unknown>> {
+    const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
+    if (!env) return { error: 'env must be "preview" or "production".' };
+    const a = this.app(String(input.app || ""));
+    if (!a) return { error: noApp(input.app) };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v || v.kind !== "worker") return { error: `${a.name} has no ${env === "preview" ? "preview" : "live version"} with code: deploy${env === "production" ? " and promote" : ""} it first.` };
+    if ((await this.tier()) !== "paid") return paywallError("database");
+    const config = this.configOf(v);
+    const binding = String(input.binding || "");
+    const kv = (config?.kv || []).includes(binding);
+    const bucket = config?.r2?.[binding];
+    if (!kv && !bucket) {
+      const have = [...(config?.kv || []).map((n) => `${n} (KV)`), ...Object.keys(config?.r2 || {}).map((n) => `${n} (R2)`)];
+      return { error: `The ${env} version of ${a.name} has no KV namespace or R2 bucket ${JSON.stringify(binding).slice(0, 70)}. It has: ${have.join(", ") || "none"} (kv_namespaces and r2_buckets of its wrangler config).` };
+    }
+    const from = input.from === "file" ? "file" : input.from === "cloudflare" ? "cloudflare" : null;
+    if (!from) return { error: 'from is "cloudflare" (the founder\'s Cloudflare account) or "file" (KV: a JSON file in wrangler\'s `kv bulk put` format).' };
+    const companyId = await this.o.companyId();
+    const cursor = input.cursor ? String(input.cursor).slice(0, 2000) : undefined;
+    let token = "";
+    if (from === "cloudflare") {
+      const name = String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN");
+      if (secretNameError(name)) return { error: `tokenSecret ${JSON.stringify(name).slice(0, 70)} isn't a secret name.` };
+      token = (await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, [name]))[name] || "";
+      if (!token) {
+        return {
+          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (deleteSecret).`
+        };
+      }
+      if (!HEX32.test(String(input.accountId || ""))) return { error: "accountId is the Cloudflare account's id (32 hex characters, in the dashboard's URL or wrangler whoami)." };
+    }
+    try {
+      if (kv) {
+        const spec = await this.specFor(a, env, v, KV_CLASS, binding);
+        const write = async (entries: KvEntry[]) => {
+          await hostStub(this.o.env, spec, KV_CLASS, binding).call(spec, "writeMany", [entries]);
+        };
+        if (from === "cloudflare") {
+          if (!HEX32.test(String(input.namespaceId || ""))) return { error: "namespaceId is the KV namespace's id (32 hex characters: the id in wrangler.toml's kv_namespaces, or wrangler kv namespace list)." };
+          const r = await importKvFromCloudflare({ token, accountId: String(input.accountId), namespaceId: String(input.namespaceId), cursor, write });
+          return importAnswer(a.name, env, binding, r, "keys");
+        }
+        const text = await this.importFileText(companyId, String(input.file || ""));
+        if (typeof text !== "string") return text;
+        const start = cursor ? Number(cursor) : 0;
+        if (!Number.isInteger(start) || start < 0) return { error: "cursor isn't one this tool gave." };
+        const r = await importKvFromFile({ text, start, write });
+        return { ...importAnswer(a.name, env, binding, r, "keys"), total: r.total };
+      }
+      if (from === "file") return { error: "From a file only KV namespaces are imported. Put R2 objects in the app's files at r2/<bucket>/<key> (uploadLink to apps/<app>/, then copyFile to production), or import them from Cloudflare." };
+      if (!this.o.env.FILES) return { error: "Files aren't available right now." };
+      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env } });
+      const r = await importR2FromCloudflare({
+        token,
+        accountId: String(input.accountId),
+        bucket: String(input.bucket || bucket),
+        cursor,
+        put: async (key, body, size, contentType) => {
+          await files.put(`r2/${bucket}/${key}`, body, { size, contentType });
+          this.usage.add(a.name, { r2_class_a: 1 });
+        }
+      });
+      return { ...importAnswer(a.name, env, binding, r, "objects"), bytes: r.bytes, ...(r.failed.length ? { failed: r.failed.slice(0, 20) } : {}) };
+    } catch (e) {
+      if (e instanceof ImportError) return { error: e.message };
+      return { error: `The import stopped: ${String((e as Error)?.message || e).slice(0, 300)}. What was written stays; call again with the same cursor to go on.` };
+    }
+  }
+
+  /** The text of a file to import: a document by its title (path), else a
+   *  company file (at most IMPORT_LIMITS.fileBytes). */
+  private async importFileText(companyId: string, path: string): Promise<string | { error: string }> {
+    if (!path) return { error: 'file is the path of the JSON file: a document (e.g. "imports/cache.json") or a company file.' };
+    const doc = [...this.sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", path)][0] as { content: string } | undefined;
+    if (doc) return doc.content;
+    if (!this.o.env.FILES) return { error: `No document or file ${JSON.stringify(path).slice(0, 80)}.` };
+    try {
+      const f = await new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "company" } }).get(path);
+      if (!f) return { error: `No document or file ${JSON.stringify(path).slice(0, 80)}.` };
+      if (f.size > IMPORT_LIMITS.fileBytes) return { error: `The file is over ${IMPORT_LIMITS.fileBytes / 1048576} MB: split it.` };
+      return await new Response(f.body).text();
+    } catch (e) {
+      return { error: String((e as Error)?.message || e).slice(0, 200) };
     }
   }
 
@@ -5330,7 +5466,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript with types stripped, npm packages listed in package.json, installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class) and vars (plain env values) work here; openpolsia.json \"assets\", \"objects\" and \"vars\" do the same. {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES) and [triggers] crons work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1, queues and service bindings don't exist here (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
@@ -5498,6 +5634,30 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "At 100% no app code runs until the month ends (the budget is the plan's; nobody can raise it here): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
       inputSchema: z.object({}),
       execute: async () => apps.usageReport()
+    }),
+    importAppData: tool({
+      description:
+        "Copy a Cloudflare Worker's data into its app here, one page per call (call again with the answer's cursor until done): a KV namespace's keys, values, metadata and expirations, or an R2 bucket's objects (into the app's files under r2/<bucket>/), " +
+        "for the binding of that name in the app's wrangler config (kv_namespaces, r2_buckets). from \"cloudflare\": the founder's own account, with a read-only API token the founder pastes with uploadSecretLink (secret CLOUDFLARE_IMPORT_TOKEN, or tokenSecret; never ask for it in chat; deleteSecret after), and accountId plus namespaceId (KV) or bucket (R2, default the config's bucket_name). " +
+        `KV values come as text (Cloudflare's bulk read has no binary: export binary values with base64 into a file). from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
+        "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data).",
+      inputSchema: z.object({
+        app: z.string().describe("App name"),
+        env: z.enum(["preview", "production"]).describe("Which environment's data"),
+        binding: z.string().describe('The KV namespace or R2 bucket binding, e.g. "CACHE"'),
+        from: z.enum(["cloudflare", "file"]),
+        accountId: z.string().optional().describe("from cloudflare: the account id (32 hex)"),
+        namespaceId: z.string().optional().describe("from cloudflare, KV: the namespace id (32 hex)"),
+        bucket: z.string().optional().describe("from cloudflare, R2: the bucket's name there (default: the config's bucket_name)"),
+        tokenSecret: z.string().optional().describe("The secret with the token (default CLOUDFLARE_IMPORT_TOKEN)"),
+        file: z.string().optional().describe("from file: the JSON file's path (a document or company file)"),
+        cursor: z.string().optional().describe("The previous answer's cursor")
+      }),
+      execute: async (input) => {
+        const out = await apps.importAppData(input);
+        if (!out.error) changed();
+        return out;
+      }
     }),
     runAppCron: tool({
       description:
