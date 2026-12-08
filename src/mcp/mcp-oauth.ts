@@ -574,13 +574,19 @@ export async function revokeGrant(db: D1Database, grantId: string, userId?: stri
   return !!row;
 }
 
+/** A stored company that is gone (LOST_COMPANY + its id): no company has
+ *  such an id, so the next request sees it lost (requestCompany: reads on
+ *  the default choice, writes without company refused until a new choice). */
+export const LOST_COMPANY = "lost:";
+
 /** A company is deleted or changes owner: grants and sessions that worked
- *  on it forget it (their next request picks another of the user's
- *  companies; the owner check of every request refuses it anyway). */
+ *  on it forget it, marked lost (not NULL: their chats meant that company,
+ *  so a write without company isn't made elsewhere unasked; the owner check
+ *  of every request refuses it anyway). */
 export async function forgetMcpCompany(db: D1Database, companyId: string): Promise<void> {
   await db.batch([
-    db.prepare(`UPDATE mcp_grant SET company_id = NULL WHERE company_id = ?`).bind(companyId),
-    db.prepare(`UPDATE mcp_session SET company_id = NULL WHERE company_id = ?`).bind(companyId)
+    db.prepare(`UPDATE mcp_grant SET company_id = ?1 || company_id WHERE company_id = ?2`).bind(LOST_COMPANY, companyId),
+    db.prepare(`UPDATE mcp_session SET company_id = ?1 || company_id WHERE company_id = ?2`).bind(LOST_COMPANY, companyId)
   ]);
 }
 

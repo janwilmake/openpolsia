@@ -544,6 +544,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   const state: McpState = { grant, sessionHash: session?.hash ?? null, company: null, origin: issuer, chatgpt };
   const resolved = await requestCompany(env.DB, grant, session);
   state.company = resolved.company;
+  state.lost = resolved.lost;
   const caller = () => callerOf(!!session);
 
   switch (msg.method) {
@@ -597,6 +598,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // argument that named none of the caller's companies
       let companyTool = false;
       let badRef = false;
+      // Refused: the chat's company is gone (no company to name or log it on)
+      let lostRefused = false;
       let acting: Awaited<ReturnType<typeof actingAs>> | null = null;
       try {
         companyTool = APP_TOOL_NAMES.includes(name) || (await mcpToolListWithoutCompany()).some((t) => t.name === name);
@@ -619,14 +622,24 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           if (!named) badRef = true;
         }
         const target = companyTool ? (named ?? state.company) : state.company;
-        // The company this chat worked on is gone (deleted, or the founder
-        // left it) and this request fell back to another: a change without
-        // a company argument isn't made there unasked, once (the fallback
-        // is kept, so the next call works on it)
+        // The company this chat worked on is gone (deleted, handed over, or
+        // the founder left it): a change without a company argument isn't
+        // made on another company unasked, in any chat that meant it, until
+        // a new choice (requestCompany keeps the lost one stored)
         if (!refused && resolved.lost && !named && (companyTool || name === "members") && isAuditedCall(name, callArgs)) {
-          const now = state.company ? `Calls without company now work on "${state.company.name}" (${state.company.slug})` : "There is no company to work on now";
+          lostRefused = true;
+          const choose = session ? "switchCompany {company}" : "switchCompany {company, connectionDefault: true} (every chat on this connection without a session follows it)";
           refused = {
-            content: [{ type: "text", text: JSON.stringify({ error: `Nothing was done: the company this ${session ? "session" : "connection"} worked on is gone (deleted, or the founder is no longer in its team). ${now}. If that is the one, call again; else pass company (listCompanies).` }, null, 1) }],
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  { error: `Nothing was done: the company this ${session ? "session" : "connection"} worked on is gone (deleted, or the founder is no longer in its team). Pass company (listCompanies) to this call, or choose one with ${choose}.` },
+                  null,
+                  1
+                )
+              }
+            ],
             isError: true
           };
         }
@@ -693,7 +706,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       }
       // Every company tool's answer names its company: an agent whose chat
       // meant another one sees it
-      if (worked && !badRef && (companyTool || name === "members")) answer = namedAnswer(answer, worked);
+      if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);
       const ok = !("unknownTool" in answer) && !answer.isError;
       // The funnel: an app put live (the first one is "first site live")
       if (ok && companyId && (name === "promoteApp" || (name === "deployApp" && (args as Record<string, unknown>).goLive === true))) {
@@ -722,7 +735,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       );
       // The company's activity (audit.ts): each change, also a refused one,
       // with the person whose connection made it (the owner's too)
-      if (companyId && !badRef && (companyTool || name === "members") && isAuditedCall(name, args)) {
+      if (companyId && !badRef && !lostRefused && (companyTool || name === "members") && isAuditedCall(name, args)) {
         const who = acting?.who;
         ctx.waitUntil(
           (async () =>

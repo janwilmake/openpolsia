@@ -1053,10 +1053,11 @@ await test("a company the user no longer owns: no request works on it any more (
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, c.grant)[0].revoked_at, null, "not revoked: the grant is the user's");
   assert.equal((await whoami()).company.id, "c1", "the owner is back: the default choice is c1 again");
 
-  // Deleted (or handed over): grants and sessions forget it
+  // Deleted (or handed over): grants and sessions forget it, marked lost
+  // (a write without company is refused there until a new choice)
   main.prepare(`UPDATE mcp_grant SET company_id = 'c1' WHERE id = ?`).run(c.grant);
   await forgetMcpCompany(DB, "c1");
-  assert.deepEqual(q(`SELECT company_id FROM mcp_grant WHERE id = ?`, c.grant)[0], { company_id: null });
+  assert.deepEqual(q(`SELECT company_id FROM mcp_grant WHERE id = ?`, c.grant)[0], { company_id: "lost:c1" });
   await revokeGrant(DB, c.grant);
 });
 
@@ -2962,8 +2963,21 @@ await test("the owner is checked on every request: a company that changes hands 
   main.prepare(`DELETE FROM "company" WHERE id = 'd1'`).run();
   // (switching marked a1 as used: a2 is the latest used again)
   main.exec(`UPDATE "company" SET last_used_at = CASE id WHEN 'a2' THEN '2026-02-01T00:00:00.000Z' ELSE '2026-01-01T00:00:00.000Z' END WHERE user_id = 'u3'`);
-  assert.equal(await workingOn(sw.access_token, s), "a2");
-  assert.equal(q(`SELECT company_id FROM mcp_session WHERE grant_id = ? ORDER BY last_used_at DESC LIMIT 1`, sw.grant)[0].company_id, "a2", "the session keeps the new choice");
+  assert.equal(await workingOn(sw.access_token, s), "a2", "reads: the default choice, named");
+  // A change without company isn't made on a2 unasked: refused, in every
+  // call, until the session chooses again
+  for (let i = 0; i < 2; i++) {
+    const w = await sessionTool(sw.access_token, s, "writeFile", { title: "lost.md", content: "x" });
+    assert.equal(w.isError, true);
+    assert.match(w.json.error, /Nothing was done: the company this session worked on is gone.*switchCompany \{company\}/);
+    assert.equal(w.json.company, undefined, "no company named for it");
+  }
+  assert.ok(!depsOf("a2").sql.exec(`SELECT 1 FROM document WHERE title = 'lost.md'`).toArray().length, "nothing written on a2");
+  assert.equal(q(`SELECT company_id FROM mcp_session WHERE grant_id = ? ORDER BY last_used_at DESC LIMIT 1`, sw.grant)[0].company_id, "d1", "the session keeps the lost company");
+  const named = await sessionTool(sw.access_token, s, "writeFile", { title: "lost.md", content: "x", company: "beta" });
+  assert.equal(named.isError, false, "with company: works");
+  await sessionTool(sw.access_token, s, "switchCompany", { company: "beta" });
+  assert.equal((await sessionTool(sw.access_token, s, "writeFile", { title: "lost.md", content: "y" })).isError, false, "after a new choice: works");
 });
 
 await test("an eval run's token (admin API) stays on its eval company: no switch, no new company, no other company by argument", async () => {
@@ -6623,18 +6637,31 @@ await test("two chats on one connection: createCompany or switchCompany in one n
   assert.equal(await workingOn(g.access_token, a), made2.company.id);
   assert.equal(grantOf(), made2.company.id);
   assert.equal(await workingOn(g.access_token, b), m.id, "B keeps its company");
-  // The connection's company is deleted: a write without company is refused
-  // once (the chat meant the company that is gone), then works on the fallback
+  // The connection's company is deleted (forgetMcpCompany marks it lost): a
+  // read from any chat, a new chat's server/discover or a new session
+  // doesn't use up the refusal; every write without company is refused
+  // until the founder chooses (connectionDefault)
   main.prepare(`DELETE FROM "company" WHERE id = ?`).run(made2.company.id);
-  const writeModern = async () => JSON.parse((await modern(g.access_token, 3, "tools/call", { name: "writeFile", arguments: { title: "after-loss.md", content: "x" } })).body.result.content[0].text);
-  const lost = await writeModern();
-  assert.match(lost.error, /Nothing was done: the company this connection worked on is gone/);
-  assert.equal(docIn("t1") + depsOf("t1").sql.exec(`SELECT 1 FROM document WHERE title = 'after-loss.md'`).toArray().length, 1, "nothing written");
-  const fallback = grantOf();
-  assert.ok(fallback && fallback !== made2.company.id, "the connection keeps the fallback");
-  const again = await writeModern();
-  assert.equal(again.error, undefined, JSON.stringify(again));
-  assert.equal(depsOf(fallback).sql.exec(`SELECT 1 FROM document WHERE title = 'after-loss.md'`).toArray().length, 1, "then written on the fallback it names");
+  await forgetMcpCompany(DB, made2.company.id);
+  const lostId = `lost:${made2.company.id}`;
+  assert.equal(grantOf(), lostId);
+  assert.ok(await modernWho(), "a read works on the default choice");
+  assert.equal((await modern(g.access_token, 4, "server/discover")).status, 200);
+  await initSession(g.access_token);
+  const writeModern = async (args: Record<string, unknown> = {}) =>
+    JSON.parse((await modern(g.access_token, 3, "tools/call", { name: "writeFile", arguments: { title: "after-loss.md", content: "x", ...args } })).body.result.content[0].text);
+  const writtenIn = (id: string) => depsOf(id).sql.exec(`SELECT 1 FROM document WHERE title = 'after-loss.md'`).toArray().length;
+  for (let i = 0; i < 2; i++) assert.match((await writeModern()).error, /Nothing was done: the company this connection worked on is gone.*connectionDefault: true/);
+  assert.equal(writtenIn("t1") + writtenIn(m.id), 0, "nothing written");
+  assert.equal(grantOf(), lostId, "still lost");
+  // A sessionless switch without connectionDefault says the writes stay refused
+  const look = JSON.parse((await modern(g.access_token, 5, "tools/call", { name: "switchCompany", arguments: { company: "firmy" } })).body.result.content[0].text);
+  assert.match(look.workingOn, /changes without company are refused in every chat on it until switchCompany with connectionDefault: true/);
+  assert.equal((await writeModern({ company: "t1" })).error, undefined, "with company: works");
+  await modern(g.access_token, 6, "tools/call", { name: "switchCompany", arguments: { company: "firmy", connectionDefault: true } });
+  assert.equal(grantOf(), "t1");
+  assert.equal((await writeModern()).error, undefined, "after the founder's choice: works");
+  assert.equal(writtenIn("t1"), 1);
   await revokeGrant(DB, g.grant);
 });
 
