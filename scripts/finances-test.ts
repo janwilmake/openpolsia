@@ -260,7 +260,8 @@ await test("one company (?company=acme, or its id): its own items, payments and 
     assert.match(html, /<a href="\/billing\?company=acme" aria-current="page">Acme<\/a>/);
     for (const not of ["bakery.test", "+15550100002", "Wallet top-up", "Company plan", "Monthly top-up", "Bobco", "$999.00", "Save limits", "Add card"]) assert.ok(!html.includes(not), `not shown: ${not}`);
     assert.match(html, /<span class="k">Used this month<\/span><b class="big">\$4\.47<\/b>/);
-    assert.match(html, /<dt>Sales this month<\/dt><dd>€120\.00<\/dd>/);
+    assert.match(html, /<dt>Sales this month<\/dt><dd class="lines">€120\.00<\/dd>/);
+    assert.match(html, /<dt>Fees<\/dt><dd class="lines">\$1\.27\/mo<br>\$\d+\.\d\d\/yr<\/dd>/, "fees a month and a year on two lines, nothing cut off");
     assert.match(html, /<dt>Ad balance<\/dt><dd>\$30\.00<\/dd>/);
     assert.deepEqual(rowOf(html, /^Sales$/), ["Sales", "€120.00", "€170.00"]);
     assert.deepEqual(rowOf(html, /^Refunds$/), ["Refunds", "-€20.00", "-€20.00"]);
