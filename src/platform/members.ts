@@ -660,7 +660,7 @@ interface HandoverWay {
 // Every statement's parameters: ?1 new owner, ?2 company, ?3 now (ISO),
 // ?4 old owner, ?5 the link's token hash, ?6 now (ms), ?7 MEMBERS_MAX
 const MOVED = `EXISTS (SELECT 1 FROM "company" WHERE id = ?2 AND user_id = ?1)`;
-const TRANSFER_PENDING = `EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND to_user = ?1 AND from_user = ?4)`;
+const TRANSFER_PENDING = `EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND to_user = ?1 AND from_user = ?4 AND expires_at > ?6)`;
 const INVITE_PENDING = `EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?2 AND token_hash = ?5 AND role = 'owner' AND invited_by = ?4
   AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?6 AND lower(email) = ${TO_EMAIL_SQL})`;
 const WAYS: Record<"transfer" | "invite", HandoverWay> = {
@@ -684,6 +684,12 @@ async function handOver(
   v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number },
   legacy: boolean
 ): Promise<{ fromUser: string; at: string } | null> {
+  // The steps after the move check only that ?1 owns it now (MOVED) and
+  // the link is open: so never start when ?1 isn't moving in from ?4 (a
+  // stale link to someone who owns it already). Every handover also drops
+  // the company's other open handovers, so none outlives an owner change.
+  const cur = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(v.companyId).first<{ user_id: string }>();
+  if (!cur || cur.user_id !== v.fromUser || v.fromUser === v.toUser) return null;
   const at = new Date(v.now).toISOString();
   const params = [v.toUser, v.companyId, at, v.fromUser, v.tokenHash, v.now, MEMBERS_MAX];
   // Bind as many as the statement names (D1 refuses extra ones)

@@ -1105,7 +1105,7 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.ok(mails[0].text.includes(hankInvite), "the email has the link");
   assert.match(mails[0].text, /What moves to you:\n- Its apps, documents, email, domains, files and repos stay as they are\./);
   assert.match(mails[0].text, /\n- It is on Olive Owner's Company plan and moves only into a free company slot of yours: subscribe at https:\/\/openpolsia\.com\/billing first\. Until then nothing moves; it keeps running on their plan\./);
-  assert.match(mails[0].text, /\n- From next month your wallet pays its phone and app usage above what's included; until then Olive Owner's\./);
+  assert.match(mails[0].text, /\n- Usage so far is paid from Olive Owner's wallet; the rest of this month runs on the included amount only\. From next month your wallet pays its phone and app usage above what's included\./);
   assert.match(mails[0].text, /\n- Live payments: you set them up in your own name/);
   assert.match(mails[0].text, /\n- Olive Owner stays as an admin/);
   assert.match(mails[0].text, /Sign in with Google as hank@example\.com\. The link works 7 days\. Nothing changes until you accept\./);
