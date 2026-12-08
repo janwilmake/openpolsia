@@ -765,7 +765,7 @@ const worker = {
       // New terms they were notified of and haven't OK'd (terms-versions.ts)
       const terms = await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
-      const page = { email: session.user.email, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms };
+      const page = { email: session.user.email, me: session.user, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms };
       const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
       // /dashboard/<company>: one company of theirs (any role), else the list
       if (dashboardMatch[1]) {
@@ -789,7 +789,7 @@ const worker = {
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return withFirstTouch(request, url, (await googleSignInRedirect(auth, request, url.pathname)) || Response.redirect(url.origin, 302));
-      return new Response(accountPageHTML({ email: session.user.email, brand: brandOfHost(hostname) }), {
+      return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
@@ -896,7 +896,7 @@ async function mcpBrowserPage(request: Request, env: Env, ctx: ExecutionContext,
   const session = request.headers.has("cookie") ? await createAuth(env, url).api.getSession({ headers: request.headers }).catch(() => null) : null;
   if (!session) return handleMcp(request, env, ctx, url);
   const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
-  return new Response(agentsPageHTML({ email: session.user.email, grants, brand: brandOfHost(url.hostname) }), {
+  return new Response(agentsPageHTML({ email: session.user.email, me: session.user, grants, brand: brandOfHost(url.hostname) }), {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", Vary: "Accept, Cookie", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
   });
 }

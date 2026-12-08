@@ -23,7 +23,7 @@ import { escapeHtml } from "../types";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked } from "../overview";
-import { ACCOUNT_NAV_CSS, accountNav, type AccountPage } from "./account-nav";
+import { ACCOUNT_NAV_CSS, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 
 export const ADD_TO_CLAUDE_URL =
@@ -142,6 +142,10 @@ ul.rows{list-style:none}
 .repos svg{width:14px;height:14px;color:var(--muted);flex:none;align-self:center}
 .rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
+.ppl{display:inline-flex;align-items:center;flex:none}
+.ppl .av{box-shadow:0 0 0 2px var(--card)}
+.ppl .av+.av{margin-left:-6px}
+.ppl .more{font-size:12px;color:var(--muted);margin-left:4px}
 .url{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;width:100%;max-width:320px}
 .connect{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0}
 .connect .also{flex-basis:100%;margin-top:4px}
@@ -167,7 +171,10 @@ const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
 
 /** A signed-in page: the menu, the body, the footer, the page's scripts. */
-function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; body: string; footer?: string; scripts?: string[] }): string {
+/** The signed-in person's name and picture, for the menu (account-nav.ts) */
+export type Me = { name?: string | null; image?: string | null } | null;
+
+function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; me?: Me; body: string; footer?: string; scripts?: string[] }): string {
   const t = brandTemplate(o.brand);
   const scripts = (o.scripts || []).filter(Boolean);
   return t`<!DOCTYPE html>
@@ -179,7 +186,7 @@ function shell(o: { title: string; brand: Brand; current: AccountPage | null; em
 <style>${STYLE}</style>
 </head>
 <body>
-${accountNav({ current: o.current, email: o.email, brand: o.brand })}
+${accountNav({ current: o.current, email: o.email, me: o.me || { name: null, image: null }, brand: o.brand })}
 <main class="wrap">${o.body}</main>
 <footer class="wrap">${o.footer || ""}</footer>${scripts.length ? `
 <script>${scripts.join("\n")}</script>` : ""}
@@ -200,6 +207,16 @@ const domainPagePath = (id: string, app: string) => `${companyPath(id)}/domain?a
 /** "renews 2027-03-01" (auto-renew on) or "ends 2027-03-01"; "" without a date */
 const parkedWhen = (p: OverviewParked) => (p.ends ? `${p.renews ? "renews" : "ends"} ${escapeHtml(p.ends)}` : "");
 
+/** The company's people as a small overlapping stack (a company with
+ *  more than one; the first MAX_FACES, then +N); each one's title: name
+ *  and email. */
+const MAX_FACES = 5;
+function people(c: OverviewCompany): string {
+  if (c.people.length < 2) return "";
+  const more = c.people.length - MAX_FACES;
+  return `<span class="ppl">${c.people.slice(0, MAX_FACES).map((p) => avatar(p)).join("")}${more > 0 ? `<span class="more">+${more}</span>` : ""}</span>`;
+}
+
 /** A company's row on /dashboard: its live own domains (the website's
  *  first), each pending one (dim, to the company's page) with where its
  *  app runs meanwhile, else its apps-domain address; its parked domains
@@ -218,7 +235,7 @@ function companyRow(c: OverviewCompany): string {
     .map((p) => `<span><a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}</span>`)
     .join("");
   const repos = c.repos.length ? `<span class="doms repos">${REPO_ICON}${c.repos.map((r) => `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>`).join("")}</span>` : "";
-  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</span><span class="addr"><span class="doms">${doms}${parked}</span>${repos}</span></li>`;
+  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${people(c)}</span><span class="addr"><span class="doms">${doms}${parked}</span>${repos}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {
@@ -229,7 +246,7 @@ const addToClaude = (brand: Brand, big = false) =>
   `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
 
 /** /dashboard: every company of the founder's, one row each. */
-export function dashboardHTML(i: { email: string; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
+export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const n = i.companies.length;
   const body = n
@@ -237,7 +254,7 @@ export function dashboardHTML(i: { email: string; companies: OverviewCompany[]; 
 <div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
     : `${lines(i.notice, i.terms)}<h1>Companies</h1>
 <div class="empty"><span class="muted">None yet. Start one in Claude.</span>${addToClaude(brand, true)}<span class="hint">Then ask Claude in a chat or in the Code tab.</span></div>`;
-  return shell({ title: "Companies", brand, current: "companies", email: i.email, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
 }
 
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
@@ -245,7 +262,7 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
 /** /dashboard/<company>: its addresses and domain pages. Settings for
  *  admins and the owner (the domain page's role, worker.ts); the domains
  *  bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -270,7 +287,7 @@ export function companyPageHTML(i: { email: string; company: OverviewCompany; no
   }${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
 }
 
 function agentRows(grants: GrantListItem[]): string {
@@ -286,20 +303,20 @@ function agentRows(grants: GrantListItem[]): string {
 }
 
 /** /mcp in a browser, signed in: the connected agents and how to add one. */
-export function agentsPageHTML(i: { email: string; grants: GrantListItem[]; brand?: Brand }): string {
+export function agentsPageHTML(i: { email: string; me?: Me; grants: GrantListItem[]; brand?: Brand }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Connected agents</h1></div>
 <div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span>${alsoWorksIn()}</div></div>
 <div class="card"><ul class="rows" id="agents">${agentRows(i.grants)}</ul></div>`;
-  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
+  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
 }
 
 /** /account: the founder's data. Export and Delete each email a link
  *  (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; brand?: Brand }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 <div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
 <div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
-  return shell({ title: "Account", brand, current: "account", email: i.email, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT] });
+  return shell({ title: "Account", brand, current: "account", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT] });
 }

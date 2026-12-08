@@ -2,8 +2,10 @@
 // every company they own or are a member of (members.ts accessSql, as
 // listCompanies), with its own domains, the domains it holds without an
 // app on them (parked: bought or imported, domain-sales.ts) and its repos
-// (the names the DO keeps in D1: repo-index.ts). Two D1 reads for the whole
-// account, nothing from the company DOs: fast with dozens of companies.
+// (the names the DO keeps in D1: repo-index.ts), and its people (the owner
+// and the members, with their pictures: only of companies the user is in).
+// Two D1 reads for the whole account, nothing from the company DOs: fast
+// with dozens of companies.
 import { accessSql, roleSql, withMembers, type Role } from "./members";
 import { brandOf, type Brand } from "./brand";
 import { siteHostOf } from "./hosts";
@@ -33,6 +35,14 @@ export interface OverviewParked {
   renews: boolean;
 }
 
+/** Someone in the company: the owner first, then the members by name */
+export interface OverviewPerson {
+  name: string;
+  email: string;
+  /** user.image (Google's picture; the page shows it only from Google's hosts) */
+  image: string | null;
+}
+
 export interface OverviewRepo {
   name: string;
   /** Its page on the repos host (as listRepos' "page") */
@@ -53,9 +63,27 @@ export interface OverviewCompany {
   parked: OverviewParked[];
   /** A to Z */
   repos: OverviewRepo[];
+  /** /dashboard only (companyOverview: none, its page shows no people) */
+  people: OverviewPerson[];
 }
 
-type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null };
+type CompanyRow = { id: string; name: string; slug: string; brand: string | null; role: Role; repos: string | null; people: string | null };
+
+/** The people column (PEOPLE): JSON, [{n, e, i, o}] (o: the owner) */
+function peopleOf(json: string | null): OverviewPerson[] {
+  let list: unknown;
+  try {
+    list = JSON.parse(json || "[]");
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((p) => p && typeof p === "object")
+    .map((p: any) => ({ owner: !!p.o, name: typeof p.n === "string" ? p.n : "", email: typeof p.e === "string" ? p.e : "", image: typeof p.i === "string" ? p.i : null }))
+    .sort((a, b) => Number(b.owner) - Number(a.owner) || (a.name || a.email).localeCompare(b.name || b.email))
+    .map(({ name, email, image }) => ({ name, email, image }));
+}
 /** A row of the domains read: an own domain, or (parked = 1) a held domain
  *  without an app, with its end and auto-renew */
 type DomainRow = {
@@ -99,13 +127,20 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
       .split(" ")
       .filter(Boolean)
       .sort()
-      .map((name) => ({ name, url: reposHostUrl(c.slug, name) }))
+      .map((name) => ({ name, url: reposHostUrl(c.slug, name) })),
+    people: peopleOf(c.people)
   };
 }
 
 /** The company's repo names in one column, space-separated (a repo name
  *  has no space: repos.ts normalizeRepoName) */
 const REPOS = `(SELECT group_concat(r.name, ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
+
+/** The company's people in one column (JSON): its owner and its members */
+const PEOPLE = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', u.id = c.user_id)) FROM "user" u
+  WHERE u.id = c.user_id OR u.id IN (SELECT m.user_id FROM company_member m WHERE m.company_id = c.id)) AS people`;
+/** Without the members table (members.ts withMembers): the owner */
+const OWNER_ONLY = `(SELECT json_group_array(json_object('n', u.name, 'e', u.email, 'i', u.image, 'o', 1)) FROM "user" u WHERE u.id = c.user_id) AS people`;
 
 const DOMAIN_COLUMNS = `d.company_id, d.hostname, d.app_name, d.env, d.status, d.ssl_status, 0 AS parked, NULL AS ends, NULL AS renews`;
 
@@ -124,8 +159,8 @@ export async function accountOverview(db: D1Database, userId: string): Promise<O
   const order = `ORDER BY LOWER(c.name), c.id`;
   const [companies, domains] = await Promise.all([
     withMembers(
-      () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?1")} AS role, ${REPOS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<CompanyRow>(),
-      () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<CompanyRow>()
+      () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?1")} AS role, ${REPOS}, ${PEOPLE} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<CompanyRow>(),
+      () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, ${OWNER_ONLY} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<CompanyRow>()
     ),
     withMembers(
       () =>
@@ -147,8 +182,8 @@ export async function accountOverview(db: D1Database, userId: string): Promise<O
 export async function companyOverview(db: D1Database, userId: string, companyId: string): Promise<OverviewCompany | null> {
   if (!companyId) return null;
   const c = await withMembers(
-    () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?2")} AS role, ${REPOS} FROM "company" c WHERE c.id = ?1 AND ${accessSql("?2")}`).bind(companyId, userId).first<CompanyRow>(),
-    () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS} FROM "company" c WHERE c.id = ?1 AND c.user_id = ?2`).bind(companyId, userId).first<CompanyRow>()
+    () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?2")} AS role, ${REPOS}, NULL AS people FROM "company" c WHERE c.id = ?1 AND ${accessSql("?2")}`).bind(companyId, userId).first<CompanyRow>(),
+    () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, 'owner' AS role, ${REPOS}, NULL AS people FROM "company" c WHERE c.id = ?1 AND c.user_id = ?2`).bind(companyId, userId).first<CompanyRow>()
   );
   if (!c) return null;
   const { results } = await db

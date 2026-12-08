@@ -4,6 +4,7 @@ import type { Env } from "./types";
 import { recordSignupSource } from "./signup-source";
 import { recordCountry } from "./founder-country";
 import { DEFAULT_BRAND, siteBrandOf, type Brand } from "./brand";
+import { pictureOf } from "./picture";
 
 /** Better Auth's base URL for a request: a brand's own site for that
  *  brand's host (firmkit.cc: Google sends the founder back there, and the
@@ -24,6 +25,11 @@ export function authBaseURL(env: Pick<Env, "BETTER_AUTH_URL">, url?: URL | null)
  *  addresses (companies.ts). */
 export function createAuth(env: Env, url?: URL | null) {
   const { baseURL, brand } = authBaseURL(env, url);
+  // The picture of the Google account that signed in on this request (one
+  // instance per request): user.image on sign-up and again on each sign-in
+  // (pictureOf: only Google's own picture hosts, else none). undefined: no
+  // Google sign-in here.
+  let googlePicture: string | null | undefined;
   return betterAuth({
     database: {
       dialect: new D1Dialect({ database: env.DB }),
@@ -31,10 +37,18 @@ export function createAuth(env: Env, url?: URL | null) {
     },
     baseURL,
     secret: env.BETTER_AUTH_SECRET,
+    // The name and picture come from Google only (user.image is shown to
+    // the people one shares a company with): nobody sets them by hand
+    disabledPaths: ["/update-user"],
     socialProviders: {
       google: {
         clientId: env.GOOGLE_CLIENT_ID,
-        clientSecret: env.GOOGLE_CLIENT_SECRET
+        clientSecret: env.GOOGLE_CLIENT_SECRET,
+        mapProfileToUser: (profile) => {
+          googlePicture = pictureOf(profile.picture);
+          // (undefined, not the raw claim, when it is no Google picture)
+          return { image: googlePicture ?? undefined };
+        }
       }
     },
     session: {
@@ -69,11 +83,18 @@ export function createAuth(env: Env, url?: URL | null) {
         }
       },
       // A sign-in: the country, for a user from before it was stored
-      // (founder-country.ts; first seen wins, so this changes nothing later)
+      // (founder-country.ts; first seen wins, so this changes nothing
+      // later); with Google, the account's picture now (never fails it)
       session: {
         create: {
           after: async (session, ctx) => {
             await recordCountry(env.DB, session.userId, ctx?.request);
+            if (googlePicture !== undefined) {
+              await env.DB.prepare(`UPDATE "user" SET image = ?1 WHERE id = ?2 AND image IS NOT ?1`)
+                .bind(googlePicture, session.userId)
+                .run()
+                .catch((e) => console.log("user picture not stored", String(e).slice(0, 120)));
+            }
           }
         }
       },
