@@ -31,6 +31,7 @@ export function normEmail(raw: string): string {
   return `${local}@${domain === "googlemail.com" ? "gmail.com" : domain}`;
 }
 
+let warned = false;
 /** The secret the keys are hashed with: its own (never rotated), else the auth secret; none: no keys kept. */
 const personSecret = (env: RiskEnv) => env.ADS_PERSON_SECRET || env.BETTER_AUTH_SECRET || "";
 /** A key's hash (the secret keeps short values like document numbers from being guessed). */
@@ -39,7 +40,13 @@ export const keyHash = (env: RiskEnv, kind: KeyKind, value: string) => sha256Hex
 /** Keep one of a founder's keys (once). An email only once the account verified it (else anyone could link to anyone). */
 export async function recordKey(env: RiskEnv, userId: string, kind: KeyKind, value: string | null | undefined, now = Date.now()): Promise<void> {
   const v = String(value || "").trim();
-  if (!userId || v.length < 3 || personSecret(env).length < 16) return;
+  if (!userId || v.length < 3) return;
+  if (personSecret(env).length < 16) {
+    // Bans don't follow anyone without it: said once per isolate
+    if (!warned) console.error("ads: no ADS_PERSON_SECRET (16+ characters): person keys are not kept, bans follow no one");
+    warned = true;
+    return;
+  }
   if (kind === "email") {
     const u = await env.DB.prepare(`SELECT emailVerified FROM "user" WHERE id = ?`).bind(userId).first<{ emailVerified: number | null }>();
     if (!u?.emailVerified) return;

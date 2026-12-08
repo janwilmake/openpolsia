@@ -379,16 +379,17 @@ export async function creditTopUp(env: BalanceEnv, session: { id: string; amount
   if ((t.method || "card") === "card" && pi && !(await db.prepare(`SELECT 1 AS x FROM ad_balance_ledger WHERE ref = ?`).bind(`topup:${session.id}`).first())) {
     const intent = await bvStripe(env, "GET", `/v1/payment_intents/${encodeURIComponent(pi)}`, { expand: ["latest_charge"] });
     const card = intent?.latest_charge?.payment_method_details?.card || null;
-    // Not seen: never credited unchecked (Stripe sends the event again)
-    if (!card) throw new Error("a card top-up without its card details");
-    await db.prepare(`UPDATE ad_topup SET card_fingerprint = ?, card_funding = ? WHERE id = ?`).bind(card.fingerprint ?? null, card.funding ?? null, t.id).run();
-    if (intent?.livemode !== false) await recordKey(env, t.user_id, "card", card.fingerprint, now);
+    // No card details (another way of paying through the card form): never credited unchecked, refused and refunded
+    if (card) {
+      await db.prepare(`UPDATE ad_topup SET card_fingerprint = ?, card_funding = ? WHERE id = ?`).bind(card.fingerprint ?? null, card.funding ?? null, t.id).run();
+      if (intent?.livemode !== false) await recordKey(env, t.user_id, "card", card.fingerprint, now);
+    }
     const banned = await bannedReason(db, t.user_id);
-    if (card.funding === "prepaid" || banned) {
+    if (!card || card.funding === "prepaid" || banned) {
       // Refused: marked first (never credited after this), then the whole payment back; a refund that fails throws, and Stripe's retry refunds again
       await db.prepare(`UPDATE ad_topup SET status = 'refused', payment_intent = ? WHERE id = ?`).bind(pi, t.id).run();
       if (banned) await placeHold(db, t.user_id, `a card of a person banned from ads (${banned})`, now);
-      await refundRefused(env, t, pi, banned ? "banned card" : "prepaid card");
+      await refundRefused(env, t, pi, banned ? "banned card" : !card ? "no card details" : "prepaid card");
       return false;
     }
   }
@@ -517,7 +518,8 @@ async function creditFailedRefund(env: BalanceEnv, t: { company_id: string; user
   const topup = r.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(r.payment_intent).first<TopUpRow>() : null;
   // A refused top-up's refund, or a bank transfer's (Stripe keeps that money on the customer's cash balance,
   // where it would pay the next transfer): never back on the ad balance; a person refunds it by hand
-  if (topup && (topup.status === "refused" || topup.method === "bank_transfer")) {
+  // (a canceled bank-transfer refund goes back to the payment, not the cash balance: back on the ad balance as usual)
+  if (topup && (topup.status === "refused" || (topup.method === "bank_transfer" && r.status === "failed"))) {
     if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
       await alertOwner(
         env as any,

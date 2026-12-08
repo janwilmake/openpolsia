@@ -175,9 +175,10 @@ export const metaAds: AdNetwork = {
     return { spendMicros: microsOfAmount(d.spend), impressions: Number(d.impressions) || 0, clicks: Number(d.clicks) || 0, conversions };
   },
   async review(env, _account, ext) {
-    // effective_status DISAPPROVED (while it runs; paused it says CAMPAIGN_PAUSED), or review feedback that says why
+    // effective_status DISAPPROVED, its review feedback says why. (While the campaign is paused it says
+    // CAMPAIGN_PAUSED: a rejection shows once it runs. Old feedback can stay after an appeal, so it alone isn't one.)
     const r = await meta(env, "GET", idOf(ext.ad, "ad"), { fields: "effective_status,ad_review_feedback" });
     const why = Object.values(r?.ad_review_feedback?.global || {}).map(String).join("; ");
-    return { rejected: r?.effective_status === "DISAPPROVED" || !!why, ...(why ? { reason: why.slice(0, 200) } : {}) };
+    return { rejected: r?.effective_status === "DISAPPROVED", ...(why ? { reason: why.slice(0, 200) } : {}) };
   }
 };

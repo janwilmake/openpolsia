@@ -836,7 +836,8 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
       console.error("ads: review status not read", r.id, String((e as Error)?.message || e).slice(0, 200));
       return null;
     });
-    if (rev) await setRow(env.DB, r.id, { reviewed_at: nowIso(now) }, undefined, now);
+    // Read or not (a network that keeps erroring is asked again next hour, not every tick)
+    await setRow(env.DB, r.id, { reviewed_at: nowIso(now) }, undefined, now);
     if (rev?.rejected) return rejected(env, r, rev.reason || "", now);
   }
   if (r.status !== "active") return;
