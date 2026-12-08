@@ -1,7 +1,7 @@
 // Skills over MCP (MCP only, step 5: research/mcp-only.md). The company
 // AI's know-how and voice, as skills the founder's own Claude loads from
 // this server: start-my-business, weekly-review, grow, answer-email,
-// launch, add-booking, add-meetings, add-phone, add-support, run-ads, setup-routines, client-work. Each is a folder skills/<name>/ in the repo
+// launch, add-booking, add-meetings, add-phone, add-support, bookkeeping, run-ads, setup-routines, client-work. Each is a folder skills/<name>/ in the repo
 // (SKILL.md with YAML frontmatter, plus supporting files), bundled into
 // the worker as text (wrangler.json "rules"; md.d.ts).
 //
@@ -59,6 +59,9 @@ import phoneSkill from "../../skills/add-phone/SKILL.md";
 import phoneTemplate from "../../skills/add-phone/template.md";
 import supportSkill from "../../skills/add-support/SKILL.md";
 import supportTemplate from "../../skills/add-support/template.md";
+import booksSkill from "../../skills/bookkeeping/SKILL.md";
+import booksTemplate from "../../skills/bookkeeping/template.md";
+import booksTemplateApp from "../../skills/bookkeeping/template-app.md";
 import adsSkill from "../../skills/run-ads/SKILL.md";
 import adsCreatives from "../../skills/run-ads/creatives.md";
 import routinesSkill from "../../skills/setup-routines/SKILL.md";
@@ -87,6 +90,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "add-meetings": { "SKILL.md": meetingsSkill, "template.md": meetingsTemplate, "template-server.md": meetingsServer },
   "add-phone": { "SKILL.md": phoneSkill, "template.md": phoneTemplate },
   "add-support": { "SKILL.md": supportSkill, "template.md": supportTemplate },
+  bookkeeping: { "SKILL.md": booksSkill, "template.md": booksTemplate, "template-app.md": booksTemplateApp },
   "run-ads": { "SKILL.md": adsSkill, "creatives.md": adsCreatives },
   "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts },
   "client-work": { "SKILL.md": clientSkill, "lib.md": clientLib, "cms.md": clientCms, "review.md": clientReview, "proposal.md": clientProposal, "monthly.md": clientMonthly, "portal.md": clientPortal }
