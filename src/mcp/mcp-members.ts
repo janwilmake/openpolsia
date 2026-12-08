@@ -51,7 +51,7 @@
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
-import { googleSignInRedirect, type Auth } from "../platform/auth";
+import { googleSignInRedirect, switchGoogleAccount, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
@@ -424,12 +424,24 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   if (row.accepted_at) return row.accepted_by === user.id && mine ? pageOf(`You're in ${row.name}`, connect) : pageOf("Link used", "This invite was used already.", 410);
   if (row.revoked_at) return pageOf("Invite withdrawn", "It works no more. Ask for a new one.", 410);
   if (row.expires_at <= Date.now()) return pageOf("Invite expired", `Invites work ${INVITE_TTL_MS / 86400_000} days. Ask for a new one.`, 410);
+  // Signed in as someone else: the button (a same-origin POST) signs out and
+  // opens Google's account chooser for the invited address, back to here
+  const switchAccount = async () =>
+    (await switchGoogleAccount(auth, request, url.pathname, row.email)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
   if (row.email.toLowerCase() !== user.email.toLowerCase()) {
-    return pageOf("Another account", `This invite is for ${mask(row.email)}. You're signed in as ${user.email}: sign in with that Google account.`, 403);
+    if (request.method === "POST") return switchAccount();
+    return pageOf("Another account", `This invite is for ${mask(row.email)}. You're signed in as ${user.email}.`, 403, {
+      button: { label: `Sign in as ${mask(row.email)}`, action: url.pathname }
+    });
   }
   // Google says the address is theirs (Better Auth's emailVerified)
   const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => null);
-  if (!verified?.v) return pageOf("Email not verified", `Your sign-in doesn't prove ${user.email} is yours. Sign in with the Google account of that address.`, 403);
+  if (!verified?.v) {
+    if (request.method === "POST") return switchAccount();
+    return pageOf("Email not verified", `Your sign-in doesn't prove ${user.email} is yours.`, 403, {
+      button: { label: `Sign in as ${mask(row.email)}`, action: url.pathname }
+    });
+  }
   if (mine) return pageOf(`You're in ${row.name}`, `As ${article(mine)}. ${connect}`);
   const inviterRole = await roleOf(env.DB, row.company_id, row.invited_by);
   // An admin invite stays valid only while its inviter is the owner

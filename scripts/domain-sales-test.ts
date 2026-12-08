@@ -51,6 +51,7 @@ import {
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
+import { checkDomainForAi, maybeEmailLive } from "../src/capabilities/domains/domain-setup";
 import { eppPhone, errorText } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
@@ -568,6 +569,29 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   // Another company can't buy it now
   const other = (await checkNameForAi(env, { companyId: "c2", name: "mybakery.com", origin: ORIGIN })) as any;
   assert.equal(other.available, false);
+  // The "is yours" body doesn't name the domain: one registered minutes ago is on Spamhaus's ZRD list
+  const yours = emails.find((m) => /mybakery\.com is yours/.test(m.subject))!;
+  assert.doesNotMatch(yours.text, /mybakery/);
+  // checkDomain on the website while its padlock is made: we set it up, no DNS steps for the founder
+  const cdNow = (await checkDomainForAi(d1, "c1", "site")) as any;
+  assert.equal(cdNow.boughtHere, true);
+  assert.equal(cdNow.steps, undefined);
+  assert.equal(cdNow.diagnosis, undefined);
+  assert.match(cdNow.summary, /We set up www\.mybakery\.com .*Nothing to do\. If it isn't live by .* UTC, email support@firmkit\.cc/);
+  assert.doesNotMatch(JSON.stringify(cdNow), /CNAME|Proxy status|sign in at Cloudflare|DNS records? (at|in) /i);
+  assert.match(cdNow.note, /Never ask the founder to change DNS/);
+  db.prepare(`UPDATE domain_registration SET connected_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 49 * 3600_000).toISOString());
+  assert.match(((await checkDomainForAi(d1, "c1", "site")) as any).summary, /on our side, not the founder's: email support@firmkit\.cc/);
+  // Live within the day: the "is live" email waits until the domain is a day old (ZRD), then goes once
+  db.prepare(`UPDATE custom_domain SET status = 'active', ssl_status = 'active', active_at = ? WHERE hostname = 'www.mybakery.com'`).run(new Date().toISOString());
+  const liveRow = () => q(db, `SELECT * FROM custom_domain WHERE hostname = 'www.mybakery.com'`)[0] as any;
+  const liveMails = () => emails.filter((m) => /www\.mybakery\.com is live/.test(m.subject)).length;
+  await maybeEmailLive(env, liveRow());
+  assert.equal(liveMails(), 0, "not on the day it was registered");
+  assert.equal(liveRow().live_emailed_at, null, "the cron tries again");
+  db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 27 * 3600_000).toISOString());
+  await maybeEmailLive(env, liveRow());
+  assert.equal(liveMails(), 1);
 });
 
 await test("registration fails (refused, failed, gone, price up): refunded at once, once; founder and owner told", async () => {

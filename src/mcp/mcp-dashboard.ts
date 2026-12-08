@@ -31,7 +31,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { getPlan, isInactive } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
-import { MAIN_APP, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
@@ -158,6 +158,21 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   for (const row of results || []) {
     const s = await domainStatus(env, row, { refresh: eligible });
     if (!s) continue;
+    const bought = await boughtHere(ctx.db, ctx.companyId, row);
+    if (bought) {
+      // Bought here: its records are ours, there are no steps for anyone
+      const v = addressView(s, {});
+      addresses.push({
+        ...v,
+        boughtHere: true,
+        steps: undefined,
+        dns: undefined,
+        problem: undefined,
+        status: s.live ? v.status : boughtSettling(s.hostname, bought.at),
+        bareDomain: v.bareDomain && { ...v.bareDomain, note: v.bareDomain.live ? undefined : boughtSettling(v.bareDomain.hostname || s.hostname, bought.at) }
+      });
+      continue;
+    }
     const q = new URLSearchParams({ company: ctx.companyId, app: s.app, env: s.env });
     addresses.push(
       addressView(s, {
@@ -194,6 +209,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     ...(wildcards.length ? { wildcard: wildcards } : {}),
     ...(mail ? { email: mail } : {}),
     note:
+      (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
       "The founder (or whoever manages the domain) adds the records at the domain's provider; you can't. Changes usually show within minutes. " +
       "Connect with Cloudflare adds them in one click: the founder opens the link in the browser where they are signed in to OpenPolsia. " +
       (share ? "The share link shows only the steps (nothing about the company) to whoever manages the domain." : "share: true gives a link with only the steps, for whoever manages the domain.")

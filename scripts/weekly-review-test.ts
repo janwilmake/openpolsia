@@ -228,6 +228,30 @@ await test("sendWeeklyUpdate: a Firmkit company's update comes from Firmkit, the
   assert.match(b.text, /Firmkit\n$/);
 });
 
+await test("sendWeeklyUpdate: an update that names a domain bought here less than a day ago is refused (Spamhaus ZRD: Spam); without it, or a day later, it goes", async () => {
+  main.exec(readFileSync(join(ROOT, "migrations/0065_domain_sales.sql"), "utf8"));
+  addCompany("w5", "u1", "Fresh", { created: T0, used: T0 });
+  const regAt = new Date(Date.now() - 3600_000).toISOString();
+  main
+    .prepare(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at, registered_at)
+       VALUES ('dr_1', 'runmyfirm.com', 'w5', 'u1', 1, 'registered', 1000, 1000, 1300, '{}', ?1, ?1, ?1, ?1)`
+    )
+    .run(regAt);
+  resend = [];
+  const t = weeklyUpdateTool(updateCtx("w5", "Fresh")) as any;
+  for (const text of ["Website: https://www.runmyfirm.com is live.", "Your domain runmyfirm.com is being secured."]) {
+    const out = await t.execute({ text });
+    assert.match(out.error, /names runmyfirm\.com, registered less than a day ago: .*Spam\. Send it without the domain's name/, text);
+  }
+  assert.equal(resend.length, 0);
+  assert.equal((await t.execute({ text: "Your new domain is being secured. Website: https://fresh.openpolsia.app" })).sent, true, "without its name");
+  assert.equal((await t.execute({ text: "See notrunmyfirm.community for ideas, nothing else." })).sent, true, "another domain that contains its letters");
+  main.prepare(`UPDATE domain_registration SET registered_at = ? WHERE id = 'dr_1'`).run(new Date(Date.now() - 27 * 3600_000).toISOString());
+  assert.equal((await t.execute({ text: "Website: https://www.runmyfirm.com is live." })).sent, true, "a day later");
+  main.exec("DELETE FROM daily_cap");
+});
+
 await test("sendWeeklyUpdate: a failed send isn't recorded (the weekly review isn't set up by an email that never went out); eval companies: recorded, nothing sent", async () => {
   addCompany("w3", "u3", "Gamma", { created: T0, used: T0 });
   resend = [];

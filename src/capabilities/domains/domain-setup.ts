@@ -71,6 +71,13 @@ const WARN_AFTER_MS = 7 * DAY;
 const RELEASE_GRACE_MS = 7 * DAY;
 /** "It's live" emails only for domains that went live this recently (not for old ones) */
 const LIVE_EMAIL_WINDOW_MS = 2 * DAY;
+/** A domain registered this recently is on Spamhaus's Zero Reputation
+ *  Domain list (ZRD: first seen in the last 24 hours), and spam filters
+ *  that use it (SpamAssassin's URIBL_ZRD, Fastmail: +6, spam alone) send an
+ *  email that names it to Spam, as a link or as plain text. Platform
+ *  emails name a domain bought here only after this long (maybeEmailLive,
+ *  the weekly update). */
+export const NEW_DOMAIN_QUIET_MS = 26 * 3600_000;
 const ALIAS_REFRESH_MIN_MS = 30_000;
 const ALIAS_ACTIVE_REFRESH_MS = 10 * 60_000;
 /** A bare domain added with www that never went live this long after: released */
@@ -753,6 +760,35 @@ export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Pr
 
 // --- The AI's checkDomain tool ---
 
+/** Where founders write to us (account.ts, ads-const.ts). */
+const SUPPORT_EMAIL = "support@firmkit.cc";
+/** A domain bought here that isn't live this long after we connected it:
+ *  ours to look into, not the founder's. */
+const BOUGHT_SETTLE_MS = 48 * 3600_000;
+
+/** What a domain bought here that isn't live yet is doing, for the AI and
+ *  the founder: we set it up; after BOUGHT_SETTLE_MS it is ours to fix. */
+export function boughtSettling(hostname: string, connectedAt: string, now = Date.now()): string {
+  const by = new Date(Date.parse(connectedAt) + BOUGHT_SETTLE_MS);
+  return now > by.getTime()
+    ? `${hostname} isn't live yet, ${Math.round(BOUGHT_SETTLE_MS / 3600_000)} hours after we set it up. That's on our side, not the founder's: email ${SUPPORT_EMAIL} with the domain's name.`
+    : `We set up ${hostname} (bought here: we manage its DNS) and its secure connection (the padlock) is being made. That usually takes minutes, sometimes a few hours. Nothing to do. If it isn't live by ${by.toUTCString().slice(5, 22)} UTC, email ${SUPPORT_EMAIL} with the domain's name.`;
+}
+
+/** The company's registration of the row's domain when it was bought and
+ *  connected here (domain-sales.ts connectBought: the zone is ours, so are
+ *  its records), with when it was connected; else null. */
+export async function boughtHere(db: D1Database, companyId: string, row: { hostname: string; zone?: string | null }): Promise<{ domain: string; at: string; registeredAt: string | null } | null> {
+  const zone = (row.zone || "").toLowerCase();
+  const h = row.hostname.toLowerCase();
+  if (!zone || (h !== zone && !h.endsWith("." + zone))) return null;
+  return db
+    .prepare(`SELECT domain, connected_at AS at, registered_at AS registeredAt FROM domain_registration WHERE company_id = ? AND domain = ? AND state = 'registered' AND connected_at IS NOT NULL LIMIT 1`)
+    .bind(companyId, zone)
+    .first<{ domain: string; at: string; registeredAt: string | null }>()
+    .catch(() => null);
+}
+
 /** Same diagnosis as the dashboard, for the AI (uses the stored Cloudflare
  *  status and checks DNS now). */
 export async function checkDomainForAi(db: D1Database, companyId: string, app?: string | null, env?: string | null) {
@@ -774,6 +810,26 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
   const alias = await getAlias(db, row.hostname);
   const { row: r, diagnosis } = await diagnoseRow(db, row, alias, true);
   const s = statusOf(r, alias, diagnosis);
+  const bought = await boughtHere(db, companyId, row);
+  if (bought) {
+    // Its zone is ours (connectBought wrote the records): never DNS steps for the founder
+    const settling = (h: string) => boughtSettling(h, bought.at);
+    return {
+      connected: true,
+      app: s.app,
+      env: s.env,
+      hostname: s.hostname,
+      boughtHere: true,
+      stage: s.stage,
+      status: s.live ? "live" : s.stageLabel,
+      summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.app address redirects there.` : settling(s.hostname),
+      bareDomain: s.bare.possible
+        ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname) }) }
+        : undefined,
+      subdomains,
+      note: "Bought here: we manage its DNS. Never ask the founder to change DNS records for it.",
+    };
+  }
   return {
     connected: true,
     app: s.app,
@@ -863,6 +919,10 @@ function dashboardUrl(env: Env, row: DomainRow): string {
 export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
   if (!isLive(row) || !row.active_at || row.live_emailed_at) return;
   if (Date.now() - Date.parse(row.active_at) > LIVE_EMAIL_WINDOW_MS) return;
+  // Bought here less than a day ago: it would go to Spam (NEW_DOMAIN_QUIET_MS);
+  // the cron (justLive, within LIVE_EMAIL_WINDOW_MS) sends it later
+  const bought = await boughtHere(env.DB, row.company_id, row);
+  if (bought && Date.now() - Date.parse(bought.registeredAt || bought.at) < NEW_DOMAIN_QUIET_MS) return;
   const preview = envOf(row) === "preview";
   await emailOnce(env, row, "live_emailed_at", `${row.hostname} is live`, (name, company) =>
     [

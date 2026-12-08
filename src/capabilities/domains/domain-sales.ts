@@ -1330,10 +1330,13 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
     done,
     `${done.domain} is yours`,
     [
-      `${done.domain} is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
+      // The body doesn't name the domain (the subject does): spam filters
+      // read the domains in the body, and one registered minutes ago is on
+      // Spamhaus's ZRD list (domain-setup.ts NEW_DOMAIN_QUIET_MS)
+      `It is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
       "Cloudflare (the registrar) emails you to confirm your email address: click its link within 15 days, or the domain is suspended.",
       connected?.ok
-        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`} now: https://www.${done.domain} works within minutes.`
+        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`} now, with its www address: that takes minutes. Your AI can check it (checkDomain).`
         : connected
           ? `It isn't on your website yet: ${connected.error} Ask your AI to set it up (setupDomain).`
           : "",
