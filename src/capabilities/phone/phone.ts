@@ -1189,7 +1189,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
     on: row.status !== "closed",
     status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
     ...(row.status === "setup" ? { setup: 'not finished: action "on" again continues it' } : {}),
-    ...(row.status === "closed" ? { how: 'closed, its numbers released: action "on" starts phone afresh (a new account; numbers bought again)' } : {}),
+    ...(row.status === "closed" ? { how: row.suspend_reason === "admin" ? "closed by OpenPolsia support: ask support to open it again" : 'closed, its numbers released: action "on" starts phone afresh (a new account; numbers bought again)' } : {}),
     dailyCap: money(row.daily_cap_cents / 100),
     chargedThisMonth: money(Math.max(0, Number(spent?.m) || 0) / MICROS),
     numbers: numbers.map((n) => ({
