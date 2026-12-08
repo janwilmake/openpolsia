@@ -77,6 +77,7 @@ import { INVITE_PATH, TRANSFER_PATH, handleInviteLink, handleTransferLink } from
 import { companyWithRole, roleOf } from "./platform/members";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { handleDeleteUnlockLink, pruneDeleteUnlocks, UNLOCK_LINK_PATH } from "./platform/delete-unlock";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
 import { expireCredits } from "./capabilities/payments/wallet";
@@ -164,7 +165,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH)) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -326,6 +327,7 @@ const worker = {
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneDeleteUnlocks(env.DB).catch((e) => console.log("delete unlock prune failed", String(e).slice(0, 120))));
       // The usage wallet: old confirm links, and credit past its validity (wallet.ts, credit-lots.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB, Date.now(), env).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
@@ -573,6 +575,8 @@ const worker = {
     if (url.pathname.startsWith(PAYMENTS_SETUP_PATH)) return handlePaymentsSetupLink(request, env, url);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth, ctx);
+    // ... and a delete limit's unlock link (the company's owner or an admin clicks; delete-unlock.ts)
+    if (url.pathname.startsWith(UNLOCK_LINK_PATH)) return handleDeleteUnlockLink(request, env, url, auth);
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
     if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 

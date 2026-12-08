@@ -70,7 +70,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
-import { scaledLimit } from "../platform/limit-override";
+import { dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
 import { liveGrant } from "./mcp-oauth";
 import { atLeast, roleOf } from "../platform/members";
 import { open, seal } from "../platform/secrets";
@@ -531,9 +531,8 @@ export function routineTriggerTools(ctx: ToolContext) {
         if (!list.length || !list.every(isRoutineEvent)) return { error: `events: one or more of ${ROUTINE_EVENTS.join(", ")}` };
         const parsed = parseFireUrl(url);
         if ("error" in parsed) return parsed;
-        const linksPerDay = scaledLimit(SECRET_LINKS_PER_DAY, ctx.limitFactor);
-        if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, linksPerDay))) {
-          return { error: `This connection made ${linksPerDay} one-time links today, the most a day (UTC). Try again tomorrow.` };
+        if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, dailyLimit(SECRET_LINKS_PER_DAY, await isPaidAccount(ctx.db, ctx.mcp.userId))))) {
+          return { error: `This connection made ${SECRET_LINKS_PER_DAY} one-time links today, the most a day (UTC). Try again tomorrow.${payLifts(ctx.mcp.chatgpt ? null : ctx.mcp.origin)}` };
         }
         const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: parsed.id, routineEvents: list });
         return {

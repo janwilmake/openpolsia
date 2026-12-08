@@ -28,7 +28,6 @@
 
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { scaledLimit } from "./limit-override";
 
 export const TRASH_DAYS = 7;
 /** A purge that failed is tried again after this long. */
@@ -112,17 +111,14 @@ export interface DeleteBudget {
   take(kind: DeleteKind, n: number): boolean;
   /** Give back n taken for something that then didn't happen */
   give(kind: DeleteKind, n: number): void;
-  /** The most a day of a kind */
-  max(kind: DeleteKind): number;
 }
 /** A budget: kept in the DO's delete_budget when `sql` is given (shared by
- *  every run with that id), else in memory. `factor`: the account's
- *  override (limit-override.ts; deleteBudgetId names it, so a new one
- *  starts a new budget). */
-export function newDeleteBudget(sql?: any, id: string = crypto.randomUUID(), factor = 1): DeleteBudget {
-  const max = (k: DeleteKind) => scaledLimit(DELETE_LIMITS[k], factor);
-  const LIMITS: Record<DeleteKind, number> = { apps: max("apps"), repos: max("repos"), documents: max("documents"), files: max("files") };
-  const mem: Record<DeleteKind, number> = { ...LIMITS };
+ *  every run with that id), else in memory. `unlocked`: the founder
+ *  confirmed an unlock link for this connection (delete-unlock.ts): no
+ *  count for now. */
+export function newDeleteBudget(sql?: any, id: string = crypto.randomUUID(), unlocked = false): DeleteBudget {
+  if (unlocked) return { id, left: () => Number.MAX_SAFE_INTEGER, take: () => true, give: () => {} };
+  const mem: Record<DeleteKind, number> = { ...DELETE_LIMITS };
   let stored = !!sql;
   let made = false;
   const row = (): Record<DeleteKind, number> | null => {
@@ -134,7 +130,7 @@ export function newDeleteBudget(sql?: any, id: string = crypto.randomUUID(), fac
         sql.exec("DELETE FROM delete_budget WHERE created_at < ?", new Date(now - BUDGET_KEEP_DAYS * 86400_000).toISOString());
         sql.exec(
           "INSERT OR IGNORE INTO delete_budget (id, apps, repos, documents, files, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          id, LIMITS.apps, LIMITS.repos, LIMITS.documents, LIMITS.files, new Date(now).toISOString()
+          id, DELETE_LIMITS.apps, DELETE_LIMITS.repos, DELETE_LIMITS.documents, DELETE_LIMITS.files, new Date(now).toISOString()
         );
       }
       const r = [...sql.exec("SELECT apps, repos, documents, files FROM delete_budget WHERE id = ?", id)][0] as Record<DeleteKind, number> | undefined;
@@ -162,26 +158,29 @@ export function newDeleteBudget(sql?: any, id: string = crypto.randomUUID(), fac
     give(kind, n) {
       if (row()) {
         try {
-          sql.exec(`UPDATE delete_budget SET ${kind} = MIN(${kind} + ?, ?) WHERE id = ?`, n, LIMITS[kind], id);
+          sql.exec(`UPDATE delete_budget SET ${kind} = MIN(${kind} + ?, ?) WHERE id = ?`, n, DELETE_LIMITS[kind], id);
         } catch {}
         return;
       }
-      mem[kind] = Math.min(mem[kind] + n, LIMITS[kind]);
-    },
-    max: (kind) => LIMITS[kind]
+      mem[kind] = Math.min(mem[kind] + n, DELETE_LIMITS[kind]);
+    }
   };
 }
 const KIND_WORDS: Record<DeleteKind, string> = { apps: "apps", repos: "repo", documents: "documents", files: "files" };
 /** Why `n` more of a kind may not be deleted in this run (it takes them
  *  from the budget when they may), or null. */
+/** A delete limit's refusal (limitMessage), as an answer carries it:
+ *  nothing was deleted (mcp-tools.ts runs the call again when the founder
+ *  unlocked deletes, or adds the unlock link) */
+export const DELETE_LIMIT_MARK = /Not deleted: one connection may delete at most/;
 export function spendDeletes(budget: DeleteBudget | undefined, kind: DeleteKind, n = 1): string | null {
   if (!budget || budget.take(kind, n)) return null;
-  return limitMessage(kind, budget.left(kind), budget.max(kind));
+  return limitMessage(kind, budget.left(kind));
 }
 /** The budget is per MCP connection and UTC day (mcp-tools.ts,
  *  deleteBudgetId): a new message doesn't renew it, the next day does. */
-function limitMessage(kind: DeleteKind, left: number, max: number = DELETE_LIMITS[kind]): string {
-  return `Not deleted: one connection may delete at most ${max} ${KIND_WORDS[kind]} a day (UTC)${left < max ? `; ${left} left today` : ""}. More can go after 00:00 UTC: tell the founder what is still to delete, and don't try again before then.`;
+function limitMessage(kind: DeleteKind, left: number): string {
+  return `Not deleted: one connection may delete at most ${DELETE_LIMITS[kind]} ${KIND_WORDS[kind]} a day (UTC)${left < DELETE_LIMITS[kind] ? `; ${left} left today` : ""}. More can go after 00:00 UTC, or once the founder confirms an unlock link: tell the founder what is still to delete, and don't try again before then.`;
 }
 
 export function trashRow(sql: any, id: string): TrashRow | undefined {

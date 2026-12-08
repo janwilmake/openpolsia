@@ -157,7 +157,6 @@ import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_E
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
-import { setAccountLimitFactor } from "../src/platform/limit-override";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
 import { recordContact } from "../src/capabilities/email/outreach";
@@ -190,6 +189,7 @@ import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
 import { linkSite, BRANDS } from "../src/platform/brand";
 import { stopUrl } from "../src/platform/weekly-review";
+import { burstLimit, forgetPaidAccounts, PAID_BURST } from "../src/platform/paid-limits";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -3202,22 +3202,46 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   const limited = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "One more" });
   assert.equal(limited.isError, true);
   assert.match(limited.json.error, /10 new companies a day/);
-  // An admin's override (limit-override.ts) raises it for that account
-  // only: u4 times 20 makes an 11th; u3 at its 10 still can't
-  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_new_company:u3', 10)`).run(new Date().toISOString().slice(0, 10));
-  await setAccountLimitFactor(DB, "u4", 20, "test");
+  assert.match(limited.json.error, /Paying lifts this limit \(a wallet top-up, topUpLink, or the billing page: https:\/\/[^ ]+\/billing\)/, "a free account: paying lifts it");
+  // A paid account has no daily count limits (paid-limits.ts): a wallet
+  // top-up counts, not once refunded or disputed (a won dispute counts again)
+  main.exec(`CREATE TABLE IF NOT EXISTS wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, created_at TEXT NOT NULL)`);
+  main.exec(`CREATE TABLE IF NOT EXISTS revenue_event (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL NOT NULL, kind TEXT NOT NULL, billing_reason TEXT)`);
+  const paidMade: string[] = [];
+  const attempt = async (label: string, ok: boolean) => {
+    forgetPaidAccounts();
+    const r = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: `Paid ${label}` });
+    assert.equal(r.isError, !ok, `${label}: ${JSON.stringify(r.json)}`);
+    if (ok) paidMade.push(r.json.company.id);
+    else assert.match(r.json.error, /10 new companies a day/, label);
+  };
   try {
-    const raised = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "Bulk move" });
-    assert.equal(raised.isError, false, JSON.stringify(raised.json));
-    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(raised.json.company.id);
-    const other = await sessionTool(g3.access_token, (await initSession(g3.access_token)).sid, "createCompany", { method: "idea", text: "Not raised" });
-    assert.equal(other.isError, true);
-    assert.match(other.json.error, /10 new companies a day/, "another account keeps today's limit");
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u4', 'topup', 10000000, 'pi:pi_u4', 'pi_u4', ?)`).run(now);
+    await attempt("top-up", true);
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u4', 'dispute', -10000000, 'dispute:dp_u4', 'pi_u4', ?)`).run(now);
+    await attempt("disputed", false);
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u4', 'dispute_won', 10000000, 'dispute_won:dp_u4', 'pi_u4', ?)`).run(now);
+    await attempt("dispute won", true);
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u4', 'refund', -10000000, 'refund:re_u4', 'pi_u4', ?)`).run(now);
+    await attempt("refunded", false);
+    // A paid subscription (past its trial; a trial alone doesn't count)
+    main.prepare(`INSERT INTO user_billing (user_id, subscription_status, trial_ends_at) VALUES ('u4', 'active', ?)`).run(new Date(Date.now() + 86400_000).toISOString());
+    await attempt("trialing", false);
+    main.prepare(`INSERT INTO revenue_event (id, created_at, user_id, amount_usd, kind) VALUES ('in_u4', ?, 'u4', 29, 'subscription')`).run(now);
+    await attempt("trialing, invoice paid", false);
+    main.prepare(`UPDATE user_billing SET trial_ends_at = NULL WHERE user_id = 'u4'`).run();
+    await attempt("subscribed", true);
+    main.prepare(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u4'`).run();
+    await attempt("canceled", false);
+    // Burst limits stay for paid accounts, at PAID_BURST times
+    assert.equal(burstLimit(60, true), 60 * PAID_BURST);
+    assert.equal(burstLimit(60, false), 60);
   } finally {
-    await setAccountLimitFactor(DB, "u4", 1, "test");
+    main.prepare(`DELETE FROM user_billing WHERE user_id = 'u4'`).run();
+    main.exec(`DROP TABLE wallet_ledger; DROP TABLE revenue_event`);
+    forgetPaidAccounts();
+    for (const id of paidMade) main.prepare(`DELETE FROM "company" WHERE id = ?`).run(id);
   }
-  const back = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "Back to 10" });
-  assert.match(back.json.error, /10 new companies a day/, "factor 1: today's limit again");
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_new_company:%'`).run();
   for (const id of [sur.json.company.id, ex.json.company.id]) main.prepare(`DELETE FROM "company" WHERE id = ?`).run(id);
   await revokeGrant(DB, g3.grant);

@@ -87,7 +87,7 @@ export async function makeFileLink(secret: string, origin: string, data: LinkDat
 /** The files API in the company DO, for one MCP call. */
 function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) {
   const env = ctx.env!;
-  const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.limitFactor);
+  const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
   return handleFilesApi(
     env,
     {
@@ -291,7 +291,7 @@ export function mcpFileTools(ctx: ToolContext) {
           return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteDocuments takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
         }
         // The document(s) at the path, into the trash as deleteDocuments does
-        const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.limitFactor);
+        const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
         const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai", { max: budget.left("documents") });
         if ("error" in out) return out;
         budget.take("documents", out.count);

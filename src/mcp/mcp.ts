@@ -46,7 +46,7 @@
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
-import { accountLimitFactor, scaledLimit } from "../platform/limit-override";
+import { burstLimit, dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
@@ -489,14 +489,14 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   const skillUse = (kind: SkillUse, declared?: boolean) => ctx.waitUntil(noteSkillUse(env.DB, grant, kind, { declared }));
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
   const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}) });
-  // The account's daily-limit override (limit-override.ts; not for a trial)
-  const limitFactor = trial ? 1 : await accountLimitFactor(env.DB, grant.user_id);
+  // A paid account (paid-limits.ts): no daily call limit, bursts ×10; never a trial
+  const paid = !trial && (await isPaidAccount(env.DB, grant.user_id));
 
   // initialize and server/discover: their own limit per minute (each may
   // ask the company DO for the stage)
   const startAllowed = async () =>
-    reserveDailyLimit(env.DB, `mcp_start:${grant.id}:${new Date().toISOString().slice(11, 16)}`, scaledLimit(MCP_STARTS_PER_MINUTE, limitFactor));
-  const startLimited = () => reply(rpcError(id, -32000, `Limit: ${scaledLimit(MCP_STARTS_PER_MINUTE, limitFactor)} initialize and server/discover requests a minute. Wait a minute.`), 429);
+    reserveDailyLimit(env.DB, `mcp_start:${grant.id}:${new Date().toISOString().slice(11, 16)}`, burstLimit(MCP_STARTS_PER_MINUTE, paid));
+  const startLimited = () => reply(rpcError(id, -32000, `Limit: ${burstLimit(MCP_STARTS_PER_MINUTE, paid)} initialize and server/discover requests a minute. Wait a minute.`), 429);
 
   if (isInitialize) {
     // A new session, on the founder's latest paid and active company
@@ -592,12 +592,12 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // testAppWrite); the log keeps the name asked
       const { name, args, removed } = toolAlias(asked, askedArgs);
       const minute = new Date().toISOString().slice(11, 16);
-      if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, scaledLimit(MCP_CALLS_PER_MINUTE, limitFactor)))) {
-        return done({ content: [{ type: "text", text: `Limit: ${scaledLimit(MCP_CALLS_PER_MINUTE, limitFactor)} calls a minute. Wait a minute.` }], isError: true });
+      if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, burstLimit(MCP_CALLS_PER_MINUTE, paid)))) {
+        return done({ content: [{ type: "text", text: `Limit: ${burstLimit(MCP_CALLS_PER_MINUTE, paid)} calls a minute. Wait a minute.` }], isError: true });
       }
-      const perDay = trial ? TRIAL_CALLS_PER_DAY : scaledLimit(MCP_CALLS_PER_DAY, limitFactor);
-      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, perDay))) {
-        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).` }], isError: true });
+      const perDay = trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY;
+      if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, dailyLimit(perDay, paid)))) {
+        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial ? "" : payLifts(chatgpt ? null : issuer)}` }], isError: true });
       }
       const started = Date.now();
       let answer: McpCallAnswer;
