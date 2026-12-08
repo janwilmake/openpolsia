@@ -37,6 +37,8 @@ import type { Card } from "../../platform/cards";
 import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
 import { CONSENT_HEADERS, consentPage, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
 import { adsApprovalPageHTML, adsApprovalView, checkApproval, recordApproval } from "../ads/ads-approval";
+import { snapshotLanding } from "../ads/ads-landing";
+import { selfFetch } from "../../platform/self-fetch";
 import { ADS_CAMPAIGN_ACTION } from "../ads/ads-const";
 import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
@@ -141,7 +143,7 @@ const pageOf = (title: string, message: string, status = 200) => new Response(de
 
 /** GET /mcp/approve/<token>: the confirm page for the signed-in founder it
  *  was made for. POST decision=approve|reject: the click (one use). */
-export async function handleApprovalLink(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+export async function handleApprovalLink(request: Request, env: Env, url: URL, auth: Auth, ctx?: ExecutionContext): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(APPROVAL_LINK_PATH.length);
   if (!TOKEN.test(token)) return pageOf("Unknown link", "This confirm link doesn't exist. Ask your agent for a new one.", 404);
@@ -206,6 +208,12 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
     // The boxes first (the link stays unused when they aren't ticked)
     const ok = await checkApproval(env.DB, adsApproval);
     if (!ok.ok) return pageOf("Nothing done", ok.error, 400);
+    // The landing page as it is now: what the ad was approved with (a material change while it runs pauses it: ads-landing.ts)
+    const camp = await env.DB.prepare(`SELECT json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE id = ? AND company_id = ?`).bind(adsApproval.campaignId, company.id).first<{ url: string | null }>();
+    const snap = camp?.url
+      ? await snapshotLanding({ ...(env as any), ...(ctx ? { adsPageFetch: selfFetch(env, ctx) } : {}) }, { campaignId: adsApproval.campaignId, companyId: company.id, hash: adsApproval.hash, url: camp.url })
+      : { ok: false as const, why: "the campaign has no landing page" };
+    if (!snap.ok) return pageOf("Nothing done", `The ad's landing page couldn't be read: ${snap.why}. Fix the page, then open this link again (it is still unused).`, 400);
   }
   // Used at once (one use), only by the founder it was made for: a second
   // click finds it used

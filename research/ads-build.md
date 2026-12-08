@@ -59,6 +59,25 @@ Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balan
 - A sanctions hit freezes and pauses as before (PR C); a confirmed match is also a ban.
 - Admin: `standing`, `hold-clear`, `stop-founder`, `ban`, `unban`; `GET /admin/api/ads` lists the holds and bans.
 
+## Landing page, notices, reports (PR D part 2)
+
+Migration `0090_ads_landing_notice.sql`.
+- **Landing page** (`ads-landing.ts`):
+  - When the founder clicks Confirm, the page's visible text is stored. A page that doesn't load (or isn't the company's own) blocks the approval, and the link stays unused.
+  - While the campaign runs, the page is read hourly through the worker's own handler (`self-fetch.ts`: our hosts don't route back to us from a subrequest).
+  - It is paused (`landing`) when the text is less than 80% the same, when a redirect leaves the company's pages, or when the page answers 4xx. A 5xx or a timeout is read again an hour later.
+  - Back as approved, the founder may resume it. Admin `landing-accept {id}` takes the new page as the approved one.
+- **Notices** (`ads-notice.ts`, `/report` on both brands, linked in the site footer):
+  - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt and the admins an email with the campaigns that land on those hosts.
+  - Undecided after 24 hours, those campaigns are paused (`notice`; only support resumes) and the business is told.
+  - Admin `notice-decide {id, decision: pause|upheld|rejected, note}`: upheld stops them, rejected lets the founder resume. Both sides get the decision and why.
+  - Hosted pages themselves: an admin decides by hand.
+  - Limits: 5 reports a day per IP, 200 a day in all, and a honeypot field.
+- **Reports**:
+  - `ads report` gives the numbers per network: network cost apart from our fee, impressions, clicks, the account id. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
+  - Days 2–10 of each month: an email to each company that ran ads, with last month per network and the link to Google's third-party policy (once: `ad_report`).
+- Snapchat: a total cap of at least $22, since Snap's lifetime cap is at least $20 at the network.
+
 ## Flow
 
 1. `adCampaign` draft: network, countries, landing page (only the company's own pages: its live addresses here or its own domains), texts, keywords (Google), image (Meta, Snapchat; its SHA-256 is kept, and a file changed later isn't launched), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.

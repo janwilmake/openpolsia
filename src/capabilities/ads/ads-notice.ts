@@ -1,0 +1,172 @@
+// Notices about ads and hosted pages (DSA art. 16; research/ads-legal.md
+// "Ad content and liability": a notice channel, a pause within 24 hours of a
+// credible complaint, then a decision told to both sides).
+// - GET /report: the form (art. 16(2): why it is illegal, the exact
+//   addresses, the notifier's name and email (not needed for child sexual
+//   abuse material), a statement of good faith). POST stores it, emails the
+//   notifier a receipt (art. 16(4)) and the admins.
+// - The campaigns it concerns: those whose landing page is on one of its
+//   addresses' hosts. A person decides (admin notice-decide): pause now
+//   (credible), upheld (the campaigns stop), rejected (they may run again).
+//   Not decided within 24 hours: the tick pauses them meanwhile.
+// - Hosted pages: the admins decide about the page itself (the app's owner
+//   is told with the decision).
+import type { Env } from "../../platform/types";
+import { escapeHtml } from "../../platform/types";
+import { sha256Hex } from "../../platform/encode";
+import { reserveDailyLimit } from "../../platform/caps";
+import { sendOwnerEmail } from "../../platform/owner-alert";
+import { sendPlatformEmail } from "../email/mail";
+import { brandOf, type Brand } from "../../platform/brand";
+
+export const NOTICE_PATH = "/report";
+export const NOTICE = { pauseAfterMs: 24 * 3600_000, perIpPerDay: 5, perDay: 200, maxText: 5000, maxUrls: 10 } as const;
+const nowIso = (now = Date.now()) => new Date(now).toISOString();
+
+export interface NoticeRow {
+  id: number;
+  kind: "ad" | "page";
+  urls: string;
+  explanation: string;
+  name: string | null;
+  email: string | null;
+  csam: number;
+  hosts: string;
+  status: "open" | "paused" | "upheld" | "rejected";
+  created_at: string;
+  paused_at: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  decision: string | null;
+}
+
+/** The hosts of the notice's addresses (lower case, deduplicated). */
+export function noticeHosts(urls: string[]): string[] {
+  const out = new Set<string>();
+  for (const u of urls) {
+    try {
+      out.add(new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).hostname.toLowerCase().replace(/^www\./, ""));
+    } catch {}
+  }
+  return [...out];
+}
+
+/** The campaigns whose landing page is on one of these hosts (www. aside), not closed. */
+export async function campaignsForHosts(db: D1Database, hosts: string[]): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
+  if (!hosts.length) return [];
+  const { results } = await db
+    .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused')`)
+    .all<{ id: string; company_id: string; status: string; pause_reason: string | null; url: string | null }>();
+  return (results ?? []).filter((r) => {
+    try {
+      return hosts.includes(new URL(String(r.url)).hostname.toLowerCase().replace(/^www\./, ""));
+    } catch {
+      return false;
+    }
+  });
+}
+
+const page = (brand: Brand, title: string, body: string, status = 200) =>
+  new Response(
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · ${escapeHtml(brand.name)}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#111}label{display:block;margin:1rem 0 .3rem;font-weight:600}input[type=text],input[type=email],textarea,select{width:100%;padding:.5rem;border:1px solid #bbb;border-radius:6px;font:inherit;box-sizing:border-box}textarea{min-height:8rem}.check{font-weight:400;display:flex;gap:.5rem;align-items:flex-start}.hp{position:absolute;left:-9999px}button{margin-top:1.2rem;padding:.6rem 1.2rem;border:0;border-radius:6px;background:#111;color:#fff;font:inherit;cursor:pointer}small{color:#555}</style>
+<body><h1>${escapeHtml(title)}</h1>${body}</body></html>`,
+    { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } }
+  );
+
+/** The form. */
+export function noticeFormPage(brand: Brand, prefill = ""): Response {
+  return page(
+    brand,
+    "Report an ad or a page",
+    `<p>Report an ad we run, or a page hosted by ${escapeHtml(brand.name)}, that you believe is illegal. We look at every report, pause what it concerns within 24 hours when it is credible, and tell you what we decided.</p>
+<form method="post" action="${NOTICE_PATH}">
+<label for="kind">What is it?</label><select id="kind" name="kind"><option value="ad">An ad</option><option value="page">A page or website hosted here</option></select>
+<label for="urls">Where exactly? (the addresses, one per line)</label><textarea id="urls" name="urls" required maxlength="3000" style="min-height:4rem">${escapeHtml(prefill)}</textarea>
+<label for="why">Why is it illegal?</label><textarea id="why" name="why" required minlength="20" maxlength="${NOTICE.maxText}"></textarea>
+<label for="name">Your name</label><input type="text" id="name" name="name" maxlength="200" autocomplete="name">
+<label for="email">Your email</label><input type="email" id="email" name="email" maxlength="200" autocomplete="email">
+<label class="check"><input type="checkbox" name="csam" value="1"> It concerns child sexual abuse material (then your name and email aren't needed)</label>
+<label class="check"><input type="checkbox" name="good_faith" value="1" required> I believe in good faith that the information and allegations in this report are accurate and complete.</label>
+<input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+<button type="submit">Send the report</button>
+</form>
+<p><small>We keep your report to handle it and to answer you (EU Digital Services Act, art. 16). The business concerned learns what was reported, not who reported it, unless the law requires it.</small></p>`
+  );
+}
+
+/** POST /report: checked, stored, a receipt to the notifier, the admins told. */
+export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, brand: Brand, now = Date.now()): Promise<Response> {
+  if (request.method === "GET") return noticeFormPage(brand, new URL(request.url).searchParams.get("url")?.slice(0, 500) || "");
+  if (request.method !== "POST") return page(brand, "Not here", "<p>Use the form.</p>", 405);
+  const body = await request.text().catch(() => "");
+  const f = new URLSearchParams(body.length <= 20_000 ? body : "");
+  const back = `<p><a href="${NOTICE_PATH}">Back to the form</a></p>`;
+  // A form filled by a bot: thanked, not stored
+  if (f.get("website")) return page(brand, "Thank you", "<p>Your report was received.</p>");
+  const kind = f.get("kind") === "page" ? "page" : "ad";
+  const urls = String(f.get("urls") || "")
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, NOTICE.maxUrls);
+  const hosts = noticeHosts(urls);
+  const why = String(f.get("why") || "").trim().slice(0, NOTICE.maxText);
+  const name = String(f.get("name") || "").trim().slice(0, 200);
+  const email = String(f.get("email") || "").trim().slice(0, 200);
+  const csam = f.get("csam") === "1";
+  if (!hosts.length) return page(brand, "Not sent", `<p>Give the exact address of the ad's page or of the hosted page.</p>${back}`, 400);
+  if (why.length < 20) return page(brand, "Not sent", `<p>Say why it is illegal (a few sentences).</p>${back}`, 400);
+  if (!csam && (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return page(brand, "Not sent", `<p>Your name and email are needed (except for child sexual abuse material).</p>${back}`, 400);
+  if (f.get("good_faith") !== "1") return page(brand, "Not sent", `<p>Tick the statement of good faith.</p>${back}`, 400);
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  const ipHash = (await sha256Hex(`notice-ip:${ip}`)).slice(0, 32);
+  if (!(await reserveDailyLimit(env.DB, `dsa_notice:${ipHash}`, NOTICE.perIpPerDay)) || !(await reserveDailyLimit(env.DB, "dsa_notice", NOTICE.perDay)))
+    return page(brand, "Not sent", `<p>Too many reports today; try again tomorrow or write to support@firmkit.cc.</p>`, 429);
+  const r = await env.DB.prepare(
+    `INSERT INTO dsa_notice (kind, urls, explanation, name, email, csam, good_faith, hosts, ip_hash, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'open', ?) RETURNING id`
+  )
+    .bind(kind, JSON.stringify(urls), why, name || null, email || null, csam ? 1 : 0, JSON.stringify(hosts), ipHash, nowIso(now))
+    .first<{ id: number }>();
+  const id = Number(r?.id);
+  const matched = await campaignsForHosts(env.DB, hosts);
+  if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
+    await sendOwnerEmail(
+      env,
+      `DSA notice #${id}: ${kind === "ad" ? "an ad" : "a hosted page"}${csam ? " (CSAM)" : ""}`,
+      `<p>${escapeHtml(urls.join(", "))}</p><p>${escapeHtml(why)}</p><p>From ${escapeHtml(name || "(anonymous)")} ${escapeHtml(email)}. Campaigns on these hosts: ${matched.length ? escapeHtml(matched.map((m) => m.id).join(", ")) : "none"}.</p><p>Decide within 24 hours (admin notice-decide {id: ${id}, decision: pause | upheld | rejected, note}); undecided, the campaigns are paused then.</p>`
+    ).catch(() => {});
+  if (email && env.RESEND_API_KEY)
+    await sendPlatformEmail(
+      env.RESEND_API_KEY,
+      {
+        to: email,
+        subject: `We received your report (#${id})`,
+        text: [`Hi${name ? ` ${name}` : ""},`, "", `We received your report #${id} about:`, ...urls.map((u) => `- ${u}`), "", "We look at it and pause what it concerns within 24 hours when it is credible. We'll email you our decision and why.", "", brand.name].join("\n"),
+        brand
+      },
+      `dsa-notice-${id}`
+    ).catch(() => false);
+  return page(brand, "Thank you", `<p>We received your report (#${id})${email ? " and emailed you a receipt" : ""}. We look at it within 24 hours${email ? " and tell you what we decided" : ""}.</p>`);
+}
+
+/** The company owners of these campaigns, with their email and brand. */
+export async function ownersOf(db: D1Database, companyIds: string[]): Promise<{ company_id: string; email: string | null; brand: string | null; name: string }[]> {
+  if (!companyIds.length) return [];
+  const { results } = await db
+    .prepare(`SELECT c.id AS company_id, u.email, u.brand, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id IN (${companyIds.map(() => "?").join(", ")})`)
+    .bind(...companyIds)
+    .all<{ company_id: string; email: string | null; brand: string | null; name: string }>();
+  return results ?? [];
+}
+
+/** An email to each side about a notice (the statement of reasons to the business, the outcome to the notifier). */
+export async function tellNotice(env: { DB: D1Database; RESEND_API_KEY?: string }, n: NoticeRow, companyIds: string[], toBusiness: string[], toNotifier: string[] | null): Promise<void> {
+  if (!env.RESEND_API_KEY) return;
+  for (const o of await ownersOf(env.DB, [...new Set(companyIds)])) {
+    if (!o.email) continue;
+    await sendPlatformEmail(env.RESEND_API_KEY, { to: o.email, subject: `A report about your ads (${o.name})`, text: ["Hi,", "", ...toBusiness, "", "Reported:", ...JSON.parse(n.urls || "[]").map((u: string) => `- ${u}`), "", `What was said: ${n.explanation}`, "", "You can answer this email to give your side.", "", brandOf(o.brand).name].join("\n"), brand: brandOf(o.brand) }, `dsa-notice-${n.id}-${o.company_id}-${toBusiness[0].length}`).catch(() => false);
+  }
+  if (toNotifier && n.email)
+    await sendPlatformEmail(env.RESEND_API_KEY, { to: n.email, subject: `Our decision on your report (#${n.id})`, text: [`Hi${n.name ? ` ${n.name}` : ""},`, "", ...toNotifier, "", brandOf(null).name].join("\n"), brand: brandOf(null) }, `dsa-notice-${n.id}-decided`).catch(() => false);
+}

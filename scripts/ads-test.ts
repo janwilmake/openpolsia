@@ -16,10 +16,12 @@ import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, in
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
 import { handleAdsAdmin } from "../src/capabilities/ads/ads-admin";
 import { recordKey, founderStanding, normEmail, linkedUsers } from "../src/capabilities/ads/ads-risk";
+import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acceptLanding } from "../src/capabilities/ads/ads-landing";
+import { handleNotice } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
-import { recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
+import { decideNotice, reportMonth, recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
@@ -1691,6 +1693,147 @@ await test("the company's Stripe customer: one made before (its id lost here) is
   await assert.rejects(createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" }), /rate limited/);
   globalThis.fetch = realFetch;
   assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"));
+});
+// ---------- PR D part 2: the landing page, notices, reports ----------
+
+await test("the landing page: its text kept at approval, read hourly while it runs; a material change or a redirect off the company's pages pauses it; back as approved it may resume; an admin can accept the new page", async () => {
+  reset();
+  const d = fresh(500);
+  const pages: Record<string, Response | (() => Response)> = {};
+  const page = (title: string, body: string) => new Response(`<html><head><title>${title}</title><script>var x = Date.now()</script></head><body><h1>${title}</h1><p>${body}</p></body></html>`, { headers: { "content-type": "text/html" } });
+  const copy = "Send invoices in a minute and get paid by card. Free to start, no card needed. Built for freelancers in the Netherlands and Belgium who want to get paid in two days.";
+  pages["https://acme.openpolsia.app/invoices"] = () => page("Acme invoices", copy);
+  const e = env(d, { ADS_LIVE: "1", RESEND_API_KEY: "re_test", ADMIN_EMAILS: "admin@firmkit.cc" });
+  e.adsPageFetch = async (r: Request) => {
+    const p = pages[r.url];
+    if (!p) return new Response("not found", { status: 404 });
+    return typeof p === "function" ? p() : p.clone();
+  };
+  assert.equal(landingText(`<p>a&amp;b</p><script>x()</script><style>p{}</style> <b>c</b>`), "a&b c");
+  assert.ok(similarity(copy, copy + " Today only.") > 0.8);
+  assert.ok(similarity(copy, "Buy cheap watches now, best replica prices online, limited stock.") < 0.2);
+  // Not the company's own page: refused
+  assert.match(((await snapshotLanding(e, { campaignId: "x", companyId: "c1", hash: "h", url: "https://elsewhere.example/" })) as any).why, /not the company's own pages/);
+  const row = await approved(e, { ...googleDraft, landingUrl: "https://acme.openpolsia.app/invoices" });
+  assert.ok((await snapshotLanding(e, { campaignId: row.id, companyId: "c1", hash: row.spec_hash, url: "https://acme.openpolsia.app/invoices" })).ok);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  d.db.prepare(`UPDATE ad_balance_ledger SET created_at = ? WHERE kind = 'topup'`).run(new Date(Date.now() - 10 * DAY).toISOString());
+  d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL, live = 1 WHERE id = '${row.id}'`);
+  // Read now (the first time), the same: runs on; within the hour it isn't read again
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+  pages["https://acme.openpolsia.app/invoices"] = () => page("Replica watches", "Buy cheap watches now, best replica prices online, limited stock, order today.");
+  await adsTick(e, Date.now() + 10 * 60_000);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active", "not due yet");
+  // An hour later: changed, paused; the founder can't resume while it differs
+  emails.length = 0;
+  await adsTick(e, Date.now() + 61 * 60_000);
+  let c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "landing"]);
+  assert.ok(emails.some((m) => /paused/.test(m.subject)));
+  assert.match(((await resumeCampaign(e, c)) as any).error, /still differs/);
+  // Changed back: read again an hour later, then it may resume
+  pages["https://acme.openpolsia.app/invoices"] = () => page("Acme invoices", copy);
+  await adsTick(e, Date.now() + 122 * 60_000);
+  assert.equal((await landingOf(e.DB, row.id))!.status, "ok");
+  assert.ok((await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!)).ok);
+  // A redirect off the company's pages: a change (cloaking)
+  pages["https://acme.openpolsia.app/invoices"] = new Response(null, { status: 302, headers: { location: "https://elsewhere.example/offer" } });
+  assert.match(String((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.why), /elsewhere\.example/);
+  // A redirect within the company's pages is followed
+  pages["https://acme.openpolsia.app/invoices"] = new Response(null, { status: 301, headers: { location: "/invoices/" } });
+  pages["https://acme.openpolsia.app/invoices/"] = () => page("Acme invoices", copy);
+  assert.deepEqual(await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true), { changed: false });
+  // An admin accepts a new page: it is the approved one from then on
+  pages["https://acme.openpolsia.app/invoices/"] = () => page("Acme invoicing", "A completely new page about our invoicing app with other words and other offers for small firms.");
+  assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, true);
+  assert.equal(await acceptLanding(e.DB, row.id), true);
+  assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, false);
+  // A server error isn't a change (read again next hour)
+  pages["https://acme.openpolsia.app/invoices/"] = new Response("down", { status: 503 });
+  assert.equal(await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true), null);
+});
+
+await test("notices (DSA art. 16): the form's fields checked, stored, a receipt to the notifier and the admins told; undecided after 24 hours the ads on that page pause; a person decides (upheld: stopped; rejected: may run again) and both sides hear why", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  const brand = { name: "Firmkit" } as any;
+  const post = (fields: Record<string, string>, ip = "1.2.3.4") =>
+    handleNotice(new Request("https://firmkit.cc/report", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip }, body: new URLSearchParams(fields).toString() }), e, brand);
+  const form = await handleNotice(new Request("https://firmkit.cc/report?url=https://acme.example/x"), e, brand);
+  assert.match(await form.text(), /https:\/\/acme\.example\/x[\s\S]*good faith/);
+  const good = { kind: "ad", urls: "https://www.acme.example/invoices", why: "This ad promises payment in two days, which is false and misleading.", name: "Eve", email: "eve@example.com", good_faith: "1" };
+  assert.equal((await post({ ...good, good_faith: "" })).status, 400);
+  assert.equal((await post({ ...good, email: "" })).status, 400);
+  assert.equal((await post({ ...good, email: "", name: "", csam: "1" })).status, 200, "anonymous only for CSAM");
+  assert.equal((await post({ ...good, why: "bad" })).status, 400);
+  assert.equal((await post({ ...good, website: "spam" })).status, 200);
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM dsa_notice`).get() as any).n, 1, "the honeypot's isn't stored");
+  // A running campaign on that page
+  const row = await approved(e);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL, live = 1 WHERE id = '${row.id}'`);
+  emails.length = 0;
+  const res = await post(good);
+  assert.match(await res.text(), /received your report \(#2\)/);
+  assert.ok(emails.some((m) => m.to === "eve@example.com" || (Array.isArray(m.to) && m.to.includes("eve@example.com"))), "a receipt");
+  assert.ok(emails.some((m) => /DSA notice #2/.test(m.subject) && /adc_/.test(m.html)), "the admins, with the campaigns it concerns");
+  // Within 24 hours: runs on; after, paused (only support resumes it), the business told
+  await adsTick(e, Date.now() + 3600_000);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
+  emails.length = 0;
+  await adsTick(e, Date.now() + 25 * 3600_000);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.deepEqual([c.status, c.pause_reason], ["paused", "notice"]);
+  assert.match(((await resumeCampaign(e, c)) as any).error, /only support/);
+  assert.ok(emails.some((m) => /A report about your ads/.test(m.subject)));
+  // Rejected: it may run again, both sides told why
+  emails.length = 0;
+  assert.deepEqual(await decideNotice(e, 2, "rejected", "Payment within two days is what the app offers.", "admin"), { ok: true, campaigns: 1 });
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "founder");
+  assert.ok(emails.some((m) => /Our decision on your report \(#2\)/.test(m.subject) && /two days is what the app offers/.test(m.text)));
+  assert.match(((await decideNotice(e, 2, "upheld", "", "admin")) as any).error, /Decided already/);
+  // Another report, upheld at once: the campaign stops
+  await post(good, "5.6.7.8");
+  await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!).catch(() => null);
+  d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${row.id}'`);
+  assert.equal(((await decideNotice(e, 3, "upheld", "Misleading claim.", "admin")) as any).ok, true);
+  assert.ok(["stopped", "closed"].includes((await getCampaign(e.DB, "c1", row.id))!.status));
+  // At most 5 reports a day from one address
+  for (let i = 0; i < 5; i++) await post(good, "9.9.9.9");
+  assert.equal((await post(good, "9.9.9.9")).status, 429);
+});
+
+await test("reports per network: lifetime and per month (the month's end less the month before's), network cost apart from our fee, clicks, impressions, the account id; the monthly email once per company", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { RESEND_API_KEY: "re_test" });
+  const mk = (id: string, network: string, spent: number, charged: number, imp: number, clicks: number) =>
+    d.db.exec(`INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, funding, spent_micros, charged_micros, impressions, clicks, ext, launched_at, created_at, updated_at)
+      VALUES ('${id}', 'c1', 'u1', '${network}', '${id}', 'active', '{}', 'h', 1000, 50000, 1000, 'balance', ${spent}, ${charged}, ${imp}, ${clicks}, '{"account":"acct-${network}"}', '2026-10-01', '2026-10-01', '2026-10-01')`);
+  mk("g1", "google", 30_000_000, 33_000_000, 3000, 90);
+  mk("m1", "meta", 10_000_000, 11_000_000, 5000, 40);
+  // Month-end numbers: October (g1 20 spent, 2000 impressions, 60 clicks); November (g1 30, m1 10)
+  d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, spent_micros, charged_micros, impressions, clicks) VALUES
+    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90), ('m1', '2026-11', 10000000, 10000000, 11000000, 5000, 40)`);
+  const life = await adsReport(e, "c1");
+  const g = life.byNetwork.find((x) => x.network === "google")!;
+  assert.deepEqual([g.networkCostUsd, g.feeUsd, g.impressions, g.clicks, g.accounts], [30, 3, 3000, 90, ["acct-google"]]);
+  assert.equal(life.totals.networkCostUsd, 40);
+  const nov = await adsReport(e, "c1", undefined, "2026-11");
+  const gn = nov.byNetwork.find((x) => x.network === "google")!;
+  assert.deepEqual([gn.networkCostUsd, gn.feeUsd, gn.impressions, gn.clicks], [10, 1, 1000, 30], "November = its end less October's");
+  assert.equal(nov.byNetwork.find((x) => x.network === "meta")!.networkCostUsd, 10);
+  const oct = await adsReport(e, "c1", undefined, "2026-10");
+  assert.deepEqual(oct.byNetwork.map((x) => x.network), ["google"]);
+  // The monthly email (in the first days of the next month), once
+  emails.length = 0;
+  assert.equal(await reportMonth(e, Date.parse("2026-12-03T08:00:00Z")), 1);
+  assert.equal(await reportMonth(e, Date.parse("2026-12-04T08:00:00Z")), 0);
+  const m = emails.find((x) => /Your ads in 2026-11/.test(x.subject))!;
+  assert.match(m.text, /Google Ads \(account acct-google\): network cost \$10\.00, 1000 impressions, 30 clicks; our fee \$1\.00/);
+  assert.match(m.text, /support\.google\.com\/adspolicy\/answer\/9457109/);
 });
 // ---------- Status and the stubs ----------
 

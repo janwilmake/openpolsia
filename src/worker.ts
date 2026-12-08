@@ -79,7 +79,9 @@ import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars"
 import { withFirstTouch } from "./platform/signup-source";
 import { handlePhoneHook, PHONE_HOOK_PREFIX } from "./capabilities/phone/phone-hook";
 import { meterPhoneUsage, phoneConfigured, phoneTick } from "./capabilities/phone/phone";
-import { adsTick } from "./capabilities/ads/ads";
+import { adsTick, reportMonth } from "./capabilities/ads/ads";
+import { handleNotice, NOTICE_PATH } from "./capabilities/ads/ads-notice";
+import { selfFetch, setSelfHandler } from "./platform/self-fetch";
 import { invoiceMonth } from "./capabilities/ads/ads-balance";
 import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads/ads-kyc";
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
@@ -264,7 +266,7 @@ function wwwBrandOf(hostname: string): Brand | null {
   return ALL_BRANDS.find((b) => hostname === "www." + b.siteDomain) || null;
 }
 
-export default {
+const worker = {
   // Monitoring: daily report at 07:00 UTC (also the weekly review
   // reminders, weekly-review.ts); custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
@@ -341,6 +343,8 @@ export default {
       }
       // Ads (ads-balance.ts): last month's invoices from the BV, in the first days of a month
       ctx.waitUntil(invoiceMonth(env as any).then((n) => n && console.log("ads invoices", n)).catch((e) => console.log("ads invoices failed", String(e).slice(0, 120))));
+      // Ads (ads.ts): last month's report per network to each company that ran ads (Google's and Meta's rules)
+      ctx.waitUntil(reportMonth(env as any).then((n) => n && console.log("ads reports", n)).catch((e) => console.log("ads reports failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets
       if (phoneConfigured(env)) ctx.waitUntil(meterPhoneUsage(env).then((r) => { if (r.micros) console.log("phone usage charged", r.companies, r.micros); }).catch((e) => console.log("phone metering failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
@@ -367,7 +371,7 @@ export default {
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
       // Ads (ads.ts): campaigns' numbers from the networks, caps and end dates, the kill switch, closes
-      ctx.waitUntil(adsTick(env).then((r) => r.failed && console.log("ads tick", r.checked, "checked", r.failed, "failed")).catch((e) => console.log("ads tick failed", String(e).slice(0, 120))));
+      ctx.waitUntil(adsTick({ ...env, adsPageFetch: selfFetch(env, ctx) } as any).then((r) => r.failed && console.log("ads tick", r.checked, "checked", r.failed, "failed")).catch((e) => console.log("ads tick failed", String(e).slice(0, 120))));
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
@@ -530,7 +534,7 @@ export default {
     // fresh Stripe onboarding link per click; stripe-client-setup.ts)
     if (url.pathname.startsWith(PAYMENTS_SETUP_PATH)) return handlePaymentsSetupLink(request, env, url);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
-    if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
+    if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth, ctx);
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
     if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 
@@ -738,6 +742,9 @@ export default {
     // The About page is gone: the landing page says it
     if (url.pathname === "/about" || url.pathname === "/about.html") return Response.redirect(url.origin + "/", 301);
 
+    // Reports about ads and hosted pages (DSA art. 16: ads-notice.ts), on both brands
+    if (url.pathname === NOTICE_PATH) return handleNotice(request, env, brandOfHost(hostname));
+
     // The star count for the GitHub pill in the menu (github-stars.ts)
     if (url.pathname === GITHUB_STARS_PATH && request.method === "GET") return githubStarsResponse(url, (p) => ctx.waitUntil(p));
 
@@ -798,6 +805,9 @@ export default {
     }
   }
 };
+// The handler in-process, for our own pages read from inside the worker (self-fetch.ts: the ads' landing page check)
+setSelfHandler((request, env, ctx) => worker.fetch(request, env, ctx));
+export default worker;
 
 /** A change on a company's page (/api/company/<id>/..., not a GET): in the
  *  company's activity (audit.ts) with the signed-in person, when they are in

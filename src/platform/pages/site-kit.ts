@@ -644,7 +644,8 @@ ${o.body}
         { path: "/vs/diy", name: "vs DIY" },
         { path: "/works-with", name: "Works with" },
         { path: "/terms", name: "Terms" },
-        { path: "/privacy", name: "Privacy" }
+        { path: "/privacy", name: "Privacy" },
+        { path: "/report", name: "Report content" }
       ])}
     </div>
     <div class="foot-base"><span>Open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>.</span><a href="mailto:support@firmkit.cc">support@firmkit.cc</a></div>

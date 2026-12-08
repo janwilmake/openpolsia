@@ -53,13 +53,14 @@ export function adsTools(ctx: ToolContext) {
         `Paid ads for the company, run by ${ADS_SELLER.name} on its own ad accounts (Google, Meta, Snapchat, Microsoft; TikTok later), paid from the company's ad balance (adBalance): network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies. status: the networks, whether ads are live, and the campaigns. report: spend (network cost and fee apart), impressions, clicks, conversions (one campaign or all). pause, resume, stop: one campaign (stop ends it; what it didn't use goes back to the ad balance once the network's numbers are final). Skill run-ads.`,
       inputSchema: z.object({
         action: z.enum(["status", "report", "pause", "resume", "stop"]).optional().describe("Default status"),
-        campaign: z.string().optional().describe("report (optional), pause, resume, stop: the campaign's id (adc_...)")
+        campaign: z.string().optional().describe("report (optional), pause, resume, stop: the campaign's id (adc_...)"),
+        month: z.string().optional().describe("report: one month, YYYY-MM (default: lifetime); per network: network cost apart from our fee, impressions, clicks, the network's account id")
       }),
-      execute: async ({ action, campaign }) => {
+      execute: async ({ action, campaign, month }) => {
         const e = env();
         if (!e) return noEnv;
         if (!action || action === "status") return adsStatus(e, company());
-        if (action === "report") return adsReport(e, ctx.companyId, campaign || undefined);
+        if (action === "report") return adsReport(e, ctx.companyId, campaign || undefined, month && /^\d{4}-\d{2}$/.test(month) ? month : undefined);
         const r = await row(campaign);
         if (!r) return { error: "campaign: the id of one of this company's campaigns (ads status lists them)." };
         try {
