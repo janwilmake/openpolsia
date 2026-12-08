@@ -12,7 +12,7 @@ import { DOMAIN_PANEL_SCRIPT } from "../src/capabilities/domains/pages/domain-pa
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/capabilities/domains/domain-guide";
 import { doh, findZone } from "../src/capabilities/domains/domain-dns";
 import { isReservedSlug } from "../src/platform/slugs";
-import { connectDomain, DOMAIN_CONNECTS_PER_DAY } from "../src/capabilities/domains/domains";
+import { connectDomain, DOMAIN_CONNECTS_PER_DAY, sweepDomains } from "../src/capabilities/domains/domains";
 import { parseAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
 import { activeOwnDomains, isActiveDomain } from "../src/capabilities/hosting/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/capabilities/domains/domain-cloudflare";
@@ -959,6 +959,7 @@ async function main() {
   await formerOwner();
   await quietUnderWildcard();
   await moveWithoutDowntime();
+  await staleUnderV3();
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }
@@ -1824,4 +1825,74 @@ async function moveWithoutDowntime() {
   saasOnCloudflare = false;
   servedAt.clear();
   cfRecords = [];
+}
+
+/** Pricing v3: company.active is an old slot flag (every company is
+ *  active), so the cron reads Cloudflare for every company's pending
+ *  domain, with or without a plan. Before, a domain of a company with
+ *  active = 0 that went live at Cloudflare stayed "pending" in D1 (grey on
+ *  the dashboard) until someone opened its domain page. */
+async function staleUnderV3() {
+  for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap", "domain_history"]) sqlite.exec(`DELETE FROM ${t}`);
+  const v3Env = { ...env, PRICING_V3_FROM: "2020-01-01T00:00:00Z" };
+  // c3: the founder's company with active = 0; c5: a founder without a plan
+  sqlite.exec(`INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'Free Founder', 'free@example.org', 1, '${now()}', '${now()}')`);
+  sqlite.exec(`INSERT OR IGNORE INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c5', 'u5', 'Free Co', 'freeco', 'idea', '${now()}', 0)`);
+  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c3'`);
+  const pending = (hostname: string, company: string, app: string, emailed = false) => {
+    sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, live_emailed_at, created_at, updated_at)
+      VALUES ('${hostname}', '${company}', '${app}', 'production', 't', '${ago(2 * 3600_000)}', 'ch_${hostname}', 'pending', 'initializing', ${emailed ? `'${ago(60_000)}'` : "NULL"}, '${ago(2 * 3600_000)}', '${ago(2 * 3600_000)}')`);
+    // Cloudflare: live for a while already (the address was switched to us)
+    hostnames.set("ch_" + hostname, { hostname, status: "active", ssl: "active" });
+  };
+  const rowOf = (h: string) => sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).get(h) as any;
+  const start = log.length;
+  const liveMails = (h: string) =>
+    log.slice(start).filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed && l.body && JSON.parse(l.body).subject === `${h} is live`).length;
+
+  console.log("\n# pricing v3: a pending domain that went live at Cloudflare");
+  pending("www.moved.example", "c3", "site", true); // repaired by hand: already marked as told
+  pending("www.plain.example", "c3", "shop");
+  pending("www.free.example", "c5", "site");
+  await checkPendingDomains(env);
+  ok(rowOf("www.moved.example").status === "pending", "before v3: the inactive company's domain stays as it was (as before)");
+  await checkPendingDomains(v3Env);
+  const moved = rowOf("www.moved.example");
+  ok(moved.status === "active" && moved.ssl_status === "active" && !!moved.active_at, "v3: company.active = 0 no longer stops the cron reading Cloudflare: live in D1");
+  ok((await storedDomainSummaries(DB, "c3")).every((d) => d.live), "the dashboard's summaries say live");
+  ok(rowOf("www.free.example").ssl_status === "active" && !!rowOf("www.free.example").active_at, "v3: a company without a plan too (an own domain needs none)");
+  ok(liveMails("www.moved.example") === 0, "already marked as told: no is-live email");
+  ok(liveMails("www.plain.example") === 1 && liveMails("www.free.example") === 1, "a domain that really just went live: its one email, as before");
+  await checkPendingDomains(v3Env);
+  ok(liveMails("www.plain.example") === 1, "and only once");
+
+  console.log("\n# pricing v3: the bare domain queue and the daily sweep");
+  pending("www.bare.example", "c3", "site2");
+  sqlite.exec(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('bare.example', 'www.bare.example', 'c3', '${now()}', '${ago(DAY)}')`);
+  const aliasAt = () => (sqlite.prepare(`SELECT updated_at FROM domain_alias WHERE hostname = 'bare.example'`).get() as any)?.updated_at;
+  const parked = aliasAt();
+  await checkPendingDomains(env);
+  ok(aliasAt() === parked, "before v3: the inactive company's bare domain waits (as before)");
+  await checkPendingDomains(v3Env);
+  ok(aliasAt() > parked, "v3: checked by the cron");
+  sqlite.exec(
+    `INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('free.example', 'c5', 't', '${now()}', 'txt', '${now()}', '${now()}'), ('gone.example', 'c-deleted', 't', '${now()}', 'txt', '${now()}', '${now()}')`
+  );
+  await sweepDomains(v3Env);
+  const wild = (z: string) => !!sqlite.prepare(`SELECT 1 FROM domain_wildcard WHERE zone = ?`).get(z);
+  ok(wild("free.example") && !wild("gone.example"), "v3 sweep: a company without a plan keeps its *, a deleted company's goes");
+  ok(!!rowOf("www.free.example"), "v3 sweep: its domain stays too");
+  await sweepDomains(env);
+  ok(!wild("free.example"), "before v3: * of a company without a plan goes (as before)");
+
+  console.log("\n# pricing v3: a founder nothing reaches (an eval account) uses no slot of the daily cap");
+  sqlite.exec(`INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u6', 'Eval', 'eval@evals.example.invalid', 1, '${now()}', '${now()}')`);
+  sqlite.exec(`INSERT OR IGNORE INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c6', 'u6', 'Eval Co', 'evalco', 'idea', '${now()}', 0)`);
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at)
+    VALUES ('www.eval.example', 'c6', 'site', 'production', 't', '${ago(3 * DAY)}', 'ch_eval', 'pending', 'pending_validation', '${ago(3 * DAY)}', '${ago(DAY)}')`);
+  hostnames.set("ch_eval", { hostname: "www.eval.example", status: "pending", ssl: "pending_validation" });
+  const cap = () => (sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'domain_email'`).get() as any)?.n || 0;
+  const capBefore = cap();
+  await checkPendingDomains(v3Env);
+  ok(cap() === capBefore && !rowOf("www.eval.example").stuck_emailed_at, "stuck for 48 h: no email, no cap slot taken");
 }
