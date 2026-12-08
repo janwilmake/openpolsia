@@ -6,9 +6,12 @@
 // Connect with Cloudflare comes back), each with the menu (account-nav.ts).
 // The worker's routes are in scripts/move-test.ts.
 // - The signed-in pages: Add to Claude with the landing page's own link,
-//   the Code tab hint, connected agents with Revoke (escaped), the menu
-//   (Billing, Agents, Account, Log out); a notice only from the fixed list;
-//   no paragraphs of explanation; their inline scripts parse.
+//   the Code tab hint, connected agents with Revoke (escaped) and the
+//   landing's "Also works in" row, the menu (the brand to /, Billing,
+//   Agents, Account, Log out); a notice only from the fixed list; no
+//   paragraphs of explanation; their inline scripts parse. A company's
+//   repos (escaped, to their pages) on /dashboard and its page; a pending
+//   domain with the address its app runs at meanwhile.
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -49,7 +52,7 @@ writeFileSync(
     `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
-    `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
+    `export { landingHTML, alsoWorksIn } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
     `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
     `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
@@ -73,7 +76,15 @@ const check = (name, ok, detail) => {
     { id: "g1", client: 'Claude <img src=x onerror="alert(1)">', createdAt: "2026-12-01T00:00:00Z", lastUsedAt: "2026-12-05T10:00:00Z" },
     { id: 'g"2', client: "Cursor", createdAt: "2026-12-01T00:00:00Z", lastUsedAt: null }
   ];
-  const company = { id: "c1", name: "Acme <b>", slug: "acme", role: "owner", appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app", domains: [{ hostname: "www.acme.test", app: "site", env: "production", live: true }] };
+  const company = {
+    id: "c1", name: "Acme <b>", slug: "acme", role: "owner", appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app",
+    domains: [
+      { hostname: "www.acme.test", app: "site", env: "production", live: true, runsAt: null },
+      { hostname: "shop.acme.test", app: "shop", env: "production", live: false, runsAt: "https://shop--acme.openpolsia.app" },
+      { hostname: "beta.acme.test", app: "site", env: "preview", live: false, runsAt: null }
+    ],
+    repos: [{ name: "booking", url: "https://acme-repos.openpolsia.com/booking" }, { name: 'x"<y>', url: 'https://acme-repos.openpolsia.com/x"<y>' }]
+  };
   const email = "ada<b>@example.com";
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
   const agents = m.agentsPageHTML({ email, grants });
@@ -86,13 +97,30 @@ const check = (name, ok, detail) => {
       m.dashboardHTML({ email, companies: [] }).includes("Then ask Claude in a chat or in the Code tab.")
   );
   check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
+  const companyHtml = m.companyPageHTML({ email, company });
+  check(
+    "dashboard and company page: a pending domain with the address its app runs at (a link, no https:// shown); a pending preview without one",
+    html.includes('<a class="dim" href="/dashboard/c1" title="Pending">shop.acme.test</a> <span class="to">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span>') &&
+      companyHtml.includes('<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">') &&
+      !html.includes("beta.acme.test") &&
+      companyHtml.includes('<span class="name">beta.acme.test</span><span class="end">')
+  );
+  check(
+    "dashboard and company page: the repos, each to its page on the repos host, escaped",
+    html.includes('<a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">booking</a>') &&
+      html.includes(">x&quot;&lt;y&gt;</a>") && !html.includes('x"<y>') &&
+      companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>acme-repos.openpolsia.com/booking</a>') && !companyHtml.includes('x"<y>') &&
+      !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>") &&
+      !m.dashboardHTML({ email, companies: [{ ...company, repos: [] }] }).includes('class="doms repos"')
+  );
+  check("agents: the landing page's \"Also works in\" row, the same markup", agents.includes(m.alsoWorksIn()) && m.landingHTML(landing).includes(m.alsoWorksIn()));
   check(
     "agents: one compact row per agent, escaped, with Revoke",
     agents.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !agents.includes("<img src=x") && agents.includes('data-grant="g&quot;2"') && agents.includes("not used yet") && agents.includes("used 2026-12-05") && (agents.match(/>Revoke<\/button>/g) || []).length === 2
   );
   check(
-    "every signed-in page: the menu with Billing, Agents, Account and Log out (a POST), the email escaped",
-    pages.every((p) => p.includes('href="/billing"') && p.includes('href="/mcp"') && p.includes('href="/account"') && p.includes('<form method="post" action="/sign-out">') && p.includes("ada&lt;b&gt;@example.com") && !p.includes("ada<b>"))
+    "every signed-in page: the menu with the brand to /, Billing, Agents, Account and Log out (a POST), the email escaped",
+    pages.every((p) => p.includes('<a class="opn-brand" href="/">') && p.includes('href="/billing"') && p.includes('href="/mcp"') && p.includes('href="/account"') && p.includes('<form method="post" action="/sign-out">') && p.includes("ada&lt;b&gt;@example.com") && !p.includes("ada<b>"))
   );
   check("dashboard: one notice line, nothing else to read", (html.match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
   check("dashboard: unknown return values show nothing", m.movedNotice(new URLSearchParams("billing=<script>&payments=x")) === null);

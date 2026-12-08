@@ -3,13 +3,16 @@
 // Node's SQLite and a fake company DO, and the real CompanyDO on Node's
 // SQLite with an in-memory storage.
 // - The signed-in pages (pages/account-pages.ts) and their menu
-//   (account-nav.ts) on each, the billing and domain pages too: /dashboard
-//   lists the founder's companies A to Z with their live own domains (two
-//   D1 reads with 30 companies and 100 domains, no company DO call),
-//   /dashboard/<company> its addresses, /mcp in a browser the connected
-//   agents with Revoke (names escaped; another user's grant can't be
-//   revoked) while MCP clients get /mcp as before, /account Export and
-//   Delete (the emailed-link POSTs only), Log out a same-origin POST.
+//   (account-nav.ts, the brand to /) on each, the billing and domain pages
+//   too: /dashboard lists the founder's companies A to Z with their live
+//   own domains, each pending one with where its app runs meanwhile, and
+//   their repos (two D1 reads with 30 companies, 100 domains and their
+//   repos, no company DO call), /dashboard/<company> its addresses and
+//   repos, /mcp in a browser the connected agents with Revoke (names
+//   escaped; another user's grant can't be revoked) and the landing's
+//   "Also works in" row while MCP clients get /mcp as before, /account
+//   Export and Delete (the emailed-link POSTs only), Log out a same-origin
+//   POST. The company DO writes its repo names to D1 when they change.
 //   Signed out: to Google, and back to the same address after.
 // - Every return address into /dashboard lands somewhere that works:
 //   Stripe Checkout and the billing portal (/dashboard?billing=...),
@@ -50,7 +53,7 @@ import { handleInboundMail, type InboundMail } from "../src/capabilities/email/i
 import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/platform/signup-source";
 import { createCard } from "../src/platform/cards";
 import { BRANDS, brandText } from "../src/platform/brand";
-import { landingHTML } from "../src/platform/pages/landing";
+import { alsoWorksIn, landingHTML } from "../src/platform/pages/landing";
 import { GUIDE_PAGES } from "../src/platform/pages/guides";
 import { forgetPlanPrice, planPriceCheck } from "../src/capabilities/payments/stripe";
 
@@ -103,7 +106,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0096_company_repo"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -192,6 +195,11 @@ dom("shop.acme.test", "c1", "shop", "production", false);
 dom("preview.acme.test", "c1", null, "preview", true);
 dom("www.other.test", "c2", null, "production", true);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, brand) VALUES ('c3', 'u1', 'Beta <i>Co</i>', 'beta', 'describe', ?, 'firmkit')`).run(now);
+// Repos (the names the company DO writes to D1: repo-index.ts): c1 two, c2 one
+const repo = (company: string, name: string) => main.prepare(`INSERT INTO company_repo (company_id, name) VALUES (?, ?)`).run(company, name);
+repo("c1", "site");
+repo("c1", "booking");
+repo("c2", "secret-repo");
 // Members (members.ts): the companies one is a member of are listed too
 main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 
@@ -202,7 +210,7 @@ await test("the menu on every signed-in page: the brand to /dashboard, Companies
     const p = await page(path);
     assert.equal(p.status, 200, path);
     const menu = menuOf(p.html);
-    assert.ok(menu.includes('<a class="opn-brand" href="/dashboard">'), path);
+    assert.ok(menu.includes('<a class="opn-brand" href="/">'), `${path}: the brand to the landing page`);
     for (const [href, label] of [["/dashboard", "Companies"], ["/billing", "Billing"], ["/mcp", "Agents"], ["/account", "Account"]]) assert.ok(menu.includes(`href="${href}"`) && menu.includes(`>${label}</a>`), `${path}: ${label}`);
     assert.equal((menu.match(/aria-current="page"/g) || []).length, 1, path);
     assert.ok(menu.includes(`<a class="opn-l" href="${current}" aria-current="page">`), `${path}: ${current} marked`);
@@ -214,7 +222,7 @@ await test("the menu on every signed-in page: the brand to /dashboard, Companies
   assert.ok(menuOf(await mcp.text()).includes('<a class="opn-l" href="/mcp" aria-current="page">Agents</a>'));
 });
 
-await test("/dashboard: every company of the founder's, A to Z, with its live own domains as links, else its apps-domain address; pending counted; no company DO call", async () => {
+await test("/dashboard: every company of the founder's, A to Z, with its live own domains as links, each pending one with where its app runs, else its apps-domain address; its repos; no company DO call", async () => {
   const before = doFetches.length;
   const { status, html } = await page("/dashboard");
   assert.equal(status, 200);
@@ -224,9 +232,16 @@ await test("/dashboard: every company of the founder's, A to Z, with its live ow
   assert.ok(!html.includes("<i>Co</i>"));
   assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a>'));
   assert.ok(html.includes('<a href="https://www.acme.test" target="_blank" rel="noopener">www.acme.test</a>'), "the live domain");
-  assert.ok(!html.includes(">shop.acme.test<") && !html.includes(">preview.acme.test<"), "pending and preview addresses: not in the list");
-  assert.ok(html.includes('<a href="/dashboard/c1">1 pending</a>'));
-  assert.ok(!html.includes("acme.openpolsia.app"), "a company with a live domain: not its apps-domain address");
+  assert.ok(!html.includes(">preview.acme.test<"), "preview addresses: not in the list");
+  assert.ok(
+    html.includes('<a class="dim" href="/dashboard/c1" title="Pending">shop.acme.test</a> <span class="to">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span>'),
+    "the pending domain, with the address its app runs at"
+  );
+  // The repos, A to Z, each to its page on the repos host (listRepos' page)
+  assert.ok(html.includes('<a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">booking</a><a href="https://acme-repos.openpolsia.com/site" target="_blank" rel="noopener">site</a>'));
+  assert.ok(!html.includes("secret-repo"), "another founder's repo isn't listed");
+  assert.equal((html.match(/class="doms repos"/g) || []).length, 1, "no repos row for a company without repos");
+  assert.ok(!html.includes(">acme.openpolsia.app<"), "a company with a live domain: not its apps-domain address");
   assert.ok(html.includes(">beta.firmkit.cloud</a>"), "no own domain: the address on its brand's apps domain");
   assert.ok(!html.includes("Other Co") && !html.includes("www.other.test"), "another founder's company isn't listed");
   assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">`), "Add to Claude, the landing page's link");
@@ -242,21 +257,25 @@ await test("/dashboard with no companies: one line and Add to Claude with the Co
   assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
 });
 
-await test("/dashboard with 30 companies and 100 domains: two D1 reads, every company listed", async () => {
+await test("/dashboard with 30 companies, 100 domains and 60 repos: two D1 reads, every company listed", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u30', 'Many', 'many@example.com', 1, ?, ?)`).run(now, now);
   main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u30', 'member', ?)`).run(now);
   for (let i = 0; i < 30; i++) {
     main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u30', ?, ?, 'describe', ?)`).run(`m${i}`, `Co ${String(i).padStart(2, "0")}`, `co${i}`, now);
     for (let j = 0; j < (i < 10 ? 4 : 3); j++) dom(`d${j}.co${i}.test`, `m${i}`, j ? `app${j}` : null, "production", j < 2);
+    repo(`m${i}`, "site");
+    repo(`m${i}`, `app-${i}`);
   }
   const reads: string[] = [];
   const prepare = DB.prepare;
   (DB as any).prepare = (sql: string) => (reads.push(sql), prepare(sql));
   try {
     const many = await sessionCookie("u30");
+    const before = doFetches.length;
     const { html } = await page("/dashboard", many);
-    const overview = reads.filter((s) => /custom_domain|FROM "company" c WHERE/.test(s));
+    const overview = reads.filter((s) => /custom_domain|company_repo|FROM "company" c WHERE/.test(s));
     assert.equal(overview.length, 2, overview.join("\n"));
+    assert.equal(doFetches.length, before, "no company DO call");
     assert.match(html, /<h1>Companies<small>31<\/small><\/h1>/);
     assert.equal((html.match(/<li><span class="co">/g) || []).length, 31);
     // A member's company: listed with the role; its page without settings
@@ -264,13 +283,15 @@ await test("/dashboard with 30 companies and 100 domains: two D1 reads, every co
     const member = await page("/dashboard/c1", many);
     assert.equal(member.status, 200);
     assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here"));
-    assert.ok(html.includes(">d1.co29.test</a>") && html.includes('<a href="/dashboard/m0">2 pending</a>'));
+    assert.ok(html.includes(">d1.co29.test</a>") && html.includes('title="Pending">d2.co0.test</a> <span class="to">→ <a href="https://app2--co0.openpolsia.app"'));
+    assert.ok(html.includes('<a href="https://co29-repos.openpolsia.com/app-29" target="_blank" rel="noopener">app-29</a>'));
+    assert.equal((html.match(/class="doms repos"/g) || []).length, 31);
   } finally {
     (DB as any).prepare = prepare;
   }
 });
 
-await test("/dashboard/<company>: its addresses (live or pending, Settings per app), its apps-domain and email address, the domain pages; another founder's goes to /dashboard", async () => {
+await test("/dashboard/<company>: its addresses (live or pending with where the app runs, Settings per app), its apps-domain and email address, its repos, the domain pages; another founder's goes to /dashboard", async () => {
   for (const path of ["/dashboard/c1", "/dashboard/c1/tasks", "/dashboard/c1/documents", "/dashboard/c1/emails"]) {
     const { status, html } = await page(path);
     assert.equal(status, 200, path);
@@ -278,7 +299,13 @@ await test("/dashboard/<company>: its addresses (live or pending, Settings per a
   }
   const { html } = await page("/dashboard/c1");
   assert.ok(html.includes('<a href="https://www.acme.test" target="_blank" rel="noopener">www.acme.test</a></span><span class="end">website <span class="pill">Live</span><a href="/dashboard/c1/domain?app=site">Settings</a>'));
-  assert.ok(html.includes('<span class="name">shop.acme.test</span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/c1/domain?app=shop">Settings</a>'));
+  assert.ok(
+    html.includes(
+      '<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/c1/domain?app=shop">Settings</a>'
+    )
+  );
+  assert.ok(html.includes('<h2>Repos</h2><ul class="rows"><li><span class="name"><a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">acme-repos.openpolsia.com/booking</a></span></li>'));
+  assert.ok(!html.includes("secret-repo"));
   assert.ok(html.includes("website, preview"));
   assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));
   assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a>'));
@@ -303,6 +330,7 @@ await test("/mcp in a browser: signed in, the connected agents with Revoke (esca
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
   assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}"`));
+  assert.ok(html.includes(alsoWorksIn()) && mcpHtml.includes(alsoWorksIn()), "the landing page's \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   assert.match(agentsPageHTML({ email: "x", grants: [] }), /None yet\./);
   // Signed out, or a session that isn't one: the landing page, as before
@@ -773,6 +801,52 @@ await test("the company DO: no chat, admin chat turns, support tasks, founder em
   assert.equal(sqlRows(st, "SELECT COUNT(*) AS n FROM chat_message")[0].n, rowsBefore, "no chat rows");
   assert.deepEqual(sqlRows(st, "SELECT id FROM task"), [], "no task");
   assert.equal(st.kv.get("founderEmailQueue"), undefined, "no queued email");
+});
+
+await test("the company DO: its repo names to D1 after a request when they changed (A to Z), not again when unchanged; none after /destroy", async () => {
+  const st = doStorage();
+  const { d, waits } = makeDO(st);
+  await d.ensureInit();
+  await st.put({ companyId: "r1", companySlug: "repos", companyName: "Repos" });
+  const now = new Date().toISOString();
+  for (const n of ["zeta", "alpha"]) st.sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at) VALUES (?, ?, '', '', ?)", n, "r1--" + n, now);
+  const rows = () => q(`SELECT name FROM company_repo WHERE company_id = 'r1' ORDER BY name`).map((r) => r.name);
+  const settle = async () => {
+    while (waits.length) await Promise.all(waits.splice(0));
+  };
+  await doReq(d, "/nothing-here", "GET");
+  await settle();
+  assert.deepEqual(rows(), ["alpha", "zeta"]);
+  // Unchanged: no D1 write
+  const batch = DB.batch;
+  let batches = 0;
+  (DB as any).batch = (l: any[]) => (batches++, batch.call(DB, l));
+  try {
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 0, "unchanged: not written again");
+    st.sql.exec("DELETE FROM repo WHERE name = 'zeta'");
+    await doReq(d, "/nothing-here", "GET");
+    await settle();
+    assert.equal(batches, 1);
+    assert.deepEqual(rows(), ["alpha"]);
+    // A fresh instance reads what was written last: no write
+    const fresh = makeDO(st);
+    await doReq(fresh.d, "/nothing-here", "GET");
+    while (fresh.waits.length) await Promise.all(fresh.waits.splice(0));
+    assert.equal(batches, 1);
+    // The admin's backfill writes it anyway
+    assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1 });
+    assert.equal(batches, 2);
+  } finally {
+    (DB as any).batch = batch;
+  }
+  // (the trash and the apps are not under test here)
+  d.trash = async () => ({ purgeAll: async () => {} });
+  d._apps.destroyAll = () => {};
+  await doReq(d, "/destroy", "DELETE");
+  await settle();
+  assert.deepEqual(rows(), [], "a deleted company's repos go from D1");
 });
 
 await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {

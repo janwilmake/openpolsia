@@ -504,6 +504,29 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     return json(await rollupFounderActivity(env.DB));
   }
+  // POST {after?, limit?}: each company's repo names to D1 (company_repo,
+  // repo-index.ts) from its DO, for the DOs that haven't written theirs
+  // since (they do after any request). By id; "next" for the next page.
+  if (path === "/admin/api/repo-index/backfill" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const after = typeof b?.after === "string" ? b.after : "";
+    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
+    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
+    const ids = (results || []).map((r) => r.id);
+    let repos = 0;
+    const failed: string[] = [];
+    for (const id of ids) {
+      try {
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { repoIndexBackfill(): Promise<{ repos: number }> };
+        repos += (await stub.repoIndexBackfill()).repos;
+      } catch (e) {
+        failed.push(id);
+        console.error("repo index backfill failed", id, String(e).slice(0, 200));
+      }
+    }
+    return json({ companies: ids.length, repos, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
+  }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);
     return json(await subscriptionStats(env));
