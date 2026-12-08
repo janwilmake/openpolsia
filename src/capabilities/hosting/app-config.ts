@@ -79,6 +79,9 @@ export interface QueueConsumer {
   retries: number;
   dlq?: string;
   retryDelay?: number;
+  /** max_concurrency: the most objects (shards) the queue spreads over
+   *  under load (QUEUE_LIMITS.maxShards when not set) */
+  concurrency?: number;
 }
 export interface QueuesConfig {
   producers?: Record<string, QueueProducer>;
@@ -306,9 +309,10 @@ const QUEUE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 /** The queues of a wrangler config: [[queues.producers]] {binding, queue,
  *  delivery_delay} and [[queues.consumers]] {queue, max_batch_size,
  *  max_batch_timeout, max_retries, dead_letter_queue, retry_delay}, with
- *  Cloudflare's defaults and limits (QUEUE_LIMITS). max_concurrency is
- *  taken as 1 (one delivery at a time per queue); a pull consumer
- *  (type "http_pull") isn't set up (a note). */
+ *  Cloudflare's defaults and limits (QUEUE_LIMITS). max_concurrency (1 to
+ *  250, as on Cloudflare) is the most objects the queue spreads over under
+ *  load, at most QUEUE_LIMITS.maxShards; a pull consumer (type
+ *  "http_pull") isn't set up (a note). */
 export function parseQueues(raw: unknown, file: string): { value: QueuesConfig; notes: string[] } | { error: string } {
   const L = QUEUE_LIMITS;
   const example = `[[queues.producers]] binding = "JOBS" queue = "jobs" and [[queues.consumers]] queue = "jobs"`;
@@ -356,8 +360,11 @@ export function parseQueues(raw: unknown, file: string): { value: QueuesConfig; 
       if (typeof retries !== "number") return retries;
       const retryDelay = num(c.retry_delay, "retry_delay", queue, 0, L.maxDelaySeconds, 0);
       if (typeof retryDelay !== "number") return retryDelay;
+      const concurrency = num(c.max_concurrency, "max_concurrency", queue, 1, L.maxConcurrency, 0);
+      if (typeof concurrency !== "number") return concurrency;
       const out: QueueConsumer = { batchSize, timeout, retries };
       if (retryDelay) out.retryDelay = retryDelay;
+      if (concurrency) out.concurrency = Math.min(concurrency, L.maxShards);
       if (c.dead_letter_queue !== undefined && c.dead_letter_queue !== null && c.dead_letter_queue !== "") {
         const dlq = queueName(c.dead_letter_queue, `dead_letter_queue of queue ${queue}`);
         if (typeof dlq !== "string") return dlq;

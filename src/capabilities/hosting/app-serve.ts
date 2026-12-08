@@ -285,9 +285,10 @@ export const APP_OBJECT_LIMITS = {
 export const MAIN_CLASS = "App";
 export const MAIN_OBJECT = "main";
 
-/** An object name: letters, digits, "-", "_" and ".", 1-64. */
+/** An object name: letters, digits, "-", "_" and ".", 1-64; a queue's
+ *  shard adds "#" and its number (app-runtime.ts QUEUE_STORE_JS: "jobs#3"). */
 export function validObjectName(name: unknown): name is string {
-  return typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
+  return typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(#[1-9][0-9]{0,2})?$/.test(name);
 }
 
 /** A class name a module can export. */

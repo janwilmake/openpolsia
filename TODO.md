@@ -76,7 +76,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
-- [ ] Queues ([queues.md](research/queues.md)), once deployed: a live smoke test on a moved worker that uses them (send, a batch by size and by timeout, a retry, the dead-letter queue, appLogs, appUsage), then move the ~12 workers with queues; one that consumes another worker's queue waits for service bindings.
+- [ ] Queues ([queues.md](research/queues.md)): after the shards deploy, run `prototypes/queue-bench/run.sh` (the 1→N curve); a live smoke test of a retry and the dead-letter queue on a moved worker (sends, batches, appLogs and appUsage were load-tested), then move the ~12 workers with queues; one that consumes another worker's queue waits for service bindings.
 
 ## Waiting for others
 

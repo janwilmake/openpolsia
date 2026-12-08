@@ -1151,7 +1151,7 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
   ];
   const consumers = Object.entries(c.queues?.consumers || {}).map(
     ([q, s]) =>
-      `${q}: batches of up to ${s.batchSize} (or after ${s.timeout} s) to the queue handler, one batch at a time; ${s.retries} retries${s.retryDelay ? ` ${s.retryDelay} s apart` : ""}, then ${s.dlq ? `the dead-letter queue ${s.dlq}` : "dropped"} (appLogs says so). One Durable Object per queue, billed as its requests, rows and storage; its backlog: queryAppDb className "${QUEUE_CLASS}", objectName "${q}", SELECT COUNT(*) FROM msg`
+      `${q}: batches of up to ${s.batchSize} (or after ${s.timeout} s) to the queue handler, one batch at a time per object; ${s.retries} retries${s.retryDelay ? ` ${s.retryDelay} s apart` : ""}, then ${s.dlq ? `the dead-letter queue ${s.dlq}` : "dropped"} (appLogs says so). One Durable Object per queue, spread over up to ${Math.min(s.concurrency || QUEUE_LIMITS.maxShards, QUEUE_LIMITS.maxShards)} (${q}, ${q}#1, ${q}#2, ...) while it has a backlog (max_concurrency), billed as their requests, rows and storage; the backlog: queryAppDb className "${QUEUE_CLASS}", objectName "${q}" (then "${q}#1", ...), SELECT COUNT(*) FROM msg; the width: SELECT width FROM qmeta on "${q}"`
   );
   const assets = a
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`

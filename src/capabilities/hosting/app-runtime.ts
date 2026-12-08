@@ -1915,9 +1915,11 @@ function __kvOf(binding, name) {
 
 // ---------- Queues (app-config.ts queues; research/queues.md) ----------
 
-/** The internal Durable Object class of queues: one object per queue (named
- *  by the queue's name), an AppHost each like any object of the app, so its
- *  requests, rows, storage, limits, alarms and budget stop are the app's. */
+/** The internal Durable Object class of queues: a queue is one object
+ *  (named by the queue's name) or, under load, more (its shards: "jobs",
+ *  "jobs#1", "jobs#2", ...), an AppHost each like any object of the app, so
+ *  their requests, rows, storage, limits, alarms and budget stop are the
+ *  app's. */
 export const QUEUE_CLASS = "__Queue";
 
 /** Cloudflare's Queues limits and defaults
@@ -1925,14 +1927,20 @@ export const QUEUE_CLASS = "__Queue";
  *  128 KB, sendBatch 100 messages and 256 KB, a delay up to 12 hours, a
  *  message kept 4 days; max_batch_size 10 (at most 100), max_batch_timeout
  *  5 s (at most 60), max_retries 3 (at most 100). Here also: one delivery
- *  at a time per queue (max_concurrency 1), at most `rounds` batches and
+ *  at a time per queue object (shard), at most `rounds` batches and
  *  `runMs` per alarm, `handlerMs` for one batch's handler with its
  *  waitUntil work (Cloudflare allows 15 minutes of wall time; 5 keeps an
  *  alarm, with its 30 s of rounds before it, well inside the alarm's own
  *  15), `busyRetryMs` when an alarm finds a delivery still running,
  *  `noHandlerMs` between tries while the code has no queue handler,
  *  `deadLetterWaitMs` when the dead-letter queue can't take messages now,
- *  and `perApp` queues per app. */
+ *  and `perApp` queues per app. Shards (QUEUE_STORE_JS): at most
+ *  `maxShards` objects per queue (fewer with max_concurrency), producers
+ *  keep a queue's width `widthCacheMs`; a shard is behind when 2 batches
+ *  are ready or its oldest ready message waited `lagMs` past its batch
+ *  timeout, and says so to the first object at most every `reportGapMs`;
+ *  the width doubles at most every `growGapMs` and halves after
+ *  `shrinkAfterMs` with no shard behind. */
 export const QUEUE_LIMITS = {
   messageBytes: 128_000,
   batchMessages: 100,
@@ -1951,7 +1959,14 @@ export const QUEUE_LIMITS = {
   deadLetterWaitMs: 300_000,
   handlerMs: 300_000,
   busyRetryMs: 60_000,
-  perApp: 20
+  perApp: 20,
+  maxConcurrency: 250,
+  maxShards: 100,
+  widthCacheMs: 10_000,
+  lagMs: 5_000,
+  reportGapMs: 5_000,
+  growGapMs: 10_000,
+  shrinkAfterMs: 180_000
 } as const;
 
 /**
@@ -1977,6 +1992,20 @@ export const QUEUE_LIMITS = {
  * bookkeeping (lease, deletes, retries) is unguarded but counted, so a
  * full company still drains its queues. __QC: the consumers' settings by
  * queue name (app-config.ts).
+ *
+ * Shards: a queue starts as one object (shard 0, named by the queue, as
+ * before) and spreads over more under load: "jobs#1" ... "jobs#<width-1>",
+ * each with its own messages, alarm and one delivery at a time. Shard 0
+ * keeps the width (table qmeta); producers (__qSendTo) learn it from shard
+ * 0's answers, keep it widthCacheMs and send each batch to a random shard
+ * below it. A shard that is behind (2 batches ready, or its oldest ready
+ * message lagMs past its batch timeout) for longer than its batch timeout
+ * tells shard 0 (grow), which doubles the width when new messages came in
+ * meanwhile (more shards only help new messages), at most every
+ * growGapMs, up to max_concurrency or maxShards. With no shard behind for
+ * shrinkAfterMs, shard 0 halves it: shards past the width get no new
+ * messages and deliver what they hold, then sit idle (an idle object costs
+ * nothing). Each shard sends its dead letters through the same path.
  */
 const QUEUE_STORE_JS = `const __QL = ${JSON.stringify(QUEUE_LIMITS)};
 const __QC = __QUEUE_CONSUMERS__;
@@ -2028,8 +2057,21 @@ function __qDelayOf(o) {
   if (!Number.isFinite(d) || d < 0 || d > __QL.maxDelaySeconds) throw new RangeError("delaySeconds must be between 0 and " + __QL.maxDelaySeconds + " (12 hours).");
   return Math.floor(d);
 }
+/** A shard's object name: the queue's name, then "#" and its number (none for shard 0) */
+function __qSplit(name) {
+  const k = name.indexOf("#");
+  return k < 0 ? { queue: name, shard: 0 } : { queue: name.slice(0, k), shard: Number(name.slice(k + 1)) || 0 };
+}
+/** The most shards a queue spreads over: its max_concurrency, at most maxShards */
+function __qMaxWidth(c) {
+  return Math.max(1, Math.min(c && c.concurrency ? Number(c.concurrency) : __QL.maxShards, __QL.maxShards));
+}
 class __QueueStore extends __DO {
-  __q() { return (this.__openpolsia && this.__openpolsia.name) || ""; }
+  /** The queue's name, and this object's shard (0: the queue's first object) */
+  __q() { return __qSplit((this.__openpolsia && this.__openpolsia.name) || "").queue; }
+  __shard() { return __qSplit((this.__openpolsia && this.__openpolsia.name) || "").shard; }
+  /** In log lines: the queue, and the shard when not the first */
+  __label() { const n = this.__shard(); return n ? this.__q() + " (shard " + n + ")" : this.__q(); }
   /** The delivery's own statements: unguarded, but their rows counted */
   __x(q, ...b) { return __trackCursor(__rawExec(this.ctx.storage.sql, q, ...b)); }
   /** The tables, or null before the first send (reads never write). */
@@ -2074,7 +2116,87 @@ class __QueueStore extends __DO {
       for (const r of rows) sql.exec("INSERT INTO msg (id, body, type, enqueued_at, visible_at, attempts) VALUES (?, ?, ?, ?, ?, 0)", ...r);
     });
     await this.__schedule(sql, false);
-    return rows.length;
+    this.__inflow = (this.__inflow || 0) + rows.length;
+    // Shard 0 tells producers the queue's width (they keep it widthCacheMs)
+    const out = { sent: rows.length };
+    if (this.__shard() === 0 && this.__consumer()) out.width = this.__width().width;
+    return out;
+  }
+  /** Shard 0: the queue's width (qmeta), kept in memory; halved when no
+   *  shard was behind for shrinkAfterMs. Before any change: 1. */
+  __width() {
+    if (!this.__m) {
+      const has = this.__x("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'qmeta'").toArray().length;
+      const r = has ? this.__x("SELECT width, changed_at FROM qmeta WHERE id = 1").toArray()[0] : null;
+      const width = r ? Math.max(1, Number(r.width) || 1) : 1;
+      // A restart counts as busy: no shrink before shrinkAfterMs from now
+      this.__m = { width, changedAt: r ? Number(r.changed_at) || 0 : 0, busyAt: width > 1 ? Date.now() : 0 };
+    }
+    const m = this.__m;
+    const now = Date.now();
+    if (m.width > 1 && now - m.busyAt >= __QL.shrinkAfterMs && now - m.changedAt >= __QL.shrinkAfterMs) {
+      const from = m.width;
+      this.__setWidth(Math.max(1, Math.floor(m.width / 2)), now);
+      console.log("queue " + this.__q() + ": no backlog for " + Math.round(__QL.shrinkAfterMs / 60000) + " minutes: new messages go to " + m.width + " object(s) (was " + from + ").");
+    }
+    return m;
+  }
+  __setWidth(width, now) {
+    const m = this.__m;
+    m.width = width;
+    m.changedAt = now;
+    this.__x("CREATE TABLE IF NOT EXISTS qmeta (id INTEGER PRIMARY KEY CHECK (id = 1), width INTEGER NOT NULL, changed_at INTEGER NOT NULL)");
+    this.__x("INSERT OR REPLACE INTO qmeta (id, width, changed_at) VALUES (1, ?, ?)", width, now);
+  }
+  /** Shard 0, from a shard that is behind (also itself): no shrink for a
+   *  while, and when new messages came in meanwhile (more: true) the width
+   *  doubles, at most every growGapMs, up to the consumer's
+   *  max_concurrency (maxShards). The width is the answer. */
+  grow(more) {
+    if (this.__shard() !== 0) return null;
+    const c = this.__consumer();
+    if (!c) return null;
+    const m = this.__width();
+    const now = Date.now();
+    m.busyAt = now;
+    const max = __qMaxWidth(c);
+    if (more === true && m.width < max && now - m.changedAt >= __QL.growGapMs) {
+      const from = m.width;
+      this.__setWidth(Math.min(m.width * 2, max), now);
+      console.log("queue " + this.__q() + ": a backlog for longer than its batch timeout: new messages go to " + m.width + " objects (was " + from + ").");
+    }
+    return m.width;
+  }
+  /** After an alarm's rounds: whether this shard is behind (2 batches
+   *  ready, or the oldest ready message lagMs past its batch timeout) for
+   *  longer than the batch timeout; then shard 0 hears it (grow), at most
+   *  every reportGapMs, with whether new messages came in meanwhile. */
+  async __pressure(sql, c) {
+    const now = Date.now();
+    const r = this.__due(sql, now, 2 * c.batchSize);
+    const behind = r.n >= 2 * c.batchSize || (r.n > 0 && r.first !== null && now - r.first > c.timeout * 1000 + __QL.lagMs);
+    if (!behind) {
+      this.__behindSince = null;
+      return;
+    }
+    if (!this.__behindSince) {
+      this.__behindSince = now;
+      this.__inflow = 0;
+      return;
+    }
+    if (now - this.__behindSince < Math.max(c.timeout * 1000, 1000)) return;
+    if (this.__reportedAt && now - this.__reportedAt < __QL.reportGapMs) return;
+    this.__reportedAt = now;
+    const more = (this.__inflow || 0) > 0;
+    this.__inflow = 0;
+    if (this.__shard() === 0) return void this.grow(more);
+    const b = this.__openpolsia && this.__openpolsia.env && this.__openpolsia.env.__OBJECTS;
+    if (!b) return;
+    try {
+      await b.call(${JSON.stringify(QUEUE_CLASS)}, this.__q(), "grow", [more]);
+    } catch (e) {
+      console.warn("queue " + this.__label() + ": couldn't tell the queue's first object about its backlog (" + __qText(e).slice(0, 200) + ").");
+    }
   }
   /** The consumer's settings (null: none in this app), and whether this
    *  sandbox's code has a handler (this.__handler). */
@@ -2124,11 +2246,12 @@ class __QueueStore extends __DO {
     const sql = this.__has();
     if (!sql) return;
     this.__running = true;
+    this.__outOfCalls = false;
     try {
       this.__recover();
       this.__expire();
       const c = this.__consumer();
-      if (c && !this.__handler) console.error("queue " + this.__q() + ": the code has no queue handler, so its messages wait (at most 4 days). Add async queue(batch, env, ctx) { ... } next to fetch in export default { ... }.");
+      if (c && !this.__handler) console.error("queue " + this.__label() + ": the code has no queue handler, so its messages wait (at most 4 days). Add async queue(batch, env, ctx) { ... } next to fetch in export default { ... }.");
       else if (c) {
         const t0 = Date.now();
         for (let round = 0; round < __QL.rounds && Date.now() - t0 < __QL.runMs; round++) {
@@ -2141,11 +2264,17 @@ class __QueueStore extends __DO {
           if (spent.length) await this.__deadLetter(c, spent);
           const fresh = rows.filter((m) => Number(m.attempts) <= c.retries);
           if (fresh.length) await this.__deliver(c, fresh);
+          if (this.__outOfCalls) break;
         }
+        if (!this.__outOfCalls) await this.__pressure(sql, c);
+        if (this.__shard() === 0 && this.__m) this.__width();
       }
     } finally {
       this.__running = false;
     }
+    // Out of subrequests: the alarm fails, the AppHost restarts this object
+    // and Cloudflare tries the alarm again (seconds later)
+    if (this.__outOfCalls) throw new Error("queue " + this.__label() + ": Too many subrequests in this instance (the handler's calls add up); it restarts and goes on.");
     await this.__schedule(sql, true);
   }
   /** A delivery that never ended (the object restarted): a failed attempt. */
@@ -2158,7 +2287,7 @@ class __QueueStore extends __DO {
       for (const s of seqs) this.__x("UPDATE msg SET attempts = attempts + 1 WHERE seq = ?", s);
       this.__x("DELETE FROM lease");
     });
-    if (seqs.length) console.warn("queue " + this.__q() + ": a delivery of " + seqs.length + " message(s) stopped before it ended (the consumer was restarted); it counts as a failed attempt.");
+    if (seqs.length) console.warn("queue " + this.__label() + ": a delivery of " + seqs.length + " message(s) stopped before it ended (the consumer was restarted); it counts as a failed attempt.");
   }
   /** Messages older than 4 days go (as on Cloudflare), with a log line. */
   __expire() {
@@ -2166,7 +2295,7 @@ class __QueueStore extends __DO {
     const old = this.__x("SELECT enqueued_at FROM msg ORDER BY seq LIMIT 1").toArray()[0];
     if (!old || Number(old.enqueued_at) >= cut) return;
     const n = Number(this.__x("DELETE FROM msg WHERE seq IN (SELECT seq FROM msg WHERE enqueued_at < ? ORDER BY seq LIMIT 5000)", cut).rowsWritten) || 0;
-    console.warn("queue " + this.__q() + ": " + (n || "some") + " message(s) were not consumed within 4 days and were deleted.");
+    console.warn("queue " + this.__label() + ": " + (n || "some") + " message(s) were not consumed within 4 days and were deleted.");
   }
   __decode(m) {
     const t = String(m.type);
@@ -2178,6 +2307,7 @@ class __QueueStore extends __DO {
   }
   async __deliver(c, rows) {
     const name = this.__q();
+    const label = this.__label();
     this.__x("INSERT OR REPLACE INTO lease (id, seqs, at) VALUES (1, ?, ?)", JSON.stringify(rows.map((m) => Number(m.seq))), Date.now());
     // Durable before the app's code runs: a consumer that crashes the
     // object at once still has its attempt counted (__recover)
@@ -2221,7 +2351,7 @@ class __QueueStore extends __DO {
         // Work handed to ctx.waitUntil ends within the delivery; a failure
         // there is logged (the batch's outcome is the handler's, as on Cloudflare)
         while (pending.length) {
-          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") { try { __push("exception", "queue " + name + ": waitUntil: " + __qText(r.reason)); } catch (x) {} }
+          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") { try { __push("exception", "queue " + label + ": waitUntil: " + __qText(r.reason)); } catch (x) {} }
         }
       })();
       // At most handlerMs: past it the batch counts as failed (what was
@@ -2229,12 +2359,18 @@ class __QueueStore extends __DO {
       const late = await __qDeadline(work, __QL.handlerMs);
       closed = true;
       if (late && !error) error = new Error("the queue handler (with its waitUntil work) didn't finish within " + __QL.handlerMs / 60000 + " minutes: the batch counts as a failed attempt.");
-      if (error) { try { __push("exception", "queue " + name + ": " + __qText(error)); } catch (x) {} }
+      if (error) { try { __push("exception", "queue " + label + ": " + __qText(error)); } catch (x) {} }
     }
     const now = Date.now();
     const gone = [], again = [], spent = [...broken];
-    if (broken.length) console.error("queue " + name + ": " + broken.length + " message(s) couldn't be read back.");
+    if (broken.length) console.error("queue " + label + ": " + broken.length + " message(s) couldn't be read back.");
+    // The object ran out of subrequests (they add up over an instance's
+    // life, AppHost.spent): not the message's failure, so not an attempt;
+    // what the handler decided itself stands
+    const outOfCalls = !!error && /Too many subrequests/i.test(__qText(error));
+    if (outOfCalls) this.__outOfCalls = true;
     for (const { row, seq } of items) {
+      if (outOfCalls && !decided.has(seq) && !all) continue;
       const d = decided.get(seq) || all || (error ? { ack: false, delay: null } : { ack: true });
       if (d.ack) gone.push(seq);
       else if (Number(row.attempts) + 1 > c.retries) spent.push(row);
@@ -2250,7 +2386,7 @@ class __QueueStore extends __DO {
   /** Messages that failed max_retries + 1 times: to the dead-letter queue,
    *  or dropped. When that queue can't take them now, they wait here. */
   async __deadLetter(c, rows) {
-    const name = this.__q();
+    const name = this.__label();
     const seqs = rows.map((m) => Number(m.seq));
     const tries = c.retries + 1;
     if (c.dlq) {
@@ -2259,7 +2395,7 @@ class __QueueStore extends __DO {
         if (!b) throw new Error("no binding");
         for (let i = 0; i < rows.length; i += __QL.batchMessages) {
           const part = rows.slice(i, i + __QL.batchMessages).map((m) => ({ body: m.body === null || m.body === undefined ? "" : m.body, type: String(m.type), delay: 0, at: Number(m.enqueued_at) }));
-          await b.call(${JSON.stringify(QUEUE_CLASS)}, c.dlq, "send", [part]);
+          await __qSendTo(b, c.dlq, part);
         }
       } catch (e) {
         console.error("queue " + name + ": " + rows.length + " message(s) failed " + tries + " time(s), but the dead-letter queue " + c.dlq + " didn't take them (" + __qText(e).slice(0, 300) + "); trying again in " + __QL.deadLetterWaitMs / 60000 + " minutes.");
@@ -2354,8 +2490,41 @@ function __qMsg(body, o, delay, op) {
   if (size > __QLC.messageBytes) throw new Error("Queue " + op + " failed: the message is " + size + " bytes; at most " + __QLC.messageBytes + " (128 KB). Put large data in env.FILES or a KV namespace and send its key.");
   return { m: { body: data, type, delay: __qDelay(o.delaySeconds, delay, op) }, size };
 }
+/** Producers' knowledge of each queue's width (shard 0 says it with each
+ *  answer): kept widthCacheMs, then one send asks shard 0 again while the
+ *  others go on with what was known. */
+const __qWidths = new Map();
+/** Send a list ([{body, type, delay, at?}], checked) to one of the queue's
+ *  objects: a random shard below its width; shard 0 when that one fails
+ *  (a shard is an object: the company's object limits apply). */
+async function __qSendTo(binding, queue, list) {
+  const QC = ${JSON.stringify(QUEUE_CLASS)};
+  let w = __qWidths.get(queue);
+  if (!w) {
+    w = { width: 1, at: 0, asking: false };
+    __qWidths.set(queue, w);
+  }
+  const ask = !w.asking && Date.now() - w.at >= __QLC.widthCacheMs;
+  const i = !ask && w.width > 1 ? Math.floor(Math.random() * w.width) : 0;
+  if (i > 0) {
+    try {
+      return await binding.call(QC, queue + "#" + i, "send", [list]);
+    } catch (e) {}
+  }
+  if (ask) w.asking = true;
+  try {
+    const r = await binding.call(QC, queue, "send", [list]);
+    if (r && typeof r === "object" && Number.isInteger(r.width) && r.width >= 1) {
+      w.width = r.width;
+      w.at = Date.now();
+    }
+    return r;
+  } finally {
+    if (ask) w.asking = false;
+  }
+}
 function __queueOf(binding, queue, delay) {
-  const call = (list) => binding.call(${JSON.stringify(QUEUE_CLASS)}, queue, "send", [list]);
+  const call = (list) => __qSendTo(binding, queue, list);
   return Object.freeze({
     async send(body, o) {
       await call([__qMsg(body, o, delay, "send").m]);

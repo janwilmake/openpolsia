@@ -333,6 +333,8 @@ export class AppHost extends DurableObject<Env> {
    *  until when), and the stop whose facet was closed already */
   private budget: { until: string; at: number } | null = null;
   private budgetClosed = "";
+  /** The facet ran out of subrequests (spent): restarted once idle */
+  private facetSpent = false;
   /** This object's place among the company's busy objects, until when */
   private leaseUntil = 0;
   private leasing: Promise<string | null> | null = null;
@@ -477,6 +479,7 @@ export class AppHost extends DurableObject<Env> {
         out = { error: String((e as Error)?.message || e).slice(0, 3000) };
       }
       this.count(s, usageOfAnswer(out?.usage));
+      this.spent(out?.error, out?.logs);
       this.queueLines(s, linesOf(out?.logs, `call ${method}`), out?.error ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
@@ -543,15 +546,39 @@ export class AppHost extends DurableObject<Env> {
     }
     this.begin(spec);
     try {
+      // A facet out of subrequests restarts before its alarm, busy or not
+      if (this.facetSpent) this.restartSpent();
       const facet = await this.start({ ...spec, internal: true }, {});
       if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
       const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec));
       this.count(spec, usageOfAnswer(out?.usage));
+      this.spent(out?.error, out?.logs);
       this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
       if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
     } finally {
       this.end();
+    }
+  }
+
+  /** Cloudflare counts a facet's subrequests over its whole life, not per
+   *  call or alarm (measured: an object's 1,001st outgoing call, over any
+   *  number of calls and alarms, throws "Too many subrequests by single
+   *  Worker invocation" until the instance is replaced; a queue stalled
+   *  there every ~900 batches). An answer that says so marks the facet;
+   *  it restarts once idle, or before its next alarm. */
+  private spent(error: unknown, logs: unknown) {
+    if (/Too many subrequests/i.test(`${typeof error === "string" ? error : ""} ${typeof logs === "string" ? logs : ""}`)) this.facetSpent = true;
+  }
+  private restartSpent() {
+    this.facetSpent = false;
+    // Not while an app script runs in it (its own time limit ends it)
+    if (this.scriptRun) return;
+    this.startedFrom = null;
+    try {
+      this.host.facets?.abort("obj", new Error("This object made 1,000 subrequests: restarted."));
+    } catch (e) {
+      console.error("app host: restart failed", String(e).slice(0, 200));
     }
   }
 
@@ -834,6 +861,7 @@ export class AppHost extends DurableObject<Env> {
   private end() {
     if (--this.active > 0) return;
     this.active = 0;
+    if (this.facetSpent) this.restartSpent();
     if (this.usageSpec) this.count(this.usageSpec, { do_ms: Math.max(0, Date.now() - this.activeSince) });
     // Idle: what waits goes now (no timer keeps the object billed)
     if (this.pendingLines || Object.keys(this.usage).length) this.flushLater(HOST_LIMITS.usageFlushMs);
