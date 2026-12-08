@@ -65,6 +65,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 ## Claude
 
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
+- [ ] Moving Workers in: `OP_SURVEY_DIR=<folder of repos> node scripts/check.mjs app-build-survey` deploys each as it is. Of about 260 Worker repos, 204 deploy; build gaps left: npm modules over 1.5 MB (twilio, workers-og: an `app_file` row's limit), `nodejs_compat` (Node built-ins), `.wasm` imports, decorators on class members. The rest isn't the build: files the repo doesn't have, other workers' Durable Objects, over 100 files.
 - [ ] Drop-off follow-ups ([drop-off.md](research/drop-off.md)): store failed MCP calls' error text; one name for the app argument (`app` vs `name`); run the funnel again on 22 Dec.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
