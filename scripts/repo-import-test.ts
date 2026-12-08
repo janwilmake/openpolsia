@@ -796,7 +796,7 @@ await test("restoreFromRepo whose commit fails while a push waits: the documents
   assert.deepEqual(r.doc("pushed.md"), [], "the restore isn't undone");
 });
 
-await test("an empty folder after a push merges (a new repo; after a merge that removed every file)", async () => {
+await test("a new repo's empty folder after a push merges; a folder a merge emptied doesn't merge the next push", async () => {
   const { ctx, sql, companyId } = company();
   assert.ok(!isErr(await createRepo(ctx, { name: "blank", folder: "apps/blank" })));
   const dir = artDir(companyId, "blank");
@@ -820,8 +820,52 @@ await test("an empty folder after a push merges (a new repo; after a merge that 
   assert.deepEqual(docs(), []);
   push("b", () => writeFileSync(join(work, "b.txt"), "b\n"));
   const c3 = await commitFolder(ctx, { repo: "blank", message: "Snapshot" });
-  assert.ok(!isErr(c3) && c3.fromGit?.written === 1, "c3 " + JSON.stringify(c3));
-  assert.deepEqual(docs(), ["apps/blank/b.txt"]);
+  assert.ok(isErr(c3) && /no files to commit/.test(c3.error) && !c3.fromGit, "c3 " + JSON.stringify(c3));
+  assert.deepEqual(docs(), [], "an emptied folder doesn't merge (restoreFromRepo brings b.txt in)");
+  assert.equal(out(dir, ["log", "-1", "--format=%s", "main"]), "b");
+});
+
+/** ctx whose Artifacts' nth call of `method` runs `hook` first (it may throw) */
+function withHook(ctx: RepoCtx, method: string, nth: number, hook: () => void): RepoCtx {
+  let n = 0;
+  const a = ART.artifacts as any;
+  const artifacts = {
+    ...a,
+    get: async (name: string) => {
+      const h = await a.get(name);
+      return { ...h, [method]: async (...args: any[]) => (++n === nth && hook(), h[method](...args)) };
+    }
+  } as Artifacts;
+  return { ...ctx, artifacts };
+}
+
+await test("commitFolder after a push into a folder emptied since its commit: refused, the branch keeps its files (also when emptied during the merge)", async () => {
+  const r = await textRepo("emptied");
+  const pushed = r.push("Add", () => writeFileSync(join(r.work, "new.md"), "new\n"));
+  r.sql.exec("DELETE FROM document WHERE title LIKE 'apps/text/%'");
+  const refused = await commitFolder(r.ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(isErr(refused) && /no files to commit/.test(refused.error), JSON.stringify(refused));
+  assert.equal(out(r.dir, ["rev-parse", "main"]), pushed, "the branch didn't move");
+
+  // Emptied after commitFolder saw documents (mergePush's own read of the branch: the 2nd log)
+  const r2 = await textRepo("emptied-race");
+  const pushed2 = r2.push("Add", () => writeFileSync(join(r2.work, "new.md"), "new\n"));
+  const ctx = withHook(r2.ctx, "log", 2, () => r2.sql.exec("DELETE FROM document WHERE title LIKE 'apps/text/%'"));
+  const refused2 = await commitFolder(ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(isErr(refused2) && /has no documents/.test(refused2.error) && /restoreFromRepo/.test(refused2.error), JSON.stringify(refused2));
+  assert.equal(out(r2.dir, ["rev-parse", "main"]), pushed2);
+  assert.equal([...r2.sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/text/%'")].length, 0, "nothing written");
+});
+
+await test("commitFolder after a push: reading the branch fails during the merge: an answer, not a thrown error", async () => {
+  const r = await textRepo("sync-fail");
+  r.push("Add", () => writeFileSync(join(r.work, "new.md"), "new\n"));
+  const ctx = withHook(r.ctx, "log", 2, () => {
+    throw new Error("Artifacts is down");
+  });
+  const res = await commitFolder(ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(isErr(res) && /reading the branch failed \(Artifacts is down\)/.test(res.error), JSON.stringify(res));
+  assert.deepEqual(r.doc("new.md"), []);
 });
 
 await test("the tools: importRepo and repoPushLink exist with short descriptions", () => {

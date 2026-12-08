@@ -930,7 +930,14 @@ type MergeResult = { commit: string; written: number; removed: number; ids: stri
 async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   // Read the head now, not up to SYNC_EVERY_MS late
-  const row = await syncRow(ctx, name);
+  const known = getRow(ctx.sql, name);
+  if (!known) return fail("The repo no longer exists.");
+  let row: RepoRow | undefined;
+  try {
+    row = await syncRow(ctx, name);
+  } catch (e) {
+    return outOfSyncError(known, known.last_commit || "", "reading the branch failed (" + errText(e) + ")");
+  }
   if (!row) return fail("The repo no longer exists.");
   const head = row.last_commit || "";
   const base = docsCommitOf(row);
@@ -938,6 +945,11 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   if (!base) return outOfSyncError(row, head, "it isn't known which of its commits the documents are based on (they came by an import or a move)");
   const loaded = folderFiles(ctx.sql, row.folder);
   if ("error" in loaded) return loaded;
+  // No documents at all, based on a commit: emptied since (deleted, moved
+  // away), not a choice to delete every file from git
+  if (!folderTitles(ctx.sql, row.folder).size && base !== EMPTY_BASE) {
+    return outOfSyncError(row, head, `${row.folder || "the company"} has no documents, so it isn't clear the documents should delete every file of ${base.slice(0, 7)}`);
+  }
   // Same step as the read: what the documents were, to check before writing
   const before = folderState(ctx.sql, row.folder);
   const ours = new Map<string, string>();
@@ -1048,8 +1060,10 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
   if ("error" in loaded) return loaded;
   const { files, skipped } = loaded;
   if (!files.size) {
-    // An empty folder after a push (the row was just synced): commitFolder brings the push in first (mergePush)
-    if (!opts.onHead && row.last_commit && row.last_commit !== docsCommitOf(row)) return outOfSyncError(row, row.last_commit);
+    // A new repo's empty folder after its first push (the row was just
+    // synced): commitFolder brings the push in (mergePush). Not a folder
+    // emptied since a commit: a merge would read that as deleting everything
+    if (!opts.onHead && row.last_commit && docsCommitOf(row) === EMPTY_BASE) return outOfSyncError(row, row.last_commit);
     return fail(row.folder ? `The folder "${row.folder}" has no files to commit.` : "The company has no files to commit.");
   }
   let bytes = 0;
@@ -1365,7 +1379,8 @@ export function repoCardActions(ctx: RepoCtx): CardActions {
 async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: DeleteBudget): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const sql = ctx.sql;
-  const row = await syncIfPushed(ctx, name);
+  // The branch's head now, as commitFolder reads it
+  const row = await syncRow(ctx, name).catch((e) => (console.log("repo sync failed", errText(e)), getRow(ctx.sql, name)));
   if (!row) return fail("The repo no longer exists.");
   if (!/^[0-9a-f]{40}$/.test(hash)) return fail("That isn't a valid commit.");
   const short = hash.slice(0, 7);
