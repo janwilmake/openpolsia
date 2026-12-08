@@ -27,9 +27,52 @@
 // (app-serve.ts) removes them at the edge and in the company DO, so only the
 // company DO can send an internal operation.
 
+// ---------- Runtimes: the rules ----------
+//
+// An app version runs on the runtime it was deployed with (app_version.
+// runtime; runtimes/index.ts), as a Worker keeps its compatibility_date. The
+// runtime is what this file builds INTO the sandbox: wrapperSource and
+// runtimeModuleSource with every *_JS string they inline. A platform deploy
+// changes nothing inside a live app's sandbox; only a new deploy (or an
+// upgrade, opadmin.sh runtime-upgrade) gets the current runtime.
+//
+// Cut a new runtime (bump RUNTIME_VERSION, then `npm run runtime:freeze`,
+// commit runtimes/rNN.js) for ANY change to the code that ends up in the
+// sandbox, even a fix: a released runtime's file is never edited, and
+// check:app-runtimes fails when this file builds something else than the
+// frozen file of RUNTIME_VERSION. Changes outside the sandbox (the
+// platform: app-serve.ts, app-host.ts, apps.ts, the env bindings) need no
+// runtime, but they must keep working with EVERY runtime still in the
+// registry. Breaking, so not allowed on the platform side while an older
+// runtime is kept:
+//   - removing or renaming an RPC method or argument an older wrapper calls
+//     (AppHost, AppObjects, the company DO's internal ops, env.FILES and the
+//     other bindings) or changing what it answers in a way the wrapper reads;
+//   - changing a header, op name (OP_HEADER values), table name or JSON
+//     shape that the wrapper sends or reads (LOG_HEADER, USAGE_HEADER, ...);
+//   - removing or renaming a wrapperSource option (options are only added:
+//     an older runtime ignores a new one).
+// Adding a method, an option or an optional field is fine. When a platform
+// change can't stay compatible, cut a runtime first and keep the old path
+// until the old runtime is retired. check:app-runtimes runs the basic app
+// suite on the oldest kept runtime against the current platform.
+//
+// Security: a runtime with a hole is put in INSECURE_RUNTIMES (runtimes/
+// index.ts) next to the new runtime with the fix; its versions run on the
+// current runtime from that deploy on (a log line per company as they move).
+//
+// Retire a runtime when no version uses it any more (`scripts/opadmin.sh
+// runtimes` counts versions in every company; old versions are pruned, so
+// upgrade the stragglers with opadmin.sh runtime-upgrade), then `npm run
+// runtime:freeze -- --retire rNN`. A version whose runtime is gone runs on
+// the current one (an error line), so a too-early retirement is loud, not
+// broken. Never retire the baseline (BASELINE_RUNTIME, versions from before
+// runtimes were recorded).
+
 import type { AppConfig } from "./app-config";
 
-/** Bump when the wrapper or the runtime module changes (part of the loader id). */
+/** The runtime this file builds (the rules above): new deploys get it. Part
+ *  of the loader id. */
 export const RUNTIME_VERSION = "r18";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
@@ -2443,7 +2486,7 @@ export function exportedClasses(indexJs: string): string[] {
  * wrapped; `appClass`: requests go to class App (no default export of its
  * own); else the default export is the app's fetch handler.
  */
-export function wrapperSource(o: {
+export type WrapperOptions = {
   soft: number;
   hard: number;
   classes: string[];
@@ -2454,7 +2497,9 @@ export function wrapperSource(o: {
   kv?: string[];
   r2?: Record<string, string>;
   queues?: AppConfig["queues"];
-}): string {
+};
+
+export function wrapperSource(o: WrapperOptions): string {
   const classes = o.classes.filter((c) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c) && c !== "default" && c !== "Main");
   const envName = (n: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n) && n !== "OBJECTS" && n !== "__OBJECTS" && n !== "FILES";
   // env names of Durable Object bindings (app-config.ts), for exported classes only

@@ -32,6 +32,7 @@ import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { SECRET_TABLE_SQL } from "../src/platform/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { CompanyTrash, TRASH_SQL } from "../src/platform/trash";
+import type { RuntimeRegistry } from "../src/capabilities/hosting/runtimes/index";
 
 /** RPC in workerd can't pass a Request that has an AbortSignal
  *  ("DataCloneError: AbortSignal serialization is not enabled"): one made
@@ -556,6 +557,8 @@ export function fakeCompany(
     indexNow?: (s: { origin: string; key: string; urls: string[] }) => Promise<unknown>;
     /** An unclaimed agent trial (apps.ts liveLocked) */
     agentTrial?: () => Promise<boolean>;
+    /** The app runtimes (runtimes/index.ts); default the platform's */
+    runtimes?: RuntimeRegistry;
   } = {}
 ) {
   const db = new DatabaseSync(":memory:");
@@ -604,7 +607,8 @@ export function fakeCompany(
     onHits: opts.onHits,
     onAppError: opts.onAppError,
     indexNow: opts.indexNow,
-    agentTrial: opts.agentTrial
+    agentTrial: opts.agentTrial,
+    runtimes: opts.runtimes
   });
   let n = 0;
   const write = (title: string, content: string) => {

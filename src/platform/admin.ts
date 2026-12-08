@@ -45,6 +45,7 @@ import { adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
+import { RUNTIMES, runtimeOrder } from "../capabilities/hosting/runtimes/index";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { forgetMcpCompany, issueEvalToken, issuerOf, resourceOf, revokeEvalGrants, EVAL_TOKEN_TTL_MS } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
@@ -527,6 +528,38 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     }
     return json({ companies: ids.length, repos, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
   }
+  // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
+  // kept ones. POST {after?, limit?}: the app versions per runtime in one
+  // page of companies (by id; "next" for the next page), after each moved
+  // its versions off insecure or retired runtimes. A runtime with no
+  // versions in any page can be retired.
+  if (path === "/admin/api/runtimes" && method === "GET") {
+    await audit(env, actor, request);
+    return json({ current: RUNTIMES.current, baseline: RUNTIMES.baseline, kept: runtimeOrder(Object.keys(RUNTIMES.builds)), insecure: RUNTIMES.insecure });
+  }
+  if (path === "/admin/api/runtimes/count" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const after = typeof b?.after === "string" ? b.after : "";
+    const limit = Math.min(Math.max(Math.floor(Number(b?.limit)) || 50, 1), 200);
+    const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE id > ? ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
+    const ids = (results || []).map((r) => r.id);
+    const versions: Record<string, number> = {};
+    const moved: Record<string, number> = {};
+    const failed: string[] = [];
+    for (const id of ids) {
+      try {
+        const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id)) as unknown as { appRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> };
+        const r = await stub.appRuntimes();
+        for (const [k, n] of Object.entries(r.runtimes)) versions[k] = (versions[k] || 0) + n;
+        for (const [k, n] of Object.entries(r.moved)) moved[k] = (moved[k] || 0) + n;
+      } catch (e) {
+        failed.push(id);
+        console.error("runtime count failed", id, String(e).slice(0, 200));
+      }
+    }
+    return json({ companies: ids.length, versions, moved, failed, next: ids.length === limit ? ids[ids.length - 1] : null });
+  }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);
     return json(await subscriptionStats(env));
@@ -919,6 +952,14 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
           body: bodyText || "{}"
         })
       );
+    }
+    // POST /admin/api/company/:id/apps/:name/runtime {force?, paths?}: the
+    // app to the current runtime after its check (apps.ts upgradeRuntime)
+    const appRuntime = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/runtime$/);
+    if (appRuntime && method === "POST") {
+      const paths = Array.isArray(body?.paths) ? body.paths.filter((p: unknown): p is string => typeof p === "string") : undefined;
+      const out = await (stub as unknown as { appUpgradeRuntime(app: string, o: { force?: boolean; paths?: string[] }): Promise<Record<string, unknown>> }).appUpgradeRuntime(appRuntime[1], { force: body?.force === true, paths });
+      return json(out, "error" in out ? 409 : 200);
     }
     if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
     // GET /admin/api/company/:id/app-mail: its app email (paused, today's

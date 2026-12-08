@@ -1,0 +1,75 @@
+// The registry of app runtimes: the wrapper and the helper module
+// (app-runtime.ts) as each released runtime built them. An app version is
+// pinned to the runtime it was deployed with (app_version.runtime) and keeps
+// it, like a Worker keeps its compatibility_date: a platform deploy that
+// changes app-runtime.ts reaches only new deploys (and upgrades).
+//
+// Each released runtime is a frozen file, rNN.js: app-runtime.ts's
+// wrapperSource and runtimeModuleSource bundled by `npm run runtime:freeze`
+// (scripts/runtime-freeze.mjs) when RUNTIME_VERSION was bumped, and never
+// edited (check:app-runtimes compares each file with its SHA-256 below).
+// The rules (what is breaking, when to cut, when to retire) are at the top
+// of app-runtime.ts.
+
+import { RUNTIME_VERSION, wrapperSource, runtimeModuleSource, type WrapperOptions } from "../app-runtime";
+
+/** What a runtime builds for a version: its two modules. */
+export interface RuntimeBuild {
+  RUNTIME_VERSION?: string;
+  wrapperSource(o: WrapperOptions): string;
+  runtimeModuleSource(files: Record<string, string>): string;
+}
+
+export interface RuntimeRegistry {
+  /** New deploys and upgrades get this one */
+  current: string;
+  /** Versions deployed before runtimes were recorded (runtime NULL) */
+  baseline: string;
+  builds: Record<string, RuntimeBuild>;
+  /** Runtimes with a security problem, and why: their versions move to
+   *  `current` (runtimeFor, CompanyApps.settleRuntimes) */
+  insecure: Record<string, string>;
+}
+
+// BEGIN FROZEN (scripts/runtime-freeze.mjs writes this block)
+import * as r18 from "./r18.js";
+export const FROZEN: Record<string, RuntimeBuild> = { r18 };
+export const FROZEN_SHA256: Record<string, string> = {
+  r18: "ee2c593b44dff9f4a81df8ae81cc7e7501a0073b0abb7087650fde32bd2e95fb"
+};
+// END FROZEN
+
+/** NULL in app_version.runtime: the runtime that was current when runtimes
+ *  started being recorded. Never changes. */
+export const BASELINE_RUNTIME = "r18";
+
+/** A runtime marked insecure: every version on it runs on the current
+ *  runtime from the next platform deploy (one log line per company when its
+ *  rows move). Add the reason, e.g. r17: "the query rollback can be skipped". */
+export const INSECURE_RUNTIMES: Record<string, string> = {};
+
+/** The frozen runtimes, plus RUNTIME_VERSION built from app-runtime.ts
+ *  itself while it isn't frozen yet (a bump before `npm run
+ *  runtime:freeze`; check:app-runtimes fails until it is frozen). */
+export const RUNTIMES: RuntimeRegistry = {
+  current: RUNTIME_VERSION,
+  baseline: BASELINE_RUNTIME,
+  builds: RUNTIME_VERSION in FROZEN ? FROZEN : { ...FROZEN, [RUNTIME_VERSION]: { RUNTIME_VERSION, wrapperSource, runtimeModuleSource } },
+  insecure: INSECURE_RUNTIMES
+};
+
+/** The runtime a version with this stored value runs on: its own, or the
+ *  current one when its own is insecure or no longer kept (`moved` says
+ *  why). */
+export function runtimeFor(reg: RuntimeRegistry, stored: string | null | undefined): { id: string; build: RuntimeBuild; moved?: "insecure" | "unknown"; from?: string } {
+  const pinned = stored || reg.baseline;
+  const build = reg.builds[pinned];
+  if (build && !reg.insecure[pinned]) return { id: pinned, build };
+  return { id: reg.current, build: reg.builds[reg.current], moved: build ? "insecure" : "unknown", from: pinned };
+}
+
+/** Runtimes in age order (r9 before r18). */
+export function runtimeOrder(ids: string[]): string[] {
+  const n = (id: string) => Number(id.replace(/^\D+/, "")) || 0;
+  return [...ids].sort((a, b) => n(a) - n(b) || (a < b ? -1 : 1));
+}

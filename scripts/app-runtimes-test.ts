@@ -1,0 +1,419 @@
+// Tests for app runtimes (runtimes/index.ts; the rules at the top of
+// app-runtime.ts): the frozen files are unchanged and RUNTIME_VERSION is
+// frozen as app-runtime.ts builds it now; a version keeps the runtime it was
+// deployed with when the platform's current runtime moves on, a new deploy
+// gets the current one, upgradeRuntime moves an app after its check (and
+// keeps it when the check fails), an insecure runtime's versions move by
+// themselves; and the basic app suite (fetch, scheduled, a queue, KV, a
+// Durable Object class, alarms) runs on every kept runtime, the oldest
+// first, against the current platform. The worker code really runs (Node
+// imports the generated modules); the Worker Loader is a fake
+// (scripts/app-fakes.ts).
+// Run: npm run check:app-runtimes (scripts/check.mjs bundles this).
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fakeCompany } from "./app-fakes";
+import { RUNTIME_VERSION, WRAPPER_MODULE, RUNTIME_MODULE, KV_CLASS, QUEUE_CLASS, wrapperSource, runtimeModuleSource, type WrapperOptions } from "../src/capabilities/hosting/app-runtime";
+import { BASELINE_RUNTIME, FROZEN, FROZEN_SHA256, RUNTIMES, runtimeFor, runtimeOrder, type RuntimeBuild, type RuntimeRegistry } from "../src/capabilities/hosting/runtimes/index";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+const DIR = join(process.cwd(), "src/capabilities/hosting/runtimes");
+
+// ---------- The registry ----------
+
+await test("every frozen runtime is its file as frozen (SHA-256), names itself, and is in the registry; no other rNN.js lies around", () => {
+  const files = readdirSync(DIR).filter((f) => /^r\d+\.js$/.test(f)).map((f) => f.slice(0, -3));
+  assert.deepEqual(runtimeOrder(files), runtimeOrder(Object.keys(FROZEN_SHA256)), "runtimes/*.js and FROZEN_SHA256 list the same runtimes");
+  assert.deepEqual(runtimeOrder(Object.keys(FROZEN)), runtimeOrder(Object.keys(FROZEN_SHA256)));
+  for (const id of files) {
+    const text = readFileSync(join(DIR, `${id}.js`), "utf8");
+    assert.equal(createHash("sha256").update(text).digest("hex"), FROZEN_SHA256[id], `runtimes/${id}.js was edited: a released runtime never changes (cut a new one: bump RUNTIME_VERSION, npm run runtime:freeze)`);
+    assert.equal(FROZEN[id].RUNTIME_VERSION, id);
+  }
+  assert.ok(RUNTIMES.builds[BASELINE_RUNTIME], "the baseline is kept");
+  assert.ok(!RUNTIMES.insecure[RUNTIMES.current], "the current runtime isn't insecure");
+});
+
+/** wrapperSource options that reach every branch of the wrapper */
+const OPTION_CASES: WrapperOptions[] = [
+  { soft: 1, hard: 2, classes: [], appClass: false },
+  { soft: 100_000, hard: 300_000, classes: ["App"], appClass: true },
+  { soft: 100_000, hard: 300_000, classes: ["App", "Room"], appClass: true, scriptPath: "scripts/s.js", entry: "__openpolsia/index.js" },
+  { soft: 5, hard: 6, classes: ["Counter", "default", "Main", "bad-name"], appClass: false, aliases: { COUNTER: "Counter", OBJECTS: "Counter", X: "Missing" } },
+  { soft: 5, hard: 6, classes: ["Counter", KV_CLASS], appClass: false, kv: ["CACHE", "FILES", "COUNTER"], aliases: { COUNTER: "Counter" } },
+  { soft: 5, hard: 6, classes: [], appClass: false, r2: { FILES: "my-bucket", MEDIA: "media", BAD: "No_Caps" } },
+  {
+    soft: 5,
+    hard: 6,
+    classes: [QUEUE_CLASS, KV_CLASS],
+    appClass: false,
+    kv: ["LOG"],
+    queues: { producers: { JOBS: { queue: "jobs", delay: 30 }, LOG: { queue: "x" } }, consumers: { jobs: { batchSize: 3, timeout: 2, retries: 2, dlq: "jobs-dlq" } } }
+  }
+];
+const FILE_CASES: Record<string, string>[] = [{}, { "index.html": "<h1>Hi \"there\" ${x} `y`</h1>", "style.css": "a{}", "data/x.json": '{"a":1}' }];
+
+await test("RUNTIME_VERSION is frozen, and app-runtime.ts builds exactly its frozen file (else: bump RUNTIME_VERSION and npm run runtime:freeze)", () => {
+  const frozen = FROZEN[RUNTIME_VERSION];
+  assert.ok(frozen, `${RUNTIME_VERSION} isn't frozen yet: run npm run runtime:freeze and commit runtimes/${RUNTIME_VERSION}.js`);
+  for (const o of OPTION_CASES) {
+    assert.equal(
+      wrapperSource(o),
+      frozen.wrapperSource(o),
+      `app-runtime.ts changed what ends up in the sandbox, but RUNTIME_VERSION is still ${RUNTIME_VERSION}, which is released. Bump RUNTIME_VERSION and run npm run runtime:freeze (${JSON.stringify(o)})`
+    );
+  }
+  for (const f of FILE_CASES) assert.equal(runtimeModuleSource(f), frozen.runtimeModuleSource(f), `app-runtime.ts changed the helper module (${RUNTIME_MODULE}) but RUNTIME_VERSION is still ${RUNTIME_VERSION}: bump it and run npm run runtime:freeze`);
+});
+
+await test("runtimeFor: its own runtime; NULL is the baseline; an insecure or retired one runs on the current, saying why", () => {
+  const b = FROZEN[RUNTIME_VERSION];
+  const reg: RuntimeRegistry = { current: "r3", baseline: "r1", builds: { r1: b, r2: b, r3: b }, insecure: { r2: "hole" } };
+  assert.deepEqual(pick(runtimeFor(reg, "r1")), { id: "r1" });
+  assert.deepEqual(pick(runtimeFor(reg, null)), { id: "r1" });
+  assert.deepEqual(pick(runtimeFor(reg, "r2")), { id: "r3", moved: "insecure", from: "r2" });
+  assert.deepEqual(pick(runtimeFor(reg, "r0")), { id: "r3", moved: "unknown", from: "r0" });
+  assert.deepEqual(runtimeOrder(["r18", "r9", "r100"]), ["r9", "r18", "r100"]);
+});
+function pick(r: { id: string; moved?: string; from?: string }) {
+  return { id: r.id, ...(r.moved ? { moved: r.moved, from: r.from } : {}) };
+}
+
+// ---------- Pinning, deploys, upgrades, insecure ----------
+
+/** A runtime: the current one's code with a mark in both modules (so a
+ *  test sees which ran); `broken`: every request answers 500. */
+function marked(mark: string, broken = false): RuntimeBuild {
+  const base = FROZEN[RUNTIME_VERSION];
+  return {
+    RUNTIME_VERSION: mark,
+    wrapperSource: (o) =>
+      broken
+        ? `export default { async fetch() { return new Response("broken", { status: 500 }); } };\n// runtime ${mark}\n`
+        : base.wrapperSource(o) + `\n// runtime ${mark}\n`,
+    runtimeModuleSource: (f) => base.runtimeModuleSource(f) + `\n// runtime ${mark}\n`
+  };
+}
+
+const SITE = `export default { async fetch(request) { return new Response("v1 " + new URL(request.url).pathname); } };`;
+
+async function company(reg: RuntimeRegistry) {
+  const c = fakeCompany({ runtimes: reg });
+  const apps = c.apps as any;
+  const deploy = async (index: string, goLive = false) => {
+    c.write("apps/demo/index.js", index);
+    const out = (await c.apps.deploy({ name: "demo", goLive }, "acme")) as any;
+    assert.equal(out.error, undefined, String(out.error));
+    return out;
+  };
+  const get = async (env: "preview" | "production", path = "/") => {
+    const r = await c.apps.serve("demo", env, new Request(`https://demo--acme.openpolsia.app${path}`));
+    return { status: r.response.status, text: await r.response.text() };
+  };
+  /** The runtime stored with the app environment's version */
+  const stored = (env: "preview" | "production") => {
+    const a = apps.app("demo");
+    return apps.version(env === "preview" ? a.preview_version : a.production_version)?.runtime ?? null;
+  };
+  /** The wrapper the environment's version loads now */
+  const wrapper = async (env: "preview" | "production") => {
+    const a = apps.app("demo");
+    const code = await c.apps.edgeCode("demo", env, env === "preview" ? a.preview_version : a.production_version);
+    return String(code.modules[WRAPPER_MODULE].js);
+  };
+  const loaderId = async (env: "preview" | "production") => (await c.apps.record("demo", env)).version!.loaderId!;
+  return { c, apps, deploy, get, stored, wrapper, loaderId };
+}
+
+await test("a version deployed on runtime A keeps running on A after the platform's current runtime becomes B; a new deploy gets B, promote carries it live, rollback goes back to A", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  try {
+    const first = await t.deploy(SITE, true);
+    assert.equal(first.version.runtime, "rA");
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rA", "rA"]);
+    assert.match(await t.wrapper("production"), /\/\/ runtime A\n$/);
+    assert.match(await t.loaderId("production"), /:rA(:|$)/);
+    // A platform deploy: B is current
+    reg.builds.rB = marked("B");
+    reg.current = "rB";
+    t.c.apps.recordsChanged();
+    assert.equal((await t.get("production")).text, "v1 /");
+    assert.match(await t.wrapper("production"), /\/\/ runtime A\n$/, "live still loads A");
+    assert.match(await t.loaderId("production"), /:rA(:|$)/);
+    assert.match(await t.wrapper("preview"), /\/\/ runtime A\n$/, "the preview too");
+    // The same files again: not "unchanged", a new preview on B
+    const again = await t.deploy(SITE);
+    assert.notEqual(again.unchanged, true);
+    assert.equal(again.version.runtime, "rB");
+    assert.match(await t.wrapper("preview"), /\/\/ runtime B\n$/);
+    assert.match(await t.wrapper("production"), /\/\/ runtime A\n$/, "live waits for promote");
+    // A changed app: B as well; promote puts B live
+    await t.deploy(SITE.replace("v1", "v2"));
+    assert.equal(t.stored("preview"), "rB");
+    assert.equal((t.c.apps.promote("demo", "acme") as any).live, true);
+    assert.equal(t.stored("production"), "rB");
+    assert.equal((await t.get("production")).text, "v2 /");
+    assert.match(await t.loaderId("production"), /:rB(:|$)/);
+    // Rollback: the earlier live version, on its own runtime
+    assert.equal((t.c.apps.rollback("demo", "acme") as any).error, undefined);
+    assert.equal(t.stored("production"), "rA");
+    assert.equal((await t.get("production")).text, "v1 /");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("versions from before runtimes were recorded (NULL) run on the baseline", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  try {
+    await t.deploy(SITE, true);
+    t.c.sql.exec("UPDATE app_version SET runtime = NULL");
+    reg.builds.rB = marked("B");
+    reg.current = "rB";
+    t.c.apps.recordsChanged();
+    assert.match(await t.wrapper("production"), /\/\/ runtime A\n$/);
+    assert.match(await t.loaderId("production"), /:rA(:|$)/);
+    assert.equal((await t.get("production")).text, "v1 /");
+    const n = await t.c.apps.settleRuntimes();
+    assert.deepEqual(n, { runtimes: { rA: 2 }, moved: {} }, "counted as the baseline, left as they are");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("upgradeRuntime: the preview is checked on A and on B, then moves; live (that preview's) goes live again on B; rollback goes back to A; up to date after", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  try {
+    await t.deploy(SITE, true);
+    reg.builds.rB = marked("B");
+    reg.current = "rB";
+    const out = (await t.c.apps.upgradeRuntime("demo", { paths: ["/", "/x"] })) as any;
+    assert.equal(out.error, undefined, JSON.stringify(out));
+    assert.deepEqual(out.check, [{ path: "/", status: 200 }, { path: "/x", status: 200 }]);
+    assert.deepEqual([out.preview, out.live], [{ from: "rA", to: "rB" }, { from: "rA", to: "rB" }]);
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rB", "rB"]);
+    assert.match(await t.wrapper("production"), /\/\/ runtime B\n$/);
+    assert.equal((await t.get("production")).text, "v1 /");
+    assert.equal((await t.c.apps.upgradeRuntime("demo")).upToDate, true);
+    t.c.apps.rollback("demo", "acme");
+    assert.equal(t.stored("production"), "rA", "rollbackApp undoes an upgrade");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("upgradeRuntime after a rollback: a preview already on the current runtime is checked again from live's runtime before live moves; a turned-off app isn't moved", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  try {
+    await t.deploy(SITE, true);
+    reg.builds.rB = marked("B");
+    reg.current = "rB";
+    assert.equal((await t.c.apps.upgradeRuntime("demo")).error, undefined);
+    t.c.apps.rollback("demo", "acme");
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rB", "rA"]);
+    // The current runtime C breaks this app, and the preview is already on
+    // it (as after the upgrade and rollback above): the check catches it
+    reg.builds.rC = marked("C", true);
+    reg.current = "rC";
+    t.c.sql.exec("UPDATE app_version SET runtime = 'rC' WHERE env = 'preview'");
+    const bad = (await t.c.apps.upgradeRuntime("demo")) as any;
+    assert.match(bad.error, /On rC the preview answers differently than on rA, so demo stays as it was\. Live stays on rA\./);
+    assert.deepEqual([bad.before[0].status, bad.after[0].status], [200, 500]);
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rC", "rA"]);
+    // With a current runtime that works: checked again (A, then D), then live moves
+    reg.builds.rD = marked("D");
+    reg.current = "rD";
+    t.c.sql.exec("UPDATE app_version SET runtime = 'rD' WHERE env = 'preview'");
+    const ok = (await t.c.apps.upgradeRuntime("demo")) as any;
+    assert.equal(ok.error, undefined, JSON.stringify(ok));
+    assert.deepEqual(ok.check, [{ path: "/", status: 200 }]);
+    assert.equal(ok.preview, undefined);
+    assert.deepEqual(ok.live, { from: "rA", to: "rD" });
+    assert.equal(t.stored("production"), "rD");
+    // Turned off: refused, as promote refuses
+    t.c.apps.rollback("demo", "acme");
+    assert.equal(t.stored("production"), "rB", "the live version before (the first upgrade's)");
+    t.c.apps.setDisabled("demo", true);
+    assert.match((await t.c.apps.upgradeRuntime("demo")).error as string, /demo was turned off by OpenPolsia, so its runtime isn't moved/);
+    assert.equal(t.stored("production"), "rB");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("upgradeRuntime: a check that answers differently on B keeps the app on A; live other than the preview moves only with force", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A"), rBad: marked("Bad", true) }, insecure: {} };
+  const t = await company(reg);
+  try {
+    await t.deploy(SITE, true);
+    t.c.sql.exec("UPDATE app_version SET runtime = NULL WHERE env = 'preview'");
+    reg.current = "rBad";
+    const bad = (await t.c.apps.upgradeRuntime("demo")) as any;
+    assert.match(bad.error, /On rBad the preview answers differently than on rA, so demo stays as it was/);
+    assert.deepEqual([bad.before[0].status, bad.after[0].status], [200, 500]);
+    assert.deepEqual([t.stored("preview"), t.stored("production")], [null, "rA"], "the preview's own value is back");
+    assert.equal((await t.get("preview")).text, "v1 /");
+    // Live with other files than the preview
+    reg.current = "rA";
+    reg.builds.rB = marked("B");
+    await t.deploy(SITE.replace("v1", "v2"));
+    reg.current = "rB";
+    const partly = (await t.c.apps.upgradeRuntime("demo")) as any;
+    assert.deepEqual(partly.preview, { from: "rA", to: "rB" });
+    assert.match(partly.error, /Live isn't the current preview, so it wasn't checked and stays on rA/);
+    assert.equal(t.stored("production"), "rA");
+    const forced = (await t.c.apps.upgradeRuntime("demo", { force: true })) as any;
+    assert.deepEqual(forced.live, { from: "rA", to: "rB" });
+    assert.equal(t.stored("production"), "rB");
+    assert.equal((await t.get("production")).text, "v1 /", "live keeps its own files");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("an insecure runtime: its versions run on the current one at once, and are moved in the table with a log line", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  const warned: string[] = [];
+  const realWarn = console.warn;
+  try {
+    await t.deploy(SITE, true);
+    reg.builds.rB = marked("B");
+    reg.current = "rB";
+    reg.insecure.rA = "the query rollback can be skipped";
+    t.c.apps.recordsChanged();
+    (t.c.apps as any).runtimesSettled = false; // a new DO instance after the platform deploy
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    assert.match(await t.wrapper("production"), /\/\/ runtime B\n$/, "B before anything was written");
+    assert.equal(t.stored("production"), "rA");
+    // The first record moves the rows
+    assert.match(await t.loaderId("production"), /:rB(:|$)/);
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rB", "rB"]);
+    assert.ok(warned.some((l) => /runtime rA is insecure \(the query rollback can be skipped\): 2 versions of company c1 moved to rB/.test(l)), warned.join("\n"));
+    assert.equal((await t.get("production")).text, "v1 /");
+    assert.deepEqual(await t.c.apps.settleRuntimes(), { runtimes: { rB: 2 }, moved: {} });
+    // A runtime no longer kept: the same, louder
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r0' WHERE env = 'preview'");
+    const errors: string[] = [];
+    const realError = console.error;
+    console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+    try {
+      assert.deepEqual((await t.c.apps.settleRuntimes()).moved, { r0: 1 });
+    } finally {
+      console.error = realError;
+    }
+    assert.ok(errors.some((l) => /runtime r0 isn't kept any more: 1 versions of company c1 moved to rB/.test(l)));
+  } finally {
+    console.warn = realWarn;
+    t.c.cleanup();
+  }
+});
+
+// ---------- Every kept runtime against the current platform ----------
+
+const SUITE_TOML = `main = "index.js"
+[[kv_namespaces]]
+binding = "KV"
+[[durable_objects.bindings]]
+name = "COUNTER"
+class_name = "Counter"
+[[queues.producers]]
+binding = "JOBS"
+queue = "jobs"
+[[queues.consumers]]
+queue = "jobs"
+max_batch_timeout = 0
+[triggers]
+crons = ["0 9 * * *"]
+`;
+const SUITE_APP = `import { DurableObject } from "cloudflare:workers";
+export class Counter extends DurableObject {
+  async add() { const n = ((await this.ctx.storage.get("n")) || 0) + 1; await this.ctx.storage.put("n", n); this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (n INTEGER)"); this.ctx.storage.sql.exec("INSERT INTO t VALUES (?)", n); return n; }
+  async arm() { await this.ctx.storage.setAlarm(Date.now() + 60000); return await this.ctx.storage.getAlarm(); }
+  async fired() { return (await this.ctx.storage.get("fired")) || 0; }
+  async alarm() { await this.ctx.storage.put("fired", ((await this.ctx.storage.get("fired")) || 0) + 1); }
+}
+export default {
+  async fetch(request, env) {
+    const u = new URL(request.url);
+    const c = env.COUNTER.getByName("x");
+    if (u.pathname === "/kv") { if (u.searchParams.has("set")) await env.KV.put("k", u.searchParams.get("set")); return new Response(String(await env.KV.get("k"))); }
+    if (u.pathname === "/count") return Response.json(await c.add());
+    if (u.pathname === "/arm") return Response.json(await c.arm());
+    if (u.pathname === "/fired") return Response.json(await c.fired());
+    if (u.pathname === "/send") { await env.JOBS.send({ n: Number(u.searchParams.get("n")) }); return new Response("sent"); }
+    if (u.pathname === "/got") return new Response(String(await env.KV.get("queue")));
+    if (u.pathname === "/cron") return new Response(String(await env.KV.get("cron")));
+    return new Response("hello");
+  },
+  async scheduled(event, env) { await env.KV.put("cron", event.cron); },
+  async queue(batch, env) { await env.KV.put("queue", batch.messages.map((m) => m.body.n).join(",")); }
+};`;
+
+for (const id of runtimeOrder(Object.keys(RUNTIMES.builds))) {
+  await test(`runtime ${id}${id === runtimeOrder(Object.keys(RUNTIMES.builds))[0] ? " (the oldest kept)" : ""} on the current platform: fetch, KV, a Durable Object class, alarms, scheduled, a queue`, async () => {
+    const c = fakeCompany({ runtimes: { ...RUNTIMES, current: id } });
+    try {
+      c.write("apps/demo/wrangler.toml", SUITE_TOML);
+      c.write("apps/demo/index.js", SUITE_APP);
+      const out = (await c.apps.deploy({ name: "demo" }, "acme")) as any;
+      assert.equal(out.error, undefined, String(out.error));
+      assert.equal(out.version.runtime, id);
+      const get = async (path: string) => {
+        const r = await c.apps.serve("demo", "preview", new Request(`https://demo--acme.openpolsia.app${path}`));
+        return { status: r.response.status, text: await r.response.text(), error: r.error };
+      };
+      assert.match((await c.apps.record("demo", "preview")).version!.loaderId!, new RegExp(`:${id}(:|$)`));
+      const code = await c.apps.edgeCode("demo", "preview", (c.apps as any).app("demo").preview_version);
+      assert.match(String(code.modules[WRAPPER_MODULE].js), /__wrapObject/, "the runtime's wrapper");
+      // fetch
+      assert.deepEqual(await get("/"), { status: 200, text: "hello", error: undefined });
+      // KV
+      assert.equal((await get("/kv?set=v1")).text, "v1");
+      assert.equal((await get("/kv")).text, "v1");
+      // A Durable Object class (env.COUNTER, its storage and SQL)
+      assert.equal((await get("/count")).text, "1");
+      assert.equal((await get("/count")).text, "2");
+      // Alarms: set in the object, kept by its AppHost, fired there
+      assert.ok(Number((await get("/arm")).text) > Date.now());
+      const key = [...c.hosts.hosts.keys()].find((k) => /:demo:preview:Counter:/.test(k));
+      assert.ok(key, [...c.hosts.hosts.keys()].join(", "));
+      await c.hosts.hosts.get(key!).alarm({ retryCount: 0, isRetry: false });
+      assert.equal((await get("/fired")).text, "1");
+      // scheduled (the cron, run now)
+      const run = (await c.apps.runCronNow({ app: "demo", name: "cron-1", env: "preview" })) as any;
+      assert.equal(run.ok, true, JSON.stringify(run));
+      assert.equal((await get("/cron")).text, "0 9 * * *");
+      // A queue: sent, delivered on the queue object's alarm
+      assert.equal((await get("/send?n=7")).text, "sent");
+      const q = c.hosts.hosts.get(`c1:demo:preview:${QUEUE_CLASS}:jobs`);
+      assert.ok(q, "the queue's object");
+      await q.alarm({ retryCount: 0, isRetry: false });
+      await c.hosts.settle();
+      assert.equal((await get("/got")).text, "7");
+    } finally {
+      c.cleanup();
+    }
+  });
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
