@@ -7,11 +7,17 @@
 // the system) in a stylesheet of its own; the secret link pages' headers
 // (pages/mcp-secret.ts): no script, nothing from elsewhere, never framed
 // or cached, no referrer; the form may go on to Stripe only.
+// The founder's money (finances.ts) on the same page: every company they
+// own (/billing), or one (/billing?company=<slug>: links, no script), and
+// the history as CSV (/billing?csv=1, with &company= for one).
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
 import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
 import { PLAN_PRICE } from "../../../platform/paywall";
+import { moneyText } from "../money";
+import { USE_KINDS, recurringTotals, usedThisMonth, type FinCompany, type Finances, type Recurring } from "../finances";
+import type { RevenueLine } from "../stripe-connect";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */
@@ -71,6 +77,7 @@ h3 small{font-family:var(--sans);font-weight:400;font-size:13px;color:var(--mute
 .big{display:block;font-family:var(--serif);font-size:40px;font-weight:700;letter-spacing:-.8px;line-height:1.1;font-variant-numeric:tabular-nums}
 .sum small{display:block;font-size:12.5px;color:var(--amber);margin-top:2px}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.stats.four{grid-template-columns:repeat(4,minmax(0,1fr))}
 .stats dt{font-size:13px;color:var(--muted)}
 .stats dd{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar{display:block;height:4px;border-radius:2px;background:var(--rule);margin-top:6px;overflow:hidden}
@@ -111,17 +118,33 @@ td{padding:7px 0;border-bottom:1px solid var(--rule)}
 tr:last-child td{border-bottom:0}
 td+td{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;padding-left:12px}
 tr.tot td{font-weight:600}
+th{font:400 13px var(--sans);color:var(--muted);text-align:right;padding:0 0 6px 12px;white-space:nowrap}
+th:first-child{text-align:left;padding-left:0}
+td small{color:var(--muted);font-size:12.5px}
+td .pill{font-size:11px;padding:1px 8px;margin-left:6px}
+td a{text-decoration:none}
+td a:hover{text-decoration:underline}
+.tight td{padding:6px 0}
+.tw{overflow-x:auto}
+.cos{display:flex;justify-content:flex-start;gap:6px;flex-wrap:wrap;margin:-8px 0 18px;padding:0}
+.cos a{font-size:13px;padding:4px 12px;border:1px solid var(--rule);border-radius:999px;text-decoration:none;color:var(--muted);white-space:nowrap}
+.cos a:hover{color:var(--ink);border-color:var(--muted)}
+.cos a[aria-current]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.msg ul{list-style:none;display:grid;gap:2px}
+h3 small a{color:var(--forest)}
 footer{display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted);padding:8px 0 40px}
 footer form{display:inline}
 footer a{color:var(--muted);text-underline-offset:2px}
 @media (max-width:680px){
   .wrap{padding:0 18px}
   .sum{grid-template-columns:1fr;gap:16px}
-  .stats{grid-template-columns:1fr 1fr}
+  .stats,.stats.four{grid-template-columns:1fr 1fr}
   .grid{grid-template-columns:1fr}
   .card{padding:18px}
+  td.w{white-space:normal}
+  table.co td:nth-child(2),table.co th:nth-child(2){display:none}
 }
-@media (max-width:380px){.stats{grid-template-columns:1fr}}`;
+@media (max-width:380px){.stats,.stats.four{grid-template-columns:1fr}}`;
 
 /** A page in the site's look: the menu (account-nav.ts; brand none: the mark
  *  alone, email none: no Sign out), the body, a footer row. */
@@ -190,6 +213,9 @@ export interface BillingV3View {
   /** Credit expiring in the next 30 days */
   expiring?: { usd: number; firstOn: string } | null;
   done?: string;
+  /** The founder's money across their companies (finances.ts) */
+  fin?: Finances;
+  now?: number;
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
@@ -233,20 +259,26 @@ ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on:
 <div class="kv"><span>One purchase by your AI</span>${moneyInput("One purchase by your AI (USD)", `name="purchase" type="number" min="0" max="${v.maxLimitUsd}" value="${v.purchaseLimitUsd}"`)}</div>
 <div class="row"><button type="submit" class="sec">Save limits</button></div></form>
 </section>`;
-  const companies = v.companies.length ? `<section class="card"><h3>This month per company</h3><table>${v.companies.map((c) => row(c.name, m(c.usd))).join("")}</table></section>` : "";
+  const companies = v.fin
+    ? overviewHTML(v.fin, v.now)
+    : v.companies.length
+      ? `<section class="card"><h3>This month per company</h3><table>${v.companies.map((c) => row(c.name, m(c.usd))).join("")}</table></section>`
+      : "";
   const statement = v.statement
     ? `<section class="card"><h3>Last month<small>${escapeHtml(v.statement.month)}</small></h3><table>${row("Cost", m(v.statement.costUsd))}${v.statement.earnedUsd ? row("Builder share", m(v.statement.earnedUsd)) + row("Net", m(v.statement.netUsd), "tot") : ""}</table></section>`
     : "";
-  const usage = companies && statement ? `<div class="grid">${companies}${statement}</div>` : companies || statement;
+  const usage = v.fin ? statement : companies && statement ? `<div class="grid">${companies}${statement}</div>` : companies || statement;
   const footer = `${v.subscribed ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit" class="link">Old plan: invoices</button></form>` : ""}<a href="/pricing">Pricing</a>`;
   return shell(
     `Billing — ${brand.name}`,
     `<div class="head"><h1>Billing</h1><p class="muted">${escapeHtml(v.email)}</p></div>
-${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}
+${v.fin ? companyBar(v.fin) : ""}
+${v.done ? `<p class="msg">${escapeHtml(v.done)}</p>` : ""}${bad}${v.fin ? alertsHTML(v.fin) : ""}
 ${summary}
+${v.fin ? companies : ""}
 ${monthlyHTML(v)}
 <div class="grid">${card}${limits}</div>
-${usage}`,
+${v.fin ? recurringHTML(v.fin) + historyHTML(v.fin) + usage : usage}`,
     brand,
     footer,
     v.email
@@ -287,4 +319,176 @@ ${amount(ask, "Amount")}
 <button type="submit" class="pri">${mo.status === "paused" ? "Resume" : "Change"}</button></form>
 ${mo.status === "paused" ? "" : op("pause", "Pause")}${op("stop", "Stop")}</div>
 </section>`;
+}
+
+// ---------- The founder's money (finances.ts) ----------
+
+/** Micro-dollars as "$1.27" (to the cent; "-$" below zero). */
+const um = (micros: number) => `${micros < 0 ? "-" : ""}$${(Math.round(Math.abs(micros) / 10_000) / 100).toFixed(2)}`;
+const billingLink = (c: FinCompany | null, extra = "") => `/billing${c ? `?company=${encodeURIComponent(c.slug)}${extra ? "&" + extra : ""}` : extra ? "?" + extra : ""}`;
+const nameOf = (f: Finances, id: string | null) => (id === null ? "Other" : f.companies.find((c) => c.id === id)?.name ?? "Other");
+/** "$1.27/mo · $11.00/yr", or "—" */
+const feesText = (monthMicros: number, yearMicros: number) =>
+  [monthMicros ? `${um(monthMicros)}/mo` : "", yearMicros ? `${um(yearMicros)}/yr` : ""].filter(Boolean).join(" · ") || "—";
+const salesText = (list: { currency: string; amount: number }[]) => (list.length ? list.map((s) => escapeHtml(moneyText(s.amount, s.currency))).join(" + ") : "—");
+const th = (cols: string[]) => `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
+/** The earliest next charge of recurring items (fees only) */
+const nextOf = (items: Recurring[]) => items.filter((r) => r.counted && r.next).sort((a, b) => (a.next! < b.next! ? -1 : a.next! > b.next! ? 1 : 0))[0] ?? null;
+
+/** All, then each company the founder owns: links (no script). */
+function companyBar(f: Finances): string {
+  if (!f.companies.length) return "";
+  const a = (href: string, label: string, on: boolean) => `<a href="${escapeHtml(href)}"${on ? ' aria-current="page"' : ""}>${escapeHtml(label)}</a>`;
+  return `<nav class="cos" aria-label="Companies">${a("/billing", "All", !f.company)}${f.companies.map((c) => a(billingLink(c), c.name, f.company?.id === c.id)).join("")}</nav>`;
+}
+
+/** What needs the founder: one box, a line each. */
+function alertsHTML(f: Finances): string {
+  if (!f.alerts.length) return "";
+  const lines = f.alerts.slice(0, 8).map((a) => `<li>${!f.company && a.companyId ? `<b>${escapeHtml(nameOf(f, a.companyId))}</b> ` : ""}${escapeHtml(a.text)}</li>`);
+  if (f.alerts.length > 8) lines.push(`<li>and ${f.alerts.length - 8} more</li>`);
+  return `<div class="msg warn"><ul>${lines.join("")}</ul></div>`;
+}
+
+/** Per company: this month's wallet use, sales, fees, the next charge. */
+function overviewHTML(f: Finances, now = Date.now()): string {
+  if (!f.companies.length) return "";
+  const used = usedThisMonth(f.uses, now);
+  const anySales = f.sales.length > 0;
+  const rows = f.companies.map((c) => {
+    const items = f.recurring.filter((r) => r.companyId === c.id);
+    const t = recurringTotals(items);
+    const next = nextOf(items);
+    return `<tr><td><a href="${escapeHtml(billingLink(c))}">${escapeHtml(c.name)}</a></td><td>${um(used.get(c.id) || 0)}</td>${anySales ? `<td>${salesText(f.sales.filter((s) => s.companyId === c.id))}</td>` : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td>${next ? escapeHtml(next.next!) : "—"}</td></tr>`;
+  });
+  const owned = new Set(f.companies.map((c) => c.id));
+  const other = [...used.entries()].filter(([id]) => id === null || !owned.has(id)).reduce((a, [, n]) => a + n, 0);
+  if (other > 0) rows.push(`<tr><td>Other</td><td>${um(other)}</td>${anySales ? "<td></td>" : ""}<td></td><td></td></tr>`);
+  if (f.companies.length > 1) {
+    const mine = f.recurring.filter((r) => r.companyId !== null);
+    const t = recurringTotals(mine);
+    const all = [...used.values()].reduce((a, n) => a + n, 0);
+    const next = nextOf(mine);
+    const cur = new Map<string, number>();
+    for (const s of f.sales) cur.set(s.currency, (cur.get(s.currency) || 0) + s.amount);
+    rows.push(
+      `<tr class="tot"><td>Total</td><td>${um(all)}</td>${anySales ? `<td>${salesText([...cur].map(([currency, amount]) => ({ currency, amount })))}</td>` : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td>${next ? escapeHtml(next.next!) : "—"}</td></tr>`
+    );
+  }
+  return `<section class="card"><h3>Companies<small>this month</small></h3><div class="tw"><table class="tight">${th(["Company", "Used", ...(anySales ? ["Sales"] : []), "Fees", "Next charge"])}${rows.join("")}</table></div></section>`;
+}
+
+const STATE_PILL: Record<Recurring["state"], string> = {
+  on: "",
+  paid: ` <span class="pill">paid</span>`,
+  off: ` <span class="pill off">off</span>`,
+  failed: ` <span class="pill bad">failed</span>`,
+  paused: ` <span class="pill off">paused</span>`
+};
+
+/** Every item charged again: domains (a year), numbers (a month), the
+ *  monthly top-up and the old plan (the account's). The total: fees a month
+ *  and fees a year side by side, never a year spread over months (a
+ *  renewal is charged in full on its own day). */
+function recurringHTML(f: Finances): string {
+  if (!f.recurring.length) return "";
+  const all = !f.company;
+  const t = recurringTotals(f.recurring);
+  const rows = f.recurring.map((r) => {
+    const what = `${escapeHtml(r.what)}${r.kind === "monthly" ? " <small>into the wallet</small>" : ""}${STATE_PILL[r.state]}${r.note ? ` <small>${escapeHtml(r.note)}</small>` : ""}`;
+    const price = r.usdMicros === null ? "—" : `${um(r.usdMicros)}/${r.per === "month" ? "mo" : "yr"}`;
+    return `<tr><td>${what}</td>${all ? `<td>${r.companyId ? escapeHtml(nameOf(f, r.companyId)) : ""}</td>` : ""}<td>${price}</td><td>${r.next ? escapeHtml(r.next) : "—"}</td></tr>`;
+  });
+  const total = t.monthMicros || t.yearMicros ? `<tr class="tot"><td>Fees</td>${all ? "<td></td>" : ""}<td class="w">${feesText(t.monthMicros, t.yearMicros)}</td><td></td></tr>` : "";
+  return `<section class="card"><h3>Recurring</h3><div class="tw"><table class="tight${all ? " co" : ""}">${th(["Item", ...(all ? ["Company"] : []), "Price", "Next charge"])}${rows.join("")}${total}</table></div></section>`;
+}
+
+/** What the founder paid, and what the wallet paid for, per month. */
+function historyHTML(f: Finances): string {
+  const all = !f.company;
+  const csv = `<small><a href="${escapeHtml(billingLink(f.company, "csv=1"))}">CSV</a></small>`;
+  const pays = f.payments.length
+    ? `<section class="card"><h3>Payments${csv}</h3><table class="tight">${f.payments
+        .map(
+          (p) =>
+            `<tr><td>${escapeHtml(p.at.slice(0, 10))} ${escapeHtml(p.what)}${all && p.companyId ? ` <small>${escapeHtml(nameOf(f, p.companyId))}</small>` : ""}</td><td>${escapeHtml(moneyText(p.amount, p.currency))}</td></tr>`
+        )
+        .join("")}</table></section>`
+    : "";
+  // One row per month (and company, across companies), its kinds in small
+  const groups = new Map<string, { month: string; companyId: string | null; total: number; kinds: string[] }>();
+  for (const u of f.uses) {
+    const key = all ? `${u.month}|${u.companyId}` : u.month;
+    const g = groups.get(key) ?? { month: u.month, companyId: u.companyId, total: 0, kinds: [] };
+    g.total += u.usdMicros;
+    g.kinds.push(`${USE_KINDS[u.kind] || u.kind} ${um(u.usdMicros)}`);
+    groups.set(key, g);
+  }
+  const uses = groups.size
+    ? `<section class="card"><h3>Wallet use${pays ? "" : csv}</h3><table class="tight">${[...groups.values()]
+        .slice(0, 24)
+        .map((g) => `<tr><td>${escapeHtml(g.month)}${all ? ` ${escapeHtml(nameOf(f, g.companyId))}` : ""} <small>${escapeHtml(g.kinds.join(", "))}</small></td><td>${um(g.total)}</td></tr>`)
+        .join("")}</table></section>`
+    : "";
+  return pays && uses ? `<div class="grid">${pays}${uses}</div>` : pays || uses;
+}
+
+/** One company's page (/billing?company=<slug>): what it used, its sales
+ *  and fees, money in, what recurs, its payments and wallet use. The
+ *  wallet's controls are the account's: on /billing. */
+export interface BillingCompanyView {
+  email: string;
+  fin: Finances;
+  /** Live Stripe (stripe-connect.ts paymentsSummary): this month, all time */
+  moneyIn?: { month: RevenueLine[]; all: RevenueLine[] } | null;
+  now?: number;
+}
+
+export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT_BRAND): string {
+  const f = v.fin;
+  const c = f.company!;
+  const used = usedThisMonth(f.uses, v.now).get(c.id) || 0;
+  const t = recurringTotals(f.recurring);
+  const next = nextOf(f.recurring);
+  const ads = f.adBalanceMicros !== null && f.adBalanceMicros !== undefined;
+  const summary = `<section class="card sum">
+<div><span class="k">Used this month</span><b class="big">${um(used)}</b></div>
+<dl class="stats${ads ? " four" : ""}">
+<div><dt>Sales this month</dt><dd>${salesText(f.sales)}</dd></div>
+<div><dt>Fees</dt><dd>${feesText(t.monthMicros, t.yearMicros)}</dd></div>
+<div><dt>Next charge</dt><dd>${next ? escapeHtml(next.next!) : "—"}</dd></div>${ads ? `<div><dt>Ad balance</dt><dd>${um(f.adBalanceMicros!)}</dd></div>` : ""}
+</dl>
+</section>`;
+  return shell(
+    `Billing: ${c.name} — ${brand.name}`,
+    `<div class="head"><h1>${escapeHtml(c.name)}</h1><p class="muted"><a href="/billing">All companies</a></p></div>
+${companyBar(f)}
+${alertsHTML(f)}
+${summary}
+${moneyInHTML(v.moneyIn)}
+${recurringHTML(f)}
+${historyHTML(f)}`,
+    brand,
+    `<a href="${escapeHtml(billingLink(c, "csv=1"))}">CSV</a><a href="/pricing">Pricing</a>`,
+    v.email
+  );
+}
+
+/** Live sales through Stripe, per currency: sales, refunds (and lost
+ *  disputes), our fee (≈ where some of it is the estimate), net. */
+function moneyInHTML(mi: BillingCompanyView["moneyIn"]): string {
+  if (!mi || !mi.all.length) return "";
+  const many = mi.all.length > 1;
+  const rows = mi.all.flatMap((a) => {
+    const m = mi.month.find((x) => x.currency === a.currency);
+    const cur = many ? ` <small>${escapeHtml(a.currency.toUpperCase())}</small>` : "";
+    const cell = (n: number, est = false) => `${est ? "≈ " : ""}${escapeHtml(moneyText(n, a.currency))}`;
+    return [
+      `<tr><td>Sales${cur}</td><td>${cell(m?.gross ?? 0)}</td><td>${cell(a.gross)}</td></tr>`,
+      `<tr><td>Refunds${cur}</td><td>${cell(m ? -(m.refunds + m.disputes) : 0)}</td><td>${cell(-(a.refunds + a.disputes))}</td></tr>`,
+      `<tr><td>Our fee${cur}</td><td>${cell(m ? -m.fee : 0, !!m?.feeEstimated)}</td><td>${cell(-a.fee, a.feeEstimated)}</td></tr>`,
+      `<tr class="tot"><td>Net${cur}</td><td>${cell(m?.net ?? 0, !!m?.feeEstimated)}</td><td>${cell(a.net, a.feeEstimated)}</td></tr>`
+    ];
+  });
+  return `<section class="card"><h3>Money in<small>live, before Stripe's fees</small></h3><table class="tight">${th(["", "This month", "All time"])}${rows.join("")}</table></section>`;
 }

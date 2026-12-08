@@ -276,7 +276,9 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     .join("");
   const links = [
     admin ? `<a href="${domainPagePath(c.id, "site")}">Own domain</a>` : "",
-    c.role === "owner" ? `<a href="${companyPath(c.id)}/domains">Domains bought here</a>` : ""
+    c.role === "owner" ? `<a href="${companyPath(c.id)}/domains">Domains bought here</a>` : "",
+    // Its money on /billing (the owner pays: billing-cycle.ts)
+    c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : ""
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
