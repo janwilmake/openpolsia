@@ -64,6 +64,8 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Claude
 
+- [ ] Worker moves, Durable Object data and secrets (the move kit, `importAppData` from `durable-object`, `uploadSecretLink` names): after the deploy, move one real worker with a Durable Object end to end (kit, token, import, `FIRMKIT_FREEZE`, `onlyChanged`, switch) and one worker's own secrets by the handoff; check that the runtime gives `ctx.id.name` for objects reached by id. The schema checks run in workerd in `check:do-import-workerd`. A company holds at most 20 secrets (`MAX_SECRETS`): many workers' secrets in one company need a higher limit or per-app secrets (Jan decides).
+- [ ] `ctx.storage.kv` (the synchronous key-value API, there at the apps' compatibility date) isn't patched by the wrapper: its writes skip the write guard, the usage count and an imported object's written mark. Patch its `put` and `delete` too (`__replace` keeps originals by method name in `__orig`, which storage's `put` and `delete` already use). (Claude, S)
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Moving Workers in: `OP_SURVEY_DIR=<folder of repos> node scripts/check.mjs app-build-survey` deploys each as it is. Of about 260 Worker repos, 204 deploy; build gaps left: npm modules over 1.5 MB (twilio, workers-og: an `app_file` row's limit), `nodejs_compat` (Node built-ins), `.wasm` imports, decorators on class members. The rest isn't the build: files the repo doesn't have, other workers' Durable Objects, over 100 files.
 - [ ] Drop-off follow-ups ([drop-off.md](research/drop-off.md)): store failed MCP calls' error text; one name for the app argument (`app` vs `name`); run the funnel again on 22 Dec.

@@ -129,7 +129,9 @@
 // refused; a grant without one takes the first /mcp?ref=); Glama's
 // /.well-known/glama.json.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { parse as parseYaml } from "yaml";
@@ -495,8 +497,12 @@ const fetched: string[] = [];
 let routineAnswer: (url: string, init: RequestInit) => Response = () =>
   Response.json({ type: "routine_fire", claude_code_session_id: "session_x", claude_code_session_url: "https://claude.ai/code/session_x" });
 const routineCalls: { url: string; init: RequestInit }[] = [];
+/** While on: fetches to ORIGIN go to the worker (an old worker's move kit
+ *  calling the secret links, server to server) */
+let ownOriginFetch = false;
 globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (ownOriginFetch && url.startsWith(ORIGIN + "/")) return call(input, init);
   if (url.startsWith("https://api.anthropic.com/")) {
     routineCalls.push({ url, init });
     return routineAnswer(url, init);
@@ -2393,6 +2399,71 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   assert.deepEqual(toolJson(await callTool(build.access_token, "listSecrets")).secrets.map((x: any) => x.name), ["OTHER_KEY", "RESEND_KEY"]);
 });
 
+await test("uploadSecretLink names: one link per name, each counted; the move kit (/move-kit.js, with this origin in it) sends an old worker's own values straight to them, server to server", async () => {
+  freshMinute();
+  const capKey = `mcp_secret_links:${build.grant}`;
+  const day = new Date().toISOString().slice(0, 10);
+  const used = () => Number(q(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`, day, capKey)[0]?.n || 0);
+  const before = used();
+  const r = await callTool(build.access_token, "uploadSecretLink", { names: ["batch_a", "BATCH_B", "BATCH_A"] });
+  secretAnswers.push(JSON.stringify(r));
+  assert.equal(r.result.isError, false, JSON.stringify(r).slice(0, 300));
+  const out = toolJson(r);
+  assert.deepEqual(out.links.map((l: any) => [l.name, l.replaces]), [["BATCH_A", false], ["BATCH_B", false]]);
+  for (const l of out.links) assert.match(l.url, new RegExp(`^${ORIGIN}/mcp/secret/opsl_[A-Za-z0-9_-]{43}$`));
+  assert.equal(used(), before + 2, "each link counts");
+  assert.equal(out.handoff.kit, `${ORIGIN}/move-kit.js`);
+  assert.match(out.handoff.token, /printf 'fkm1\.%s\.c1\.%s\.%s' .* 'OLD_HOST' /, "the token command has the company's id in it, and the old worker's host to fill in");
+  assert.deepEqual(out.handoff.body, { secrets: out.links.map((l: any) => ({ env: l.name, url: l.url })) });
+  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["GOOD_ONE", "PATH"] })).result.content[0].text, /PATH: .*the shell uses itself/);
+  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: Array.from({ length: 21 }, (_, i) => `K_${i}`) })).result.content[0].text, /At most 20 names/);
+  fillSecrets(19 - Number(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n));
+  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["NEW_1", "NEW_2"] })).result.content[0].text, /would add 2: at most 20/);
+  unfillSecrets();
+  assert.equal(used(), before + 2, "no link made for refused batches");
+
+  // The kit, as the old worker runs it
+  const kitRes = await call(`${ORIGIN}/move-kit.js`);
+  assert.equal(kitRes.status, 200);
+  assert.match(kitRes.headers.get("content-type") || "", /javascript/);
+  const source = await kitRes.text();
+  assert.ok(source.includes(`const FIRMKIT_ORIGIN = "${ORIGIN}";`));
+  // Whatever host serves it, the brand's own site is in it (never an app's host)
+  assert.ok((await (await call("https://firmkit.cc/move-kit.js")).text()).includes('const FIRMKIT_ORIGIN = "https://firmkit.cc";'));
+  const dir = mkdtempSync(join(tmpdir(), "op-kit-"));
+  writeFileSync(join(dir, "firmkit-move.mjs"), source);
+  const kit: any = await import(pathToFileURL(join(dir, "firmkit-move.mjs")).href);
+  const token = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.old.example.workers.dev.${"e".repeat(64)}`;
+  const oldEnv = { FIRMKIT_EXPORT_TOKEN: token, BATCH_A: SECRET_VALUE + "A", BATCH_B: SECRET_VALUE + "B" };
+  const handoff = (auth: string, env: Record<string, string> = oldEnv) =>
+    kit.firmkitRoute(new Request("https://old.example.workers.dev/__firmkit/secrets", { method: "POST", headers: { authorization: `Bearer ${auth}`, "content-type": "application/json" }, body: JSON.stringify(out.handoff.body) }), env);
+  ownOriginFetch = true;
+  try {
+    assert.equal((await handoff("wrong")).status, 404);
+    // A token of another company (a leaked one, pointed at someone else's
+    // links): the links refuse the values and stay unused
+    const other = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c2.old.example.workers.dev.${"f".repeat(64)}`;
+    const foreign = JSON.parse(await (await handoff(other, { ...oldEnv, FIRMKIT_EXPORT_TOKEN: other })).text());
+    secretAnswers.push(JSON.stringify(foreign));
+    assert.ok(foreign.results.every((x: any) => x.status === "error" && /another company/.test(x.error)), JSON.stringify(foreign));
+    assert.ok(!(await c1Secret("BATCH_A")), "nothing saved");
+    const res = await handoff(token);
+    const text = await res.text();
+    secretAnswers.push(text);
+    assert.deepEqual(JSON.parse(text).results.map((x: any) => [x.env, x.status]), [["BATCH_A", "saved"], ["BATCH_B", "saved"]]);
+    assert.equal(await c1Secret("BATCH_A"), SECRET_VALUE + "A");
+    assert.equal(await c1Secret("BATCH_B"), SECRET_VALUE + "B");
+    // Each link once
+    const again = JSON.parse(await (await handoff(token)).text());
+    secretAnswers.push(JSON.stringify(again));
+    assert.ok(again.results.every((x: any) => x.status === "error" && /used already/.test(x.error)), JSON.stringify(again));
+  } finally {
+    ownOriginFetch = false;
+  }
+  assert.ok(callArgs("secretLink").some((x) => x.args === '{"name":"BATCH_A","via":"curl"}' && x.ok === 1));
+  for (const name of ["BATCH_A", "BATCH_B"]) await callTool(build.access_token, "deleteSecret", { name });
+});
+
 await test("refused: an expired link, an unknown one, a cross-site post, other methods, a revoked grant, a company the user lost; too many secrets gives the link back", async () => {
   freshMinute();
   const expired = await secretLink(build.access_token, "LATE_KEY");
@@ -2558,7 +2629,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const names = list.result.tools.map((t: any) => t.name);
   assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
   const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name"], "no value argument");
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names"], "no value argument");
   assert.match(tool.description, /never ask for a value in the chat/);
   // The call log: a line per save with the name only
   const saves = callArgs("secretLink");

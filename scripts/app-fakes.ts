@@ -5,6 +5,7 @@
 // apps.ts uses; they are not workerd: no isolation, no CPU limits, and
 // Node's Request/Response (undici) stand in for the runtime's.
 import { DatabaseSync } from "node:sqlite";
+import { serialize } from "node:v8";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -56,8 +57,34 @@ export function rpcArgument<T>(value: T): T {
   return value;
 }
 
+/** What workerd counts in rowsWritten for schema changes (measured with
+ *  wrangler dev): CREATE TABLE 3 (and 1 for sqlite_sequence with
+ *  AUTOINCREMENT), VIEW 2, TRIGGER 1, INDEX 1 and one per row of its table,
+ *  a DROP 1 per object; total_changes() moves for none of them. */
+function schemaRows(db: DatabaseSync, run: () => void): number {
+  const list = () => db.prepare("SELECT type, name, tbl_name FROM sqlite_master").all() as { type: string; name: string; tbl_name: string }[];
+  const before = list();
+  const had = new Set(before.map((o) => `${o.type}:${o.name}`));
+  run();
+  const after = list();
+  const now = new Set(after.map((o) => `${o.type}:${o.name}`));
+  let n = 0;
+  for (const o of after) {
+    if (had.has(`${o.type}:${o.name}`)) continue;
+    if (o.name === "sqlite_sequence") n += 1;
+    else if (o.name.startsWith("sqlite_autoindex_")) continue;
+    else if (o.type === "table") n += 3;
+    else if (o.type === "view") n += 2;
+    else if (o.type === "trigger") n += 1;
+    else if (o.type === "index") n += 1 + Number((db.prepare(`SELECT COUNT(*) AS n FROM "${o.tbl_name.replace(/"/g, '""')}"`).get() as any).n);
+  }
+  for (const o of before) if (!now.has(`${o.type}:${o.name}`) && !o.name.startsWith("sqlite_")) n += 1;
+  return n;
+}
+
 /** The DO's sql.exec on Node's SQLite: rows (iterable, toArray), several
- *  statements at once without arguments, columnNames and rowsWritten. */
+ *  statements at once without arguments, columnNames and rowsWritten (also
+ *  for schema changes, as workerd counts them: schemaRows). */
 export function sqlShim(db: DatabaseSync) {
   return {
     exec(q: string, ...given: any[]) {
@@ -67,8 +94,8 @@ export function sqlShim(db: DatabaseSync) {
       const many = !args.length && trimmed.replace(/;\s*$/, "").includes(";");
       if (many) {
         const before = Number((db.prepare("SELECT total_changes() AS n").get() as any).n);
-        db.exec(q);
-        const written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before;
+        const schema = schemaRows(db, () => db.exec(q));
+        const written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before + schema;
         return Object.assign([], { toArray: () => [], columnNames: [], rowsWritten: written, rowsRead: 0 });
       }
       const st = db.prepare(q);
@@ -83,8 +110,9 @@ export function sqlShim(db: DatabaseSync) {
         // total_changes, not changes: SQLite's changes() keeps the last
         // INSERT's count through a later CREATE ... IF NOT EXISTS
         const before = Number((db.prepare("SELECT total_changes() AS n").get() as any).n);
-        st.run(...args);
-        written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before;
+        const ddl = /^\s*(CREATE|DROP|ALTER)\b/i.test(q);
+        const schema = ddl ? schemaRows(db, () => st.run(...args)) : (st.run(...args), 0);
+        written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before + schema;
       }
       const columnNames = reader ? st.columns().map((c: any) => c.name) : [];
       return Object.assign(rows, { toArray: () => rows, columnNames, rowsWritten: written, rowsRead: rows.length });
@@ -95,10 +123,17 @@ export function sqlShim(db: DatabaseSync) {
 /** A Durable Object storage (facet or company DO) on its own database. */
 export function fakeStorage() {
   const db = new DatabaseSync(":memory:");
+  const kv = new Map<string, unknown>();
   // Durable Objects' SQLite enforces foreign keys
   db.exec("PRAGMA foreign_keys = ON");
   const sql = sqlShim(db) as any;
-  Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) });
+  // Its keys count too: in workerd they are in the same database (_cf_KV)
+  const kvBytes = () => {
+    let n = 0;
+    for (const [k, v] of kv) n += k.length + serialize(v).length;
+    return n;
+  };
+  Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) + kvBytes() });
   let depth = 0;
   const storage = {
     sql,
@@ -135,7 +170,6 @@ export function fakeStorage() {
     }
   };
   // The key-value API (values copied as the runtime does) and the alarm
-  const kv = new Map<string, unknown>();
   let alarm: number | null = null;
   const sorted = () => [...kv.keys()].sort();
   Object.assign(storage, {
@@ -148,7 +182,9 @@ export function fakeStorage() {
       if (typeof key === "string") kv.set(key, structuredClone(value));
       else for (const [k, v] of Object.entries(key)) kv.set(k, structuredClone(v));
     },
-    async delete(key: string) {
+    // One key (true when it was there) or many (how many were there), as the runtime does
+    async delete(key: string | string[]) {
+      if (Array.isArray(key)) return key.filter((k) => kv.delete(k)).length;
       return kv.delete(key);
     },
     async list(o: { start?: string; startAfter?: string; limit?: number; prefix?: string } = {}) {
@@ -333,8 +369,23 @@ export function fakeFacets() {
             const { mod, env } = await worker.ready;
             let storage = storages.get(name);
             if (!storage) storages.set(name, (storage = fakeStorage()));
-            const ctx = { storage: guarded(storage, life), id: { toString: () => "facet:" + name }, waitUntil() {}, abort() {}, blockConcurrencyWhile: (fn: () => any) => fn() };
-            return new mod[cls](ctx, env);
+            // blockConcurrencyWhile as workerd's: the callback starts at once;
+            // started by the constructor, no event comes in before it ends
+            const blocks: Promise<unknown>[] = [];
+            const ctx = {
+              storage: guarded(storage, life),
+              id: { toString: () => "facet:" + name },
+              waitUntil() {},
+              abort() {},
+              blockConcurrencyWhile: (fn: () => any) => {
+                const p = (async () => fn())();
+                blocks.push(p.catch(() => {}));
+                return p;
+              }
+            };
+            const obj = new mod[cls](ctx, env);
+            await Promise.all(blocks);
+            return obj;
           })();
           entry = { inst, life };
           running.set(name, entry);
