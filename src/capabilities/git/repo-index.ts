@@ -1,4 +1,4 @@
-// The names of a company's repos in D1 (company_repo, migrations/0096), so
+// The names of a company's repos in D1 (company_repo, migrations/0097), so
 // /dashboard lists every company's repos in its one company read
 // (overview.ts) without a company DO call. The repos stay in the DO
 // (repos.ts); the DO writes its whole list here after any request that may
