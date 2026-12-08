@@ -1,0 +1,566 @@
+// An app moves to another company of the same owner (the move tool,
+// mcp-move.ts, drives it: this is each company DO's half). Nothing is lost:
+// everything is copied into the new company and checked there before the
+// old company lets the app go, and then it goes to the old company's trash
+// (7 days), not away.
+//
+// What moves: the app row (a new incarnation there, so the new company's
+// AppHosts start empty), every version with its files (preview, live and
+// the rollback history), the documents of its folder, the secrets its
+// versions list (sealed for the new company inside this DO: a value never
+// leaves the two company DOs), the sign-ups saved for it, its analytics,
+// its Durable Objects' data (each object's SQL tables and key-value keys,
+// KV namespaces included, by the wrapper's move operations: app-runtime.ts
+// MOVE_OPS_JS) and its files (R2, also its R2 buckets: files.ts
+// copyAppFilesPage). Crons, vars, the KV/R2 bindings and the email, sign-in
+// and payment settings are part of the versions' files.
+//
+// The order (mcp-move.ts): plan and checks on both sides; the new app made,
+// turned off ("move"); rows, secrets and a first pass of the files copied;
+// the old app's objects frozen read-only (AppHost.freeze: requests still
+// read, writes fail, alarms and crons wait); each object copied page by
+// page and its counts checked (rows and bytes per table, keys); the files
+// again (what changed meanwhile); the new app turned on, its addresses
+// moved (withDomains), the old app to the trash. Any failure before the
+// switch: the new company's copy is deleted again (abort) and the old app
+// unfrozen: as before.
+import { MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode, type Tier } from "./app-serve";
+import type { AppHostStub } from "./app-host";
+import { hostOp } from "./app-host";
+import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./app-runtime";
+import { open, seal, MAX_SECRETS } from "../../platform/secrets";
+import { addTrash, inTrash, trashDocuments } from "../../platform/trash";
+import { ensureAnalytics } from "../analytics/analytics";
+import { STATIC_SIGNUP_SQL } from "./static-signups";
+
+/** What a move may take at once: the objects' data (their last reported
+ *  sizes), objects, a page between the DOs, the freeze. */
+export const MOVE_LIMITS = {
+  objectBytes: 200 * 1024 * 1024,
+  objects: 200,
+  pageBytes: 2_000_000,
+  rowsPage: 200,
+  freezeMs: 10 * 60_000
+};
+
+/** The app's tables that move with it (company DO), with the column that
+ *  names the app; their rows are copied as they are (document: by folder). */
+const ROW_TABLES = ["app_version", "app_file", "document", "static_signup", "an_day", "an_dim"] as const;
+type RowTable = (typeof ROW_TABLES)[number];
+
+interface MoveAppRow {
+  name: string;
+  folder: string;
+  kind: string;
+  created_at: string;
+  preview_version: string | null;
+  production_version: string | null;
+  disabled_at: string | null;
+  disabled_reason: string | null;
+  disabled_by: string | null;
+  facet_key: string | null;
+  [k: string]: unknown;
+}
+interface MoveVersionRow {
+  id: string;
+  app: string;
+  env: AppEnv;
+  kind: string;
+  source_version: string | null;
+  [k: string]: unknown;
+}
+
+/** What CompanyApps lends the move (its own private parts). */
+export interface MovePort {
+  sql: any;
+  env: any;
+  companyId(): Promise<string>;
+  authSecret(): string;
+  tier(): Promise<Tier>;
+  app(name: string): MoveAppRow | undefined;
+  version(id: string | null): MoveVersionRow | undefined;
+  classesOf(v: MoveVersionRow): string[];
+  secretsOf(v: MoveVersionRow): string[];
+  cronsOf(v: MoveVersionRow): string[];
+  settingsOf(v: MoveVersionRow): { payments: boolean; email: boolean; auth: boolean };
+  specFor(a: MoveAppRow, env: AppEnv, v: MoveVersionRow, cls: string, name: string): Promise<HostSpec>;
+  codeFor(a: MoveAppRow, env: AppEnv, v: MoveVersionRow): Promise<SandboxCode>;
+  host(a: MoveAppRow, env: AppEnv, companyId: string, cls: string, name: string): AppHostStub;
+  maxApps(tier: Tier): number;
+  freeFacetKey(name: string): string | null;
+  objectsFull(tier: Tier): boolean;
+  objectLimit(tier: Tier): number;
+  takeOut(a: MoveAppRow): void;
+  removeAppData(a: MoveAppRow): void;
+  afterEnable(name: string): void;
+  scriptBusy(name: string): boolean;
+  filesCleanupPending(name: string): Promise<boolean>;
+  mainApp: string;
+}
+
+export interface MoveObject {
+  env: AppEnv;
+  cls: string;
+  name: string;
+  bytes: number;
+}
+
+export interface MoveOutPlan {
+  name: string;
+  folder: string;
+  incarnation: string;
+  /** Worker code in a version (needs the plan in the new company) */
+  worker: boolean;
+  live: boolean;
+  preview: boolean;
+  versions: number;
+  objects: MoveObject[];
+  /** Objects whose class the version no longer exports: they stay behind */
+  orphans: MoveObject[];
+  objectBytes: number;
+  secrets: string[];
+  crons: string[];
+  documents: number;
+  /** Another app of this company uses the same folder: its documents are
+   *  copied, and stay here too */
+  folderShared: boolean;
+  signups: number;
+  payments: boolean;
+  email: boolean;
+  auth: boolean;
+  /** Turned off by the founder: it moves turned off */
+  off: boolean;
+  /** Repos of this company that mirror the app's folder (they stay) */
+  repos: string[];
+}
+
+type Err = { error: string };
+const err = (error: string): Err => ({ error });
+
+/** The source company's half. */
+export class MoveOut {
+  /** Apps on their way out: name -> until (ms). Deploys, scripts and new
+   *  objects wait (refused) meanwhile. */
+  readonly moving = new Map<string, number>();
+  constructor(private p: MovePort) {}
+
+  isMoving(name: string): boolean {
+    const until = this.moving.get(name);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    this.moving.delete(name);
+    return false;
+  }
+
+  private objectsOf(a: MoveAppRow): { objects: MoveObject[]; orphans: MoveObject[] } {
+    const rows = [...this.p.sql.exec("SELECT env, cls, name, bytes FROM app_object WHERE app = ? AND incarnation = ? ORDER BY env, cls, name", a.name, a.created_at)] as any[];
+    const objects: MoveObject[] = [];
+    const orphans: MoveObject[] = [];
+    for (const r of rows) {
+      const env: AppEnv = r.env === "preview" ? "preview" : "production";
+      const v = this.p.version(env === "preview" ? a.preview_version : a.production_version);
+      const o = { env, cls: String(r.cls), name: String(r.name), bytes: Number(r.bytes) || 0 };
+      (v && v.kind === "worker" && this.p.classesOf(v).includes(o.cls) ? objects : orphans).push(o);
+    }
+    return { objects, orphans };
+  }
+
+  private versionsOf(name: string): MoveVersionRow[] {
+    return [...this.p.sql.exec("SELECT * FROM app_version WHERE app = ? ORDER BY created_at", name)] as MoveVersionRow[];
+  }
+
+  /** What would move, or why it can't. */
+  plan(name: string): MoveOutPlan | Err {
+    if (name === this.p.mainApp) return err(`"${name}" is the company's website: it can't move to another company. Move its domain instead (kind "domain"), or deploy a website there from the same files.`);
+    const a = this.p.app(name);
+    if (!a) {
+      const t = inTrash(this.p.sql, "app", name);
+      return err(t ? `${name} is in the trash (id ${t.id}): restoreFromTrash it first.` : `No app named "${name}" here (listApps).`);
+    }
+    if (a.disabled_at && a.disabled_by !== "founder") return err(`${name} was turned off by OpenPolsia${a.disabled_reason ? ` (${a.disabled_reason})` : ""}: it can't move. Write to support.`);
+    if (this.p.scriptBusy(name)) return err(`A script runs on ${name} right now: move it after the script is done.`);
+    const versions = this.versionsOf(name);
+    const { objects, orphans } = this.objectsOf(a);
+    const secrets = new Set<string>();
+    let worker = false;
+    let payments = false,
+      email = false,
+      auth = false;
+    for (const v of versions) {
+      if (v.kind === "worker") worker = true;
+      for (const s of this.p.secretsOf(v)) secrets.add(s);
+      const st = this.p.settingsOf(v);
+      payments ||= st.payments;
+      email ||= st.email;
+      auth ||= st.auth;
+    }
+    const live = this.p.version(a.production_version);
+    const prefix = a.folder + "/";
+    const documents = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
+    const folderShared = ([...this.p.sql.exec("SELECT folder FROM app WHERE name != ?", name)] as { folder: string }[]).some(
+      (o) => o.folder === a.folder || o.folder.startsWith(prefix) || a.folder.startsWith(o.folder + "/")
+    );
+    let signups = 0;
+    try {
+      signups = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM static_signup WHERE app = ?", name)][0] as any).n) || 0;
+    } catch {}
+    let repos: string[] = [];
+    try {
+      repos = ([...this.p.sql.exec("SELECT name, folder FROM repo ORDER BY name")] as { name: string; folder: string }[])
+        .filter((r) => r.folder && (r.folder === a.folder || r.folder.startsWith(prefix) || a.folder.startsWith(r.folder + "/")))
+        .map((r) => r.name);
+    } catch {}
+    return {
+      name,
+      folder: a.folder,
+      incarnation: a.created_at,
+      worker,
+      live: !!a.production_version,
+      preview: !!a.preview_version,
+      versions: versions.length,
+      objects,
+      orphans,
+      objectBytes: objects.reduce((n, o) => n + o.bytes, 0),
+      secrets: [...secrets].sort(),
+      crons: live ? this.p.cronsOf(live) : [],
+      documents,
+      folderShared,
+      signups,
+      payments,
+      email,
+      auth,
+      off: !!a.disabled_at,
+      repos
+    };
+  }
+
+  /** The app row and one page of its rows (versions, files, documents,
+   *  sign-ups, analytics), as JSON text. cursor: [table index, rowid]. */
+  rowsPage(name: string, incarnation: string, cursor: [number, number] | null): string | Err {
+    const a = this.p.app(name);
+    if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
+    let [t, after] = cursor || [0, 0];
+    const out: { app?: MoveAppRow; rows: { table: RowTable; rows: Record<string, unknown>[] }[]; cursor: [number, number] | null } = { rows: [], cursor: null };
+    if (!cursor) out.app = a;
+    let bytes = 0;
+    const prefix = a.folder + "/";
+    while (t < ROW_TABLES.length && bytes < MOVE_LIMITS.pageBytes) {
+      const table = ROW_TABLES[t];
+      const where =
+        table === "app_file"
+          ? "version_id IN (SELECT id FROM app_version WHERE app = ?1)"
+          : table === "document"
+            ? "substr(title, 1, ?2) = ?3"
+            : "app = ?1";
+      let list: any[] = [];
+      try {
+        list = [...this.p.sql.exec(`SELECT rowid AS _move_rid, * FROM ${table} WHERE ${where} AND rowid > ?4 ORDER BY rowid LIMIT ${MOVE_LIMITS.rowsPage}`, name, prefix.length, prefix, after)];
+      } catch {
+        // A table this company doesn't have yet (analytics): nothing to move
+        list = [];
+      }
+      const page: Record<string, unknown>[] = [];
+      for (const r of list) {
+        const { _move_rid, ...row } = r;
+        page.push(row);
+        after = Number(_move_rid);
+        bytes += JSON.stringify(row).length;
+        if (bytes >= MOVE_LIMITS.pageBytes) break;
+      }
+      if (page.length) out.rows.push({ table, rows: page });
+      if (list.length < MOVE_LIMITS.rowsPage && page.length === list.length) {
+        t++;
+        after = 0;
+      }
+    }
+    out.cursor = t < ROW_TABLES.length ? [t, after] : null;
+    return JSON.stringify(out);
+  }
+
+  /** The secrets the app's versions list, sealed for the new company
+   *  (never in the clear outside this DO). Missing ones are named. */
+  async secrets(names: string[], toCompanyId: string): Promise<{ sealed: { name: string; sealed: string }[]; missing: string[] } | Err> {
+    const secret = this.p.authSecret();
+    if (!secret) return err("Secrets aren't available right now.");
+    const companyId = await this.p.companyId();
+    const sealed: { name: string; sealed: string }[] = [];
+    const missing: string[] = [];
+    for (const name of names) {
+      const r = [...this.p.sql.exec("SELECT value_enc FROM company_secret WHERE name = ?", name)][0] as { value_enc: string } | undefined;
+      const value = r ? await open(secret, companyId, name, String(r.value_enc)) : null;
+      if (value === null) missing.push(name);
+      else sealed.push({ name, sealed: await seal(secret, toCompanyId, name, value) });
+    }
+    return { sealed, missing };
+  }
+
+  /** Freeze the app's objects (read-only) for the copy, and hold deploys,
+   *  scripts and new objects. Unfrozen again when one can't be frozen. */
+  async freeze(name: string, incarnation: string): Promise<{ ok: true; objects: number; waitedMs: number } | Err> {
+    const a = this.p.app(name);
+    if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
+    this.moving.set(name, Date.now() + MOVE_LIMITS.freezeMs);
+    const companyId = await this.p.companyId();
+    const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
+    let waitedMs = 0;
+    const results = await Promise.all(rows.map((r) => this.p.host(a, r.env, companyId, String(r.cls), String(r.name)).freeze(a.created_at, MOVE_LIMITS.freezeMs).catch((e) => ({ error: String((e as Error)?.message || e) }))));
+    const bad = results.find((r) => "error" in r) as Err | undefined;
+    for (const r of results) if ("waitedMs" in r) waitedMs = Math.max(waitedMs, r.waitedMs);
+    if (bad) {
+      await this.unfreeze(name);
+      return err(`Couldn't freeze ${name}'s data for the copy: ${bad.error.slice(0, 200)} Nothing moved; try again in a minute.`);
+    }
+    return { ok: true, objects: rows.length, waitedMs };
+  }
+
+  /** Writes work again (the move stopped, or is done). */
+  async unfreeze(name: string, row?: MoveAppRow): Promise<void> {
+    this.moving.delete(name);
+    const a = row || this.p.app(name);
+    if (!a) return;
+    const companyId = await this.p.companyId();
+    const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
+    await Promise.all(rows.map((r) => this.p.host(a, r.env, companyId, String(r.cls), String(r.name)).unfreeze().catch(() => {})));
+  }
+
+  /** One operation on one of the app's objects here (counts or a page of
+   *  the export), as the object's JSON answer. */
+  async objectOp(name: string, incarnation: string, o: { env: AppEnv; cls: string; name: string }, op: "counts" | "export", cursor: unknown): Promise<string | Err> {
+    const a = this.p.app(name);
+    if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
+    if (!this.isMoving(name)) return err(`${name} isn't frozen for a move (it took too long): try again.`);
+    const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
+    if (!v) return err(`${name} has no ${o.env} version.`);
+    return objectRequest(this.p, a, v, o, op === "counts" ? MOVE_COUNTS_OP : MOVE_EXPORT_OP, op === "counts" ? {} : { cursor, maxBytes: MOVE_LIMITS.pageBytes });
+  }
+
+  /** The switch, on this side: the app goes to the trash (as deleteApp,
+   *  with where it went), its folder's documents too unless another app
+   *  uses them. The trash keeps everything 7 days. */
+  async finish(
+    name: string,
+    incarnation: string,
+    to: { slug: string; name: string },
+    signupsAfter: number
+  ): Promise<{ trashId: string; documentsTrashId?: string; lateRows: string } | Err> {
+    const a = this.p.app(name);
+    if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
+    const plan = this.plan(name);
+    this.p.takeOut(a);
+    const item = addTrash(this.p.sql, { kind: "app", name, data: { row: a, liveUrl: null, movedTo: to.slug }, by: "move" });
+    // Sign-ups saved after its rows were copied (none come after this: the
+    // app is out), for the new company too
+    let late: Record<string, unknown>[] = [];
+    try {
+      late = [...this.p.sql.exec("SELECT * FROM static_signup WHERE app = ? AND id > ? ORDER BY id", name, signupsAfter)] as Record<string, unknown>[];
+    } catch {}
+    // Its objects (stopped by takeOut) write again only for a restore from the trash
+    await this.unfreeze(name, a);
+    let documentsTrashId: string | undefined;
+    if (!("error" in plan) && plan.documents && !plan.folderShared) {
+      const d = trashDocuments(this.p.sql, { folder: a.folder }, "move", { name: `${a.folder}/ (moved to ${to.name})` });
+      if (!("error" in d)) documentsTrashId = d.trashed[0]?.id;
+    }
+    return { trashId: item.id, ...(documentsTrashId ? { documentsTrashId } : {}), lateRows: JSON.stringify({ rows: late.length ? [{ table: "static_signup", rows: late }] : [] }) };
+  }
+}
+
+/** One internal operation on an object's AppHost (with the version's code,
+ *  so a turned-off app's objects answer too), as the JSON text. */
+async function objectRequest(p: MovePort, a: MoveAppRow, v: MoveVersionRow, o: { env: AppEnv; cls: string; name: string }, op: string, body: unknown): Promise<string | Err> {
+  const companyId = await p.companyId();
+  const spec = await p.specFor(a, o.env, v, o.cls, o.name);
+  const code = await p.codeFor(a, o.env, v);
+  const req = new Request("https://openpolsia.internal/__openpolsia/move", {
+    method: "POST",
+    headers: { [OP_HEADER]: op, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const res = await hostOp(p.host(a, o.env, companyId, o.cls, o.name), spec, req, { code });
+  const text = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {}
+  if (!parsed || parsed.ok !== true) {
+    const why = parsed?.error ? String(parsed.error) : `HTTP ${res.status} ${text.slice(0, 200)}`;
+    return err(`${o.cls} "${o.name}" (${o.env}): ${why.replace(/^NO_MOVE: /, "").slice(0, 400)}`);
+  }
+  return text;
+}
+
+/** The target company's half. */
+export class MoveIn {
+  constructor(private p: MovePort) {}
+
+  /** Whether the app can come here: a free name (no app, nothing in the
+   *  trash under it, no documents in its folder), the plan and the limits,
+   *  and no secret of the same name with another value. */
+  async check(plan: MoveOutPlan, sealed: { name: string; sealed: string }[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
+    const name = plan.name;
+    if (this.p.app(name)) return err(`The target company already has an app named "${name}". Moves never rename: delete or rename that one there first, or move into another company.`);
+    const t = inTrash(this.p.sql, "app", name);
+    if (t) return err(`An app named "${name}" is in the target company's trash (until ${t.purge_at.slice(0, 10)}). Restore and delete it for good there, or wait until it is purged.`);
+    if (await this.p.filesCleanupPending(name)) return err(`The files of an earlier app named "${name}" are still being deleted in the target company. Try again in a few minutes.`);
+    const prefix = plan.folder + "/";
+    const docs = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
+    if (docs) return err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`);
+    const tier = await this.p.tier();
+    if (plan.worker && tier !== "paid") return err(`${name} runs worker code, which needs the plan in the target company (it is on the free plan). Activate it there first (activateCompany), then move.`);
+    const count = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", this.p.mainApp)][0] as any).n) || 0;
+    const max = this.p.maxApps(tier);
+    if (count >= max) return err(`The target company has ${count} apps, its plan's most (${max}). Delete one there first.`);
+    const extra = plan.objects.filter((o) => !(o.cls === MAIN_CLASS && o.name === MAIN_OBJECT)).length;
+    if (extra) {
+      const have = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE NOT (cls = ? AND name = ?)", MAIN_CLASS, MAIN_OBJECT)][0] as any).n) || 0;
+      if (have + extra > this.p.objectLimit(tier)) return err(`The target company would have more than ${this.p.objectLimit(tier)} Durable Objects. Delete data there first.`);
+      if (this.p.objectsFull(tier)) return err("The target company's Durable Objects are full. Delete data there first.");
+    }
+    const secret = this.p.authSecret();
+    const companyId = await this.p.companyId();
+    const secretsNew: string[] = [];
+    const secretsSame: string[] = [];
+    for (const s of sealed) {
+      const r = [...this.p.sql.exec("SELECT value_enc FROM company_secret WHERE name = ?", s.name)][0] as { value_enc: string } | undefined;
+      if (!r) {
+        secretsNew.push(s.name);
+        continue;
+      }
+      const [mine, theirs] = await Promise.all([open(secret, companyId, s.name, String(r.value_enc)), open(secret, companyId, s.name, s.sealed)]);
+      if (mine === null || theirs === null || mine !== theirs) {
+        return err(`The target company has a secret ${s.name} with another value. Secrets are never overwritten by a move: give one of them another name (and the app's openpolsia.json), or delete it there (deleteSecret) if it is unused.`);
+      }
+      secretsSame.push(s.name);
+    }
+    const secretsHere = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n) || 0;
+    if (secretsHere + secretsNew.length > MAX_SECRETS) return err(`The target company would have more than ${MAX_SECRETS} secrets. Delete unused ones there first.`);
+    return { ok: true, secretsNew, secretsSame };
+  }
+
+  /** The app's row here, turned off until the switch; a new incarnation
+   *  (its objects here start empty). */
+  async begin(app: MoveAppRow, incarnation: string): Promise<{ ok: true } | Err> {
+    if (this.p.app(app.name)) return err(`The target company has an app named "${app.name}" now.`);
+    const have = new Set<string>(this.p.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
+    const row: Record<string, unknown> = {
+      ...app,
+      created_at: incarnation,
+      facet_key: this.p.freeFacetKey(app.name),
+      disabled_at: new Date().toISOString(),
+      disabled_reason: "Moving here from another company",
+      disabled_by: "move",
+      last_error: null,
+      last_error_at: null,
+      last_error_env: null,
+      db_bytes_preview: 0,
+      db_bytes_production: 0,
+      auth_epoch_preview: 0,
+      auth_epoch_production: 0
+    };
+    const cols = Object.keys(row).filter((c) => have.has(c));
+    this.p.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row[c] ?? null) as any));
+    return { ok: true };
+  }
+
+  /** One page of rows (rowsPage's JSON text). Documents get new ids
+   *  (returned, for an abort). */
+  rows(name: string, text: string, late = false): { ok: true; documents: string[] } | Err {
+    const a = this.p.app(name);
+    // late: the sign-ups saved in the old company during the copy, after the switch
+    if (!a || (!late && a.disabled_by !== "move")) return err(`${name} isn't being moved here.`);
+    let page: { rows: { table: RowTable; rows: Record<string, unknown>[] }[] };
+    try {
+      page = JSON.parse(text);
+    } catch {
+      return err("A page of the move couldn't be read.");
+    }
+    if (late && page.rows.some((g) => g.table !== "static_signup")) return err("Only sign-ups come late.");
+    if (page.rows.some((g) => g.table === "an_day" || g.table === "an_dim")) {
+      try {
+        ensureAnalytics(this.p.sql);
+      } catch {}
+    }
+    // Made on a company's first sign-up
+    if (page.rows.some((g) => g.table === "static_signup")) for (const q of STATIC_SIGNUP_SQL) this.p.sql.exec(q);
+    const documents: string[] = [];
+    const prefix = a.folder + "/";
+    for (const g of page.rows || []) {
+      if (!(ROW_TABLES as readonly string[]).includes(g.table)) return err(`Unknown table ${String(g.table).slice(0, 40)}.`);
+      const have = new Set<string>(this.p.sql.exec(`SELECT * FROM ${g.table} LIMIT 0`).columnNames || []);
+      for (const r of g.rows) {
+        const row: Record<string, unknown> = { ...r };
+        if (g.table === "app_version" || g.table === "static_signup" || g.table === "an_day" || g.table === "an_dim") row.app = name;
+        if (g.table === "static_signup") delete row.id;
+        if (g.table === "document") {
+          if (typeof row.title !== "string" || !row.title.startsWith(prefix)) continue;
+          row.id = crypto.randomUUID();
+          documents.push(String(row.id));
+        }
+        const cols = Object.keys(row).filter((c) => have.has(c));
+        this.p.sql.exec(
+          `INSERT ${g.table === "an_day" || g.table === "an_dim" || g.table === "static_signup" ? "OR IGNORE " : ""}INTO ${g.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+          ...cols.map((c) => (row[c] ?? null) as any)
+        );
+      }
+    }
+    return { ok: true, documents };
+  }
+
+  /** The secrets, sealed for this company by the old one: new ones saved,
+   *  the same values left (check made sure no other value is overwritten). */
+  async secrets(sealed: { name: string; sealed: string }[]): Promise<{ ok: true; added: string[] } | Err> {
+    const secret = this.p.authSecret();
+    const companyId = await this.p.companyId();
+    const added: string[] = [];
+    const now = new Date().toISOString();
+    for (const s of sealed) {
+      if ((await open(secret, companyId, s.name, s.sealed)) === null) return err(`The secret ${s.name} couldn't be read here.`);
+      const r = [...this.p.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", s.name)][0];
+      if (r) continue;
+      this.p.sql.exec("INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?)", s.name, s.sealed, now, now);
+      added.push(s.name);
+    }
+    return { ok: true, added };
+  }
+
+  /** One import phase on one of the new app's objects here. */
+  async objectOp(name: string, o: { env: AppEnv; cls: string; name: string }, body: Record<string, unknown>): Promise<string | Err> {
+    const a = this.p.app(name);
+    if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
+    const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
+    if (!v) return err(`${name} has no ${o.env} version here.`);
+    return objectRequest(this.p, a, v, o, MOVE_IMPORT_OP, body);
+  }
+
+  /** The copy is in: the objects start again from their data (their
+   *  constructors run again), the app turns on (unless it came turned off:
+   *  then it stays off, the founder's), its crons are scheduled. */
+  async enable(name: string, off: boolean): Promise<{ ok: true } | Err> {
+    const a = this.p.app(name);
+    if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
+    const companyId = await this.p.companyId();
+    const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
+    await Promise.all(rows.map((r) => this.p.host(a, r.env, companyId, String(r.cls), String(r.name)).abortApp("The app moved here.").catch(() => {})));
+    if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
+    else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);
+    this.p.afterEnable(name);
+    return { ok: true };
+  }
+
+  /** The move stopped before the switch: everything it put here goes
+   *  (the app, its versions, objects and their data, the documents and
+   *  secrets it added). Only an app still marked as moving. */
+  abort(name: string, o: { documents?: string[]; secrets?: string[] }): { ok: true } {
+    const a = this.p.app(name);
+    if (a && a.disabled_by === "move") {
+      this.p.removeAppData(a);
+      try {
+        this.p.sql.exec("DELETE FROM an_day WHERE app = ?", name);
+        this.p.sql.exec("DELETE FROM an_dim WHERE app = ?", name);
+      } catch {}
+    }
+    for (const id of o.documents || []) this.p.sql.exec("DELETE FROM document WHERE id = ?", id);
+    for (const s of o.secrets || []) this.p.sql.exec("DELETE FROM company_secret WHERE name = ?", s);
+    return { ok: true };
+  }
+}

@@ -50,6 +50,7 @@ import { colleagueCards, colleagueDecide, colleaguePost, type ColleaguePost } fr
 import { docImage } from "../capabilities/social/social-meta";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
+import { runMoveStep } from "./move-steps";
 import { stripeCardActions, askApproval, appRuleCard } from "../capabilities/payments/stripe-tools";
 import { adsCardActions } from "../capabilities/ads/ads-tools";
 import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
@@ -844,6 +845,42 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     const d = docImage(this.ctx.storage.sql, String(path));
     return d ? { contentType: d.contentType, base64: d.base64 } : null;
+  }
+
+  /** A move between two companies of the same owner (mcp-move.ts, the
+   *  worker drives it; app-move.ts, repos.ts): one step on this company's
+   *  side. companyId must be this DO's own (a step meant for another
+   *  company stops here). */
+  async moveStep(companyId: string, step: string, a: Record<string, any>): Promise<unknown> {
+    await this.ensureInit();
+    const own = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!own || own !== companyId) return { error: "This step is for another company." };
+    const apps = this.apps;
+    const { out, changed } = await runMoveStep(
+      {
+        apps,
+        env: this.env,
+        companyId: own,
+        repoCtx: async (): Promise<RepoCtx> => ({
+          sql: this.ctx.storage.sql,
+          db: this.env.DB,
+          artifacts: this.env.ARTIFACTS,
+          companyId: own,
+          companySlug: (await this.storedSlug()) || "unknown",
+          paidSubscriber: (await apps.tier()) === "paid",
+          authSecret: this.env.BETTER_AUTH_SECRET,
+          env: this.env
+        })
+      },
+      String(step),
+      a && typeof a === "object" ? a : {}
+    );
+    if (changed) {
+      // What the dashboards and the repo index show changed
+      this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));
+      this.onTaskData("apps");
+    }
+    return out;
   }
 
   async mcpAccountNote(what: string, actor?: string): Promise<void> {

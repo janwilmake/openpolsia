@@ -30,7 +30,7 @@ One question, then build. Ask which one fits:
 - **I already have a business.** What they sell and its website, if there is one. Don't invent a new business: you grow the one they have.
 - **Surprise me.** Ask for a link about them (a profile or personal site) or their skills and interests. Many people share a name: only use facts from sources that clearly belong to this person (the same email, username or a linked profile), never guess where they live or what they do, and say which source you used. If you can't find them with confidence, work from what they told you and say so. Pick one business that fits them and say it in three lines.
 
-Then `createCompany`: method "idea", "existing" or "surprise", with the founder's own words. Only when this business has no company yet.
+Then `createCompany`: method "idea", "existing" or "surprise", with the founder's own words. Only when this business has no company yet. A project that grew inside another company of theirs (an app, its repo, a domain) gets its own company with `createCompany`, then `move` brings each piece over with its data, one at a time (a dry run first says what moves and what stays).
 
 The business is for someone else (a client, a friend, the person they are meeting): also follow for-someone-else.md (in this skill). It says what to leave out and how to hand it over.
 

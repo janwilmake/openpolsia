@@ -470,7 +470,18 @@ export async function importRepo(
 
 async function importInto(
   ctx: RepoCtx,
-  o: { name: string; artifactName: string; base: string | null; bundle: string; fetcher: typeof fetch }
+  o: {
+    name: string;
+    artifactName: string;
+    base: string | null;
+    bundle: string;
+    fetcher: typeof fetch;
+    /** A move's copy (copyRepoFrom): after the push, every ref here must
+     *  point where it points in the original, else nothing is kept */
+    verify?: boolean;
+    /** A move's copy: the original's public flag */
+    public?: boolean;
+  }
 ): Promise<ImportResult | Err> {
   const { name, artifactName, base, bundle, fetcher } = o;
   const artifacts = ctx.artifacts!;
@@ -520,11 +531,17 @@ async function importInto(
         caps,
         IMPORT_LIMITS.timeoutMs
       );
+      if (o.verify) {
+        const { refs: now } = await advertisedRefs(target);
+        const differ = source.refs.filter((r) => now.get(r.name) !== r.sha);
+        if (differ.length) throw new ImportError(`The copy doesn't match the original (${differ.length} of ${source.refs.length} branches and tags differ).`);
+      }
     } finally {
       // The initial token (write, 24 h) was only for this push
       await withRepo(artifacts, artifactName, (r) => r.revokeToken(made.token)).catch((e) => console.log("import token revoke failed", errText(e)));
     }
     ctx.sql.exec("UPDATE repo SET remote = ?, branch = ?, docs_commit = '' WHERE name = ?", made.remote, branch, name);
+    if (o.public !== undefined) ctx.sql.exec("UPDATE repo SET public = ? WHERE name = ?", o.public ? 1 : 0, name);
     // The import is done: reading it back may fail (then the pages read it later)
     let row: RepoRow | undefined;
     try {
@@ -559,6 +576,78 @@ async function importInto(
     if (e instanceof ImportError || e instanceof FilesError) return fail(e.message);
     return fail("Import failed: " + errText(e));
   }
+}
+
+// ---------- A move to another company (mcp-move.ts) ----------
+
+/** The source side: the repo's row and a read token (1 hour) on its whole
+ *  history, for the new company's copy. The token never leaves the
+ *  platform (the worker hands it from this DO to the other); repoMoveDone
+ *  revokes it. */
+export async function repoMoveSource(
+  ctx: RepoCtx,
+  rawName: string
+): Promise<{ name: string; folder: string; public: boolean; empty: boolean; remote: string; secret: string; tokenId: string; artifactName: string } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const row = getRow(ctx.sql, normalizeRepoName(rawName) || String(rawName || ""));
+  if (!row) {
+    const t = inTrash(ctx.sql, "repo", normalizeRepoName(rawName));
+    return fail(t ? `${t.name} is in the trash (id ${t.id}): restoreFromTrash it first.` : `No repo named "${rawName}" here (listRepos).`);
+  }
+  try {
+    const token = await withRepo(ctx.artifacts, row.artifact_name, (r) => r.createToken("read", 3600));
+    const remote = row.remote || (await withRepo(ctx.artifacts, row.artifact_name, (r) => r.info())).remote;
+    let empty = !row.last_commit;
+    if (empty) empty = !(await withRepo(ctx.artifacts, row.artifact_name, (r) => r.info())).lastPushAt;
+    return {
+      name: row.name,
+      folder: row.folder,
+      public: Number(row.public) === 1,
+      empty,
+      remote,
+      secret: token.plaintext.split("?expires=")[0],
+      tokenId: token.id,
+      artifactName: row.artifact_name
+    };
+  } catch (e) {
+    return fail("Couldn't read the repo for the move: " + errText(e));
+  }
+}
+
+/** The target side: a new repo with the original's whole history (every
+ *  branch and tag, checked ref by ref after the push), its folder and
+ *  public flag. Nothing is kept when it fails. */
+export async function copyRepoFrom(
+  ctx: RepoCtx,
+  input: { name: string; folder: string; public: boolean; empty: boolean; remote: string; secret: string },
+  fetcher: typeof fetch = (i, init) => fetch(i, init)
+): Promise<{ repo: RepoView; branches: number; tags: number; commits: number } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  if (input.empty) {
+    const made = await createRepo(ctx, { name: input.name, folder: input.folder });
+    if ("error" in made) return made;
+    if (input.public) ctx.sql.exec("UPDATE repo SET public = 1 WHERE name = ?", made.repo.name);
+    return { repo: listRepos(ctx.sql).find((r) => r.name === made.repo.name)!, branches: 0, tags: 0, commits: 0 };
+  }
+  const auth = "Basic " + btoa("x:" + input.secret);
+  const authed: typeof fetch = (i, init) => fetcher(i, { ...init, headers: { ...((init?.headers as Record<string, string>) || {}), Authorization: auth } });
+  const placed = reserveRow(ctx, input.name, input.folder);
+  if ("error" in placed) return placed;
+  const out = await serialized(placed.artifactName, () =>
+    importInto(ctx, { name: placed.name, artifactName: placed.artifactName, base: input.remote.replace(/\/+$/, ""), bundle: "", fetcher: authed, verify: true, public: input.public })
+  );
+  if ("error" in out) return out;
+  return { repo: out.repo, branches: out.branches, tags: out.tags, commits: out.commits };
+}
+
+/** The source side after the copy: the read token revoked, and with
+ *  trash, the repo to the trash (its history kept 7 days there). */
+export async function repoMoveDone(ctx: RepoCtx, input: { name: string; tokenId: string; artifactName: string; trash: boolean; movedTo?: string }): Promise<{ trashId?: string } | Err> {
+  if (ctx.artifacts) await withRepo(ctx.artifacts, input.artifactName, (r) => r.revokeToken(input.tokenId)).catch((e) => console.log("move token revoke failed", errText(e)));
+  if (!input.trash) return {};
+  const t = await trashRepo(ctx, { repo: input.name }, "move");
+  if ("error" in t) return { error: String(t.error) };
+  return { trashId: String(t.trashId) };
 }
 
 // ---------- Push links ----------

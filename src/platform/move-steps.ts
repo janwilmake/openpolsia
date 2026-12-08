@@ -1,0 +1,79 @@
+// One company's half of a move (the move tool, mcp-move.ts): the steps the
+// worker calls on each company DO (CompanyDO.moveStep), here apart so the
+// checks run them on fake companies (scripts/company-move-test.ts).
+import type { Env } from "./types";
+import type { CompanyApps } from "../capabilities/hosting/apps";
+import { repoMoveSource, copyRepoFrom, repoMoveDone, type RepoCtx } from "../capabilities/git/repos";
+import { appFilesSize, cleanupFiles, cleanupPrefix, copyAppFilesPage } from "../capabilities/files/files";
+
+export interface MoveStepDeps {
+  apps: CompanyApps;
+  env: Env;
+  /** This company's id */
+  companyId: string;
+  repoCtx: () => Promise<RepoCtx>;
+}
+
+/** Runs one step; `changed` says whether it changed what the company shows
+ *  (apps, repos), for the DO to refresh its dashboards. */
+export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<string, any>): Promise<{ out: unknown; changed: boolean }> {
+  const apps = d.apps;
+  const s = (v: unknown) => String(v ?? "");
+  const objectOf = (o: any) => ({ env: o?.env === "preview" ? ("preview" as const) : ("production" as const), cls: s(o?.cls), name: s(o?.name) });
+  const read = (out: unknown) => ({ out, changed: false });
+  const wrote = (out: unknown) => ({ out, changed: true });
+  switch (step) {
+    // An app leaves (app-move.ts MoveOut)
+    case "outPlan":
+      return read(apps.moveOut.plan(s(a.name)));
+    case "outRows":
+      return read(apps.moveOut.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null));
+    case "outSecrets":
+      return read(await apps.moveOut.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to)));
+    case "outFreeze":
+      return read(await apps.moveOut.freeze(s(a.name), s(a.incarnation)));
+    case "outUnfreeze":
+      await apps.moveOut.unfreeze(s(a.name));
+      return read({ ok: true });
+    case "outObject":
+      return read(await apps.moveOut.objectOp(s(a.name), s(a.incarnation), objectOf(a.object), a.op === "counts" ? "counts" : "export", a.cursor ?? null));
+    case "outFinish":
+      return wrote(await apps.moveOut.finish(s(a.name), s(a.incarnation), { slug: s(a.toSlug), name: s(a.toName) }, Number(a.signupsAfter) || 0));
+    // An app comes in (app-move.ts MoveIn)
+    case "inCheck":
+      return read(await apps.moveIn.check(a.plan, Array.isArray(a.sealed) ? a.sealed : []));
+    case "inBegin":
+      return wrote(await apps.moveIn.begin(a.app, s(a.incarnation)));
+    case "inRows":
+      return read(apps.moveIn.rows(s(a.name), s(a.text), a.late === true));
+    case "inSecrets":
+      return read(await apps.moveIn.secrets(Array.isArray(a.sealed) ? a.sealed : []));
+    case "inObject":
+      return read(await apps.moveIn.objectOp(s(a.name), objectOf(a.object), a.body && typeof a.body === "object" ? a.body : {}));
+    case "inEnable":
+      return wrote(await apps.moveIn.enable(s(a.name), a.off === true));
+    case "inAbort": {
+      const out = apps.moveIn.abort(s(a.name), { documents: Array.isArray(a.documents) ? a.documents.map(s) : [], secrets: Array.isArray(a.secrets) ? a.secrets.map(s) : [] });
+      // The files copied so far go too (queued: the cron finishes it)
+      if (a.files) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));
+      return wrote(out);
+    }
+    // The app's files (R2): its size, one page copied here from the old company
+    case "filesSize":
+      return read(await appFilesSize(d.env, d.companyId, s(a.name)));
+    case "filesPage":
+      return read(await copyAppFilesPage(d.env, { from: s(a.from), to: d.companyId, app: s(a.name), cursor: a.cursor ? s(a.cursor) : null, onlyChanged: a.onlyChanged === true }));
+    // The apps here and what they serve (a domain's move checks its target app)
+    case "appsState":
+      return read(apps.moveTargets((Array.isArray(a.names) ? a.names : []).map(s)));
+    // A repo (repos.ts)
+    case "repoSource":
+      return read(await repoMoveSource(await d.repoCtx(), s(a.name)));
+    case "repoCopy":
+      return wrote(await copyRepoFrom(await d.repoCtx(), { name: s(a.name), folder: s(a.folder), public: a.public === true, empty: a.empty === true, remote: s(a.remote), secret: s(a.secret) }));
+    case "repoDone":
+      return wrote(await repoMoveDone(await d.repoCtx(), { name: s(a.name), tokenId: s(a.tokenId), artifactName: s(a.artifactName), trash: a.trash === true }));
+    default:
+      return read({ error: `Unknown move step ${step.slice(0, 40)}.` });
+  }
+}

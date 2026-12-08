@@ -7,9 +7,10 @@
 import { reserveDailyLimit } from "../platform/caps";
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
-import { findCompany, notFound, type McpState } from "./mcp-account";
+import type { McpState } from "./mcp-account";
 import { addRecord, dnsOf, nextRenewalPriceCents, removeRecord, requestTransferOut, updateRecord, DOMAIN_SALES } from "../capabilities/domains/domain-sales";
-import { domainsPageUrl, listOwnerDomains, moveDomain, ownedReg, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
+import { domainsPageUrl, listOwnerDomains, ownedReg, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
+import { runMoveTool } from "./mcp-move";
 import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
 
@@ -21,7 +22,7 @@ export const DOMAINS_TOOL: McpToolDef = {
     `The domains bought (or moved) here, in every company the founder owns. "list": each domain, its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it. ` +
     `"dns" (domain): its DNS records with ids; records the platform needs (an app's address, the company's email: DKIM, SPF, MX) are marked neededFor and are never changed or deleted here. "addRecord" (domain, type A/AAAA/CNAME/TXT/MX, name: @ or a label, content, priority for MX, proxied), "updateRecord" (domain, id, the fields to change), "deleteRecord" (domain, id). ` +
     `"autoRenew" (domain, on): off = the founder cancels: the domain ends on its date and isn't renewed (website and email on it stop). On needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). ` +
-    `"move" (domain, company: another company of the founder's; app: put it on that app there): only when nothing of the old company runs on it (the answer lists what to remove). "transferOut" (domain): to another registrar: the auth code is emailed within 5 days (not in the first 60 days). ` +
+    `"move" (domain, company: another company of the founder's; app: the app there): as the move tool with kind "domain" (with every address on it, no downtime; use move for single addresses and for apps and repos). "transferOut" (domain): to another registrar: the auth code is emailed within 5 days (not in the first 60 days). ` +
     "Writes only on the founder's word. Buying a domain: checkDomain with a name. Putting an app on it: setupDomain.",
   inputSchema: {
     type: "object",
@@ -36,7 +37,7 @@ export const DOMAINS_TOOL: McpToolDef = {
       proxied: { type: "boolean", description: "A, AAAA, CNAME: through Cloudflare's proxy (default off)" },
       on: { type: "boolean", description: "autoRenew: true on, false off" },
       company: { type: "string", description: "Slug or id" },
-      app: { type: "string", description: "move: the app to put it on there (site is the website)" }
+      app: { type: "string", description: "move: the app there that its addresses serve (site is the website)" }
     },
     required: ["action"],
     additionalProperties: false
@@ -108,11 +109,9 @@ export async function runDomainsTool(env: Env, state: McpState, a: Record<string
       return result(r.ok ? { ...r, renewalPerYearUsd: nextRenewalPriceCents(row) / 100 } : { ...r, page: r.page ?? page });
     }
     case "move": {
+      // The move tool's domain kind (mcp-move.ts), from the domain's company
       if (typeof a.company !== "string" || !a.company) return fail("company: the company it goes to (slug or id; listCompanies)");
-      const to = await findCompany(env.DB, userId, a.company);
-      if (!to) return notFound(a.company);
-      if (to.role !== "owner") return fail(`Only to a company the founder owns: they are ${to.role} of ${to.name}.`);
-      return result(await moveDomain(env, { userId, row, to: { id: to.id, slug: to.slug, owner_id: to.owner_id }, app: a.app }));
+      return runMoveTool(env, state, { kind: "domain", name: row.domain, from: company.id, to: a.company, ...(typeof a.app === "string" && a.app ? { app: a.app } : {}) });
     }
     case "transferOut": {
       const u = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>();

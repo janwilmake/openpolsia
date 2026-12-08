@@ -1,0 +1,446 @@
+// The move tool: one domain, app or repo to another company of the same
+// owner, one at a time (they aren't always tied to one folder: an app, its
+// repo and its domains each move on their own). An account tool: it spans
+// two companies, so it runs here in the worker and drives each company DO's
+// half (CompanyDO.moveStep: app-move.ts, repos.ts) and the domain rows in D1
+// (domain-manage.ts planDomainMove, applyDomainMove).
+//
+// Rules for every kind: the founder owns both companies; a name that exists
+// in the target is refused (never renamed); nothing is lost: copied into
+// the target, checked there, only then taken out of the source (into its
+// trash for 7 days, so restoreFromTrash there undoes the source side); a
+// failure before the switch deletes the target's copy again and leaves the
+// source as it was. dryRun says what would move and what would stay. Each
+// move is recorded in both companies' activity (members activity) and
+// noted in their chats. Secret values never leave the company DOs (the
+// source seals them for the target).
+import type { Env } from "../platform/types";
+import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
+import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
+import { applyDomainMove, planDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { recordAudit, emailOf } from "../platform/audit";
+import { repoPageUrl } from "../capabilities/git/repos";
+import { brandOfHost } from "../platform/brand";
+import { MOVE_LIMITS, type MoveOutPlan } from "../capabilities/hosting/app-move";
+import { TRASH_DAYS } from "../platform/trash";
+
+const KINDS = ["domain", "app", "repo"] as const;
+type Kind = (typeof KINDS)[number];
+
+export const MOVE_TOOL: McpToolDef = {
+  name: "move",
+  description:
+    "Move one thing to another company the founder owns: a domain (or one app address on it), an app, or a repo. One at a time: an app, its repo and its domains each move on their own (the answer says what stays behind and the exact next call). " +
+    'Nothing is lost: it is copied into the target and checked there, then the source\'s copy goes to the source\'s trash (7 days). A name the target already has is refused, never renamed. dryRun: true lists what would move and what would stay; without it, it moves on the founder\'s word. ' +
+    'kind "domain" (name: example.com or app.example.com): the address keeps its certificate and DNS and serves the target\'s app from the next request (no downtime), so that app must serve there already (app: which one, default the same name); a domain bought here moves with every address on it, not while the company\'s email or "*" runs on it (the answer says what to do instead). ' +
+    'kind "app" (name: the app): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with its own domain needs withDomains: true (they move at the switch). Its users sign in again there; payments and email then run on the target company\'s setup. ' +
+    'kind "repo" (name: the repo): with its whole history, every branch and tag, and its public flag; its page and clone address change to the target\'s.',
+  inputSchema: {
+    type: "object",
+    properties: {
+      kind: { type: "string", enum: [...KINDS] },
+      name: { type: "string", description: "domain: example.com or app.example.com; app: the app's name; repo: the repo's name" },
+      from: { type: "string", description: "The company it is in (slug or id)" },
+      to: { type: "string", description: "The company it goes to (slug or id; the founder owns both)" },
+      app: { type: "string", description: "domain only: the app in the target that the address(es) serve (default: the app of the same name)" },
+      withDomains: { type: "boolean", description: "app only: its own domains move with it, at the switch" },
+      dryRun: { type: "boolean", description: "Only say what would move and what would stay" }
+    },
+    required: ["kind", "name", "from", "to"],
+    additionalProperties: false
+  }
+};
+
+const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
+const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
+
+type Step = (step: string, a?: Record<string, unknown>) => Promise<any>;
+/** One company DO's half of a move. */
+function stepsOf(env: Env, companyId: string): Step {
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as { moveStep(companyId: string, step: string, a: Record<string, unknown>): Promise<unknown> };
+  return (step, a = {}) => stub.moveStep(companyId, step, a) as Promise<any>;
+}
+const isErr = (v: unknown): v is { error: string } => !!v && typeof v === "object" && typeof (v as { error?: unknown }).error === "string";
+
+interface Ctx {
+  env: Env;
+  state: McpState;
+  from: McpCompany;
+  to: McpCompany;
+  name: string;
+  dryRun: boolean;
+}
+
+/** Recorded in both companies' activity and chats (not for a dry run). */
+async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
+  if (c.dryRun) return;
+  const db = c.env.DB;
+  const label = await emailOf(db, c.state.grant.user_id);
+  const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${ok ? "" : " (failed)"}`;
+  await Promise.all(
+    [c.from, c.to].map(async (co) => {
+      await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, action: "move", detail, ok });
+      if (!ok) return;
+      const stub = c.env.COMPANY_DO.get(c.env.COMPANY_DO.idFromName(co.id)) as unknown as { mcpAccountNote(what: string, actor?: string): Promise<void> };
+      await stub.mcpAccountNote(co.id === c.from.id ? `moved ${what} to ${c.to.name}` : `moved ${what} here from ${c.from.name}`, label || undefined).catch(() => {});
+    })
+  );
+}
+
+export async function runMoveTool(env: Env, state: McpState, a: Record<string, any>): Promise<McpCallAnswer> {
+  const userId = state.grant.user_id;
+  if (!KINDS.includes(a.kind)) return fail(`kind: ${KINDS.map((k) => `"${k}"`).join(", ")}`);
+  const kind = a.kind as Kind;
+  if (typeof a.name !== "string" || !a.name.trim()) return fail(kind === "domain" ? "name: e.g. example.com or app.example.com" : `name: the ${kind}'s name`);
+  if (typeof a.from !== "string" || !a.from || typeof a.to !== "string" || !a.to) return fail("from and to: the two companies (slug or id; listCompanies)");
+  if (a.app !== undefined && kind !== "domain") return fail('app is for kind "domain" only (the app the address goes to).');
+  if (a.withDomains !== undefined && kind !== "app") return fail('withDomains is for kind "app" only.');
+  const [from, to] = await Promise.all([findCompany(env.DB, userId, a.from), findCompany(env.DB, userId, a.to)]);
+  if (!from) return notFound(a.from);
+  if (!to) return notFound(a.to);
+  for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
+  if (from.id === to.id) return fail("from and to are the same company.");
+  const c: Ctx = { env, state, from, to, name: a.name.trim(), dryRun: a.dryRun === true };
+  let out: { ok: boolean; answer: McpCallAnswer; what: string };
+  try {
+    out = kind === "domain" ? await moveDomainKind(c, a.app) : kind === "repo" ? await moveRepoKind(c) : await moveAppKind(c, a.withDomains === true);
+  } catch (e) {
+    console.error("move failed", kind, String((e as Error)?.stack || e).slice(0, 500));
+    out = { ok: false, answer: fail(`The move stopped on an unexpected error: ${String((e as Error)?.message || e).slice(0, 200)}. Check both companies (listApps, listRepos, domains list) before trying again.`), what: `${kind} ${c.name}` };
+  }
+  await record(c, kind, out.ok, out.what);
+  return out.answer;
+}
+
+// ---------- Domain ----------
+
+async function moveDomainKind(c: Ctx, app: unknown): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
+  const dst = stepsOf(c.env, c.to.id);
+  const what = c.name.toLowerCase();
+  const plan = await planDomainMove(c.env.DB, {
+    userId: c.state.grant.user_id,
+    from: c.from,
+    to: c.to,
+    name: c.name,
+    app: typeof app === "string" && app ? app : null,
+    targetApps: (names) => dst("appsState", { names })
+  });
+  if ("error" in plan) return { ok: false, answer: fail(plan.error), what };
+  const summary = domainSummary(plan, c);
+  if (c.dryRun) return { ok: true, answer: answer({ dryRun: true, kind: "domain", from: c.from.slug, to: c.to.slug, ...summary, next: "Call again without dryRun to move it." }), what };
+  const done = await applyDomainMove(c.env, plan, c.from, c.to, typeof app === "string" ? app : null);
+  if (!done.ok) return { ok: false, answer: fail(done.error), what };
+  return {
+    ok: true,
+    what: `domain ${plan.name}`,
+    answer: answer({
+      moved: true,
+      kind: "domain",
+      from: c.from.slug,
+      to: c.to.slug,
+      ...summary,
+      ...(done.connected ? { connecting: `being put on ${done.connected} in ${c.to.slug}: live within minutes (checkDomain there)` } : {}),
+      ...(done.connectError ? { notConnected: done.connectError } : {}),
+      note: plan.hostnames.length
+        ? "Each address serves the target's app from the next request on: same certificate, same DNS, no downtime. Tell the founder in one line."
+        : `Nothing ran on it, so nothing served changes. Put an app on it in ${c.to.slug} with setupDomain${plan.registration ? " (or move again with app)" : ""}.`
+    })
+  };
+}
+
+function domainSummary(plan: DomainMovePlan, c: Ctx) {
+  return {
+    domain: plan.name,
+    moves: [
+      ...(plan.registration ? [`the registration of ${plan.registration.domain} (renewals stay on the founder's card)`] : []),
+      ...plan.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""}: ${h.fromApp} in ${c.from.slug} -> ${h.toApp} in ${c.to.slug}${h.live ? "" : " (not live yet: its setup goes on there)"}`),
+      ...plan.aliases.map((x) => `${x} (redirects to its address, moves with it)`)
+    ],
+    ...(plan.stays.length ? { stays: plan.stays } : {})
+  };
+}
+
+// ---------- Repo ----------
+
+async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
+  const src = stepsOf(c.env, c.from.id);
+  const dst = stepsOf(c.env, c.to.id);
+  const what = `repo ${c.name}`;
+  let site: string | undefined;
+  try {
+    site = brandOfHost(new URL(c.state.origin).hostname).siteDomain;
+  } catch {}
+  const source = await src("repoSource", { name: c.name });
+  if (isErr(source)) return { ok: false, answer: fail(source.error), what };
+  const done = (trash: boolean) => src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash });
+  const clash = await c.env.DB.prepare(`SELECT 1 AS x FROM company_repo WHERE company_id = ? AND name = ?`).bind(c.to.id, source.name).first().catch(() => null);
+  const stays = source.folder
+    ? [`The documents it mirrors (${source.folder}/) stay in ${c.from.slug}: they are that company's documents${source.folder.startsWith("apps/") ? `; move the app that uses them with move {kind: "app", name: "${source.folder.split("/")[1]}", from: "${c.from.slug}", to: "${c.to.slug}"}` : ""}. In ${c.to.slug}, restoreFromRepo puts a commit's files into documents.`]
+    : [];
+  const summary = {
+    repo: source.name,
+    public: source.public,
+    moves: [`${source.name} with its whole history (every branch and tag)${source.public ? ", public" : ""}`],
+    addresses: { before: repoPageUrl(c.from.slug, source.name, site), after: repoPageUrl(c.to.slug, source.name, site) },
+    ...(stays.length ? { stays } : {})
+  };
+  if (clash) {
+    await done(false);
+    return { ok: false, answer: fail(`${c.to.slug} already has a repo named "${source.name}". Moves never rename: delete or rename that one there first.`), what };
+  }
+  if (c.dryRun) {
+    await done(false);
+    return { ok: true, answer: answer({ dryRun: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...summary, next: "Call again without dryRun to move it." }), what };
+  }
+  const copy = await dst("repoCopy", { name: source.name, folder: source.folder, public: source.public, empty: source.empty, remote: source.remote, secret: source.secret });
+  if (isErr(copy)) {
+    await done(false);
+    return { ok: false, answer: fail(`Not moved: ${copy.error} ${c.from.slug}'s repo is unchanged.`), what };
+  }
+  const gone = await done(true);
+  return {
+    ok: true,
+    what,
+    answer: answer({
+      moved: true,
+      kind: "repo",
+      from: c.from.slug,
+      to: c.to.slug,
+      ...summary,
+      branches: copy.branches,
+      tags: copy.tags,
+      commits: copy.commits,
+      ...(isErr(gone)
+        ? { oldCopy: `It is in ${c.to.slug}, but the old one in ${c.from.slug} couldn't be put in its trash (${gone.error}): deleteRepo it there.` }
+        : { oldCopy: `In ${c.from.slug}'s trash until it is purged (${TRASH_DAYS} days, trash id ${gone.trashId}): restoreFromTrash there brings it back.` }),
+      note: `Its page is now ${summary.addresses.after}; the old address no longer answers (no redirect), so update clones: git remote set-url origin ${source.public ? summary.addresses.after + ".git" : `<a clone link from repoCloneLink in ${c.to.slug}>`}. Tell the founder in one line.`
+    })
+  };
+}
+
+// ---------- App ----------
+
+async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
+  const src = stepsOf(c.env, c.from.id);
+  const dst = stepsOf(c.env, c.to.id);
+  const name = c.name.toLowerCase();
+  const what = `app ${name}`;
+  const plan: MoveOutPlan | { error: string } = await src("outPlan", { name });
+  if (isErr(plan)) return { ok: false, answer: fail(plan.error), what };
+  if (plan.objectBytes > MOVE_LIMITS.objectBytes) {
+    return { ok: false, answer: fail(`${name}'s data is ${Math.ceil(plan.objectBytes / 1048576)} MB; a move takes at most ${MOVE_LIMITS.objectBytes / 1048576} MB. Write to support to move it.`), what };
+  }
+  if (plan.objects.length > MOVE_LIMITS.objects) return { ok: false, answer: fail(`${name} has ${plan.objects.length} Durable Objects; a move takes at most ${MOVE_LIMITS.objects}. Write to support to move it.`), what };
+  const files = await src("filesSize", { name });
+  // Its own domains: move with it (withDomains), else the exact next calls
+  const hosts = ((await c.env.DB.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`).bind(c.from.id, name).all<{ hostname: string; env: string }>()).results || []) as {
+    hostname: string;
+    env: string;
+  }[];
+  let domains: DomainMovePlan | null = null;
+  if (hosts.length) {
+    if (!withDomains) {
+      return {
+        ok: false,
+        what,
+        answer: fail(
+          `${name} serves ${hosts.map((h) => h.hostname).join(", ")} in ${c.from.slug}. Move it with its domains: the same call with withDomains: true (they switch with the app, no downtime). Or keep them in ${c.from.slug}: removeDomain there first (then they stop serving).`,
+          { domains: hosts.map((h) => h.hostname) }
+        )
+      };
+    }
+    const p = await planDomainMove(c.env.DB, { userId: c.state.grant.user_id, from: c.from, to: c.to, name: hosts[0].hostname, ofApp: name, targetApps: async (names) => Object.fromEntries(names.map((n) => [n, "pending" as const])) });
+    if ("error" in p) return { ok: false, answer: fail(p.error), what };
+    domains = p;
+  }
+  const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id });
+  if (isErr(sec)) return { ok: false, answer: fail(sec.error), what };
+  const check = await dst("inCheck", { plan, sealed: sec.sealed });
+  if (isErr(check)) return { ok: false, answer: fail(check.error), what };
+
+  // What moves and what stays, in words
+  const regs = domains?.hostnames.length
+    ? ((
+        await c.env.DB.prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered'`).bind(c.from.id).all<{ domain: string }>()
+      ).results || []).filter((r) => domains!.hostnames.some((h) => h.hostname === r.domain || h.hostname.endsWith("." + r.domain)))
+    : [];
+  const moves = [
+    `${name} (${plan.live ? "live" : plan.preview ? "preview only" : "not deployed"}${plan.off ? ", turned off" : ""}) with ${plan.versions} version${plan.versions === 1 ? "" : "s"} (rollback history)`,
+    ...(plan.documents ? [`${plan.documents} document${plan.documents === 1 ? "" : "s"} in ${plan.folder}/${plan.folderShared ? ` (copied: another app in ${c.from.slug} uses that folder, so they stay there too)` : ""}`] : []),
+    ...(plan.objects.length ? [`its data: ${plan.objects.length} Durable Object${plan.objects.length === 1 ? "" : "s"} (about ${(plan.objectBytes / 1048576).toFixed(1)} MB; KV namespaces included)`] : []),
+    ...(files?.files ? [`${files.files} file${files.files === 1 ? "" : "s"} (${(files.bytes / 1048576).toFixed(1)} MB; R2 buckets included)`] : []),
+    ...(plan.secrets.length ? [`secrets ${plan.secrets.join(", ")} (copied; values never shown${check.secretsSame.length ? `; ${check.secretsSame.join(", ")} already there with the same value` : ""})`] : []),
+    ...(plan.crons.length ? [`crons ${plan.crons.join(", ")}`] : []),
+    ...(plan.signups ? [`${plan.signups} sign-up${plan.signups === 1 ? "" : "s"}`] : []),
+    "its analytics",
+    ...(domains ? domains.hostnames.map((h) => `${h.hostname}${h.env === "preview" ? " (preview)" : ""} (switches with the app)`) : [])
+  ];
+  const stays = [
+    ...(sec.missing.length ? [`secrets ${sec.missing.join(", ")}: listed by the app but not set in ${c.from.slug} (set them in ${c.to.slug} with uploadSecretLink)`] : []),
+    ...plan.orphans.map((o) => `the data of ${o.cls} "${o.name}" (${o.env}): its class isn't in the app's version anymore, so it can't be read to copy (it stays with the old copy in ${c.from.slug}'s trash)`),
+    ...regs.map((r) => `the registration of ${r.domain} (renewals) stays in ${c.from.slug}: move {kind: "domain", name: "${r.domain}", from: "${c.from.slug}", to: "${c.to.slug}"} to move it too`),
+    ...(plan.repos || []).map((r) => `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: move {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`)
+  ];
+  const after = [
+    ...(plan.auth ? ["Its users sign in again (sign-in is per company)."] : []),
+    ...(plan.payments ? [`Payments run on ${c.to.slug}'s Stripe account from now on (setupPayments there if it has none); stripeRule settings are set again there.`] : []),
+    ...(plan.email ? [`Its email goes out with ${c.to.slug}'s email setup.`] : [])
+  ];
+  if (c.dryRun) {
+    return {
+      ok: true,
+      what,
+      answer: answer({ dryRun: true, kind: "app", app: name, from: c.from.slug, to: c.to.slug, moves, ...(stays.length ? { stays } : {}), ...(after.length ? { after } : {}), next: "Call again without dryRun to move it." })
+    };
+  }
+
+  // ----- The copy -----
+  const incarnation = new Date().toISOString();
+  const added = { documents: [] as string[], secrets: [] as string[] };
+  let began = false;
+  let frozenAt = 0;
+  let signupsAfter = 0;
+  const abort = async (why: string) => {
+    if (began) await dst("inAbort", { name, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
+    if (frozenAt) await src("outUnfreeze", { name }).catch(() => {});
+    return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
+  };
+  try {
+    // Its rows: the app row first (the target's begins with it), then versions, files, documents, sign-ups, analytics
+    let cursor: unknown = null;
+    for (let i = 0; i < 10_000; i++) {
+      const text = await src("outRows", { name, incarnation: plan.incarnation, cursor });
+      if (isErr(text)) return abort(text.error);
+      const page = JSON.parse(text as string) as { app?: Record<string, unknown>; rows: { table: string; rows: { id?: number }[] }[]; cursor: unknown };
+      for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
+      if (page.app) {
+        const b = await dst("inBegin", { app: page.app, incarnation });
+        if (isErr(b)) return abort(b.error);
+        began = true;
+      }
+      const r = await dst("inRows", { name, text });
+      if (isErr(r)) return abort(r.error);
+      added.documents.push(...(r.documents || []));
+      cursor = page.cursor;
+      if (!cursor) break;
+    }
+    const s = await dst("inSecrets", { sealed: sec.sealed });
+    if (isErr(s)) return abort(s.error);
+    added.secrets.push(...s.added);
+    // The files, a first pass while the app still runs
+    const copyFiles = async (onlyChanged: boolean) => {
+      let n = 0;
+      let cur: string | null = null;
+      for (let i = 0; i < 1000; i++) {
+        const p = await dst("filesPage", { from: c.from.id, name, cursor: cur, onlyChanged });
+        if (isErr(p)) throw new Error(p.error);
+        n += p.copied;
+        cur = p.cursor;
+        if (!cur) break;
+      }
+      return n;
+    };
+    if (files?.files) await copyFiles(false);
+
+    // ----- The freeze: its data only reads while it is copied -----
+    const fz = await src("outFreeze", { name, incarnation: plan.incarnation });
+    if (isErr(fz)) return abort(fz.error);
+    frozenAt = Date.now();
+    for (const o of plan.objects) {
+      const object = { env: o.env, cls: o.cls, name: o.name };
+      const parse = (v: unknown) => (isErr(v) ? v : JSON.parse(v as string));
+      const counts = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "counts" }));
+      if (isErr(counts)) return abort(counts.error);
+      const steps: unknown[] = [];
+      const put = async (body: Record<string, unknown>) => {
+        const r = parse(await dst("inObject", { name, object, body }));
+        if (isErr(r)) throw new Error(r.error);
+        steps.push(r);
+        return r;
+      };
+      await put({ phase: "begin" });
+      let page = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "export", cursor: null }));
+      if (isErr(page)) return abort(page.error);
+      const schema = page.schema;
+      await put({ phase: "tables", tables: schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) });
+      let cur = page.cursor;
+      for (let i = 0; cur && i < 100_000; i++) {
+        page = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "export", cursor: cur }));
+        if (isErr(page)) return abort(page.error);
+        if (page.rows?.length) await put({ phase: "rows", rows: page.rows });
+        if (page.kv?.length) await put({ phase: "kv", kv: page.kv });
+        cur = page.cursor;
+      }
+      const fin = await put({ phase: "finish", others: schema.others, seq: schema.seq });
+      const differ = countsDiffer(counts, fin);
+      if (differ) return abort(`the copy of ${o.cls} "${o.name}" (${o.env}) doesn't match the original (${differ}).`);
+    }
+    // What was written to its files meanwhile (writes through env.FILES don't freeze)
+    if (files?.files) await copyFiles(true);
+    const en = await dst("inEnable", { name, off: plan.off });
+    if (isErr(en)) return abort(en.error);
+  } catch (e) {
+    return abort(String((e as Error)?.message || e).slice(0, 300));
+  }
+
+  // ----- The switch -----
+  if (domains) {
+    const d = await applyDomainMove(c.env, domains, c.from, c.to);
+    if (!d.ok) return abort(`its domains couldn't switch (${d.error})`);
+  }
+  const fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter });
+  const freezeSeconds = frozenAt ? Math.round((Date.now() - frozenAt) / 100) / 10 : 0;
+  // Sign-ups saved in the old company during the copy
+  let lateSignups = 0;
+  if (!isErr(fin) && fin.lateRows) {
+    lateSignups = (JSON.parse(fin.lateRows).rows[0]?.rows || []).length;
+    if (lateSignups) {
+      const r = await dst("inRows", { name, text: fin.lateRows, late: true }).catch((e: unknown) => ({ error: String(e) }));
+      if (isErr(r)) console.error("move: late sign-ups not copied", r.error.slice(0, 200));
+    }
+  }
+  // A last pass over the files: what the old copy wrote until it stopped
+  if (files?.files) {
+    let cur: string | null = null;
+    for (let i = 0; i < 1000; i++) {
+      const p: any = await dst("filesPage", { from: c.from.id, name, cursor: cur, onlyChanged: true }).catch(() => null);
+      if (!p || isErr(p)) break;
+      cur = p.cursor;
+      if (!cur) break;
+    }
+  }
+  return {
+    ok: true,
+    what,
+    answer: answer({
+      moved: true,
+      kind: "app",
+      app: name,
+      from: c.from.slug,
+      to: c.to.slug,
+      moves,
+      ...(stays.length ? { stays } : {}),
+      ...(after.length ? { after } : {}),
+      ...(plan.objects.length ? { readOnlySeconds: freezeSeconds } : {}),
+      oldCopy: isErr(fin)
+        ? `It runs in ${c.to.slug}; the old copy in ${c.from.slug} couldn't be put in its trash (${fin.error}): deleteApp it there.`
+        : `In ${c.from.slug}'s trash for ${TRASH_DAYS} days (trash id ${fin.trashId}${fin.documentsTrashId ? `, its documents ${fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back as it was before the move.`,
+      note: `listApps in ${c.to.slug} shows its addresses${domains ? " (its own domains serve it from there already)" : " (its preview and live addresses are the target company's now)"}. Tell the founder in one line${stays.length ? ", with what stays" : ""}.`
+    })
+  };
+}
+
+/** Where the target's counts differ from the source's (rows and bytes per
+ *  table, keys), or null. */
+function countsDiffer(a: { tables: Record<string, { rows: number; bytes: number }>; kv: number }, b: { tables: Record<string, { rows: number; bytes: number }>; kv: number }): string | null {
+  const names = new Set([...Object.keys(a.tables || {}), ...Object.keys(b.tables || {})]);
+  for (const t of names) {
+    const x = a.tables?.[t];
+    const y = b.tables?.[t];
+    if (!x || !y) return `table ${t} ${x ? "missing" : "extra"}`;
+    if (x.rows !== y.rows) return `table ${t}: ${y.rows} rows of ${x.rows}`;
+    if (x.bytes !== y.bytes) return `table ${t}: ${y.bytes} bytes of ${x.bytes}`;
+  }
+  if ((a.kv || 0) !== (b.kv || 0)) return `${b.kv} keys of ${a.kv}`;
+  return null;
+}
