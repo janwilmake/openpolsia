@@ -28,6 +28,7 @@ import {
   CATCHALL_CHANGES_PER_DAY,
   catchallTarget,
   catchallTick,
+  cleanupCatchall,
   cleanZone,
   deployEdge,
   getCatchall,
@@ -127,6 +128,8 @@ const cf = {
   scripts: new Map<string, { metadata: any; source: string }>(),
   /** Paths (regex) answered 403 */
   deny: [] as RegExp[],
+  /** Run before Cloudflare answers a call (a removal that overlaps) */
+  before: null as null | ((method: string, path: string, body: any) => Promise<boolean>),
   n: 0
 };
 function resetCf() {
@@ -139,6 +142,7 @@ function resetCf() {
   cf.calls = [];
   cf.scripts.clear();
   cf.deny = [];
+  cf.before = null;
 }
 resetCf();
 const zone = (name: string) => cf.zones.find((z) => z.name === name)!;
@@ -161,6 +165,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const form = req.method === "PUT" && path.includes("/workers/scripts/");
   const body = form ? await req.formData() : req.method === "GET" || req.method === "DELETE" ? undefined : await req.json().catch(() => undefined);
   cf.calls.push({ method: req.method, path: path + u.search, body: form ? "form" : body });
+  if (cf.before) {
+    const hook = cf.before;
+    cf.before = null;
+    if (!(await hook(req.method, path, body))) cf.before = hook;
+  }
   if (cf.deny.some((d) => d.test(path))) return err(403, 10000, "Authentication error");
   let m: RegExpMatchArray | null;
   if (path === "/zones" && req.method === "GET") {
@@ -181,6 +190,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       }
       const r = z.dns.find((x) => x.id === m![3]);
       if (!r) return err(404, 81044, "Record does not exist.");
+      if (req.method === "GET") return ok(r);
       if (req.method === "PATCH") return ok(Object.assign(r, body));
       if (req.method === "DELETE") {
         z.dns = z.dns.filter((x) => x !== r);
@@ -343,6 +353,27 @@ await test("the edge worker's own source signs what the platform accepts; certif
   assert.equal(edgeSent, null);
 });
 
+await test("the edge worker: a path like //other.host/x or /\\other.host/x stays a path on the platform's own host", async () => {
+  const mod = await import("data:text/javascript;base64," + Buffer.from(EDGE_WORKER_SOURCE).toString("base64"));
+  const edgeEnv = { EDGE_FORWARD_SECRET: SECRET, PLATFORM_ORIGIN: "https://openpolsia.com" };
+  for (const raw of ["https://alice.example.com//evil.example/x?a=1", "https://alice.example.com/\\evil.example/x?a=1"]) {
+    edgeSent = null;
+    const visitor = new Request(raw, { headers: { cookie: "session=secret" } });
+    await mod.default.fetch(visitor, edgeEnv);
+    const sent = edgeSent as unknown as Request;
+    assert.ok(sent, "forwarded to the platform: " + raw);
+    const u = new URL(sent.url);
+    assert.equal(u.host, "openpolsia.com", raw);
+    assert.equal(u.pathname, "//evil.example/x");
+    assert.equal(u.search, "?a=1");
+    // ... and the platform serves it on the visitor's host, the same path
+    const out = await forwardedRequest(sent, envOf(fakeD1(new DatabaseSync(":memory:"))));
+    assert.ok(out && "request" in out);
+    assert.equal(new URL(out.request.url).host, "alice.example.com");
+    assert.equal(new URL(out.request.url).pathname, "//evil.example/x");
+  }
+});
+
 // ---------- Ownership and Cloudflare ----------
 
 await test("the zone's company sets the catch-all: the route to the edge worker, then a proxied * record; set again is a no-op", async () => {
@@ -495,6 +526,80 @@ await test("changes a day: 20 for a free company (its refusal says paying raises
   assert.doesNotMatch((paid as any).error, /Paying/);
   assert.equal((await removeCatchall(env, "c1", "example.com")).ok, true, "removal past the limit");
   forgetPaidAccounts();
+});
+
+await test("a removal that overlaps a sync: what the sync made after the removal read the row is undone, nothing stays at Cloudflare", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await deployed(env);
+  const z = zone("example.com");
+  // The removal runs while Cloudflare makes the "*" record (the route was written down already)
+  cf.before = async (method, path) => {
+    if (method !== "POST" || !path.endsWith("/dns_records")) return false;
+    await cleanupCatchall(env, (await getCatchall(d1, "example.com"))!);
+    return true;
+  };
+  const r = await setCatchall(env, "c1", "example.com", "hub");
+  assert.equal(r.ok, false);
+  assert.match((r as any).error, /removed meanwhile/);
+  assert.deepEqual(z.routes, []);
+  assert.deepEqual(z.dns, []);
+  assert.equal(q(db, `SELECT * FROM domain_catchall`).length, 0);
+  // ... or while it makes the route, before anything was written down
+  cf.before = async (method, path) => {
+    if (method !== "POST" || !path.endsWith("/workers/routes")) return false;
+    await cleanupCatchall(env, (await getCatchall(d1, "example.com"))!);
+    return true;
+  };
+  const r2 = await setCatchall(env, "c1", "example.com", "hub");
+  assert.match((r2 as any).error, /removed meanwhile/);
+  assert.deepEqual(z.routes, []);
+  assert.deepEqual(z.dns, []);
+  assert.equal(q(db, `SELECT * FROM domain_catchall`).length, 0);
+  // A resync of a live one (the cron, a DNS change) overlapping a removal: the same
+  assert.equal((await setCatchall(env, "c1", "example.com", "hub")).ok, true);
+  z.dns.push({ id: "api", type: "A", name: "api.example.com", content: "198.51.100.1", proxied: true });
+  cf.before = async (method, path, body) => {
+    if (method !== "POST" || body?.pattern !== "api.example.com/*") return false;
+    assert.equal((await removeCatchall(env, "c1", "example.com")).ok, true);
+    return true;
+  };
+  await catchallTick(env, Date.now() + 2 * 3_600_000);
+  assert.deepEqual(z.routes, [], "the skip route made during the removal is undone");
+  assert.deepEqual(z.dns.map((x) => x.id), ["api"]);
+  assert.equal(q(db, `SELECT * FROM domain_catchall`).length, 0);
+});
+
+await test("removal: the * CNAME we turned proxied goes back to DNS-only only while it is still ours unchanged", async () => {
+  resetCf();
+  const { d1 } = freshDb();
+  const env = envOf(d1);
+  await deployed(env);
+  const z = zone("example.com");
+  z.dns.push({ id: "star", type: "CNAME", name: "*.example.com", content: "fallback.openpolsia.com", proxied: false });
+  assert.equal((await setCatchall(env, "c1", "example.com", "hub")).ok, true);
+  // The founder points it elsewhere meanwhile (still proxied)
+  Object.assign(z.dns[0], { content: "other.example.net" });
+  assert.equal((await removeCatchall(env, "c1", "example.com")).ok, true);
+  assert.deepEqual(z.dns.map((r) => [r.id, r.content, r.proxied]), [["star", "other.example.net", true]]);
+  assert.equal(z.routes.length, 0);
+});
+
+await test("the domains tool protects the * record the catch-all uses, not another proxied *.sub record", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await deployed(env);
+  const z = zone("example.com");
+  z.dns.push({ id: "mine", type: "A", name: "*.example.com", content: "192.0.2.10", proxied: true });
+  z.dns.push({ id: "sub", type: "A", name: "*.sub.example.com", content: "192.0.2.11", proxied: true });
+  assert.equal((await setCatchall(env, "c1", "example.com", "hub")).ok, true);
+  db.prepare(`UPDATE domain_registration SET zone_id = 'z_example_com' WHERE id = 'dr_1'`).run();
+  const row = q(db, `SELECT * FROM domain_registration WHERE domain = 'example.com'`)[0] as RegRow;
+  const shown = (await dnsOf(env, row)) as any;
+  assert.match(shown.records.find((r: any) => r.id === "mine").neededFor, /catch-all/);
+  assert.ok(!shown.records.find((r: any) => r.id === "sub").neededFor);
 });
 
 await test("a DNS-only * CNAME to us is turned proxied, and back on removal; a proxied * of the founder's is used and left", async () => {

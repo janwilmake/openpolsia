@@ -2498,14 +2498,14 @@ async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">)
     .bind(domain, row.company_id)
     .first<{ dns_record_id: string | null; dns_proxied_id: string | null }>()
     .catch(() => null);
-  return { hosts, mail: (results || []).flatMap((r) => storedRecords(r)), ...(c ? { catchall: c.dns_record_id || c.dns_proxied_id || "*" } : {}) };
+  return { hosts, mail: (results || []).flatMap((r) => storedRecords(r)), ...(c ? { catchall: c.dns_record_id || c.dns_proxied_id || `*.${domain}` } : {}) };
 }
 
 /** Why the platform needs a record (it is never changed or deleted
  *  here), or null. */
 function neededFor(rec: Pick<DnsRecord, "type" | "name" | "content"> & { id?: string; proxied?: boolean }, use: { hosts: Set<string>; mail: MailRecord[]; catchall?: string }): string | null {
   const name = rec.name.toLowerCase();
-  if (use.catchall && name.startsWith("*.") && (rec.id === use.catchall || (use.catchall === "*" && rec.proxied))) return "sends every subdomain to its app (the catch-all: removeDomain *." + name.slice(2) + " stops it)";
+  if (use.catchall && name.startsWith("*.") && (rec.id === use.catchall || (use.catchall === name && rec.proxied))) return "sends every subdomain to its app (the catch-all: removeDomain *." + name.slice(2) + " stops it)";
   if (rec.type === "CNAME" && rec.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET && use.hosts.has(name)) return `keeps ${name} on its app`;
   if (rec.type === "TXT" && /^_(openpolsia|cf-custom-hostname)\./.test(name) && use.hosts.size) return "proves the domain for its app addresses";
   const m = use.mail.find((w) => w.type === rec.type && w.fqdn.toLowerCase() === name && (rec.type === "TXT" ? txtText(rec.content) === txtText(w.value) : rec.content.toLowerCase().replace(/\.$/, "") === w.value.toLowerCase().replace(/\.$/, "")));

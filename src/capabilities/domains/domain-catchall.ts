@@ -370,13 +370,14 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
 async function finish(env: Env, row: CatchallRow, zone: string, app: string): Promise<SetResult> {
   const s = await syncCatchall(env, row);
   if (s.ok) return { ok: true, zone, app, live: true };
+  if (s.removed) return { ok: false, error: s.error, status: 409 };
   if (s.retry) return { ok: true, zone, app, live: false, problem: s.error };
   // The founder's to fix: nothing of it stays
   await cleanupCatchall(env, (await getCatchall(env.DB, zone)) || row);
   return { ok: false, error: s.error, status: 409 };
 }
 
-type Sync = { ok: true } | { ok: false; error: string; retry: boolean };
+type Sync = { ok: true } | { ok: false; error: string; retry: boolean; removed?: true };
 
 /** Names under the zone with a proxied record of their own (not "*"): they
  *  keep their own origin (a route without a worker). */
@@ -409,6 +410,16 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
   };
   if (!acct) return fail("The catch-all isn't configured on this server yet.", true);
   const zone = row.zone;
+  // What this run made at Cloudflare, undone when the row was removed
+  // meanwhile (a removal that overlaps: it deletes only what it can read)
+  const undo: (() => Promise<unknown>)[] = [];
+  const keep = async (column: "route_id" | "skip_routes" | "dns_record_id" | "dns_proxied_id", value: string): Promise<Sync | null> => {
+    const r = await env.DB.prepare(`UPDATE domain_catchall SET ${column} = ? WHERE zone = ? AND company_id = ? AND state != 'removing'`).bind(value, zone, row.company_id).run();
+    if (r.meta.changes) return null;
+    for (const u of undo.reverse()) await u().catch(() => null);
+    undo.length = 0;
+    return { ok: false, error: "The catch-all was removed meanwhile.", retry: false, removed: true };
+  };
   const records = await listRecords(which, acct.token, row.zone_id);
   if (!records.ok) return fail(records.error, true);
   const star = catchallName(zone);
@@ -438,7 +449,10 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
       }
       routeId = made.result.id;
     }
-    await env.DB.prepare(`UPDATE domain_catchall SET route_id = ? WHERE zone = ?`).bind(routeId, zone).run();
+    const id = routeId;
+    undo.push(() => cf(which, acct.token, "DELETE", `/zones/${encodeURIComponent(row.zone_id)}/workers/routes/${encodeURIComponent(id)}`));
+    const k = await keep("route_id", routeId);
+    if (k) return k;
   }
   const skip: Record<string, string> = (() => {
     try {
@@ -456,6 +470,7 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
     const made = await cf<{ id: string }>(which, acct.token, "POST", `/zones/${encodeURIComponent(row.zone_id)}/workers/routes`, { pattern: `${name}/*` });
     if (!made.ok) return fail(made.error, true);
     skip[name] = made.result.id;
+    undo.push(() => cf(which, acct.token, "DELETE", `/zones/${encodeURIComponent(row.zone_id)}/workers/routes/${encodeURIComponent(made.result.id)}`));
   }
   for (const name of Object.keys(skip)) {
     if (want.includes(name)) continue;
@@ -463,22 +478,33 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
     if (!del.ok && del.status !== 404) return fail(del.error, true);
     delete skip[name];
   }
-  await env.DB.prepare(`UPDATE domain_catchall SET skip_routes = ? WHERE zone = ?`).bind(JSON.stringify(skip), zone).run();
+  const ks = await keep("skip_routes", JSON.stringify(skip));
+  if (ks) return ks;
 
   // The "*" record
   if (!ours && !proxiedStar) {
     if (toUs) {
       const p = await cf(which, acct.token, "PATCH", `/zones/${encodeURIComponent(row.zone_id)}/dns_records/${encodeURIComponent(toUs.id)}`, { proxied: true });
       if (!p.ok) return fail(p.error, true);
-      await env.DB.prepare(`UPDATE domain_catchall SET dns_proxied_id = ? WHERE zone = ?`).bind(toUs.id, zone).run();
+      undo.push(() => cf(which, acct.token, "PATCH", `/zones/${encodeURIComponent(row.zone_id)}/dns_records/${encodeURIComponent(toUs.id)}`, { proxied: false }));
+      const k = await keep("dns_proxied_id", toUs.id);
+      if (k) return k;
     } else {
       const made = await cf<{ id: string }>(which, acct.token, "POST", `/zones/${encodeURIComponent(row.zone_id)}/dns_records`, { type: "AAAA", name: star, content: ORIGINLESS, proxied: true, ttl: 1, comment: COMMENT });
       if (!made.ok) return fail(made.error, true);
-      await env.DB.prepare(`UPDATE domain_catchall SET dns_record_id = ? WHERE zone = ?`).bind(made.result.id, zone).run();
+      undo.push(() => cf(which, acct.token, "DELETE", `/zones/${encodeURIComponent(row.zone_id)}/dns_records/${encodeURIComponent(made.result.id)}`));
+      const k = await keep("dns_record_id", made.result.id);
+      if (k) return k;
     }
   }
   const now = new Date().toISOString();
-  await env.DB.prepare(`UPDATE domain_catchall SET state = 'live', error = NULL, synced_at = ?, updated_at = ? WHERE zone = ? AND state != 'removing'`).bind(now, now, zone).run();
+  const live = await env.DB.prepare(`UPDATE domain_catchall SET state = 'live', error = NULL, synced_at = ?, updated_at = ? WHERE zone = ? AND company_id = ? AND state != 'removing'`)
+    .bind(now, now, zone, row.company_id)
+    .run();
+  if (!live.meta.changes) {
+    for (const u of undo.reverse()) await u().catch(() => null);
+    return { ok: false, error: "The catch-all was removed meanwhile.", retry: false, removed: true };
+  }
   return { ok: true };
 }
 
@@ -486,9 +512,12 @@ export async function syncCatchall(env: Env, row: CatchallRow): Promise<Sync> {
  *  turned proxied back to DNS only), then the row. A 404 counts as done.
  *  When Cloudflare fails, the row stays as "removing" (never served) and
  *  the cron tries again. */
-export async function cleanupCatchall(env: Env, row: CatchallRow): Promise<{ ok: boolean; error?: string }> {
+export async function cleanupCatchall(env: Env, given: CatchallRow): Promise<{ ok: boolean; error?: string }> {
   const now = new Date().toISOString();
-  await env.DB.prepare(`UPDATE domain_catchall SET state = 'removing', updated_at = ? WHERE zone = ?`).bind(now, row.zone).run();
+  await env.DB.prepare(`UPDATE domain_catchall SET state = 'removing', updated_at = ? WHERE zone = ?`).bind(now, given.zone).run();
+  // Read again once marked: a sync writes only before the mark (what it
+  // made is here then) or not at all (it undoes what it made)
+  const row = (await getCatchall(env.DB, given.zone)) || given;
   const acct = edgeAccount(env, row.account);
   if (!acct) return { ok: false, error: "The catch-all isn't configured on this server." };
   const which = row.account;
@@ -517,7 +546,11 @@ export async function cleanupCatchall(env: Env, row: CatchallRow): Promise<{ ok:
     else errors.push((r as { error: string }).error);
   }
   if (row.dns_proxied_id) {
-    const r = await cf(which, acct.token, "PATCH", `/zones/${z}/dns_records/${encodeURIComponent(row.dns_proxied_id)}`, { proxied: false });
+    // Back to DNS only, if it is still the CNAME to us we made proxied
+    const rec = await cf<DnsRec>(which, acct.token, "GET", `/zones/${z}/dns_records/${encodeURIComponent(row.dns_proxied_id)}`);
+    const same =
+      rec.ok && rec.result.type === "CNAME" && rec.result.proxied && rec.result.name.toLowerCase() === catchallName(row.zone) && rec.result.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET;
+    const r = same ? await cf(which, acct.token, "PATCH", `/zones/${z}/dns_records/${encodeURIComponent(row.dns_proxied_id)}`, { proxied: false }) : rec;
     if (gone(r)) await env.DB.prepare(`UPDATE domain_catchall SET dns_proxied_id = NULL WHERE zone = ?`).bind(row.zone).run();
     else errors.push((r as { error: string }).error);
   }

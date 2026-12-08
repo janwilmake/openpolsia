@@ -160,7 +160,11 @@ export default {
     headers.set("${EDGE_HEADERS.country}", country);
     headers.set("${EDGE_HEADERS.ts}", ts);
     headers.set("${EDGE_HEADERS.sig}", await sign(env.EDGE_FORWARD_SECRET, text));
-    const target = new URL(url.pathname + url.search, env.PLATFORM_ORIGIN);
+    // Only the path and query change: a path like //other.host/x or /\\other.host/x
+    // stays a path (new URL(path, base) would read it as another host)
+    const target = new URL(env.PLATFORM_ORIGIN);
+    target.pathname = url.pathname;
+    target.search = url.search;
     return fetch(target.toString(), {
       method: request.method,
       headers,
