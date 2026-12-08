@@ -31,6 +31,14 @@
 // AUTO_RENEW_OFF_DAYS (33) left: auto-renew off at once (we never pay for a
 // renewal the founder didn't), an email with a link to pay by hand, and an
 // alert to the owner; the 15-minute tick retries turning it off.
+// Pricing v3 (pricing.ts pricingV3On; Jan, 8 Dec 2026): no card per domain.
+// The renewal is a debit of the company owner's usage wallet at RENEW_DAYS
+// (walletRenewal), recharged from their saved card when short (auto-
+// recharge), within their per-purchase and monthly limits (agent-spend.ts;
+// above one, the founder pays on the domain page: their own click). Short or
+// over a limit: an email, retried daily; with AUTO_RENEW_OFF_DAYS left the
+// same failure path. The debit is never below zero: we never pay Cloudflare
+// for a renewal the wallet didn't cover.
 // Transfer out: the API has no auth codes yet, so a request on the domain
 // page alerts the owner, who sends the code within 5 days (ICANN); not in
 // the first 60 days. A renewal paid for a domain that then leaves before
@@ -50,6 +58,8 @@
 // rows of the mode the worker is in, and never call the other registrar.
 import { pricingV3On } from "../../platform/pricing";
 import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/agent-spend";
+import { chargeWallet } from "../payments/wallet";
+import { rechargeNow } from "../payments/wallet-stripe";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -408,12 +418,13 @@ const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : null);
 const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days * DAY).toISOString();
 
 /** A bought domain as the page and the AI show it. */
-export function regView(r: RegRow, now = Date.now()) {
+export function regView(r: RegRow, now = Date.now(), v3 = false) {
   const lockUntil = r.registered_at ? plusDays(r.registered_at, DOMAIN_SALES.transferLockDays) : null;
   const renewalPaid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
   const renewalFailed = !!r.expires_at && r.renewal_failed_for === r.expires_at;
-  // No card for the renewal charge (handed over: the old owner's went)
-  const noCard = r.state === "registered" && !r.sandbox && !r.payment_method_id;
+  // No card for the renewal charge (handed over: the old owner's went);
+  // pricing v3: no card per domain, the owner's wallet pays
+  const noCard = !v3 && r.state === "registered" && !r.sandbox && !r.payment_method_id;
   return {
     domain: r.domain,
     state: r.state,
@@ -438,11 +449,11 @@ export function regView(r: RegRow, now = Date.now()) {
             : r.auto_renew === 1
               ? noCard
                 ? `no card saved: add one on the domains page before ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}, when ${usd(renewalPriceCents(r))} is charged; without one auto-renew turns off then`
-                : `${usd(renewalPriceCents(r))} charged on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
+                : `${usd(renewalPriceCents(r))} ${v3 ? "paid from the owner's wallet" : "charged"} on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
               : "off",
     ...(noCard && r.auto_renew === 1 && !renewalPaid && !renewalFailed ? { needsCard: true } : {}),
     // Auto-renew off and no card: one first, then auto-renew can go on
-    ...(r.state === "registered" && !r.sandbox && (!r.payment_method_id || r.card_gone_at) && r.auto_renew !== 1 && !renewalPaid && !r.transfer_state && !!r.expires_at && Date.parse(r.expires_at) > now ? { cardFirst: true } : {}),
+    ...(!v3 && r.state === "registered" && !r.sandbox && (!r.payment_method_id || r.card_gone_at) && r.auto_renew !== 1 && !renewalPaid && !r.transfer_state && !!r.expires_at && Date.parse(r.expires_at) > now ? { cardFirst: true } : {}),
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
     transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
     connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
@@ -475,7 +486,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
   const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
   if (mine) {
-    const v = regView(mine);
+    const v = regView(mine, Date.now(), pricingV3On(env));
     return {
       boughtHere: v,
       page,
@@ -519,7 +530,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
       "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the registrar emails the client to confirm their address, and the domain comes along when the company is handed over to them (members invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
     note:
       `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept Cloudflare's registration agreement and pay. Nothing is bought until they pay. ` +
-      `Price: ${MARGIN_TEXT}, one price a year; not refundable once registered. Renews yearly: their card is charged ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
+      `Price: ${MARGIN_TEXT}, one price a year; not refundable once registered. Renews yearly: ${pricingV3On(env) ? "paid from the company owner's wallet" : "their card is charged"} ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
 
@@ -1441,7 +1452,7 @@ async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>):
         : connected
           ? `It isn't on your website yet: ${connected.error} Ask your AI to set it up (setupDomain).`
           : "",
-      `It renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${pageUrl(env, done)}`
+      `It renews every year: ${pricingV3On(env) ? "we take the renewal from your usage wallet (auto-recharge tops it up from your card)" : "we charge your card"} ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${pageUrl(env, done)}`
     ].filter(Boolean),
     `domain-registered-${done.id}`
   );
@@ -1585,9 +1596,15 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
   if (!due && row.renewal_failed_for !== row.expires_at) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
   if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
+  const page = pageUrl(env, row, o.origin);
+  // Pricing v3: the owner's click pays from their wallet (recharged from
+  // their card when short); not possible: Stripe's page below, by card
+  if (pricingV3On(env)) {
+    const w = await walletRenewal(env, row, { now, founderId: o.userId });
+    if (w.ok) return { ok: true, url: `${page}?done=renewed` };
+  }
   const cents = renewalPriceCents(row);
   const metadata = { op_kind: RENEWAL_KIND, registration_id: row.id, for_expiry: row.expires_at, domain: row.domain, company_id: row.company_id, user_id: o.userId };
-  const page = pageUrl(env, row, o.origin);
   try {
     const customer = row.stripe_customer_id || (await domainStripe.customer(env, o.userId, o.userEmail));
     const s = await domainStripe.checkout(env, {
@@ -1683,6 +1700,24 @@ export async function emailDomainHandover(env: Env, regs: RegRow[], companyName:
     .filter((r) => r.expires_at && r.renewal_paid_for !== r.expires_at)
     .map((r) => day(plusDays(r.expires_at!, -DOMAIN_SALES.renewDays))!)
     .sort()[0];
+  if (pricingV3On(env)) {
+    // Pricing v3: no card per domain, the renewals come from the new owner's wallet
+    const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
+    await emailFounder(
+      env,
+      regs[0],
+      `${companyName}: your domain renewals`,
+      [
+        `You own ${companyName} now. ${regs.length === 1 ? "This domain is" : "These domains are"} registered in your name and renew every year from your usage wallet:`,
+        ...lines.map((l) => l.replace(" charged on ", " from your wallet on ")),
+        "",
+        `Keep a card with auto-recharge on your billing page${first ? ` before ${first}` : ""}, so the wallet has it: ${base}/billing`,
+        "If the wallet can't pay in time, we turn auto-renew off and email you: the domain ends on its date unless you renew it by hand."
+      ],
+      `domain-handover-${regs[0].company_id}-${regs[0].user_id}-${regs[0].handed_over_at || ""}`
+    );
+    return;
+  }
   await emailFounder(
     env,
     regs[0],
@@ -1865,7 +1900,13 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
     opts.companyGone
       ? [`The company ${row.domain} was bought for was deleted, so we don't renew it: auto-renew is off, ${end}`, "To keep it, or to move it to another registrar, reply to this email."]
       : [
-          reason === NO_CARD ? `No card is saved to renew ${row.domain} (${usd(cents)} a year), so we couldn't charge it.` : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
+          reason === NO_CARD
+            ? `No card is saved to renew ${row.domain} (${usd(cents)} a year), so we couldn't charge it.`
+            : reason === WALLET_SHORT
+              ? `We couldn't take ${usd(cents)} from your usage wallet to renew ${row.domain}: the wallet is short and your card couldn't top it up.`
+              : reason === OVER_LIMIT
+                ? `Renewing ${row.domain} (${usd(cents)}) is above your spending limits, and it wasn't paid by hand.`
+                : `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
           `Auto-renew is off now, ${end}`,
           `To keep it, pay the renewal on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`
         ],
@@ -1878,6 +1919,107 @@ const NO_CARD = "no saved card";
 
 function cardUnusable(err: { type?: string; code?: string }): boolean {
   return err?.type === "StripeCardError" || ["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "resource_missing"].includes(String(err?.code));
+}
+
+// ---------- Pricing v3: renewals from the owner's wallet ----------
+
+/** renewalFailed's reasons under pricing v3 */
+const WALLET_SHORT = "wallet short";
+const OVER_LIMIT = "over the spending limit";
+
+export type WalletRenewal = { ok: true } | { ok: false; why: "short" | "limit" | "gone"; text: string };
+
+/**
+ * Pricing v3: this year's renewal of a registered domain, debited from the
+ * company owner's usage wallet (ledger kind "domain", one ref per expiry,
+ * so it is taken once), recharged once from their saved card when short
+ * (auto-recharge). Automatic (the cron): within the owner's per-purchase
+ * and monthly limits (agent-spend.ts, one reservation per day). `founderId`:
+ * the owner's own click on the domain page, no limits (only the owner's
+ * click spends the owner's wallet). Never below zero: short is short.
+ */
+export async function walletRenewal(env: Env, row: RegRow, o: { now?: number; founderId?: string } = {}): Promise<WalletRenewal> {
+  const now = o.now ?? Date.now();
+  if (!row.expires_at) return { ok: false, why: "gone", text: "no end date" };
+  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
+  if (!owner) return { ok: false, why: "gone", text: "the company was deleted" };
+  if (o.founderId !== undefined && o.founderId !== owner.user_id) return { ok: false, why: "short", text: "only the company's owner pays from their wallet" };
+  const cents = renewalPriceCents(row);
+  const ref = `domain:renew:${row.id}:${row.expires_at}`;
+  const what = `renewal of ${row.domain} (1 year)`;
+  let spend: string | null = null;
+  if (o.founderId === undefined) {
+    const r = await reservePurchase(env.DB, { userId: owner.user_id, companyId: row.company_id, kind: "domain", ref: `${ref}:${new Date(now).toISOString().slice(0, 10)}`, what, cents, now });
+    if (!r.ok && (r.reason === "purchase_limit" || r.reason === "month_limit")) return { ok: false, why: "limit", text: r.text };
+    if (!r.ok && r.reason === "duplicate") return { ok: false, why: "short", text: "tried today already" };
+    // Not auto-charge ready: the wallet's balance only, no recharge
+    if (r.ok) spend = r.id;
+  }
+  const charge = () => chargeWallet(env.DB, { userId: owner.user_id, companyId: row.company_id, kind: "domain", micros: cents * 10_000, ref, note: what, prepaid: true, now });
+  let out = await charge();
+  if (out === "short") {
+    const rc = await rechargeNow(env, owner.user_id, now, { needCents: cents }).catch(() => "failed" as const);
+    if (rc === "charged") out = await charge();
+  }
+  if (out === "short") {
+    if (spend) await settleAgentPurchase(env.DB, spend, "fallback", { reason: "wallet short" });
+    return { ok: false, why: "short", text: `the usage wallet doesn't have ${usd(cents)} and the saved card couldn't top it up` };
+  }
+  if (spend) await settleAgentPurchase(env.DB, spend, "charged", { paidWith: "wallet" });
+  // Counts unless another payment (a card on the page) counted for this year
+  const at = nowIso();
+  const paid = await env.DB.prepare(
+    `UPDATE domain_registration SET renewal_paid_for = ?1, renewal_paid_pi = ?2, updated_at = ?3 WHERE id = ?4 AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`
+  )
+    .bind(row.expires_at, `wallet:${ref}`, at, row.id)
+    .first<RegRow>();
+  if (!paid) {
+    // Paid already this year: this debit goes back (once)
+    if (out === "charged") await chargeWallet(env.DB, { userId: owner.user_id, companyId: row.company_id, kind: "domain", micros: -cents * 10_000, ref: `${ref}:back`, note: `${what}: paid already, given back`, prepaid: false, now });
+    return { ok: true };
+  }
+  await addPayment(env.DB, { reg: paid, kind: "renewal", state: "succeeded", cents, cost: row.renewal_cost_cents, pi: `wallet:${ref}`, forExpiry: row.expires_at });
+  if (paid.auto_renew !== 1) {
+    const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
+    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1, auto_renew_off_at = NULL WHERE id = ?`).bind(paid.id).run();
+    else await alertOwner(env, `domain_renew_manual:${paid.id}:${row.expires_at}`, `Domain ${paid.domain}: renewal paid, auto-renew still off`, `<p>${escapeHtml(paid.domain)} was paid from the wallet, but auto-renew couldn't be turned on: turn it on by hand.</p>`, 60_000);
+  }
+  await emailFounder(env, { ...paid, user_id: owner.user_id }, `${paid.domain}: renewal paid`, [`We took ${usd(cents)} from your usage wallet to renew ${paid.domain} for a year. It renews at Cloudflare before ${day(row.expires_at)}.`], `domain-renewed-${paid.id}-${row.expires_at}`);
+  return { ok: true };
+}
+
+/** A renewal the wallet couldn't pay yet (pricing v3): one email per reason
+ *  and expiry, with what to do and by when; the cron tries again daily. */
+async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit", now: number): Promise<void> {
+  if (!row.expires_at) return;
+  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
+  if (!owner) return;
+  const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
+    .bind(owner.user_id, `domain_renew_${why}`, `${row.id}:${row.expires_at}`, new Date(now).toISOString())
+    .run()
+    .catch(() => null);
+  if (!claimed?.meta?.changes) return;
+  const cents = renewalPriceCents(row);
+  const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
+  const by = day(plusDays(row.expires_at, -DOMAIN_SALES.autoRenewOffDays));
+  const pay = `${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`;
+  await emailFounder(
+    env,
+    { ...row, user_id: owner.user_id },
+    `Action needed: renewing ${row.domain}`,
+    why === "limit"
+      ? [
+          `Renewing ${row.domain} (${usd(cents)} for a year) is above your spending limits, so we didn't take it from your wallet by ourselves.`,
+          `Pay it with one click on the domain page: ${pay}`,
+          `Or raise your limits on your billing page: ${base}/billing. Not paid by ${by}: we turn auto-renew off, and ${row.domain} ends on ${day(row.expires_at)}.`
+        ]
+      : [
+          `We couldn't take ${usd(cents)} from your usage wallet to renew ${row.domain}: the wallet is short and your card couldn't top it up.`,
+          `Add credit or fix your card on your billing page: ${base}/billing. We try again tomorrow.`,
+          `Not paid by ${by}: we turn auto-renew off, and ${row.domain} ends on ${day(row.expires_at)}.`
+        ],
+    `domain-renew-${why}-${row.id}-${row.expires_at}`
+  );
 }
 
 /**
@@ -1912,6 +2054,22 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
     if (!row.company_alive) {
       await renewalFailed(env, row, "the company was deleted", { companyGone: true });
       failed++;
+      continue;
+    }
+    // Pricing v3: the owner's wallet pays, no card per domain
+    if (pricingV3On(env)) {
+      const w = await walletRenewal(env, row, { now });
+      if (w.ok) {
+        charged++;
+        continue;
+      }
+      if (w.why === "gone") {
+        await renewalFailed(env, row, "the company was deleted", { companyGone: true });
+        failed++;
+      } else if (left <= DOMAIN_SALES.autoRenewOffDays) {
+        await renewalFailed(env, row, w.why === "limit" ? OVER_LIMIT : WALLET_SHORT);
+        failed++;
+      } else await walletRenewalNotice(env, row, w.why, now);
       continue;
     }
     const cents = renewalPriceCents(row);
@@ -2044,7 +2202,15 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
           : await env.DB.prepare(`SELECT payment_intent_id FROM domain_payment WHERE registration_id = ? AND kind = 'renewal' AND state IN ('succeeded', 'claimed') AND for_expiry = ? LIMIT 1`)
               .bind(row.id, row.expires_at)
               .first<{ payment_intent_id: string | null }>();
-        if (pay?.payment_intent_id) {
+        if (pay?.payment_intent_id?.startsWith("wallet:")) {
+          // Paid from the wallet (pricing v3): credited back, once
+          const ref = pay.payment_intent_id.slice("wallet:".length);
+          const debit = await env.DB.prepare(`SELECT user_id, company_id, amount_micros FROM wallet_ledger WHERE ref = ?`).bind(ref).first<{ user_id: string; company_id: string; amount_micros: number }>();
+          if (debit && debit.amount_micros < 0) {
+            await chargeWallet(env.DB, { userId: debit.user_id, companyId: debit.company_id, kind: "domain", micros: debit.amount_micros, ref: `${ref}:back`, note: `${row.domain} left before Cloudflare renewed it: renewal given back`, prepaid: false, now });
+            await addPayment(env.DB, { reg: row, kind: "refund", state: "succeeded", cents: Math.round(-debit.amount_micros / 10_000), cost: row.renewal_cost_cents, pi: `wallet:${ref}:back`, forExpiry: row.expires_at, note: "to the wallet" });
+          }
+        } else if (pay?.payment_intent_id) {
           const pi = await domainStripe.payment(env, pay.payment_intent_id).catch(() => null);
           if (pi) {
             const why = out ? "the domain moved to another registrar before Cloudflare renewed it" : "the domain left our account before Cloudflare renewed it";

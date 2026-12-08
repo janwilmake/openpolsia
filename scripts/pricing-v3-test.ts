@@ -424,11 +424,6 @@ await test("builder share: the first handover records the builder (not an agent 
   assert.equal((await creditBuilderShares({ DB: d1 } as any, { month: "2027-03" })).credited, 0);
 });
 
-  assert.deepEqual(priceFor(857, 1000, 2, true), { costCents: 2000, priceCents: 2200, renewalPriceCents: 1100 });
-  assert.equal(marginCents(1037, true), 104);
-  assert.equal(marginCents(1037, false), 300);
-});
-
 // ---------- The paywall and the handover ----------
 
 await test("the paywall under v3: the card gate, no trial and no price; before v3 the same answer as ever", async () => {

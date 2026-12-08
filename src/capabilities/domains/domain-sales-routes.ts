@@ -11,6 +11,7 @@
 // Without CF_REGISTRAR_TOKEN none of this exists (null: the worker goes on
 // as before). Without DOMAIN_SALES the page still shows domains bought
 // earlier, but sells none.
+import { pricingV3On } from "../../platform/pricing";
 import type { createAuth } from "../../platform/auth";
 import { googleSignInRedirect } from "../../platform/auth";
 import { brandOfHost } from "../../platform/brand";
@@ -255,7 +256,7 @@ async function render(
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;
   const renew = renewRow ? { domain: renewRow.domain, cents: renewalPriceCents(renewRow), expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
   const items = await Promise.all(
-    regs.map(async (r) => ({ view: regView(r), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
+    regs.map(async (r) => ({ view: regView(r, Date.now(), pricingV3On(env)), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
   );
   const identity = salesOnFor(env, company) || savedRaw
     ? { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm }

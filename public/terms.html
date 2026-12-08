@@ -137,7 +137,7 @@
       Building a business for someone else (a client): its live payments and the domains you buy for it can be in
       the client's name from the start. Stripe's verification then goes to the client by email, they are the
       registrant, and you, the maker, never hold the client's money; both go with the company when you hand it over to
-      the client's verified Google account, and their card pays the domain renewals from then on. We only know the
+      the client's verified Google account, and <!--if:plan-->their card pays<!--/if:plan--><!--if:v3-->their wallet pays<!--/if:v3--> the domain renewals from then on. We only know the
       client by the email address the link went to: we can't check who filled in Stripe's form. Until the handover the
       maker runs the account (prices, refunds, checkout); payouts go to the client. The link goes only to someone the
       maker invited to the company, at an address outside the service.
@@ -208,9 +208,12 @@
         refundable once registered; if the registration fails, we refund the payment at once. Domains bought before
         8 December 2026 renew at Cloudflare's price plus US$3 a year.</li>
       <li>Buying with a saved card: when you click the button that names your saved card, we charge it once, for that purchase, at the price it shows. If the card needs your confirmation or is declined, you pay on Stripe's page instead.</li>
-      <li>Renewal: domains renew every year. We charge the card you paid with about 35 days before the domain ends. If
+      <li>Renewal: domains renew every year. <!--if:plan-->We charge the card you paid with about 35 days before the domain ends. If
         that charge fails, we turn auto-renew off and email you; you can still pay the renewal on the domain page until
-        it ends.</li>
+        it ends.<!--/if:plan--><!--if:v3-->About 35 days before the domain ends, we take the renewal from the usage wallet
+        of the company's owner (topped up from their card by auto-recharge), within their spending limits. If the wallet
+        can't pay it, we email you and try again; with 33 days left we turn auto-renew off. You can still pay the renewal
+        on the domain page until it ends.<!--/if:v3--></li>
       <li>Expiry and deletion: a domain that isn't renewed stops working on its end date. The registrar and registry keep
         it for a grace period (usually about 40 days, set by Cloudflare and the registry), when it may still be renewed,
         sometimes for a fee; then it is deleted and anyone can register it.</li>

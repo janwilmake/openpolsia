@@ -1342,6 +1342,65 @@ await test("the cron charged the card but settling fails (Stripe's read throws):
   assert.equal(reg(db, "flaky.com")!.renewal_paid_for, r.expires_at);
 });
 
+await test("pricing v3: the renewal is taken from the owner's wallet 35 days before (no card per domain, no Stripe charge), once; above the limits or short: an email, tried again daily, at 33 days auto-renew off; the owner's click on the page pays from the wallet; no 'Add a card' prompt", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const v3 = envOf(d1, { PRICING_V3_FROM: "2020-01-01T00:00:00Z" });
+  const row = await registered(db, env, "mybakery.com", 34);
+  const short = await registered(db, env, "short.com", 34);
+  const limit = await registered(db, env, "limit.com", 34);
+  const at = new Date().toISOString();
+  // Ada's wallet: $15, a card, auto-recharge off (not auto-charge ready: the balance only)
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, auto_on, payment_method_id, card_label) VALUES ('u1', ?, ?, 0, 'pm_w', 'visa 4242')`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 15000000, 'pi:t1', ?)`).run(at);
+  // limit.com waits for later; short.com: the first renewal takes the money
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() + 60 * DAY).toISOString(), limit.id);
+  const r1 = await runDomainRenewals(v3);
+  assert.deepEqual(r1, { charged: 1, failed: 0 }, "one paid, the other short");
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0, "no card charged");
+  const debits = q(db, `SELECT ref, amount_micros FROM wallet_ledger WHERE kind = 'domain'`);
+  assert.equal(debits.length, 1);
+  assert.equal(debits[0].amount_micros, -1210 * 10_000);
+  const paidRow = [row, short].map((r) => reg(db, r.domain)!).find((r) => r.renewal_paid_for)!;
+  const shortRow = [row, short].map((r) => reg(db, r.domain)!).find((r) => !r.renewal_paid_for)!;
+  assert.match(paidRow.renewal_paid_pi!, /^wallet:domain:renew:/);
+  assert.ok(emails.some((m) => /renewal paid/.test(m.subject) && /usage wallet/.test(m.text)));
+  const notice = emails.filter((m) => /Action needed: renewing/.test(m.subject));
+  assert.equal(notice.length, 1);
+  assert.match(notice[0].text, /\/billing/);
+  await runDomainRenewals(v3);
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 1, "once per expiry");
+  assert.equal(emails.filter((m) => /Action needed: renewing/.test(m.subject)).length, 1, "one notice");
+  // The owner's click on the page: from the wallet once it has the money
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 20000000, 'pi:t2', ?)`).run(at);
+  const checkouts = stripeCalls.filter((c) => c.op === "checkout").length;
+  const byHand = await route(v3, "POST", `/api/company/c1/registrations/${shortRow.domain}/renew`);
+  assert.equal(byHand!.status, 303);
+  assert.match(byHand!.headers.get("location") || "", /done=renewed/);
+  assert.equal(stripeCalls.filter((c) => c.op === "checkout").length, checkouts, "no Stripe page");
+  assert.ok(reg(db, shortRow.domain)!.renewal_paid_for);
+  // Above the per-purchase limit (auto-charge ready, limit $10): not taken; at 33 days auto-renew off
+  db.prepare(`UPDATE wallet SET auto_on = 1, purchase_limit_cents = 1000 WHERE user_id = 'u1'`).run();
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() + 34 * DAY).toISOString(), limit.id);
+  emails.length = 0;
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 0 });
+  assert.match(emails.find((m) => /Action needed: renewing limit\.com/.test(m.subject))!.text, /above your spending limits/);
+  assert.equal(q(db, `SELECT 1 FROM wallet_ledger WHERE kind = 'domain'`).length, 2, "not taken");
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() + 32 * DAY).toISOString(), limit.id);
+  assert.deepEqual(await runDomainRenewals(v3), { charged: 0, failed: 1 });
+  assert.equal(reg(db, "limit.com")!.auto_renew, 0, "we never pay Cloudflare for it");
+  assert.equal(cf.registrations.get("limit.com")!.auto_renew, false);
+  // The page and the AI: no card prompt under v3 (a domain without a card of its own)
+  db.prepare(`UPDATE domain_registration SET payment_method_id = NULL WHERE id = ?`).run(limit.id);
+  const v = regView(reg(db, "limit.com")!, Date.now(), true);
+  assert.ok(!("needsCard" in v) && !("cardFirst" in v));
+  assert.ok("needsCard" in regView({ ...reg(db, "limit.com")!, auto_renew: 1, renewal_failed_for: null }, Date.now(), false), "before v3: the card prompt as before");
+});
+
 await test("renewal by hand only when due or failed; none while a transfer out is requested", async () => {
   resetCf();
   stripeCalls.length = 0;
