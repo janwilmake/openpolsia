@@ -11,7 +11,8 @@
 //   Agents, Account, Log out); a notice only from the fixed list; no
 //   paragraphs of explanation; their inline scripts parse. A company's
 //   repos (escaped, to their pages) on /dashboard and its page; a pending
-//   domain with the address its app runs at meanwhile.
+//   domain with the address its app runs at meanwhile; its parked domains
+//   (dim, with when they renew or end).
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -83,6 +84,7 @@ const check = (name, ok, detail) => {
       { hostname: "shop.acme.test", app: "shop", env: "production", live: false, runsAt: "https://shop--acme.openpolsia.app" },
       { hostname: "beta.acme.test", app: "site", env: "preview", live: false, runsAt: null }
     ],
+    parked: [{ domain: "acme-old.test", ends: "2027-03-01", renews: true }, { domain: "acme<x>.test", ends: "2027-05-02", renews: false }, { domain: "acme-new.test", ends: null, renews: false }],
     repos: [{ name: "booking", url: "https://acme-repos.openpolsia.com/booking" }, { name: 'x"<y>', url: 'https://acme-repos.openpolsia.com/x"<y>' }]
   };
   const email = "ada<b>@example.com";
@@ -112,6 +114,16 @@ const check = (name, ok, detail) => {
       companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>acme-repos.openpolsia.com/booking</a>') && !companyHtml.includes('x"<y>') &&
       !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>") &&
       !m.dashboardHTML({ email, companies: [{ ...company, repos: [] }] }).includes('class="doms repos"')
+  );
+  check(
+    "dashboard and company page: parked domains dim (to the domains bought here for the owner, the company's page for a member), with renews or ends, escaped",
+    html.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">acme-old.test</a> <span class="to">renews 2027-03-01</span></span>') &&
+      html.includes('title="Parked">acme&lt;x&gt;.test</a> <span class="to">ends 2027-05-02</span>') &&
+      html.includes('title="Parked">acme-new.test</a></span>') &&
+      !html.includes("acme<x>") &&
+      m.dashboardHTML({ email, companies: [{ ...company, role: "member" }] }).includes('<a class="dim" href="/dashboard/c1" title="Parked">acme-old.test</a>') &&
+      companyHtml.includes('<li><span class="name">acme-old.test</span><span class="end">parked · renews 2027-03-01</span></li>') &&
+      companyHtml.includes('<li><span class="name">acme-new.test</span><span class="end">parked</span></li>')
   );
   check("agents: the landing page's \"Also works in\" row, the same markup", agents.includes(m.alsoWorksIn()) && m.landingHTML(landing).includes(m.alsoWorksIn()));
   check(
