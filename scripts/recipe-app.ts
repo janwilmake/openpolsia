@@ -1,14 +1,21 @@
 // Shared by the tests of the recipe templates in skills/ (grow's short
-// links, survey and waitlist; add-support): a recipe's files exactly as the
-// skill serves them ("## apps/<app>/<file>" and its code block), deployed
-// to a company's preview with scripts/app-fakes.ts (the app code really
-// runs; the Worker Loader, AppHosts and SQLite are fakes), requests to it,
-// its database, logs and crons, and Resend and env.AI faked.
+// links, survey, waitlist and customer list; add-support; the shop,
+// bookkeeping and the brand kit): a recipe's files exactly as the skill
+// serves them ("## apps/<app>/<file>" and its code block), deployed to a
+// company's preview with scripts/app-fakes.ts (the app code really runs;
+// the Worker Loader, AppHosts and SQLite are fakes), requests to it, its
+// database, logs and crons, Stripe's webhook, the platform's sign-in
+// (handleAuth), and Resend, Stripe's API (a handler per test), env.AI,
+// env.BROWSER and env.FILES faked.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fakeCompany } from "./app-fakes";
+import { DatabaseSync } from "node:sqlite";
+import { fakeCompany, hostControlOf } from "./app-fakes";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { AppGateway } from "../src/capabilities/hosting/apps";
+import { APP_AUTH_API_HOST } from "../src/capabilities/hosting/app-auth";
+import { STRIPE_API_HOST, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 
 let passed = 0;
 let failed = 0;
@@ -47,11 +54,18 @@ export function swap(code: string, from: string | RegExp, to: string): string {
   return code.replace(from, to);
 }
 
-// ---------- Resend, faked ----------
+// ---------- Resend, Stripe and the sign-in API, faked ----------
 
 export const emails: any[] = [];
 let resendDown = false;
 export const setResendDown = (down: boolean) => (resendDown = down);
+/** Stripe's API as a test answers it: (method, path with its query, form body); { error, status } for an error */
+export type StripeFake = (method: string, path: string, body: URLSearchParams) => unknown | Promise<unknown>;
+export const stripeCalls: { method: string; path: string; body: URLSearchParams; auth: string | null }[] = [];
+let stripeFake: StripeFake = () => ({ error: { message: "Stripe isn't faked in this test" }, status: 404 });
+export const fakeStripe = (f: StripeFake) => (stripeFake = f);
+/** The gateway of the app under test (the platform's sign-in API) */
+let gateway: AppGateway | null = null;
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const u = new URL(req.url);
@@ -60,25 +74,96 @@ globalThis.fetch = (async (input: any, init?: any) => {
     emails.push(await req.json());
     return Response.json({ id: `email_${emails.length}` });
   }
+  if (u.hostname === APP_AUTH_API_HOST && gateway) return gateway.fetch(req);
+  if (u.hostname === STRIPE_API_HOST) {
+    const body = new URLSearchParams(req.method === "POST" ? await req.text() : "");
+    stripeCalls.push({ method: req.method, path: u.pathname + u.search, body, auth: req.headers.get("authorization") });
+    const out: any = await stripeFake(req.method, u.pathname + u.search, body);
+    return Response.json(out?.error ? { error: out.error } : out, { status: out?.error ? Number(out.status) || 400 : 200 });
+  }
   throw new Error("no internet in tests: " + u.hostname);
 }) as typeof fetch;
 
-export const form = (fields: Record<string, string>) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
+export const form = (fields: Record<string, string> | [string, string][]) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
 
 export const PREVIEW_HOST = (app: string) => `${app}--preview-abcd1234--acme.openpolsia.app`;
+export const WHSEC = "whsec_recipe_test_secret";
 
-/** A company with one app of a recipe, deployed to its preview. ai: env.AI.run's answer. */
-export async function setup(app: string, appFiles: Record<string, string>, o: { ai?: (model: string, inputs: any) => any } = {}) {
+/** The company's D1 stub, with daily_cap (the sign-in API's limits) on SQLite in front of it */
+function capsD1(stub: any) {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(join(ROOT, "migrations", "0013_daily_caps.sql"), "utf8"));
+  const local = (q: string) => /\bdaily_cap\b/.test(q);
+  const stmt = (q: string, args: any[]) => ({
+    first: async () => (local(q) ? ((db.prepare(q).get(...args) as any) ?? null) : stub.prepare(q).bind(...args).first()),
+    run: async () => (local(q) ? db.prepare(q).run(...args) : stub.prepare(q).bind(...args).run()),
+    all: async () => (local(q) ? { results: db.prepare(q).all(...args) } : stub.prepare(q).bind(...args).all())
+  });
+  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }) };
+}
+
+/** env.FILES: an in-memory bucket */
+export function memoryR2() {
+  const objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } });
+  return {
+    objects,
+    async head(key: string) {
+      const o = objects.get(key);
+      return o ? meta(key, o) : null;
+    },
+    async get(key: string) {
+      const o = objects.get(key);
+      return o ? { ...meta(key, o), body: new Response(o.bytes).body } : null;
+    },
+    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string } }) {
+      const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
+      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType });
+      return meta(key, objects.get(key)!);
+    },
+    async list() {
+      return { objects: [], truncated: false, delimitedPrefixes: [] };
+    },
+    async delete(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
+    }
+  };
+}
+
+/** A company with one app of a recipe, deployed to its preview. ai: env.AI.run's answer;
+ *  browser: env.BROWSER's methods; files: env.FILES in memory; stripe: the app's Stripe key
+ *  and webhook secret (fakeStripe answers the API); auth: the platform's sign-in API (login). */
+export async function setup(
+  app: string,
+  appFiles: Record<string, string>,
+  o: { ai?: (model: string, inputs: any) => any; browser?: Record<string, (...a: any[]) => any>; files?: boolean; stripe?: boolean; auth?: boolean } = {}
+) {
   const c = fakeCompany();
   if (o.ai) c.hosts.exports.AppAI = () => ({ run: async (model: string, inputs: any) => o.ai!(model, inputs) });
+  if (o.browser) (c.hosts.exports as any).AppBrowser = () => o.browser;
+  if (o.files) c.workerEnv.FILES = memoryR2();
+  if (o.stripe) {
+    // Payments as stripe-test.ts tests them; here only what the app gets
+    const s = c.apps.stripe as any;
+    s.ensureApp = async () => ({});
+    s.appEnv = async () => ({ STRIPE_API_HOST, STRIPE_KEY: "opsk_test_recipe", STRIPE_WEBHOOK_SECRET: WHSEC });
+    s.signature = async (_app: string, _env: string, payload: string) => stripeSignatureHeader(payload, WHSEC, Math.floor(Date.now() / 1000));
+  }
+  if (o.auth) {
+    c.workerEnv.DB = capsD1(c.workerEnv.DB);
+    // The company DO's door for the sign-in API (single-use ids)
+    c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
+    gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app, tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;
+  }
   for (const [p, content] of Object.entries(appFiles)) c.write(`apps/${app}/${p}`, content);
   const out: any = await c.apps.deploy({ name: app }, "acme");
   assert.equal(out.error, undefined, String(out.error));
   let n = 0;
-  const req = async (path: string, init: RequestInit & { ip?: string; origin?: string; ua?: string } = {}) => {
+  const req = async (path: string, init: RequestInit & { ip?: string; origin?: string; ua?: string; cookie?: string } = {}) => {
     const headers = new Headers(init.headers);
     headers.set("cf-connecting-ip", init.ip ?? `203.0.113.${++n % 250}`);
     if (init.ua) headers.set("user-agent", init.ua);
+    if (init.cookie) headers.set("cookie", init.cookie);
     if (init.origin) headers.set("origin", init.origin);
     else if (!headers.has("sec-fetch-site")) headers.set("sec-fetch-site", "same-origin");
     const r = await c.apps.serve(app, "preview", new Request(`https://${PREVIEW_HOST(app)}${path}`, { ...init, headers, redirect: "manual" }));
@@ -96,5 +181,25 @@ export async function setup(app: string, appFiles: Record<string, string>, o: { 
     return readAppLogs(c.sql, { app, env: "preview", limit: 200 }).map((l) => `${l.level} ${l.text}`);
   };
   const cron = async (name: string) => (await c.apps.runCronNow({ app, name, env: "preview" })) as any;
-  return { c, out, req, rows, logs, cron };
+  /** A Stripe event to the app's webhook, signed as the platform signs it */
+  const webhook = async (type: string, object: any) =>
+    (await c.apps.deliverStripeEvent(app, "preview", JSON.stringify({ id: `evt_${type}_${object.id}_${++n}`, object: "event", type, data: { object } }), "acme")) as any;
+  return { c, out, req, rows, logs, cron, webhook };
+}
+export type Recipe = Awaited<ReturnType<typeof setup>>;
+
+/** Sign in by the platform's email link (handleAuth; setup with auth): the session cookie */
+export async function login(t: Recipe, email: string): Promise<string> {
+  emails.length = 0;
+  const asked = await t.req("/auth/email", form({ email }));
+  assert.equal(asked.status, 200);
+  const mail = emails.find((e) => e.to === email);
+  assert.ok(mail, `a sign-in email to ${email}`);
+  const link = new URL(mail.text.match(/https:\/\/\S+\/auth\/email\?t=\S+/)![0]);
+  const signedIn = await t.req("/auth/email", form({ t: link.searchParams.get("t")! }));
+  assert.equal(signedIn.status, 303);
+  const set = signedIn.headers.getSetCookie().find((l) => l.startsWith("__Host-op_session=")) || "";
+  assert.ok(set, "a session cookie");
+  emails.length = 0;
+  return set.split(";")[0];
 }

@@ -37,6 +37,8 @@ import growList from "../../skills/grow/list.md";
 import growShortLinks from "../../skills/grow/short-links.md";
 import growSurvey from "../../skills/grow/survey.md";
 import growWaitlist from "../../skills/grow/waitlist.md";
+import growCustomers from "../../skills/grow/customers.md";
+import growCustomersApp from "../../skills/grow/customers-app.md";
 import emailSkill from "../../skills/answer-email/SKILL.md";
 import launchSkill from "../../skills/launch/SKILL.md";
 import launchPayments from "../../skills/launch/payments.md";
@@ -76,7 +78,7 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "landing-page.md": startLandingPage, "customer-login.md": startCustomerLogin, "for-someone-else.md": startForSomeoneElse },
   "weekly-review": { "SKILL.md": weeklySkill },
-  grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist },
+  grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp },
   "answer-email": { "SKILL.md": emailSkill },
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },

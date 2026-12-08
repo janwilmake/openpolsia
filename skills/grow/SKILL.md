@@ -1,6 +1,6 @@
 ---
 name: grow
-description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, and forms and surveys. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration)."
+description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, and a customer list for follow-up. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, or who to follow up."
 ---
 
 # Grow
@@ -45,6 +45,7 @@ Tested apps the founder's experiments can use; each file has the code to copy ex
 - waitlist.md: a waitlist before launch (the app "waitlist"): confirmed places in line, a share link per person that moves them up when friends confirm, and the launch invites to the first places, a few at a time.
 - short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.
 - survey.md: a form of the founder's own questions (a customer survey, a quote request, a registration; the app "survey"): answers in the app's database by question id, optionally emailed to the founder.
+- customers.md (its code: customers-app.md): one customer list for follow-up (the app "customers", only the founder signs in): Stripe's buyers by themselves, sign-ups and others you import, notes, the last contact and the next step with its date, a Due view, a CSV and a Monday email.
 
 ## 4. Log
 
