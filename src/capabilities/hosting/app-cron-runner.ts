@@ -24,11 +24,16 @@
 // stripped), and it would count as one of the app's Durable Objects.
 //
 // The run's deadline (job.timeoutMs, CRON_LIMITS.timeoutMs: 15 minutes) is
-// kept by the app's wrapper (SCHEDULED_JS: it answers "stopped" at the
-// deadline, with the waitUntil work inside it); the runner waits a little
-// longer for that answer, then gives up. An alarm handler may run 15
-// minutes on Cloudflare, so the deadline ends CRON_RUNNER.alarmMarginMs
-// before the alarm's own end: the result is always recorded.
+// kept by the runner itself, whatever runtime the app's version runs on: a
+// little after the deadline (CRON_RUNNER.stopGraceMs) it aborts the call
+// into the sandbox (its waitUntil work is inside that call) and records the
+// run as stopped; a class App's call can't be aborted by RPC, so the report
+// says late and the company DO stops App "main"'s facet. A runtime from r19
+// on also stops the run inside the wrapper at the deadline (SCHEDULED_JS),
+// with its logs; older runtimes ignore job.timeoutMs. An alarm handler may
+// run 15 minutes on Cloudflare, so the deadline ends
+// CRON_RUNNER.alarmMarginMs before the alarm's own end: the result is
+// always recorded.
 //
 // A lease (table cron_lease, one row) is written before the run: when the
 // runner restarts in the middle of one (an OpenPolsia update, a crash), the
@@ -54,8 +59,9 @@ export const CRON_RUNNER = {
    *  dispatched isn't run anymore (it counts as failed) */
   startLateMs: 5 * 60_000,
   /** How much longer than the deadline the runner waits for the wrapper's
-   *  answer (at most; a short test deadline waits as long as itself) */
-  answerGraceMs: 30_000,
+   *  own "stopped" answer before it aborts the call itself (at most; a short
+   *  test deadline waits as long as itself) */
+  stopGraceMs: 5_000,
   /** An alarm handler's wall time on Cloudflare; the deadline ends
    *  `alarmMarginMs` before it (the runner's own wait `endMarginMs`), so
    *  the result is always recorded */
@@ -239,7 +245,7 @@ export class AppCronRunner extends DurableObject<Env> {
     try {
       // The lease says "running" (durable before the app's code runs), and
       // a watchdog alarm: a handler cut off on the way still gets reported
-      const grace = Math.min(CRON_RUNNER.answerGraceMs, Number(job.timeoutMs));
+      const grace = Math.min(CRON_RUNNER.stopGraceMs, Number(job.timeoutMs));
       this.st.storage.sql.exec("UPDATE cron_lease SET state = 'running', at = ? WHERE run = ?", alarmStart, job.run);
       await this.st.storage.setAlarm(alarmStart + Number(job.timeoutMs) + grace + CRON_RUNNER.watchdogMs);
       try {
@@ -270,12 +276,14 @@ export class AppCronRunner extends DurableObject<Env> {
   }
 
   /** The run: the app's scheduled handler through its wrapper, with the
-   *  deadline; its console lines come back with the result. */
+   *  deadline; its console lines come back with the result. At the deadline
+   *  (and the grace) the call is aborted and the run recorded as stopped,
+   *  whether or not the app's runtime stopped it itself. */
   private async execute(job: CronJob, alarmStart: number, grace: number): Promise<CronReport> {
     // The deadline, within what is left of this alarm's wall time
     const left = CRON_RUNNER.alarmWallMs - (Date.now() - alarmStart);
     const deadline = Math.max(1, Math.min(Number(job.timeoutMs), left - CRON_RUNNER.alarmMarginMs));
-    const giveUp = Math.max(deadline, Math.min(deadline + grace, left - CRON_RUNNER.endMarginMs));
+    const stopAt = Math.max(deadline, Math.min(deadline + grace, left - CRON_RUNNER.endMarginMs));
     const request = new Request("https://openpolsia.internal/__openpolsia/scheduled", {
       method: "POST",
       headers: { [OP_HEADER]: SCHEDULED_OP, "Content-Type": "application/json" },
@@ -284,19 +292,23 @@ export class AppCronRunner extends DurableObject<Env> {
     const lines: CapturedLog[] = [];
     const started = Date.now();
     const facet = "host" in job.target;
+    const stop = new AbortController();
     const settled = (async (): Promise<Record<string, any>> => {
       try {
-        const res = await runCaptured(() => this.call(job, request), request, lines);
+        const res = await runCaptured(() => this.call(job, request, stop.signal), request, lines);
         return (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
       } catch (e) {
         return { ok: false, error: String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 2000) };
       }
     })();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const noAnswer = new Promise<Record<string, any>>((resolve) => {
-      timer = setTimeout(() => resolve({ ok: false, late: true, error: `No answer within ${cronDuration(deadline)} (the limit of one cron run).` }), giveUp);
+    const stopped = new Promise<Record<string, any>>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({ ok: false, late: true, error: `Stopped after ${cronDuration(deadline)} (the limit of one cron run).` });
+        stop.abort(new Error("The cron run passed its deadline."));
+      }, stopAt);
     });
-    const data = await Promise.race([settled, noAnswer]);
+    const data = await Promise.race([settled, stopped]);
     clearTimeout(timer);
     const ok = data.ok === true;
     return {
@@ -313,8 +325,10 @@ export class AppCronRunner extends DurableObject<Env> {
     };
   }
 
-  /** The request to the app: App "main" on its AppHost, or the sandbox. */
-  private async call(job: CronJob, request: Request): Promise<Response> {
+  /** The request to the app: App "main" on its AppHost, or the sandbox.
+   *  `signal` aborts the sandbox's call (fetch, not RPC: it takes one); App
+   *  "main"'s op is RPC, which can't, so its facet is stopped instead. */
+  private async call(job: CronJob, request: Request, signal: AbortSignal): Promise<Response> {
     const t = job.target;
     if ("host" in t) return hostOp(hostStub(this.bindings, t.host, t.host.cls, t.host.name), t.host, request);
     const loader = this.bindings.LOADER;
@@ -323,7 +337,7 @@ export class AppCronRunner extends DurableObject<Env> {
     const p = { companyId: job.companyId, app: job.app, env: job.env, tier: s.tier };
     const bindings = sandboxBindings(this.st.exports, !!this.bindings.FILES, p, s.objects, { tail: true });
     const worker = loader.get(s.loaderId, async () => withBindings(await this.control(job.companyId).appHostCode(job.app, job.env, s.versionId), bindings));
-    return worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+    return worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request, { signal });
   }
 }
 

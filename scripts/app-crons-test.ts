@@ -712,7 +712,7 @@ const LONG = `export default {
 };
 `;
 
-await test("time limit without a database: the wrapper stops the run at its deadline (its waitUntil work too), it is recorded failed, and its slot is free at once", async () => {
+await test("time limit without a database: the run is stopped at its deadline (its waitUntil work too), it is recorded failed, and its slot is free at once", async () => {
   const c = await setup({ index: LONG, crons: [{ name: "slow", schedule: "0 9 * * 1" }, { name: "wait", schedule: "0 9 * * 1" }] });
   try {
     c.apps.cronTimeoutMs = 50;
@@ -845,8 +845,9 @@ await test("a runner restarting midway (an update, a crash): its next alarm reco
     await c.crons.settle();
     assert.equal(c.runs().length, 1);
     assert.match(c.runs()[0].error, /runner restarted/);
-    // The slot is free: the next run goes
-    c.apps.cronAnswerMs = 3000;
+    // The slot is free: the next run goes (stopped by the wrapper at its
+    // deadline, or by the runner a grace later on a runtime that ignores it)
+    c.apps.cronAnswerMs = 5000;
     const next = await c.apps.runCronNow({ app: "news", name: "hang", env: "production" });
     assert.equal(next.ok, false);
     assert.match(String(next.error), /Stopped after 1\.5 seconds/);

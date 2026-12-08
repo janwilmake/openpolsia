@@ -243,11 +243,14 @@ async function bindingFetch(request: Request, send: (r: Request) => Promise<Resp
 }
 
 /** A Worker Loader that runs the code: each id's modules are written to a
- *  folder ("cloudflare:workers" points to a stub) and imported. */
+ *  folder ("cloudflare:workers" points to a stub) and imported. A fetch
+ *  given a signal rejects when it aborts, as workerd cancels the call
+ *  (`aborted` lists them; Node can't stop the code itself). */
 export function fakeLoader() {
   const root = mkdtempSync(join(tmpdir(), "op-loader-"));
   const workers = new Map<string, any>();
   const calls: { id: string; code: any }[] = [];
+  const aborted: string[] = [];
   const consoles: Record<string, any> = ((globalThis as any).__fakeConsoles ??= {});
   let n = 0;
   const loader = {
@@ -283,11 +286,22 @@ export function fakeLoader() {
         ready,
         getEntrypoint() {
           return {
-            async fetch(request: Request) {
+            async fetch(request: Request, init?: { signal?: AbortSignal }) {
               const { mod, env } = await ready;
               const d = mod.default;
               const ctx = { waitUntil() {}, passThroughOnException() {} };
-              return bindingFetch(request, (r) => (typeof d === "function" ? new d(ctx, env).fetch(r) : d.fetch(r, env, ctx)));
+              const res = bindingFetch(request, (r) => (typeof d === "function" ? new d(ctx, env).fetch(r) : d.fetch(r, env, ctx)));
+              const signal = init?.signal;
+              if (!signal) return res;
+              return new Promise<Response>((resolve, reject) => {
+                const onAbort = () => (aborted.push(id), reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError")));
+                if (signal.aborted) return onAbort();
+                signal.addEventListener("abort", onAbort, { once: true });
+                res.then(
+                  (r) => (signal.removeEventListener("abort", onAbort), resolve(r)),
+                  (e) => (signal.removeEventListener("abort", onAbort), reject(e))
+                );
+              });
             }
           };
         },
@@ -299,7 +313,7 @@ export function fakeLoader() {
       return worker;
     }
   };
-  return { loader, calls, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { loader, calls, aborted, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 /** ctx.facets: one instance per name (until abort), each with its own
@@ -644,7 +658,7 @@ export function fakeCompany(
   sql.exec(MAIL_QUOTA_TABLE_SQL);
   sql.exec(TRASH_SQL);
   ensureAppTables(sql);
-  const { loader, calls, cleanup } = fakeLoader();
+  const { loader, calls, aborted: loaderAborted, cleanup } = fakeLoader();
   const f = fakeFacets();
   // D1: nothing stored, except the company's own domains (custom_domain
   // rows a test puts in ownDomainRows: app-address.ts reads them) and its
@@ -693,5 +707,5 @@ export function fakeCompany(
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  return { db, sql, apps, loader, calls, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, crons, ownDomainRows };
+  return { db, sql, apps, loader, calls, loaderAborted, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, crons, ownDomainRows };
 }

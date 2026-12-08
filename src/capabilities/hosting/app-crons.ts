@@ -32,8 +32,8 @@
 // tasks. A run goes through the app's wrapper as an internal operation
 // (SCHEDULED_OP in app-runtime.ts), inside the app's own sandbox or App
 // "main" (a class App: its database), with its normal env, secrets, FILES
-// and limits; the wrapper stops it at its deadline, waitUntil work
-// included. Catch-up: a cron that is due runs once and its next time is
+// and limits; the runner stops it at its deadline, waitUntil work
+// included, on whatever runtime the app runs. Catch-up: a cron that is due runs once and its next time is
 // computed from now, so missed runs never pile up. A run still going when
 // the cron comes due again doesn't stop the next one (as on Cloudflare), up
 // to CRON_LIMITS.overlap runs of one cron at once (counted from the run
@@ -55,8 +55,8 @@ export const CRON_LIMITS = {
    *  1,000 cron triggers per account; none per Worker); one app's list too */
   perCompany: 1000,
   /** Wall time of one run, its waitUntil work included (Cloudflare's cron
-   *  triggers: 15 minutes); the wrapper stops it then, and a database
-   *  object is aborted (the runner's own alarm may also run 15 minutes, so
+   *  triggers: 15 minutes); the runner stops it then (it aborts the call
+   *  into the sandbox), and a database object is aborted (the runner's own alarm may also run 15 minutes, so
    *  it ends a run about 20 s before that to record the result:
    *  app-cron-runner.ts) */
   timeoutMs: 15 * 60_000,
