@@ -193,7 +193,7 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
     await done(false);
     return { ok: true, answer: answer({ dryRun: true, kind: "repo", from: c.from.slug, to: c.to.slug, ...summary, next: "Call again without dryRun to move it." }), what };
   }
-  const copy = await dst("repoCopy", { name: source.name, folder: source.folder, public: source.public, empty: source.empty, remote: source.remote, secret: source.secret });
+  const copy = await dst("repoCopy", { name: source.name, folder: source.folder, public: source.public, empty: source.empty, remote: source.remote, secret: source.secret, docsCommit: source.docsCommit });
   if (isErr(copy)) {
     await done(false);
     return { ok: false, answer: fail(`Not moved: ${copy.error} ${c.from.slug}'s repo is unchanged.`), what };
