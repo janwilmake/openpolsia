@@ -10,6 +10,10 @@
 //   command line or the shell's history):
 //     printf %s "$OPENAI_API_KEY" | curl -sS -X PUT --data-binary @- '<url>'
 //
+//   or an old Cloudflare Worker that moves here sends its own value, server
+//   to server, with the move kit (move-kit.ts: uploadSecretLink {names}
+//   gives one link per name and the request for its /__firmkit/secrets).
+//
 // The link is the credential: 32 random bytes, only a hash stored
 // (mcp_secret_link, migration 0041), for one grant, company and name,
 // valid 15 minutes, used once. Opening it (GET) uses nothing, so a link
@@ -48,11 +52,15 @@ import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML 
 import type { ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
+import { MOVE_COMPANY_HEADER, MOVE_KIT_PATH, moveTokenCommand } from "../capabilities/hosting/move-kit";
 
 export const SECRET_LINK_PATH = "/mcp/secret/";
 export const SECRET_LINK_TTL_MS = 15 * 60_000;
-/** Links a grant may make per UTC day (besides the call limits) */
-export const SECRET_LINKS_PER_DAY = 50;
+/** Links a grant may make per UTC day (besides the call limits; each name
+ *  of a batch counts): enough to move a few dozen workers' secrets a day */
+export const SECRET_LINKS_PER_DAY = 200;
+/** Names per call (uploadSecretLink names) */
+export const SECRET_LINKS_PER_CALL = 20;
 /** What a save may send: a value (MAX_SECRET_VALUE), form-encoded */
 const BODY_MAX = 16 * 1024;
 /** ... and how long it may take to arrive */
@@ -80,37 +88,82 @@ export async function createSecretLink(
   return { url, expiresAt: new Date(expires).toISOString(), curl: `curl -sS -X PUT --data-binary @- '${url}'` };
 }
 
-/** uploadSecretLink (MCP only): a one-time link to set one secret. */
+/** uploadSecretLink (MCP only): a one-time link to set one secret, or one
+ *  link each for several names (names: a worker that moves here hands its
+ *  own values over server to server with the move kit, move-kit.ts). */
 export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Get a one-time URL to add a secret (an API key) for the company, or replace its value; never ask for a value in the chat or put one in a tool call. " +
       "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$OPENAI_API_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
-      `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you.`,
-    inputSchema: z.object({ name: z.string().describe("Capital letters, digits and _, e.g. OPENAI_API_KEY") }),
-    execute: async ({ name: raw }) => {
+      `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you. ` +
+      `names (up to ${SECRET_LINKS_PER_CALL}) gives one link per name, and the request with which an old Cloudflare Worker running the move kit (${MOVE_KIT_PATH}) sends its own secret values straight to them, server to server. For a third-party key (Stripe, OpenAI, ...) better make a new key at the provider for the app here and revoke the old one after the switch.`,
+    inputSchema: z.object({
+      name: z.string().optional().describe("Capital letters, digits and _, e.g. OPENAI_API_KEY"),
+      names: z.array(z.string()).optional().describe(`Several names at once (one link each), at most ${SECRET_LINKS_PER_CALL}`)
+    }),
+    execute: async ({ name: raw, names: many }) => {
       if (!ctx.mcp) return { error: "Secret links are for connected agents (MCP) only." };
-      const name = String(raw ?? "").trim().toUpperCase();
-      const exists = !![...ctx.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
-      const bad = exists ? secretNameError(name) : newSecretNameError(name);
-      if (bad) return { error: bad };
-      // Replacing a key apps already use (a payment or mail key) can send
-      // money or data elsewhere: admins and the owner only (members.ts)
-      if (exists && ctx.mcp.role === "member") return { error: `${name} exists already: replacing it needs an admin or the owner. A member adds new secrets only.` };
-      if (!exists && Number(([...ctx.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any)?.n) >= MAX_SECRETS) {
-        return { error: `The company has ${MAX_SECRETS} secrets, the most there can be. Delete one first (deleteSecret).` };
+      const batch = Array.isArray(many) && many.length > 0;
+      const given = batch ? many! : raw !== undefined ? [raw] : [];
+      if (!given.length) return { error: `Give name (one secret) or names (up to ${SECRET_LINKS_PER_CALL}).` };
+      if (given.length > SECRET_LINKS_PER_CALL) return { error: `At most ${SECRET_LINKS_PER_CALL} names a call.` };
+      const list = [...new Set(given.map((n) => String(n ?? "").trim().toUpperCase()))];
+      const wanted: { name: string; exists: boolean }[] = [];
+      for (const name of list) {
+        const exists = !![...ctx.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
+        const bad = exists ? secretNameError(name) : newSecretNameError(name);
+        if (bad) return { error: batch ? `${name || '""'}: ${bad}` : bad };
+        // Replacing a key apps already use (a payment or mail key) can send
+        // money or data elsewhere: admins and the owner only (members.ts)
+        if (exists && ctx.mcp.role === "member") return { error: `${name} exists already: replacing it needs an admin or the owner. A member adds new secrets only.` };
+        wanted.push({ name, exists });
       }
-      if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, SECRET_LINKS_PER_DAY))) {
-        return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.` };
+      const have = Number(([...ctx.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any)?.n) || 0;
+      const added = wanted.filter((w) => !w.exists).length;
+      if (added && have + added > MAX_SECRETS) {
+        return {
+          error: batch
+            ? `The company has ${have} secrets and these would add ${added}: at most ${MAX_SECRETS} there can be. Delete some first (deleteSecret), or ask for fewer names.`
+            : `The company has ${MAX_SECRETS} secrets, the most there can be. Delete one first (deleteSecret).`
+        };
       }
-      const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name, replace: exists });
+      const links: { name: string; url: string; replaces: boolean; curl: string }[] = [];
+      let expiresAt = "";
+      for (const w of wanted) {
+        if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, SECRET_LINKS_PER_DAY))) {
+          if (!links.length) return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.` };
+          break;
+        }
+        const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists });
+        links.push({ name: w.name, url: link.url, replaces: w.exists, curl: link.curl });
+        expiresAt = link.expiresAt;
+      }
+      if (!batch) {
+        const [l] = links;
+        return {
+          url: l.url,
+          name: l.name,
+          replaces: l.replaces,
+          expiresAt,
+          curl: l.curl,
+          note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
+        };
+      }
+      const missing = wanted.slice(links.length).map((w) => w.name);
       return {
-        url: link.url,
-        name,
-        replaces: exists,
-        expiresAt: link.expiresAt,
-        curl: link.curl,
-        note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
+        links: links.map(({ name, url, replaces }) => ({ name, url, replaces })),
+        expiresAt,
+        ...(missing.length ? { notMade: missing, why: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC).` } : {}),
+        handoff: {
+          kit: `${ctx.mcp.origin}${MOVE_KIT_PATH}`,
+          // This company's token (its id in it): the kit sends that id with each value and links of another company refuse them.
+          // OLD_HOST: the old worker's host (the same token moves its Durable Objects, sent there only)
+          token: moveTokenCommand(ctx.companyId),
+          body: { secrets: links.map((l) => ({ env: l.name, url: l.url })) },
+          curl: `curl -sS -X POST 'https://<the old worker>/__firmkit/secrets' -H "Authorization: Bearer $(cat ~/.firmkit-move-token)" -H 'content-type: application/json' --data-binary @<a file with the body>`,
+          note: `An old worker running the move kit sends its own values for these names (env: its env name, change it when the name here differs) straight to the links: the answer says saved, missing or the link's error per name, never a value. Within ${MINUTES} minutes; each link works once. Each link also works on its own like uploadSecretLink's (a browser or curl PUT).`
+        }
       };
     }
   });
@@ -245,6 +298,14 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   if (Number(link.expires_at) <= Date.now()) return expired();
   const owner = await linkOwner(env.DB, link);
   if (!owner) return revoked();
+  // A value from a move kit says whose token sent it (move-kit.ts): a link
+  // of another company refuses it, so a leaked token can't hand an old
+  // worker's secrets to someone else's links
+  const kitCompany = request.headers.get(MOVE_COMPANY_HEADER);
+  if (kitCompany !== null && kitCompany !== link.company_id) {
+    drop();
+    return refuse(403, "Not allowed", "This link belongs to another company than the move kit's token: make the token and the links in the same company.");
+  }
 
   // The page and its form: the owner, signed in
   if (page) {

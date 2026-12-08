@@ -13,6 +13,9 @@
 //   ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), as a
 //   document or a company file; IMPORT_LIMITS.fileEntries entries a call.
 //
+// - from "durable-object": do-import.ts (the old worker runs the move kit,
+//   move-kit.ts, since Durable Object storage isn't readable from outside).
+//
 // Each answer has `cursor` while there is more: call again with it. Writes
 // go through the namespace's object (its write guard, limits and metering)
 // or ScopedFiles (the files' quota and daily limits); nothing is deleted.
@@ -38,7 +41,9 @@ export const HEX32 = /^[0-9a-f]{32}$/;
 /** [key, value (text or bytes), expiration (s) or null, metadata JSON or null] */
 export type KvEntry = [string, string | Uint8Array, number | null, string | null];
 
-async function cfJson(url: string, token: string, init: RequestInit = {}): Promise<any> {
+/** One call of Cloudflare's API (JSON); `need` names the token's permission
+ *  in the refusal (default: KV or R2 read, by the URL). */
+export async function cfJson(url: string, token: string, init: RequestInit = {}, need?: string): Promise<any> {
   const res = await fetch(url, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init.headers || {}) } });
   let j: any = null;
   try {
@@ -46,7 +51,7 @@ async function cfJson(url: string, token: string, init: RequestInit = {}): Promi
   } catch {}
   if (!res.ok || !j || j.success === false) {
     const msg = (j?.errors || []).map((e: any) => `${e.code}: ${e.message}`).join("; ") || `HTTP ${res.status}`;
-    throw new ImportError(res.status === 401 || res.status === 403 ? `Cloudflare refused the token (${msg}). It needs read access to this account's ${url.includes("/r2/") ? "R2 (Workers R2 Storage Read)" : "KV (Workers KV Storage Read)"}.` : `Cloudflare's API: ${msg.slice(0, 300)}`);
+    throw new ImportError(res.status === 401 || res.status === 403 ? `Cloudflare refused the token (${msg}). It needs read access to this account's ${need ? need : url.includes("/r2/") ? "R2 (Workers R2 Storage Read)" : "KV (Workers KV Storage Read)"}.` : `Cloudflare's API: ${msg.slice(0, 300)}`);
   }
   return j;
 }
