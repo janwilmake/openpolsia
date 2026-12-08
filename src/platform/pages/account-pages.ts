@@ -3,8 +3,8 @@
 //   its live own domains as links, each pending one with the address the
 //   app runs at meanwhile (its apps-domain address when it has neither),
 //   the domains it holds without an app (parked: dim, with when they renew
-//   or end) and its repos, each to its page on the repos host; Add to
-//   Claude.
+//   or end) and its repos, each to its page (/repo/<slug>/<repo>);
+//   Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain

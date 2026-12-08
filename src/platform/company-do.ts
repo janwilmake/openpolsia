@@ -36,7 +36,6 @@ import { removeAppDomain } from "../capabilities/domains/domains";
 import {
   REPO_TABLE_SQL,
   REPO_COLUMN_MIGRATIONS,
-  REPO_HANDOFF_TABLE_SQL,
   REPO_PROXY_TOKEN_TABLE_SQL,
   repoCardActions,
   deleteAllRepos,
@@ -996,7 +995,6 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(CARD_TABLE_SQL);
     ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
-    sql.exec(REPO_HANDOFF_TABLE_SQL);
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
@@ -1192,7 +1190,7 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       return await this.handleFetch(request);
     } finally {
-      // The repos host's Delete repository and the like: /dashboard's list
+      // A repo page's Delete repository and the like: /dashboard's list
       if (new URL(request.url).pathname !== "/app-serve") this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));
     }
   }
@@ -1229,7 +1227,8 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM company_secret_use");
       sql.exec("DELETE FROM company_secret_retired");
       sql.exec("DELETE FROM bash_net_log");
-      sql.exec("DELETE FROM repo_handoff");
+      // The old repos host's sign-in handoffs (no longer made: repos-host.ts)
+      sql.exec("DROP TABLE IF EXISTS repo_handoff");
       clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
@@ -1414,9 +1413,8 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ documents: count("document"), apps: count("app") });
     }
 
-    // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
-    // Internal: only the worker calls these, after it checked the owner's
-    // sign-in ---
+    // --- The repo pages, the raw host and the clone proxy (repos-host.ts).
+    // Internal: only the worker calls these, after it checked who asks ---
     if (url.pathname.startsWith("/repos-host/")) {
       return handleRepoHostRoute(await this.repoCtx(request), request, url);
     }

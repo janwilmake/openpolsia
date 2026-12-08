@@ -92,7 +92,7 @@ const check = (name, ok, detail) => {
       { name: 'Bo "<b>"', email: "bo@example.com", image: "https://evil.example/bo.png" },
       { name: "", email: "cy@example.com", image: null }
     ],
-    repos: [{ name: "booking", url: "https://acme-repos.openpolsia.com/booking" }, { name: 'x"<y>', url: 'https://acme-repos.openpolsia.com/x"<y>' }]
+    repos: [{ name: "booking", url: "https://openpolsia.com/repo/acme/booking" }, { name: 'x"<y>', url: 'https://openpolsia.com/repo/acme/x"<y>' }]
   };
   const email = "ada<b>@example.com";
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
@@ -115,10 +115,10 @@ const check = (name, ok, detail) => {
       companyHtml.includes('<span class="name">beta.acme.test</span><span class="end">')
   );
   check(
-    "dashboard and company page: the repos, each to its page on the repos host, escaped",
-    html.includes('<a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">booking</a>') &&
+    "dashboard and company page: the repos, each to its page (/repo/<slug>/<repo>), escaped",
+    html.includes('<a href="https://openpolsia.com/repo/acme/booking" target="_blank" rel="noopener">booking</a>') &&
       html.includes(">x&quot;&lt;y&gt;</a>") && !html.includes('x"<y>') &&
-      companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>acme-repos.openpolsia.com/booking</a>') && !companyHtml.includes('x"<y>') &&
+      companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>openpolsia.com/repo/acme/booking</a>') && !companyHtml.includes('x"<y>') &&
       !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>") &&
       !m.dashboardHTML({ email, companies: [{ ...company, repos: [] }] }).includes('class="doms repos"')
   );

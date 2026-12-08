@@ -255,8 +255,8 @@ await test("/dashboard: every company of the founder's, A to Z, with its live ow
     html.includes('<a class="dim" href="/dashboard/c1" title="Pending">shop.acme.test</a> <span class="to">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span>'),
     "the pending domain, with the address its app runs at"
   );
-  // The repos, A to Z, each to its page on the repos host (listRepos' page)
-  assert.ok(html.includes('<a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">booking</a><a href="https://acme-repos.openpolsia.com/site" target="_blank" rel="noopener">site</a>'));
+  // The repos, A to Z, each to its page, /repo/<slug>/<repo> (listRepos' page)
+  assert.ok(html.includes('<a href="https://openpolsia.com/repo/acme/booking" target="_blank" rel="noopener">booking</a><a href="https://openpolsia.com/repo/acme/site" target="_blank" rel="noopener">site</a>'));
   assert.ok(!html.includes("secret-repo"), "another founder's repo isn't listed");
   assert.equal((html.match(/class="doms repos"/g) || []).length, 1, "no repos row for a company without repos");
   // Held domains without an app: parked, dim, with their renewal date
@@ -307,7 +307,7 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     assert.equal(member.status, 200);
     assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here") && !member.html.includes("/billing?company="));
     assert.ok(html.includes(">d1.co29.test</a>") && html.includes('title="Pending">d2.co0.test</a> <span class="to">→ <a href="https://app2--co0.openpolsia.app"'));
-    assert.ok(html.includes('<a href="https://co29-repos.openpolsia.com/app-29" target="_blank" rel="noopener">app-29</a>'));
+    assert.ok(html.includes('<a href="https://openpolsia.com/repo/co29/app-29" target="_blank" rel="noopener">app-29</a>'));
     assert.equal((html.match(/class="doms repos"/g) || []).length, 31);
     // People: c1 (its owner and u30) as a stack, each with name and email;
     // u30's own companies (only them) without one; nobody from other companies
@@ -339,7 +339,7 @@ await test("/dashboard/<company>: its addresses (live or pending with where the 
   );
   assert.ok(html.includes('<li><span class="name">old-acme.test</span><span class="end">parked · renews 2027-03-01</span></li>'));
   assert.ok(!html.includes("star.test") && !html.includes("sandbox-acme.test") && !html.includes("other-parked.test"));
-  assert.ok(html.includes('<h2>Repos</h2><ul class="rows"><li><span class="name"><a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">acme-repos.openpolsia.com/booking</a></span></li>'));
+  assert.ok(html.includes('<h2>Repos</h2><ul class="rows"><li><span class="name"><a href="https://openpolsia.com/repo/acme/booking" target="_blank" rel="noopener">openpolsia.com/repo/acme/booking</a></span></li>'));
   assert.ok(!html.includes("secret-repo"));
   assert.ok(html.includes("website, preview"));
   assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));

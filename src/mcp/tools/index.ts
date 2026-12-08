@@ -29,6 +29,7 @@ import { socialPostTools } from "../../capabilities/social/social-posts";
 import { teamTools } from "../../capabilities/social/social-team";
 import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
+import { linkSite } from "../../platform/brand";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
@@ -133,6 +134,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const deleteBudget = newDeleteBudget(sql, ctx.deleteBudgetId);
   const docs = documentTools(ctx);
   const info = companyInfoTools(ctx);
+  // Repo pages in answers: on the site the agent connected to (repos.ts repoPageUrl)
+  const repoCtx = { ...ctx, site: linkSite(ctx.mcp?.origin).brand.siteDomain };
   const all: Record<string, any> = limitDeletes(
     {
       // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
@@ -149,10 +152,10 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       getAnalytics: info.getAnalytics,
       updateCompany: info.updateCompany,
       // Git repos: createRepo, importRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, repoPushLink, deleteRepo
-      ...repoTools(ctx, ctx.onDataChange, deleteBudget),
+      ...repoTools(repoCtx, ctx.onDataChange, deleteBudget),
       // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
       ...trashTools(
-        () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: ctx, slug: () => ctx.companySlug }),
+        () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: repoCtx, slug: () => ctx.companySlug }),
         sql,
         ctx.onDataChange,
         () => {},
@@ -217,7 +220,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     out.repoCloneLink = {
       ...t,
       description:
-        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token, and you can\'t make a repo public (only the founder can, on the repo page).',
+        'How the founder gets a read-only copy of a repo: a public repo\'s permanent clone address, or the repo\'s page, where the founder clicks Clone. for: always "founder" here. You never get a link with a token, and you can\'t make a repo public (only the founder or an admin can, on the repo page).',
       execute: async (input: { for?: string }, opts: unknown) =>
         input?.for === "founder"
           ? t.execute(input, opts)

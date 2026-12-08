@@ -4536,7 +4536,7 @@ await test("listRepos and deleteRepo: c1's repos only; into the trash, one a day
   add("c2", "secret-code");
   const list = await s7("listRepos");
   assert.deepEqual(list.json.repos.map((r: any) => r.name), ["shop-code", "blog-code"]);
-  assert.equal(list.json.repos[0].page, "https://acme-repos.openpolsia.com/shop-code");
+  assert.equal(list.json.repos[0].page, "https://openpolsia.com/repo/acme/shop-code");
   assert.match((await s7("deleteRepo", { repo: "secret-code" })).json.error, /No repo named/, "another company's repo isn't found");
   const del = await s7("deleteRepo", { repo: "shop-code" });
   assert.equal(del.isError, false, JSON.stringify(del.json));

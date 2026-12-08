@@ -1,4 +1,4 @@
-// Markdown for the repos host (README files and .md file pages), rendered on
+// Markdown for the repo pages (README files and .md file pages), rendered on
 // the server. The text is untrusted (anyone who can write to the company's
 // documents, the AI included, writes it), so:
 //   - raw HTML is never passed through: it is shown as text (HTML comments
@@ -7,9 +7,9 @@
 //   - links are http(s) or paths inside the repo (resolved here, each
 //     segment percent-encoded); anything else (javascript:, data:, mailto:,
 //     "//host", paths above the repo) becomes plain text;
-//   - images only come from this repo's raw endpoint (raster images; an SVG
-//     or an outside image becomes a link), which the page's CSP
-//     (img-src 'self') enforces too;
+//   - images only come from this repo's raw endpoint on the raw host
+//     (raster images; an SVG or an outside image becomes a link), which the
+//     page's CSP (img-src: the site and the raw host) enforces too;
 //   - heading ids are prefixed ("md-"), so a README can't clobber the ids
 //     the page script uses.
 // It also runs on every page view of a public repo, so its cost is bounded
@@ -44,6 +44,12 @@ export interface MdLinks {
   repo: string;
   /** The folder the Markdown file is in ("" for the top folder) */
   dir: string;
+  /** The company's repo pages (/repo/<slug>); "" by default */
+  base?: string;
+  /** The raw host's origin for images; "" by default */
+  raw?: string;
+  /** Added to each image's address (a private repo's raw token) */
+  rawQuery?: string;
 }
 
 /** A relative link resolved against `dir`: the repo path and the #hash, or
@@ -98,7 +104,7 @@ export function mdHref(href: string, links: MdLinks): string | null {
   }
   const r = resolveInRepo(h, links.dir);
   if (!r) return null;
-  const base = "/" + encodeURIComponent(links.repo);
+  const base = (links.base || "") + "/" + encodeURIComponent(links.repo);
   // A folder answers /blob/ with a redirect to /tree/
   return (r.path ? `${base}/blob/${encodePath(r.path)}` : base) + (r.hash ? anchor(r.hash) : "");
 }
@@ -109,7 +115,7 @@ export function mdImageSrc(src: string, links: MdLinks): string | null {
   if (!s || /^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith("//") || s.startsWith("\\") || s.startsWith("#")) return null;
   const r = resolveInRepo(s, links.dir);
   if (!r || !r.path || !isRasterImage(r.path)) return null;
-  return `/${encodeURIComponent(links.repo)}/raw/${encodePath(r.path)}`;
+  return `${links.raw || ""}/${encodeURIComponent(links.repo)}/raw/${encodePath(r.path)}${links.rawQuery || ""}`;
 }
 
 function slug(text: string): string {
@@ -801,10 +807,11 @@ const RENDERED = new Map<string, string>();
 let renderedSize = 0;
 const RENDERED_MAX = 4 * 1024 * 1024;
 
-/** renderRepoMarkdown, remembered per blob sha and place (links depend on the repo and folder). */
+/** renderRepoMarkdown, remembered per blob sha and place (links depend on
+ *  the company, the repo, the folder and a private repo's raw token). */
 export function renderRepoMarkdownCached(sha: string | undefined, src: string, links: MdLinks): string {
   if (!sha) return renderRepoMarkdown(src, links);
-  const key = `${sha}\n${links.repo}\n${links.dir}`;
+  const key = `${sha}\n${links.repo}\n${links.dir}\n${links.base || ""}\n${links.raw || ""}\n${links.rawQuery || ""}`;
   const hit = RENDERED.get(key);
   if (hit !== undefined) {
     RENDERED.delete(key);
