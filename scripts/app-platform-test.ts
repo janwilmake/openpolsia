@@ -1022,7 +1022,7 @@ await test("openpolsia.json: \"ai\" and \"browser\" are true or false; they can'
   assert.deepEqual(parseAppSettings('{"ai": false}'), { secrets: [], crons: [] });
   assert.match((parseAppSettings('{"ai": "yes"}') as any).error, /"ai" in openpolsia.json is true or false/);
   assert.match((parseAppSettings('{"ai": true, "secrets": ["AI"]}') as any).error, /sets env.AI itself/);
-  assert.match((parseAppSettings('{"vectorize": true}') as any).error, /only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap" and "phone" are read/);
+  assert.match((parseAppSettings('{"vectorize": true}') as any).error, /only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars" and "redirect" are read/);
 });
 
 await test("withBindings: env.AI and env.BROWSER only for a sandbox whose code asks for them; a secret of that name never replaces them", () => {

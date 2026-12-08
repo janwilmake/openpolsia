@@ -162,7 +162,7 @@ export function npmSpec(spec: string): { name: string; sub: string } | null {
 // ---------- The entry ----------
 
 /** JSON with comments and trailing commas (tsconfig.json, wrangler.jsonc). */
-function parseJsonc(text: string): any {
+export function parseJsonc(text: string): any {
   let out = "";
   let inStr = false;
   for (let i = 0; i < text.length; i++) {
@@ -242,6 +242,27 @@ export function findEntry(have: Map<string, string>): { entry: string } | { erro
     }
   }
   return null;
+}
+
+/** The app's own code: the entry and every app file it imports, directly
+ *  or not (static imports and import("...") with a literal path), as
+ *  paths of code files. Files outside it are never imported by the code. */
+export async function moduleGraph(have: Map<string, string>, entry: string): Promise<string[]> {
+  await lexerLoaded;
+  const seen = new Set<string>();
+  const queue = [entry];
+  while (queue.length) {
+    const path = queue.shift()!;
+    if (seen.has(path) || !have.has(path) || !isCodePath(path)) continue;
+    seen.add(path);
+    for (const spec of importSpecifiers(have.get(path)!)) {
+      if (!isAppFileImport(spec)) continue;
+      const literal = resolvePath(path, spec);
+      const found = literal === null ? null : findAppFile(literal, have);
+      if (found) queue.push(found);
+    }
+  }
+  return [...seen].sort();
 }
 
 // ---------- TypeScript ----------

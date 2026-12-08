@@ -65,7 +65,7 @@ jobs:
           - group: mcp
             sets: mcp
           - group: apps
-            sets: app-build app-edge app-host app-platform app-crons app-logs app-scripts app-auth app-mail files repos sites trash
+            sets: app-build app-wrangler app-edge app-host app-platform app-crons app-logs app-scripts app-auth app-mail files repos sites trash
           - group: payments
             sets: stripe wallet ads usage reconcile funnel domain-sales mail-domain plan-wake phone
           - group: recipes

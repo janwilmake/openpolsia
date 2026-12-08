@@ -28,7 +28,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r12";
+export const RUNTIME_VERSION = "r13";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -544,6 +544,7 @@ const RESERVED_METHODS = ["fetch", "alarm", "webSocketMessage", "webSocketClose"
  *   (in the constructor) waits for its first request.
  */
 const OBJECTS_JS = `const __CLASSES = __CLASS_LIST__;
+const __ALIASES = __ALIAS_LIST__;
 const __RESERVED = ${JSON.stringify(RESERVED_METHODS)};
 const __envs = new WeakMap();
 /** What the objects' SQL, key-value writes and WebSocket handlers used
@@ -714,9 +715,34 @@ function __objectsOf(binding) {
         }
       });
     };
-    ns[cls] = Object.freeze({ idFromName: (n) => String(n), get: stubOf, getByName: stubOf });
+    const space = { idFromName: __objectName, idFromString: (s) => String(s), newUniqueId: __uniqueName, get: (id) => stubOf(__objectName(id)), getByName: (n) => stubOf(__objectName(n)) };
+    space.jurisdiction = () => space;
+    ns[cls] = Object.freeze(space);
   }
   return Object.freeze(ns);
+}
+/** An object's name as OpenPolsia keeps it: a name of 1-64 letters, digits,
+ *  ".", "_" and "-" as it is; any other text (an email address, a path) as
+ *  "n-" and a hash of it (about 106 bits: the same text, the same name). */
+function __objectName(n) {
+  const s = String(n);
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s)) return s;
+  const h = (seed) => {
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+  };
+  return "n-" + h(1) + h(2);
+}
+/** newUniqueId(): a new random name (64 hex characters, like Cloudflare's ids). */
+function __uniqueName() {
+  return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function __envOf(env) {
   if (!env || typeof env !== "object" || !env.__OBJECTS) return env;
@@ -725,6 +751,8 @@ function __envOf(env) {
     out = Object.assign({}, env);
     delete out.__OBJECTS;
     out.OBJECTS = __objectsOf(env.__OBJECTS);
+    // The wrangler config's Durable Object bindings: env.COUNTER is env.OBJECTS.Counter
+    for (const name of Object.keys(__ALIASES)) if (out.OBJECTS[__ALIASES[name]]) out[name] = out.OBJECTS[__ALIASES[name]];
     __envs.set(env, out);
   }
   return out;
@@ -1134,8 +1162,11 @@ export function exportedClasses(indexJs: string): string[] {
  * wrapped; `appClass`: requests go to class App (no default export of its
  * own); else the default export is the app's fetch handler.
  */
-export function wrapperSource(o: { soft: number; hard: number; classes: string[]; appClass: boolean; scriptPath?: string; entry?: string }): string {
+export function wrapperSource(o: { soft: number; hard: number; classes: string[]; appClass: boolean; scriptPath?: string; entry?: string; aliases?: Record<string, string> }): string {
   const classes = o.classes.filter((c) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c) && c !== "default" && c !== "Main");
+  // env names of Durable Object bindings (app-config.ts), for exported classes only
+  const aliases: Record<string, string> = {};
+  for (const [name, cls] of Object.entries(o.aliases || {})) if (classes.includes(cls) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && name !== "OBJECTS" && name !== "__OBJECTS") aliases[name] = cls;
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 ${LOG_CAPTURE_JS}
@@ -1179,7 +1210,7 @@ async function readOnlyQuery(ctx, request) {
   }
   return json({ columns, rows, truncated });
 }
-${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes))}
+${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes)).replace("__ALIAS_LIST__", () => JSON.stringify(aliases))}
 ${o.appClass ? "" : PLAIN_MAIN_JS}
 ${classes.map((c) => `export const ${c} = __wrapObject(user.${c}, ${JSON.stringify(c)});`).join("\n")}
 `;

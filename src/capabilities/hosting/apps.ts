@@ -191,7 +191,7 @@ import {
   validClassName
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
-import { activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
+import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import {
   COMPANY_SEO_COLUMNS,
   INDEXNOW,
@@ -275,7 +275,8 @@ import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
-import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, scriptSource, supersededBy } from "./app-build";
+import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
+import { appConfigOf, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -736,7 +737,10 @@ export function ensureAppTables(sql: any) {
     ["app", "auth_epoch_preview", "INTEGER NOT NULL DEFAULT 0"],
     ["app", "auth_epoch_production", "INTEGER NOT NULL DEFAULT 0"],
     // The object a script ran on ("Class/name"; NULL: App/main)
-    ["app_script_run", "obj", "TEXT"]
+    ["app_script_run", "obj", "TEXT"],
+    // What the version's wrangler config and openpolsia.json add (app-config.ts:
+    // assets, Durable Object bindings, vars); NULL: deployed before, served as then
+    ["app_version", "config", "TEXT"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -840,6 +844,8 @@ interface VersionRow {
   bytes: number;
   files: string;
   created_at: string;
+  /** app-config.ts AppConfig as JSON (a preview version's; NULL before) */
+  config?: string | null;
 }
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -904,8 +910,9 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap" and "phone" are read, like ${example}.` };
+  // "assets", "objects", "vars" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "redirect"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -1028,6 +1035,58 @@ function mapStrings(v: unknown, f: (s: string) => string): unknown {
   if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [f(k), mapStrings(x, f)]));
   return v;
+}
+
+/** Why the env names of a config (app-config.ts: vars, Durable Object
+ *  bindings, the assets binding) can't be used, or null: each name once,
+ *  none of OpenPolsia's own (env.OBJECTS, env.FILES, the keys of "stripe",
+ *  "email", "auth", "meet", "phone", "ai", "browser") or a listed secret. */
+function configEnvError(
+  c: AppConfig,
+  secrets: string[],
+  uses: SandboxUses,
+  email: boolean,
+  auth: unknown,
+  meet: unknown,
+  phone: unknown,
+  stripe: unknown
+): string | null {
+  const own = new Set<string>(["OBJECTS", "FILES", "AI", "BROWSER", "MEET"]);
+  if (email) own.add(MAIL_ENV_NAME);
+  if (auth) AUTH_ENV_NAMES.forEach((n) => own.add(n));
+  if (meet || uses.meet) MEET_ENV_NAMES.forEach((n) => own.add(n));
+  if (phone) PHONE_ENV_NAMES.forEach((n) => own.add(n));
+  if (stripe) PAYMENT_ENV_NAMES.forEach((n) => own.add(n));
+  const seen = new Map<string, string>();
+  const named: [string, string][] = [
+    ...Object.keys(c.vars || {}).map((n): [string, string] => [n, "a var"]),
+    ...Object.keys(c.objects || {}).map((n): [string, string] => [n, "a Durable Object binding"]),
+    ...(c.assets?.binding ? [[c.assets.binding, "the assets binding"] as [string, string]] : [])
+  ];
+  for (const [n, what] of named) {
+    if (n.startsWith("__") || own.has(n)) return `env.${n} (${what}) is a name OpenPolsia sets itself here; rename it.`;
+    if (secrets.includes(n)) return `env.${n} is both ${what} and a secret in ${APP_SETTINGS_FILE}: keep one (a key belongs in secrets: uploadSecretLink).`;
+    const before = seen.get(n);
+    if (before) return `env.${n} is both ${before} and ${what}: rename one.`;
+    seen.set(n, what);
+  }
+  return null;
+}
+
+/** deployApp's note on what a config (app-config.ts) set up. */
+function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
+  const a = c.assets;
+  const env = [
+    ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
+    ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
+    ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
+  ];
+  const assets = a
+    ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
+    : null;
+  const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
+  if (!assets && !env.length && !notes.length && !redirect) return {};
+  return { config: { ...(redirect ? { redirect } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(notes.length ? { notes } : {}) } };
 }
 
 /** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
@@ -1276,6 +1335,8 @@ export class CompanyApps {
    *  most every OWN_DOMAINS_MS; what list(), the prompt and the tool
    *  results name as an app's address */
   private ownCache: { at: number; value: OwnDomains } | null = null;
+  /** Each live app's own domain, live or not yet, read with ownCache */
+  private hostsCache: Record<string, string> = {};
   /** The company's domains with and without a working "*", read with ownCache */
   private zonesCache: OwnZones | null = null;
   /** Made before the move to openpolsia.app (SITES_MOVED_AT), read once with ownCache */
@@ -2048,16 +2109,18 @@ export class CompanyApps {
   async ownDomains(force = false): Promise<OwnDomains> {
     if (force || !this.ownCache || Date.now() - this.ownCache.at > OWN_DOMAINS_MS) {
       const companyId = await this.o.companyId().catch(() => null);
-      const [value, zones, brand, trial] = companyId
+      const [value, zones, brand, trial, hosts] = companyId
         ? await Promise.all([
             activeOwnDomains(this.o.env?.DB, companyId),
             ownZones(this.o.env?.DB, companyId),
             companyBrand(this.o.env?.DB, companyId),
             // An unclaimed agent trial shows its addresses on firmkit.dev
-            (this.o.agentTrial?.() ?? Promise.resolve(false)).catch(() => false)
+            (this.o.agentTrial?.() ?? Promise.resolve(false)).catch(() => false),
+            ownDomainHosts(this.o.env?.DB, companyId)
           ])
-        : [{}, { wildcard: [], without: [] }, DEFAULT_BRAND, false];
+        : [{}, { wildcard: [], without: [] }, DEFAULT_BRAND, false, {}];
       this.ownCache = { at: Date.now(), value };
+      this.hostsCache = hosts;
       this.zonesCache = zones;
       this.brandCache = brand;
       this.trialCache = trial;
@@ -2376,12 +2439,39 @@ export class CompanyApps {
     const found = findEntry(byPath);
     if (found && "error" in found) return { error: `${prefix}${found.error}` };
     const entry = found?.entry || null;
-    const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") ? "static" : null;
+    // The wrangler config's assets, Durable Object bindings and vars, and the
+    // same keys of openpolsia.json (app-config.ts; the file itself is
+    // checked below)
+    let rawSettings: Record<string, unknown> | null = null;
+    try {
+      const j = JSON.parse(byPath.get(APP_SETTINGS_FILE) ?? "null");
+      if (j && typeof j === "object" && !Array.isArray(j)) rawSettings = j;
+    } catch {}
+    const cfg = appConfigOf(byPath, rawSettings, { worker: !!entry });
+    if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
+    const config = cfg.config;
+    const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect ? "static" : null;
+    if (kind === "worker" && config.redirect) return { error: `${prefix}${APP_SETTINGS_FILE} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${APP_SETTINGS_FILE}).` };
     if (!kind) {
       return {
         error: `${prefix} has no index.js or index.ts (worker app; or "main" in wrangler.toml) or index.html (static app). Files found: ${files.slice(0, 10).map((f) => f.path).join(", ")}.`
       };
     }
+    const configNotes = [...cfg.notes];
+    if (kind === "static") {
+      // Nothing runs: only the files count
+      if (config.vars || config.objects) configNotes.push("vars and Durable Object bindings are left out: a static app runs no code.");
+      delete config.vars;
+      delete config.objects;
+      if (config.assets) {
+        delete config.assets.binding;
+        delete config.assets.first;
+      }
+    }
+    // With assets: the code is what the entry imports; the folder's other
+    // .js files are the browser's (served, never loaded as the app's code)
+    if (kind === "worker" && config.assets) config.server = await moduleGraph(byPath, entry!);
+    const browserJs = (path: string) => !!config.assets && /\.m?js$/i.test(path) && isPublicAsset(path, config, isPrivateFile) && !(config.server || []).includes(path);
     // The settings file: which secrets the app gets (they must exist), and
     // its crons
     let appSecrets: string[] = [];
@@ -2457,7 +2547,7 @@ export class CompanyApps {
       if (!build.built) {
         // Plain index.js: the checks as before the build step
         for (const f of files) {
-          if (!/\.m?js$/i.test(f.path)) continue;
+          if (!/\.m?js$/i.test(f.path) || browserJs(f.path)) continue;
           const bad = badImports(f.content);
           if (bad.length) {
             return {
@@ -2465,7 +2555,7 @@ export class CompanyApps {
             };
           }
         }
-        const missing = missingImports(files);
+        const missing = missingImports(files.filter((f) => !browserJs(f.path)));
         if (missing.length) {
           const list = missing.slice(0, 5).map((x) => `${x.file} imports "${x.spec}" (${prefix}${x.path})`);
           return {
@@ -2475,6 +2565,7 @@ export class CompanyApps {
       }
       for (const f of files) {
         if (!/\.json$/i.test(f.path) || /(^|\/)package-lock\.json$/.test(f.path) || /(^|\/)(tsconfig|jsconfig|wrangler)[\w.-]*\.jsonc?$/.test(f.path)) continue;
+        if (config.assets && isPublicAsset(f.path, config, isPrivateFile)) continue;
         try {
           JSON.parse(f.content);
         } catch {
@@ -2483,6 +2574,14 @@ export class CompanyApps {
       }
       const mainModule = build.built ? build.entrySource : byPath.get("index.js") || "";
       hasAppClass = exportsAppClass(mainModule);
+      // env names of the config: each once, none of OpenPolsia's own
+      const envError = configEnvError(config, appSecrets, appUses, appEmail, appAuth, appMeet, appPhone, appStripe);
+      if (envError) return { error: `${prefix}${envError}` };
+      // A Durable Object binding's class must be one the entry exports
+      for (const [bindingName, cls] of Object.entries(config.objects || {})) {
+        if (exportedClasses(mainModule).includes(cls) || /\bexport\s*\*\s*from\b/.test(mainModule) || new RegExp(`\\bexport\\s*\\{[^}]*\\b${cls.replace(/[$]/g, "\\$")}\\b[^}]*\\}`).test(mainModule)) continue;
+        return { error: `${prefix}${cfg.file || APP_SETTINGS_FILE} binds env.${bindingName} to the Durable Object class ${cls}, but ${entry} doesn't export it: add \`export class ${cls} extends DurableObject { ... }\` (or export { ${cls} } from its file).` };
+      }
       if (!hasAppClass && !/\bexport\s+default\b/.test(mainModule)) {
         return {
           error: `${entry} must have \`export default { async fetch(request) { ... } }\` (a Hono app: \`export default app\`), or \`export class App extends DurableObject { ... }\` (import { DurableObject } from "cloudflare:workers") for an app with a database.`
@@ -2513,7 +2612,8 @@ export class CompanyApps {
     const current = existing ? this.version(existing.preview_version) : undefined;
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
-    if (current && current.hash === hash && current.kind === kind) {
+    const configJson = Object.keys(config).length ? JSON.stringify(config) : null;
+    if (current && current.hash === hash && current.kind === kind && (current.config ?? null) === configJson) {
       const out: Record<string, unknown> = {
         name,
         kind,
@@ -2541,7 +2641,7 @@ export class CompanyApps {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at) VALUES (?, ?, 'preview', ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at, config) VALUES (?, ?, 'preview', ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       kind,
@@ -2550,7 +2650,8 @@ export class CompanyApps {
       files.length,
       bytes,
       JSON.stringify(sizes),
-      now
+      now,
+      configJson
     );
     for (const f of stored) this.sql.exec("INSERT INTO app_file (version_id, path, content) VALUES (?, ?, ?)", id, f.path, f.content);
     // Re-read the app row: another deploy may have created it meanwhile
@@ -2599,6 +2700,7 @@ export class CompanyApps {
       kind,
       database: hasAppClass,
       ...(built ? { build: buildNote(entry!, built) } : {}),
+      ...configNote(config, configNotes),
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
@@ -2639,7 +2741,7 @@ export class CompanyApps {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at, config) VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       v.kind,
@@ -2649,7 +2751,8 @@ export class CompanyApps {
       v.file_count,
       v.bytes,
       v.files,
-      now
+      now,
+      v.config ?? null
     );
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", id, name);
     this.prune(name);
@@ -2677,7 +2780,11 @@ export class CompanyApps {
     const crons = this.cronViews(this.app(name)!);
     const now = this.pagesOf(v);
     const seo = seoSummary(now.pages.map((p) => ({ file: p.file, html: p.content })));
-    const sent = this.indexNowLater(liveUrl, changedPaths({ kind: v.kind, ...now }, before));
+    // Its own domain isn't live yet: not on this address (the pages may
+    // still be served under that domain elsewhere); once the domain is
+    // live, there (ownDomainLive)
+    const waiting = this.ownDomainWaiting(name, liveUrl);
+    const sent = waiting ? 0 : this.indexNowLater(liveUrl, changedPaths({ kind: v.kind, ...now }, before), name);
     return {
       live: true,
       liveUrl,
@@ -2685,6 +2792,7 @@ export class CompanyApps {
       ...(crons.length ? { crons: crons.map((c) => ({ name: c.name, schedule: c.schedule, nextRunAt: c.nextRunAt })) } : {}),
       ...(seo.length ? { seo } : {}),
       ...(sent ? { indexNow: `${sent} changed page${sent === 1 ? "" : "s"} offered to Bing and other IndexNow search engines` } : {}),
+      ...(waiting ? { indexNow: `not sent: search engines hear of its pages on ${waiting} once that domain is live` } : {}),
       note: `It is live now. Tell the founder what changed${seo.length ? " (seo: what pages miss for search results and link previews; worth a small fix)" : ""}; rollbackApp brings the previous version back if something is wrong.`
     };
   }
@@ -2693,7 +2801,7 @@ export class CompanyApps {
    *  (app-seo.ts): what promote checks and tells search engines about. */
   private pagesOf(v: VersionRow): { pages: { path: string; file: string; content: string }[]; sitemap: string[] } {
     const meta = this.metaOf(v);
-    const pages = htmlPages(meta).slice(0, 200);
+    const pages = htmlPages({ ...meta, assets: this.configOf(v)?.assets }).slice(0, 200);
     return {
       pages: pages.map((p) => ({ ...p, content: this.file(v, p.file)?.content || "" })),
       sitemap: this.sitemapOf(v)
@@ -2705,7 +2813,30 @@ export class CompanyApps {
    *  live address (its own domain or its host on the apps domain), not for
    *  an inactive or eval company or in wrangler dev, at most INDEXNOW.daily
    *  times a day per company. Returns how many pages it offers. */
-  private indexNowLater(liveUrl: string, paths: string[]): number {
+  /** The app's own domain when it isn't the live address yet (pending), or null. */
+  private ownDomainWaiting(name: string, liveUrl: string): string | null {
+    const host = this.hostsCache[name];
+    if (!host) return null;
+    try {
+      return new URL(liveUrl).hostname === host ? null : host;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The app's own domain just went live (domain-setup.ts): its live
+   *  pages offered to IndexNow there, as promote does. Returns how many. */
+  async ownDomainLive(name: string): Promise<number> {
+    await this.ownDomains(true);
+    const a = this.app(name);
+    const v = a && this.version(a.production_version);
+    const host = this.knownOwnDomains()[name]?.production;
+    if (!a || !v || !host) return 0;
+    const now = this.pagesOf(v);
+    return this.indexNowLater(`https://${host}`, changedPaths({ kind: v.kind, ...now }, null), name);
+  }
+
+  private indexNowLater(liveUrl: string, paths: string[], app?: string): number {
     const env = this.o.env;
     const send = this.o.indexNow;
     if (!send || !paths.length || !env || env.LOCAL_DEV === "1" || !/^https:\/\//.test(liveUrl)) return 0;
@@ -2715,6 +2846,14 @@ export class CompanyApps {
       if (await this.o.evalCompany?.()) return;
       const companyId = await this.o.companyId();
       if (await companyInactive(env.DB, companyId)) return;
+      // An own domain that isn't this address (yet): not here
+      if (app && env.DB) {
+        const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production'")
+          .bind(companyId, app)
+          .first<{ hostname: string }>()
+          .catch(() => null);
+        if (own?.hostname && own.hostname !== new URL(origin).hostname) return;
+      }
       if (!reserveDailyCount(this.sql, "indexnow", INDEXNOW.daily)) return;
       await send({ origin, key: await indexNowKey(companyId, env.BETTER_AUTH_SECRET || ""), urls: paths });
     })().catch((e) => console.error("apps: indexnow failed", String(e).slice(0, 200)));
@@ -3133,6 +3272,12 @@ export class CompanyApps {
 
   private versionMeta = new Map<string, { files: string[]; serverModules: string[]; classes: string[]; entry: string }>();
 
+  /** What a version's wrangler config and openpolsia.json add (app-config.ts),
+   *  stored at deploy; null for a version deployed before. */
+  private configOf(v: VersionRow): AppConfig | null {
+    return storedConfig(v.config);
+  }
+
   private metaOf(v: VersionRow): { files: string[]; serverModules: string[]; classes: string[]; entry: string } {
     const filesId = v.source_version || v.id;
     let m = this.versionMeta.get(filesId);
@@ -3145,14 +3290,20 @@ export class CompanyApps {
       // The entry: index.js, or the built one (TypeScript, npm imports)
       const entry = rows.some((r) => r.path === ENTRY_MODULE) ? ENTRY_MODULE : "index.js";
       const index = rows.find((r) => r.path === entry)?.content || "";
+      const config = this.configOf(v);
+      const files = rows.filter((r) => !r.path.startsWith(BUILD_DIR));
       m = {
         entry,
         // The built modules aren't files of the app (never served)
-        files: rows.filter((r) => !r.path.startsWith(BUILD_DIR)).map((r) => r.path),
-        serverModules: rows.filter((r) => !r.path.startsWith(BUILD_DIR) && isServerModule(r.path, r.content || "")).map((r) => r.path),
+        files: files.map((r) => r.path),
+        // With an assets folder: every file but its files (app-config.ts)
+        serverModules: config?.assets
+          ? files.filter((r) => !isPublicAsset(r.path, config, isPrivateFile)).map((r) => r.path)
+          : files.filter((r) => isServerModule(r.path, r.content || "")).map((r) => r.path),
         // A worker's exported classes: its Durable Object classes (App
-        // first when it has one), env.OBJECTS
-        classes: v.kind === "worker" ? exportedClasses(index).filter((c) => c !== "Main") : []
+        // first when it has one), env.OBJECTS; and the classes its
+        // wrangler config binds (app-config.ts)
+        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {})])].filter((c) => c !== "Main").sort() : []
       };
       if (this.versionMeta.size >= 100) this.versionMeta.clear();
       this.versionMeta.set(filesId, m);
@@ -3185,7 +3336,9 @@ export class CompanyApps {
     const epochTag = epoch ? `:e${epoch}` : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
+    // A version deployed with its wrangler config's settings (app-config.ts)
+    const configTag = v.config ? `:c${syncHash([v.config])}` : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** A version's sandbox without its bindings: its modules (behind the
@@ -3196,9 +3349,14 @@ export class CompanyApps {
     const files = this.files(v);
     const modules: AppWorkerCode["modules"] = {};
     const paths = new Set(files.map((f) => f.path));
+    const config = this.configOf(v);
+    const meta = this.metaOf(v);
     for (const f of files) {
       // A file a built copy replaces (app-build.ts) isn't loaded
       if (supersededBy(f.path, paths)) continue;
+      // Browser scripts of the assets folder aren't the app's code (only
+      // what the entry imports is: app-config.ts server)
+      if (config?.assets && /\.m?js$/i.test(f.path) && isPublicAsset(f.path, config, isPrivateFile) && !(config.server || []).includes(f.path)) continue;
       if (/\.m?js$/i.test(f.path)) modules[f.path] = { js: f.content };
       // TypeScript sources run as their built modules (app-build.ts); a
       // JSON file that doesn't parse (tsconfig.json with comments) isn't one
@@ -3219,7 +3377,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: this.metaOf(v).classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: this.metaOf(v).entry }) };
+    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects }) };
     if (script) modules[script.path] = { js: script.source };
     const wanted = this.secretsOf(v);
     const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
@@ -3247,7 +3405,20 @@ export class CompanyApps {
     // Phone: the subaccount's restricted key, PHONE_URL and PHONE_SECRET
     // (phone-keys.ts; a secret of those names can't be listed with "phone")
     const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
-    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv }, ...(uses.ai || uses.browser || uses.meet ? { uses } : {}) };
+    // The assets binding (env.ASSETS or its own name; app-assets.ts)
+    const assets = config?.assets?.binding
+      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)) } }
+      : {};
+    // vars (app-config.ts) first: a secret or a key of the same name wins
+    // (deployApp refuses such a clash)
+    return {
+      compatibilityDate: APP_COMPAT_DATE,
+      mainModule: WRAPPER_MODULE,
+      modules,
+      env: { ...(config?.vars || {}), ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      ...(uses.ai || uses.browser || uses.meet ? { uses } : {}),
+      ...assets
+    };
   }
 
   /** Built records per app environment, with what they were built from
@@ -3332,6 +3503,8 @@ export class CompanyApps {
           database,
           files: meta.files,
           serverModules: meta.serverModules,
+          ...(this.configOf(v)?.assets ? { assets: this.configOf(v)!.assets } : {}),
+          ...(this.configOf(v)?.redirect ? { redirect: this.configOf(v)!.redirect } : {}),
           loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
           ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
         };
@@ -5157,6 +5330,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript with types stripped, npm packages listed in package.json, installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class) and vars (plain env values) work here; openpolsia.json \"assets\", \"objects\" and \"vars\" do the same. {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
@@ -5204,7 +5378,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       description:
         "Put the current preview of an app live, right away (no approval needed). Ask the founder first for big changes " +
         "(a new app, a redesign, a new offer or price); small fixes can go live directly. Tell the founder afterwards. " +
-        "Changed pages are offered to Bing and other IndexNow search engines; seo lists what its pages miss (warnings).",
+        "Changed pages are offered to Bing and other IndexNow search engines (for an app getting its own domain: once that domain is live); seo lists what its pages miss (warnings).",
       inputSchema: z.object({ name: z.string().describe("App name") }),
       execute: async ({ name }) => {
         await apps.ownDomains();
