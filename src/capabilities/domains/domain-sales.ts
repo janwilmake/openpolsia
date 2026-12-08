@@ -58,6 +58,7 @@
 // Registrar's sandbox, and the page's button registers without a payment.
 // A row remembers which registrar it is on (sandbox): the crons only take
 // rows of the mode the worker is in, and never call the other registrar.
+import { resyncCatchallZone } from "./domain-catchall";
 import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../payments/agent-spend";
 import { chargeWallet } from "../payments/wallet";
@@ -2476,7 +2477,7 @@ export const txtText = (v: string) => {
 /** What of a domain the platform itself uses: the addresses on apps (any
  *  company's custom hostnames, bare domains and "*" under it) and the
  *  email records of its email domain (Resend's DKIM, SPF and MX). */
-async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">): Promise<{ hosts: Set<string>; mail: MailRecord[] }> {
+async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">): Promise<{ hosts: Set<string>; mail: MailRecord[]; catchall?: string }> {
   const domain = row.domain;
   const like = "%." + domain;
   // Only the companies of the domain's owner: another account's claim (an
@@ -2492,13 +2493,19 @@ async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">)
     .bind(domain, row.company_id)
     .all<{ records: string | null }>()
     .catch(() => ({ results: [] as { records: string | null }[] }));
-  return { hosts, mail: (results || []).flatMap((r) => storedRecords(r)) };
+  // The catch-all's "*" record (domain-catchall.ts): the one we made or turned proxied
+  const c = await env.DB.prepare(`SELECT dns_record_id, dns_proxied_id FROM domain_catchall WHERE zone = ? AND company_id = ? AND state != 'removing'`)
+    .bind(domain, row.company_id)
+    .first<{ dns_record_id: string | null; dns_proxied_id: string | null }>()
+    .catch(() => null);
+  return { hosts, mail: (results || []).flatMap((r) => storedRecords(r)), ...(c ? { catchall: c.dns_record_id || c.dns_proxied_id || `*.${domain}` } : {}) };
 }
 
 /** Why the platform needs a record (it is never changed or deleted
  *  here), or null. */
-function neededFor(rec: Pick<DnsRecord, "type" | "name" | "content">, use: { hosts: Set<string>; mail: MailRecord[] }): string | null {
+function neededFor(rec: Pick<DnsRecord, "type" | "name" | "content"> & { id?: string; proxied?: boolean }, use: { hosts: Set<string>; mail: MailRecord[]; catchall?: string }): string | null {
   const name = rec.name.toLowerCase();
+  if (use.catchall && name.startsWith("*.") && (rec.id === use.catchall || (use.catchall === name && rec.proxied))) return "sends every subdomain to its app (the catch-all: removeDomain *." + name.slice(2) + " stops it)";
   if (rec.type === "CNAME" && rec.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET && use.hosts.has(name)) return `keeps ${name} on its app`;
   if (rec.type === "TXT" && /^_(openpolsia|cf-custom-hostname)\./.test(name) && use.hosts.size) return "proves the domain for its app addresses";
   const m = use.mail.find((w) => w.type === rec.type && w.fqdn.toLowerCase() === name && (rec.type === "TXT" ? txtText(rec.content) === txtText(w.value) : rec.content.toLowerCase().replace(/\.$/, "") === w.value.toLowerCase().replace(/\.$/, "")));
@@ -2550,6 +2557,7 @@ export async function addRecord(env: Env, row: RegRow, f: Record<string, unknown
   const c = cleanRecord(row, f);
   if ("error" in c) return { ok: false, error: c.error };
   const r = await addDns(env, row.zone_id, c.rec);
+  if (r.ok && c.rec.proxied) await resyncCatchallZone(env, row.domain);
   return r.ok ? { ok: true, id: r.result?.id } : refused(r);
 }
 
@@ -2582,6 +2590,8 @@ export async function updateRecord(env: Env, row: RegRow, id: string, f: Record<
   const c = cleanRecord(row, merged);
   if ("error" in c) return { ok: false, error: c.error };
   const r = await updateDns(env, row.zone_id!, id, c.rec);
+  // A proxied record now or before: the catch-all's routes follow (domain-catchall.ts)
+  if (r.ok && (c.rec.proxied || old.proxied)) await resyncCatchallZone(env, row.domain);
   return r.ok ? { ok: true } : refused(r);
 }
 
@@ -2591,6 +2601,7 @@ export async function removeRecord(env: Env, row: RegRow, id: string): Promise<{
   const c = await changeable(env, row, id);
   if ("error" in c) return { ok: false, error: c.error };
   const r = await deleteDns(env, row.zone_id!, id);
+  if (r.ok && c.rec.proxied) await resyncCatchallZone(env, row.domain);
   return r.ok ? { ok: true } : refused(r);
 }
 

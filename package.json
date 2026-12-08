@@ -10,6 +10,7 @@
     "check:analytics": "node scripts/check.mjs analytics",
     "check:domains": "node scripts/check.mjs domains",
     "check:domain-sales": "node scripts/check.mjs domain-sales",
+    "check:catchall": "node scripts/check.mjs catchall",
     "check:repos": "node scripts/check.mjs repos",
     "check:files": "node scripts/check.mjs files",
     "check:funnel": "node scripts/check.mjs funnel",

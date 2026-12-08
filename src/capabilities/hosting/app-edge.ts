@@ -112,6 +112,7 @@ import {
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
 import { onTrialSitesDomain } from "../../platform/hosts";
+import { forwardedCountry } from "../domains/edge-forward";
 import { hostStub, withSpec } from "./app-host";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
@@ -552,7 +553,9 @@ export class AppEdge {
     if (target.env === "production" && !noindex) response = withCanonical(response, target.canonical, url);
     // An unclaimed agent trial's preview: its strict policy (app-serve.ts)
     if (target.trial) response = withTrialGuard(response);
-    const country = String((request as any).cf?.country || "");
+    // Through the catch-all's edge worker, request.cf is the edge's: the
+    // visitor's country came signed (edge-forward.ts)
+    const country = String(forwardedCountry(request) ?? ((request as any).cf?.country || ""));
     // CPU: a stateless worker's real CPU comes from its trace (AppTail);
     // without a tail, its wall time to the end of its body, charged at most
     // CPU_CHARGE_MAX_MS (wall time is mostly waiting); anything else (files,
