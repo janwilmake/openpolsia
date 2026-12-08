@@ -26,6 +26,7 @@ registerHooks({
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
+import { AppCronRunner } from "../src/capabilities/hosting/app-cron-runner";
 import { AppFiles } from "../src/capabilities/hosting/app-files";
 import { AppAssets } from "../src/capabilities/hosting/app-assets";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -449,8 +450,82 @@ export function hostControlOf(apps: CompanyApps) {
     appObjectSize: async (app: string, env: any, cls: string, name: string, bytes: number) => apps.noteObjectSize(app, env, cls, name, bytes),
     appObjectLease: async (app: string, env: any, cls: string, name: string) => copy(apps.objectLease(app, env, cls, name)),
     appEdgeReport: async (r: any) => copy(await apps.edgeReport(copy(r))),
-    appEdgeFile: async (filesId: string, path: string) => apps.edgeFile(filesId, path)
+    appEdgeFile: async (filesId: string, path: string) => apps.edgeFile(filesId, path),
+    appCronDone: async (r: any) => apps.cronDone(copy(r))
   };
+}
+
+/**
+ * APP_CRON in Node: the runners of cron runs (app-cron-runner.ts), one per
+ * name, each with its own storage whose alarm really fires (a timer, as
+ * the platform's alarm; one alarm at a time per runner is the runner's own
+ * doing). restart(name) is a runner restarting midway (an update, a
+ * crash): a new instance on the same storage, whose alarm fires again (as
+ * Cloudflare retries an alarm that was cut off). Calls back to the
+ * company DO go to `apps` (hostControlOf).
+ */
+export function fakeCronRunners(o: { loader: any; hostsNs: any; exports: any; apps: (companyId: string) => CompanyApps; workerEnv: any }) {
+  const runners = new Map<string, any>();
+  const storages = new Map<string, any>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pending: Promise<unknown>[] = [];
+  const starts: { name: string; job: any }[] = [];
+  const fire = (name: string) => {
+    timers.delete(name);
+    const r = runners.get(name);
+    if (r) pending.push(r.alarm().catch((e: unknown) => console.error("fake cron runner: alarm failed", e)));
+  };
+  const make = (name: string) => {
+    let storage = storages.get(name);
+    if (!storage) {
+      storage = fakeStorage();
+      const set = storage.setAlarm.bind(storage);
+      const del = storage.deleteAlarm.bind(storage);
+      storage.setAlarm = async (t: number) => {
+        await set(t);
+        clearTimeout(timers.get(name));
+        const wait = Math.max(0, Number(t) - Date.now());
+        const timer = setTimeout(() => fire(name), wait);
+        // A far watchdog doesn't keep a test's process alive
+        if (wait > 5_000) timer.unref?.();
+        timers.set(name, timer);
+      };
+      storage.deleteAlarm = async () => {
+        clearTimeout(timers.get(name));
+        timers.delete(name);
+        await del();
+      };
+      storages.set(name, storage);
+    }
+    const companyId = name.split(":")[0];
+    const ctx = { storage, exports: o.exports, waitUntil: (p: Promise<unknown>) => void pending.push(p), id: { toString: () => name } };
+    const env = {
+      LOADER: o.loader,
+      get FILES() {
+        return o.workerEnv.FILES;
+      },
+      APP_HOST: o.hostsNs,
+      COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
+    };
+    const r = new AppCronRunner(ctx as any, env as any);
+    // start is RPC: its job is copied
+    const start = r.start.bind(r);
+    (r as any).start = async (job: any) => (starts.push({ name, job: structuredClone(job) }), start(structuredClone(job)));
+    runners.set(name, r);
+    return r;
+  };
+  const ns = {
+    idFromName: (n: string) => n,
+    get: (name: string) => runners.get(name) || make(name)
+  };
+  const restart = (name: string) => {
+    make(name);
+    fire(name);
+  };
+  const settle = async () => {
+    while (pending.length) await Promise.all(pending.splice(0));
+  };
+  return { ns, runners, storages, starts, restart, settle };
 }
 
 /**
@@ -593,6 +668,9 @@ export function fakeCompany(
   // DO's own facets (the old database copies until the sweep) apart
   const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv });
   workerEnv.APP_HOST = hosts.ns;
+  // The runners of cron runs (app-cron-runner.ts)
+  const crons = fakeCronRunners({ loader, hostsNs: hosts.ns, exports: hosts.exports, apps: () => apps, workerEnv });
+  workerEnv.APP_CRON = crons.ns;
   // The company DO as env.OBJECTS (AppObjects) reaches it: usage reports
   workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => hostControlOf(apps) };
   const legacy = fakeFacets();
@@ -615,5 +693,5 @@ export function fakeCompany(
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  return { db, sql, apps, loader, calls, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, ownDomainRows };
+  return { db, sql, apps, loader, calls, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, crons, ownDomainRows };
 }

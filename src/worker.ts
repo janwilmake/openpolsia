@@ -137,6 +137,9 @@ export { AppTail } from "./capabilities/hosting/app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
 // app's sandbox (via ctx.exports), see app-host.ts
 export { AppHost, AppObjects } from "./capabilities/hosting/app-host";
+// The runners of apps' cron runs: one per app, environment, cron and slot,
+// each runs a run from its own alarm (app-cron-runner.ts)
+export { AppCronRunner } from "./capabilities/hosting/app-cron-runner";
 export type { Env } from "./platform/types";
 
 /**

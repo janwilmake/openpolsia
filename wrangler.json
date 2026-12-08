@@ -18,6 +18,10 @@
       {
         "name": "APP_HOST",
         "class_name": "AppHost"
+      },
+      {
+        "name": "APP_CRON",
+        "class_name": "AppCronRunner"
       }
     ]
   },
@@ -29,6 +33,10 @@
     {
       "tag": "v2",
       "new_sqlite_classes": ["AppHost"]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": ["AppCronRunner"]
     }
   ],
   "d1_databases": [
@@ -157,6 +165,10 @@
           {
             "name": "APP_HOST",
             "class_name": "AppHost"
+          },
+          {
+            "name": "APP_CRON",
+            "class_name": "AppCronRunner"
           }
         ]
       },
@@ -168,6 +180,10 @@
         {
           "tag": "v2",
           "new_sqlite_classes": ["AppHost"]
+        },
+        {
+          "tag": "v3",
+          "new_sqlite_classes": ["AppCronRunner"]
         }
       ]
     }

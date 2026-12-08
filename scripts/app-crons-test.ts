@@ -1,14 +1,18 @@
 // Tests for crons of worker apps (src/app-crons.ts, the scheduled operation
-// of both wrappers in src/app-runtime.ts, CompanyApps in src/apps.ts):
-// cron parsing and next times (UTC, no DST), the minimum interval, the
-// checks of openpolsia.json and deployApp, the live schedule following
-// promote / rollback / delete / turning off, due runs with catch-up once,
-// gating, one run at a time, the time limit, the daily cap, run records and
-// log lines, runAppCron and listApps, and the alarm merging crons with tasks.
-// The wrappers really run (Node imports the generated modules); the Worker
-// Loader, facets and SQLite are fakes (scripts/app-fakes.ts), not workerd,
-// and the company DO itself (D1 gating, its storage alarm) isn't run here:
-// alarmWithCrons gets a fake host.
+// of both wrappers in src/app-runtime.ts, CompanyApps in src/apps.ts, the
+// runners in src/app-cron-runner.ts): cron parsing and next times (UTC, no
+// DST), the minimum interval, the checks of openpolsia.json and deployApp,
+// the live schedule following promote / rollback / delete / turning off,
+// due runs with catch-up once, gating, overlap (3 at once, in slots), the
+// time limit (15 minutes; tests shorten it with cronTimeoutMs), the company
+// DO only handing runs over (a long run holds up nothing), a runner
+// restarting midway, runs with no result, the daily cap, run records and
+// log lines, runAppCron (its answer after cronAnswerMs) and listApps, and
+// the alarm merging crons with tasks. The wrappers really run (Node imports
+// the generated modules); the Worker Loader, facets, SQLite and the
+// runners' alarms are fakes (scripts/app-fakes.ts), not workerd, and the
+// company DO itself (D1 gating, its storage alarm) isn't run here:
+// alarmWithCrons gets a fake host, or one on CompanyApps.
 // Run: npm run check:app-crons (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import {
@@ -255,14 +259,14 @@ await test("every minute: \"* * * * *\" runs on each minute's tick, the next tim
   }
 });
 
-await test("many due at once: every one runs, at most CRON_LIMITS.parallel started together", async () => {
+await test("many due at once: every one runs, at most CRON_LIMITS.parallel handed over together", async () => {
   const crons = Array.from({ length: 60 }, (_, i) => ({ name: "c" + i, schedule: "* * * * *" }));
   const c = await setup({ crons, index: `export default { async fetch() { return new Response("x"); }, async scheduled() { await new Promise((r) => setTimeout(r, 20)); } };` });
   try {
     let going = 0;
     let most = 0;
-    const real = (c.apps as any).runCron.bind(c.apps);
-    (c.apps as any).runCron = async (...args: unknown[]) => {
+    const real = (c.apps as any).dispatchCron.bind(c.apps);
+    (c.apps as any).dispatchCron = async (...args: unknown[]) => {
       most = Math.max(most, ++going);
       try {
         return await real(...args);
@@ -688,23 +692,183 @@ await test("time limit: a run that hangs is stopped and its database facet abort
   }
 });
 
-await test("time limit without a database: the run fails, and the cron stays busy until it really ends", async () => {
-  const c = await setup({ crons: [{ name: "slow", schedule: "0 9 * * 1" }] });
+/** Waits until `fn` holds (at most `ms`). */
+async function until(fn: () => boolean, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const LONG = `export default {
+  async fetch() { return new Response("x"); },
+  async scheduled(event, env, ctx) {
+    if (event.name === "long") await new Promise((r) => setTimeout(r, 1200));
+    if (event.name === "slow") await new Promise((r) => setTimeout(r, 400));
+    if (event.name === "wait") ctx.waitUntil(new Promise((r) => setTimeout(r, 300)));
+    console.log("done " + event.name);
+  }
+};
+`;
+
+await test("time limit without a database: the wrapper stops the run at its deadline (its waitUntil work too), it is recorded failed, and its slot is free at once", async () => {
+  const c = await setup({ index: LONG, crons: [{ name: "slow", schedule: "0 9 * * 1" }, { name: "wait", schedule: "0 9 * * 1" }] });
   try {
-    c.apps.cronTimeoutMs = 30;
+    c.apps.cronTimeoutMs = 50;
     const abortedBefore = c.facets.aborted.length;
     const out = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
     assert.equal(out.ok, false);
-    assert.match(String(out.error), /No answer within 0\.03 seconds/);
+    assert.match(String(out.error), /Stopped after 0\.05 seconds \(the limit of one cron run\)/);
     assert.equal(c.facets.aborted.length, abortedBefore, "no facet to abort");
-    // The held run counts as one going: two more may start (as on
-    // Cloudflare), a fourth waits for one to end
-    for (let i = 0; i < 2; i++) assert.equal((await c.apps.runCronNow({ app: "news", name: "slow", env: "production" })).skipped, undefined);
-    const again = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
-    assert.equal(again.skipped, true, "three still running in their sandboxes");
-    await new Promise((r) => setTimeout(r, 250));
-    c.apps.cronTimeoutMs = 30_000;
-    assert.equal((await c.apps.runCronNow({ app: "news", name: "slow", env: "production" })).ok, true, "free once it ended");
+    assert.equal(c.runs()[0].ok, 0);
+    assert.match(c.lastError().last_error, /cron slow: Stopped after 0\.05 seconds/);
+    // Nothing holds the cron: three more start (and are stopped) at once
+    for (let i = 0; i < 3; i++) assert.equal((await c.apps.runCronNow({ app: "news", name: "slow", env: "production" })).skipped, undefined);
+    const wait = await c.apps.runCronNow({ app: "news", name: "wait", env: "production" });
+    assert.equal(wait.ok, false, "waitUntil work counts within the deadline");
+    assert.match(String(wait.error), /Stopped after 0\.05 seconds/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("15 minutes: the default deadline; a run longer than the old 30 s completes and records ok (cronTimeoutMs 3 s stands for 15 minutes, so 30 s is 0.1 s; the run takes 1.2 s), and the company DO only hands it over", async () => {
+  assert.equal(CRON_LIMITS.timeoutMs, 15 * 60_000);
+  const c = await setup({ index: LONG, crons: [{ name: "long", schedule: "0 9 * * 1" }] });
+  try {
+    // By default the runner gets 15 minutes
+    assert.equal((await c.apps.runCronNow({ app: "news", name: "long", env: "preview" })).ok, true);
+    assert.equal(c.crons.starts[c.crons.starts.length - 1].job.timeoutMs, 15 * 60_000);
+    c.apps.cronTimeoutMs = 3000;
+    const due = c.cronRow("long").next_at;
+    const t = Date.now();
+    const r = await c.apps.startDueCrons(async () => true, due + 500);
+    await r.done;
+    assert.ok(Date.now() - t < 1000, `handed over, not awaited (${Date.now() - t} ms)`);
+    const live = () => c.runs().filter((x) => x.env === "production");
+    assert.equal(live().length, 1);
+    assert.equal(live()[0].ok, null, "still running");
+    await r.ended;
+    const run = live()[0];
+    assert.equal(run.ok, 1, String(run.error));
+    assert.ok(run.ms >= 1200, String(run.ms));
+    assert.equal(run.error, null);
+    assert.equal(run.slot, 0);
+    assert.ok(c.logs().some((l) => l === "log cron long: done long"));
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("the company DO's other due crons run while a long one is still going: the alarm hands runs over and returns", async () => {
+  const c = await setup({ index: LONG, crons: [{ name: "long", schedule: "0 9 * * 1" }, { name: "tick", schedule: "* * * * *" }] });
+  try {
+    c.apps.cronTimeoutMs = 5000;
+    const due = Date.parse("2026-11-30T09:00:00Z");
+    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", due);
+    let now = due + 500;
+    const alarm = () =>
+      alarmWithCrons({
+        runDueCrons: () => c.apps.startDueCrons(async () => true, now),
+        nextCronAt: () => null,
+        runTasks: async () => {},
+        getAlarm: async () => null,
+        setAlarm: async () => {}
+      });
+    const runsOf = (name: string) => c.runs().filter((r) => r.name === name);
+    const t = Date.now();
+    await alarm();
+    assert.ok(Date.now() - t < 1000, `the alarm didn't wait for the long run (${Date.now() - t} ms)`);
+    await until(() => runsOf("tick").length === 1 && runsOf("tick")[0].ok === 1);
+    assert.equal(runsOf("long")[0].ok, null, "the long one still runs");
+    // The next minute
+    now = due + 60_500;
+    await alarm();
+    await until(() => runsOf("tick").length === 2 && runsOf("tick").every((r) => r.ok === 1));
+    assert.equal(runsOf("long").length, 1);
+    assert.equal(runsOf("long")[0].ok, null, "still running while the next minute's tick ran");
+    await until(() => runsOf("long")[0].ok === 1, 5000);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("overlap on the schedule: a cron every minute whose runs take longer has at most 3 going (slots 0, 1, 2); the 4th minute's run is skipped (logged); a slot frees as a run ends", async () => {
+  const c = await setup({ index: LONG, crons: [{ name: "slow", schedule: "* * * * *" }] });
+  try {
+    const t0 = c.cronRow("slow").next_at;
+    const ended: Promise<unknown>[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await c.apps.startDueCrons(async () => true, t0 + i * 60_000 + 500);
+      await r.done;
+      ended.push(r.ended);
+    }
+    assert.equal(c.runs().length, 3);
+    assert.deepEqual(c.runs().map((r) => r.slot).sort(), [0, 1, 2]);
+    assert.ok(c.logs().some((l) => l === "warn cron slow: skipped: 3 earlier runs are still running"));
+    await Promise.all(ended);
+    assert.deepEqual(c.runs().map((r) => r.ok), [1, 1, 1]);
+    await c.apps.runDueCrons(async () => true, t0 + 4 * 60_000 + 500);
+    assert.equal(c.runs().length, 4);
+    assert.equal(c.runs()[3].ok, 1);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a runner restarting midway (an update, a crash): its next alarm records the run failed, its late answer changes nothing; runAppCron answers after cronAnswerMs that the run goes on, and where its result shows", async () => {
+  const c = await setup({ index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }] });
+  try {
+    c.apps.cronTimeoutMs = 1500;
+    c.apps.cronAnswerMs = 100;
+    const t = Date.now();
+    const out = await c.apps.runCronNow({ app: "news", name: "hang", env: "production" });
+    assert.ok(Date.now() - t < 1000, `answered fast (${Date.now() - t} ms)`);
+    assert.equal(out.running, true);
+    assert.equal(out.ok, undefined);
+    assert.match(String(out.note), /Still running after 0\.1 seconds: it goes on \(at most 1\.5 seconds\)/);
+    assert.match(String(out.next), /listApps \(crons, lastRun\) or appLogs env "production", search "cron hang"/);
+    const name = "c1:news:production:hang:0";
+    const lease = () => (c.crons.storages.get(name).sql.exec("SELECT state FROM cron_lease").toArray()[0] as any)?.state;
+    await until(() => lease() === "running");
+    c.crons.restart(name);
+    await until(() => c.runs()[0].ok !== null);
+    const r = c.runs()[0];
+    assert.equal(r.ok, 0);
+    assert.match(r.error, /The run stopped before it ended: its runner restarted/);
+    assert.equal(lease(), undefined, "the lease is gone");
+    await until(() => c.logs().some((l) => /^error cron hang: failed in \d+ms \(run by hand, run .{8}\): The run stopped before it ended/.test(l)));
+    assert.match(c.lastError().last_error, /cron hang: The run stopped before it ended/);
+    // The old instance's answer at its deadline is ignored (the record stays)
+    await new Promise((res) => setTimeout(res, 1700));
+    await c.crons.settle();
+    assert.equal(c.runs().length, 1);
+    assert.match(c.runs()[0].error, /runner restarted/);
+    // The slot is free: the next run goes
+    c.apps.cronAnswerMs = 3000;
+    const next = await c.apps.runCronNow({ app: "news", name: "hang", env: "production" });
+    assert.equal(next.ok, false);
+    assert.match(String(next.error), /Stopped after 1\.5 seconds/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a run with no result long after its deadline counts as failed (its runner is gone): shown as unknown until then, its slot free again", async () => {
+  const c = await setup();
+  try {
+    const old = Date.now() - CRON_LIMITS.timeoutMs - CRON_LIMITS.graceMs - 1000;
+    for (const [i, id] of ["lost0", "lost1", "lost2"].entries()) {
+      c.sql.exec("INSERT INTO app_cron_run (id, app, env, name, cron, scheduled_at, started_at, manual, slot) VALUES (?, 'news', 'production', 'newsletter', '0 9 * * 1', ?, ?, 0, ?)", id, old, old, i);
+    }
+    assert.equal(c.apps.list("acme").find((a) => a.name === "news")!.crons[0].lastRun!.status, "unknown");
+    const out = await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
+    assert.equal(out.ok, true, "three lost runs don't hold its slots");
+    for (const r of c.runs().filter((x) => x.id.startsWith("lost"))) {
+      assert.equal(r.ok, 0);
+      assert.match(r.error, /No result 20 minutes after it started: its runner stopped/);
+    }
   } finally {
     c.cleanup();
   }
