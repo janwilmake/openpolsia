@@ -142,8 +142,13 @@
       if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
     });
   }
+  // The company the result was for (its _meta): every call of the view
+  // names it, so a chat that works on another company never moves it
+  var companyRef = null;
   function callTool(name, args) {
-    return request("tools/call", { name: name, arguments: args || {} }).then(function (r) {
+    var a = Object.assign({}, args || {});
+    if (companyRef && a.company == null) a.company = companyRef;
+    return request("tools/call", { name: name, arguments: a }).then(function (r) {
       var text = r && r.content && r.content[0] && r.content[0].text || "";
       if (r && r.isError) {
         var msg = text;
@@ -169,6 +174,8 @@
       .replace(/\n?<<<END UNTRUSTED INPUT id=[0-9a-f]+>>>/g, "");
   }
   function keepStored(r) {
+    var co = r && r._meta && r._meta["com.openpolsia/company"];
+    if (typeof co === "string" && co) companyRef = co;
     var m = r && r._meta && r._meta["com.openpolsia/editable"];
     if (m && typeof m === "object") Object.keys(m).forEach(function (k) { if (typeof m[k] === "string") stored[k] = m[k]; });
   }

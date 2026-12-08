@@ -617,14 +617,21 @@ await test("the view: Schedule calls decideCard once and shows Scheduled with th
   ).json.card.id;
   const res = await app("pendingApprovals");
   res.raw.structuredContent.cards = res.raw.structuredContent.cards.filter((c: any) => c.id === id);
+  // The worker names the result's company in _meta (namedAnswer): the view's
+  // own calls pass it, so they never land on another chat's company
+  res.raw._meta = { ...res.raw._meta, "com.openpolsia/company": "co-view" };
   let calls = 0;
   const run = await viewInNode(approvalsHTML, res.raw, {
     tools: {
-      decideCard: async (a: any) => {
+      decideCard: async ({ company, ...a }: any) => {
         calls++;
+        assert.equal(company, "co-view", "the view names the company of its result");
         return (await app("decideCard", a)).raw;
       },
-      pendingApprovals: async () => (await app("pendingApprovals")).raw
+      pendingApprovals: async ({ company }: any) => {
+        assert.equal(company, "co-view");
+        return (await app("pendingApprovals")).raw;
+      }
     },
     act: async (page) => {
       assert.ok(page.click("Schedule"), JSON.stringify(page.buttons()));

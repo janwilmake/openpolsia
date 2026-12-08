@@ -30,8 +30,8 @@
 // or code used twice revokes its grant; everything stored as a SHA-256
 // hash. A grant ties the tokens to one user (mcp_grant); every use checks
 // that it isn't revoked, and every MCP request that the user still owns the
-// company it works on (mcp-account.ts). mcp_grant.company_id is the company
-// it last worked on (for requests without a session). At most 20 active
+// company it works on (mcp-account.ts). mcp_grant.company_id is the connection's
+// company (requests without a session, every chat on it). At most 20 active
 // grants per user.
 //
 // One access level, "full" (decision of 6 December 2026): a grant may do
@@ -529,7 +529,7 @@ async function authenticateClient(db: D1Database, request: Request, p: URLSearch
 export interface Grant {
   id: string;
   user_id: string;
-  /** The company it last worked on (requests without a session), or null.
+  /** The connection's company (requests without a session, every chat on it), or null.
    *  Not checked here: mcp-account.ts checks the owner on every request. */
   company_id: string | null;
   client_id: string;

@@ -619,7 +619,7 @@ await test("who approves which card: money and the live Stripe account the owner
 await test("role: only the owner; an admin then manages settings and invites members (not admins)", async () => {
   assert.match((await tool(bob.token, "members", { action: "role", email: "bob@example.com", role: "admin", company: "acme" })).data.error, /Only the owner changes roles/);
   const up = await tool(owner.token, "members", { action: "role", email: "bob@example.com", role: "admin", company: "acme" });
-  assert.deepEqual(up.data, { email: "bob@example.com", role: "admin" });
+  assert.deepEqual(up.data, { company: "Acme (acme)", email: "bob@example.com", role: "admin" });
   doCalls.length = 0;
   assert.equal((await tool(bob.token, "deleteSecret", { name: "X", company: "acme" })).isError, false);
   assert.equal(doCalls[0].caller.role, "admin");
