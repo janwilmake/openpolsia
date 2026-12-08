@@ -10,5 +10,5 @@ declare module "sucrase/dist/esm/parser/index.js" {
   ): { tokens: { type: number; start: number; end: number; contextId: number | null; isExpression: boolean }[] };
 }
 declare module "sucrase/dist/esm/parser/tokenizer/types.js" {
-  export const TokenType: Record<"at" | "name" | "dot" | "parenL" | "parenR" | "braceR" | "_class" | "_export" | "_default", number>;
+  export const TokenType: Record<"at" | "name" | "dot" | "parenL" | "parenR" | "braceR" | "lessThan" | "_class" | "_export" | "_default" | "_abstract" | "_declare", number>;
 }

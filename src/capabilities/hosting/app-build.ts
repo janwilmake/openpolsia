@@ -137,6 +137,10 @@ function rewriteSpecifiers(src: string, f: (spec: string, dynamic: boolean) => s
   return out + src.slice(at);
 }
 
+/** The line breaks of a piece of code replaced by one line: the code after
+ *  it keeps its line numbers. */
+const linesOf = (s: string) => "\n".repeat(s.split("\n").length - 1);
+
 /** `import data from "./x.json" assert { type: "json" }`: the old keyword,
  *  which today's runtimes refuse as a syntax error, as `with`. */
 export function importAssertToWith(src: string): string {
@@ -198,7 +202,8 @@ export function pruneTypeReExports(src: string, names: (spec: string) => Set<str
       return !local || have.has(local);
     });
     if (kept.length === parts.length) continue;
-    out += src.slice(at, i.ss) + `export { ${kept.join(", ")} } from ` + stmt.slice(-1);
+    // (as many line breaks as before: the lines after keep their numbers)
+    out += src.slice(at, i.ss) + `export { ${kept.join(", ")} }` + linesOf(stmt) + " from " + stmt.slice(-1);
     at = i.s;
   }
   return at ? out + src.slice(at) : src;
@@ -257,7 +262,7 @@ export function cjsNamedImports(src: string, names: (spec: string) => Set<string
     // the statement up to the specifier's closing quote, then the binding
     const end = src[i.e] === quote ? i.e + 1 : i.e;
     const semi = src.slice(end).match(/^\s*;/)?.[0] ?? "";
-    out += src.slice(at, i.ss) + `import ${obj} from ${quote}${i.n}${quote}; const { ${binds} } = ${obj};`;
+    out += src.slice(at, i.ss) + `import ${obj} from ${quote}${i.n}${quote}; const { ${binds} } = ${obj};` + linesOf(src.slice(i.ss, end + semi.length));
     at = end + semi.length;
   }
   return at ? out + src.slice(at) : src;
@@ -453,6 +458,16 @@ export function lowerClassDecorators(path: string, src: string): { code: string 
     }
     return i;
   };
+  /** Each context id's last "}" (a class body's closing brace), found in
+   *  one pass over the tokens, the first time a class needs it */
+  let closes: Map<number, number> | null = null;
+  const closeOf = () => {
+    if (!closes) {
+      closes = new Map();
+      for (let b = 0; b < tokens.length; b++) if (tokens[b].contextId !== null && is(b, tt.braceR)) closes.set(tokens[b].contextId!, b);
+    }
+    return closes;
+  };
   const edits: { at: number; end: number; text: string }[] = [];
   let n = 0;
   for (let i = 0; i < tokens.length; i++) {
@@ -467,6 +482,7 @@ export function lowerClassDecorators(path: string, src: string): { code: string 
         if (!is(k, tt.name)) return fail(j, "a decorator must be a name, like @Name or @Name(...)");
         k++;
         while (is(k, tt.dot) && is(k + 1, tt.name)) k += 2;
+        if (is(k, tt.lessThan)) return fail(j, `a decorator with type arguments (@${text(k - 1)}<...>) isn't supported: write it without them, like @${text(k - 1)}(...)`);
         if (is(k, tt.parenL)) k = pastParens(k);
       }
       decs.push({ at: tokens[j].start, end: tokens[k - 1].end });
@@ -477,22 +493,20 @@ export function lowerClassDecorators(path: string, src: string): { code: string 
     for (let b = i - 1; b >= 0 && (is(b, tt._export) || is(b, tt._default)); b--) before.unshift(text(b));
     let k = j;
     const mods: string[] = [];
-    while (is(k, tt._export) || is(k, tt._default) || (is(k, tt.name) && (text(k) === "abstract" || text(k) === "declare"))) mods.push(text(k++));
+    while (is(k, tt._export) || is(k, tt._default) || is(k, tt._abstract) || is(k, tt._declare)) mods.push(text(k++));
     if (!is(k, tt._class)) return fail(i, "decorators work on a class only (here: a method, field, accessor or parameter). Write that member without its decorator");
     if (tokens[k].isExpression) return fail(i, "decorators work on a class statement only (not a class expression): write `@Dec class Name { ... }`");
-    // The class body: the braces sucrase gave the class's context id
-    const ctx = tokens[k].contextId;
-    let close = -1;
-    for (let b = k + 1; b < tokens.length; b++) if (tokens[b].contextId === ctx && is(b, tt.braceR)) close = b;
-    if (close < 0) return fail(i, "the class after this decorator has no body");
-    const named = is(k + 1, tt.name) && text(k + 1) !== "implements";
-    let name = named ? text(k + 1) : "";
     if ([...before, ...mods].includes("declare")) {
       // A declared class has no code: its decorators go away
       edits.push({ at: tokens[i].start, end: tokens[j - 1].end, text: src.slice(tokens[i].start, tokens[j - 1].end).replace(/[^\n]/g, " ") });
       i = j - 1;
       continue;
     }
+    // The class body: the closing brace sucrase gave the class's context id
+    const close = tokens[k].contextId === null ? undefined : closeOf().get(tokens[k].contextId!);
+    if (close === undefined || close <= k) return fail(i, "the class after this decorator has no body");
+    const named = is(k + 1, tt.name) && text(k + 1) !== "implements";
+    let name = named ? text(k + 1) : "";
     if (!name) {
       name = "__OpDecoratedClass" + (n + 1);
       edits.push({ at: tokens[k].end, end: tokens[k].end, text: " " + name });

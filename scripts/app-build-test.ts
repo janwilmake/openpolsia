@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { appTools } from "../src/capabilities/hosting/apps";
-import { findEntry, relativeSpec, npmSpec, stripTypes, lowerClassDecorators, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
+import { findEntry, relativeSpec, npmSpec, stripTypes, lowerClassDecorators, cjsNamedImports, pruneTypeReExports, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
 
 let passed = 0;
 let failed = 0;
@@ -298,6 +298,36 @@ await test("lowerClassDecorators: class decorators as plain code on the same lin
   assert.match((lowerClassDecorators("a.ts", "class F {\n  @m() foo() {}\n}") as any).error, /a\.ts:2: decorators work on a class only/);
   assert.match((lowerClassDecorators("a.ts", "const G = @x class {}") as any).error, /class statement only/);
   assert.equal((lowerClassDecorators("a.ts", "const s = `@${x}`; // @y\n") as any).code, "const s = `@${x}`; // @y\n");
+  // abstract and declare (sucrase's own token types)
+  const abs = stripTypes("a.ts", `const A = (c: any) => { c.prototype.a = 1; };\n@A abstract class Foo {}\n@A export abstract class Bar {}\n@A export declare class Baz {}\n@A declare class Qux {}\nexport const x = [new (class extends Foo {})().a, new (class extends Bar {})().a];\n`) as any;
+  assert.ok("code" in abs, abs.error);
+  assert.match(abs.code, /class Foo \{\} Foo = __opDecorate/);
+  assert.match(abs.code, /export\s+class Bar \{\} Bar = __opDecorate/);
+  assert.doesNotMatch(abs.code, /Baz = |Qux = /);
+  // Type arguments on a decorator: a clear error
+  const generic = lowerClassDecorators("a.ts", "@A<string>()\nclass G {}") as any;
+  assert.match(generic.error, /a\.ts:1: a decorator with type arguments \(@A<...>\) isn.t supported/);
+});
+
+await test("lowerClassDecorators: many decorated classes in one file stay fast (one pass for the class bodies)", () => {
+  const src = Array.from({ length: 8000 }, (_, i) => `@D() export class C${i} { m() { return ${i}; } }`).join("\n");
+  const t = Date.now();
+  const out = lowerClassDecorators("big.ts", src) as { code: string };
+  const ms = Date.now() - t;
+  assert.ok("code" in out);
+  assert.match(out.code, /C7999 = __opDecorate\(__opDecorators8000, C7999, "C7999"\)/);
+  assert.ok(ms < 1500, `${ms} ms`);
+});
+
+await test("Rewritten imports keep the line numbers of the code after them", () => {
+  const have = new Set(["default"]);
+  const cjs = cjsNamedImports(`import {\n  a,\n  b as c\n} from "pkg";\nexport const line5 = 5;\n`, () => have);
+  assert.match(cjs, /import __opCjs1 from "pkg"; const \{ a, b: c \} = __opCjs1;/);
+  assert.equal(cjs.split("\n").findIndex((l) => l.includes("line5")), 4, cjs);
+  const pruned = pruneTypeReExports(`export {\n  T,\n  f\n} from "./x";\nexport const line5 = 5;\n`, () => new Set(["f"]));
+  assert.match(pruned, /export \{ f \}/);
+  assert.doesNotMatch(pruned, /\bT\b/);
+  assert.equal(pruned.split("\n").findIndex((l) => l.includes("line5")), 4, pruned);
 });
 
 await test("A Worker repo as wrangler builds it: class decorators (one from npm that imports cloudflare:workers), a type re-export, JSON with assert, an .html import, a CommonJS package's named import", async () => {
