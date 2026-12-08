@@ -40,8 +40,26 @@ export const MOVE_LIMITS = {
   objects: 200,
   pageBytes: 2_000_000,
   rowsPage: 200,
-  freezeMs: 10 * 60_000
+  freezeMs: 10 * 60_000,
+  /** From the start of the copy to the switch: no deploys, scripts or new objects */
+  holdMs: 30 * 60_000,
+  /** A target app left "moving" by an interrupted move is cleared after this */
+  staleMs: 60 * 60_000
 };
+
+/** A short hash of a text (the plan's fingerprint). */
+function hashText(t: string): string {
+  let h1 = 0xdeadbeef ^ t.length;
+  let h2 = 0x41c6ce57 ^ t.length;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
+}
 
 /** The app's tables that move with it (company DO), with the column that
  *  names the app; their rows are copied as they are (document: by folder). */
@@ -132,6 +150,9 @@ export interface MoveOutPlan {
   off: boolean;
   /** Repos of this company that mirror the app's folder (they stay) */
   repos: string[];
+  /** What the copy starts from (versions, objects, the folder's documents):
+   *  checked again at the freeze and at the switch */
+  fingerprint: string;
 }
 
 type Err = { error: string };
@@ -230,8 +251,38 @@ export class MoveOut {
       email,
       auth,
       off: !!a.disabled_at,
-      repos
+      repos,
+      fingerprint: this.fingerprint(a)
     };
+  }
+
+  /** Versions, live and preview, objects and the folder's documents as they
+   *  are now: a deploy, a rollback, a new object or a document edited
+   *  during the copy changes it. */
+  fingerprint(a: MoveAppRow): string {
+    const prefix = a.folder + "/";
+    const parts = [
+      [a.created_at, a.preview_version, a.production_version, a.disabled_at],
+      [...this.p.sql.exec("SELECT id FROM app_version WHERE app = ? ORDER BY id", a.name)].map((r: any) => r.id),
+      [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ? ORDER BY env, cls, name", a.name, a.created_at)].map((r: any) => `${r.env}/${r.cls}/${r.name}`),
+      [...this.p.sql.exec("SELECT id, created_at, length(content) AS n, substr(content, 1, 64) AS head, substr(content, -64) AS tail FROM document WHERE substr(title, 1, ?) = ? ORDER BY id", prefix.length, prefix)].map(
+        (r: any) => `${r.id}/${r.created_at}/${r.n}/${hashText(String(r.head) + String(r.tail))}`
+      )
+    ];
+    return hashText(JSON.stringify(parts));
+  }
+
+  /** The copy starts: no deploys, rollbacks, scripts or new objects until
+   *  the switch (or the abort's unfreeze). Refused when it changed since
+   *  the plan. */
+  hold(name: string, incarnation: string, fingerprint: string): { ok: true } | Err {
+    const a = this.p.app(name);
+    if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
+    if (this.isMoving(name)) return err(`${name} is being moved already.`);
+    if (this.fingerprint(a) !== fingerprint) return err(`${name} changed since the plan (a deploy, a document or a new object): try again.`);
+    if (this.p.scriptBusy(name)) return err(`A script runs on ${name} right now: move it after the script is done.`);
+    this.moving.set(name, Date.now() + MOVE_LIMITS.holdMs);
+    return { ok: true };
   }
 
   /** The app row and one page of its rows (versions, files, documents,
@@ -296,9 +347,10 @@ export class MoveOut {
 
   /** Freeze the app's objects (read-only) for the copy, and hold deploys,
    *  scripts and new objects. Unfrozen again when one can't be frozen. */
-  async freeze(name: string, incarnation: string): Promise<{ ok: true; objects: number; waitedMs: number } | Err> {
+  async freeze(name: string, incarnation: string, fingerprint: string): Promise<{ ok: true; objects: number; waitedMs: number } | Err> {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile: try again.`);
+    if (!this.isMoving(name)) return err(`${name} isn't held for a move (it took too long): try again.`);
     this.moving.set(name, Date.now() + MOVE_LIMITS.freezeMs);
     const companyId = await this.p.companyId();
     const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
@@ -309,6 +361,11 @@ export class MoveOut {
     if (bad) {
       await this.unfreeze(name);
       return err(`Couldn't freeze ${name}'s data for the copy: ${bad.error.slice(0, 200)} Nothing moved; try again in a minute.`);
+    }
+    // What was copied so far is still what it is (and no object came meanwhile)
+    if (this.fingerprint(a) !== fingerprint) {
+      await this.unfreeze(name);
+      return err(`${name} changed during the copy (a deploy, a document or a new object). Nothing moved; try again.`);
     }
     return { ok: true, objects: rows.length, waitedMs };
   }
@@ -331,7 +388,16 @@ export class MoveOut {
     if (!this.isMoving(name)) return err(`${name} isn't frozen for a move (it took too long): try again.`);
     const v = this.p.version(o.env === "preview" ? a.preview_version : a.production_version);
     if (!v) return err(`${name} has no ${o.env} version.`);
-    return objectRequest(this.p, a, v, o, op === "counts" ? MOVE_COUNTS_OP : MOVE_EXPORT_OP, op === "counts" ? {} : { cursor, maxBytes: MOVE_LIMITS.pageBytes });
+    const out = await objectRequest(this.p, a, v, o, op === "counts" ? MOVE_COUNTS_OP : MOVE_EXPORT_OP, op === "counts" ? {} : { cursor, maxBytes: MOVE_LIMITS.pageBytes });
+    if (op !== "counts" || typeof out !== "string") return out;
+    // Its alarm (kept by its AppHost, not in its storage): set again there
+    try {
+      const companyId = await this.p.companyId();
+      const alarm = await this.p.host(a, o.env, companyId, o.cls, o.name).alarmOp(await this.p.specFor(a, o.env, v, o.cls, o.name), "get", null);
+      return JSON.stringify({ ...JSON.parse(out), alarm: typeof alarm === "number" ? alarm : null });
+    } catch (e) {
+      return err(`${o.cls} "${o.name}" (${o.env}): its alarm couldn't be read (${String((e as Error)?.message || e).slice(0, 160)}).`);
+    }
   }
 
   /** The switch, on this side: the app goes to the trash (as deleteApp,
@@ -341,10 +407,14 @@ export class MoveOut {
     name: string,
     incarnation: string,
     to: { slug: string; name: string },
-    signupsAfter: number
+    signupsAfter: number,
+    fingerprint: string
   ): Promise<{ trashId: string; documentsTrashId?: string; lateRows: string } | Err> {
     const a = this.p.app(name);
     if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
+    // The freeze ended (too long): writes since then aren't in the copy
+    if (!this.isMoving(name)) return err(`the copy took longer than the freeze (${MOVE_LIMITS.freezeMs / 60_000} minutes).`);
+    if (this.fingerprint(a) !== fingerprint) return err(`${name} changed during the copy (a document was edited).`);
     const plan = this.plan(name);
     this.p.takeOut(a);
     const item = addTrash(this.p.sql, { kind: "app", name, data: { row: a, liveUrl: null, movedTo: to.slug }, by: "move" });
@@ -398,12 +468,16 @@ export class MoveIn {
    *  and no secret of the same name with another value. */
   async check(plan: MoveOutPlan, sealed: { name: string; sealed: string }[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
     const name = plan.name;
-    if (this.p.app(name)) return err(`The target company already has an app named "${name}". Moves never rename: delete or rename that one there first, or move into another company.`);
+    const there = this.p.app(name);
+    if (there && !this.stale(there)) {
+      if (there.disabled_by === "move") return err(`"${name}" is being moved into the target company right now.`);
+      return err(`The target company already has an app named "${name}". Moves never rename: delete or rename that one there first, or move into another company.`);
+    }
     const t = inTrash(this.p.sql, "app", name);
     if (t) return err(`An app named "${name}" is in the target company's trash (until ${t.purge_at.slice(0, 10)}). Restore and delete it for good there, or wait until it is purged.`);
     if (await this.p.filesCleanupPending(name)) return err(`The files of an earlier app named "${name}" are still being deleted in the target company. Try again in a few minutes.`);
     const prefix = plan.folder + "/";
-    const docs = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
+    const docs = there ? 0 : Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
     if (docs) return err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`);
     const tier = await this.p.tier();
     if (plan.worker && tier !== "paid") return err(`${name} runs worker code, which needs the plan in the target company (it is on the free plan). Activate it there first (activateCompany), then move.`);
@@ -439,7 +513,19 @@ export class MoveIn {
 
   /** The app's row here, turned off until the switch; a new incarnation
    *  (its objects here start empty). */
+  /** An app left half-moved here by a move that was interrupted (the worker
+   *  restarted): turned off, never served, cleared by the next move. */
+  private stale(a: MoveAppRow): boolean {
+    return a.disabled_by === "move" && Date.parse(a.created_at) < Date.now() - MOVE_LIMITS.staleMs;
+  }
+
   async begin(app: MoveAppRow, incarnation: string): Promise<{ ok: true } | Err> {
+    const left = this.p.app(app.name);
+    if (left && this.stale(left)) {
+      this.p.removeAppData(left);
+      const prefix = left.folder + "/";
+      this.p.sql.exec("DELETE FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix);
+    }
     if (this.p.app(app.name)) return err(`The target company has an app named "${app.name}" now.`);
     const have = new Set<string>(this.p.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
     const row: Record<string, unknown> = {
@@ -535,12 +621,22 @@ export class MoveIn {
   /** The copy is in: the objects start again from their data (their
    *  constructors run again), the app turns on (unless it came turned off:
    *  then it stays off, the founder's), its crons are scheduled. */
-  async enable(name: string, off: boolean): Promise<{ ok: true } | Err> {
+  async enable(name: string, off: boolean, alarms: { env: AppEnv; cls: string; name: string; at: number }[] = []): Promise<{ ok: true } | Err> {
     const a = this.p.app(name);
     if (!a || a.disabled_by !== "move") return err(`${name} isn't being moved here.`);
     const companyId = await this.p.companyId();
     const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", name, a.created_at)] as any[];
     await Promise.all(rows.map((r) => this.p.host(a, r.env, companyId, String(r.cls), String(r.name)).abortApp("The app moved here.").catch(() => {})));
+    // The objects' alarms, as they were set there
+    for (const al of alarms) {
+      const v = this.p.version(al.env === "preview" ? a.preview_version : a.production_version);
+      if (!v || !Number.isFinite(al.at)) continue;
+      try {
+        await this.p.host(a, al.env, companyId, al.cls, al.name).alarmOp(await this.p.specFor(a, al.env, v, al.cls, al.name), "set", al.at);
+      } catch (e) {
+        return err(`The alarm of ${al.cls} "${al.name}" couldn't be set here (${String((e as Error)?.message || e).slice(0, 160)}).`);
+      }
+    }
     if (off) this.p.sql.exec("UPDATE app SET disabled_reason = NULL, disabled_by = 'founder' WHERE name = ?", name);
     else this.p.sql.exec("UPDATE app SET disabled_at = NULL, disabled_reason = NULL, disabled_by = NULL WHERE name = ?", name);
     this.p.afterEnable(name);
@@ -550,9 +646,10 @@ export class MoveIn {
   /** The move stopped before the switch: everything it put here goes
    *  (the app, its versions, objects and their data, the documents and
    *  secrets it added). Only an app still marked as moving. */
-  abort(name: string, o: { documents?: string[]; secrets?: string[] }): { ok: true } {
+  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[] }): { ok: true } {
     const a = this.p.app(name);
-    if (a && a.disabled_by === "move") {
+    // Marked as moving, or this move's own copy (turned on already)
+    if (a && (a.disabled_by === "move" || (!!o.incarnation && a.created_at === o.incarnation))) {
       this.p.removeAppData(a);
       try {
         this.p.sql.exec("DELETE FROM an_day WHERE app = ?", name);

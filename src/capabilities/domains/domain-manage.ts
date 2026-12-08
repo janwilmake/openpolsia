@@ -329,6 +329,11 @@ export async function planDomainMove(
   return { name, hostnames, aliases, registration, stays };
 }
 
+/** The same addresses back where they were (a move that couldn't finish). */
+export function reverseDomainMove(plan: DomainMovePlan): DomainMovePlan {
+  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null };
+}
+
 /** The plan carried out: every routing row (address, bare-domain
  *  redirect, history, registration) points at the new company in one D1
  *  batch, checked; put back when one of them changed meanwhile. With

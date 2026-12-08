@@ -3088,8 +3088,12 @@ export class CompanyApps {
       }
     }
     const have = new Set<string>(this.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
-    const cols = Object.keys(row).filter((c) => have.has(c));
-    this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row as any)[c] ?? null));
+    // Moved to another company (the move tool): it comes back turned off,
+    // so it never runs (crons, email) next to the copy there
+    const movedTo = typeof data?.movedTo === "string" ? data.movedTo : null;
+    const back: Record<string, unknown> = movedTo ? { ...row, disabled_at: new Date().toISOString(), disabled_reason: `Moved to ${movedTo}; restored turned off`, disabled_by: "founder" } : { ...row };
+    const cols = Object.keys(back).filter((c) => have.has(c));
+    this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (back as any)[c] ?? null));
     if (trashId) this.sql.exec("DELETE FROM trash WHERE id = ? AND kind = 'app'", trashId);
     // The rest can't undo that, and a failure doesn't fail the restore
     for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
@@ -3104,7 +3108,9 @@ export class CompanyApps {
       restored: `app ${name}`,
       ...(a.production_version ? { liveUrl: this.address(name, slug, "production") } : {}),
       ...(domains.length ? { domains } : {}),
-      note: `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`
+      note: movedTo
+        ? `The copy from before its move to ${movedTo} is back, turned off (the app runs in ${movedTo}): setAppEnabled turns it on. Tell the founder.`
+        : `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`
     };
   }
 
@@ -3749,10 +3755,10 @@ export class CompanyApps {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.created_at !== incarnation) return { error: "This app doesn't exist anymore." };
     if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
-    // Its objects are being copied to another company: no new one now
-    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const have = [...this.sql.exec("SELECT incarnation FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string } | undefined;
     if (have && have.incarnation === incarnation) return { ok: true };
+    // Its objects are being copied to another company: no new one now
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     if (!(cls === MAIN_CLASS && objName === MAIN_OBJECT)) {
       const tier = await this.tier();
       const limit = APP_OBJECT_LIMITS[tier].objects;

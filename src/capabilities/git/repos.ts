@@ -436,6 +436,8 @@ export interface ImportResult {
   /** Commits on the branch, first parent (at most IMPORT_COUNT_LIMIT, then commitsMore) */
   commits: number;
   commitsMore?: boolean;
+  /** A move's copy: every ref and where it points (checked against the original) */
+  refs?: Record<string, string>;
   page: string;
   note: string;
 }
@@ -557,6 +559,7 @@ async function importInto(
     } catch {}
     const tags = source.refs.filter((r) => r.name.startsWith("refs/tags/")).length;
     return {
+      ...(o.verify ? { refs: Object.fromEntries(source.refs.map((r) => [r.name, r.sha])) } : {}),
       repo: listRepos(ctx.sql).find((r) => r.name === name)!,
       branch,
       branches: source.refs.length - tags,
@@ -621,13 +624,13 @@ export async function copyRepoFrom(
   ctx: RepoCtx,
   input: { name: string; folder: string; public: boolean; empty: boolean; remote: string; secret: string },
   fetcher: typeof fetch = (i, init) => fetch(i, init)
-): Promise<{ repo: RepoView; branches: number; tags: number; commits: number } | Err> {
+): Promise<{ repo: RepoView; branches: number; tags: number; commits: number; refs: Record<string, string> } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   if (input.empty) {
     const made = await createRepo(ctx, { name: input.name, folder: input.folder });
     if ("error" in made) return made;
     if (input.public) ctx.sql.exec("UPDATE repo SET public = 1 WHERE name = ?", made.repo.name);
-    return { repo: listRepos(ctx.sql).find((r) => r.name === made.repo.name)!, branches: 0, tags: 0, commits: 0 };
+    return { repo: listRepos(ctx.sql).find((r) => r.name === made.repo.name)!, branches: 0, tags: 0, commits: 0, refs: {} };
   }
   const auth = "Basic " + btoa("x:" + input.secret);
   const authed: typeof fetch = (i, init) => fetcher(i, { ...init, headers: { ...((init?.headers as Record<string, string>) || {}), Authorization: auth } });
@@ -637,13 +640,52 @@ export async function copyRepoFrom(
     importInto(ctx, { name: placed.name, artifactName: placed.artifactName, base: input.remote.replace(/\/+$/, ""), bundle: "", fetcher: authed, verify: true, public: input.public })
   );
   if ("error" in out) return out;
-  return { repo: out.repo, branches: out.branches, tags: out.tags, commits: out.commits };
+  return { repo: out.repo, branches: out.branches, tags: out.tags, commits: out.commits, refs: out.refs || {} };
+}
+
+/** A move's copy here taken back (the original changed during the copy):
+ *  the row and its storage go for good (it was made a moment ago). */
+export async function dropRepoCopy(ctx: RepoCtx, name: string): Promise<{ ok: true } | Err> {
+  const row = getRow(ctx.sql, name);
+  if (!row) return { ok: true };
+  if (ctx.artifacts) {
+    try {
+      await ctx.artifacts.delete(row.artifact_name);
+    } catch (e) {
+      return fail("The copy couldn't be deleted: " + errText(e));
+    }
+  }
+  ctx.sql.exec("DELETE FROM repo WHERE name = ?", name);
+  return { ok: true };
 }
 
 /** The source side after the copy: the read token revoked, and with
  *  trash, the repo to the trash (its history kept 7 days there). */
-export async function repoMoveDone(ctx: RepoCtx, input: { name: string; tokenId: string; artifactName: string; trash: boolean; movedTo?: string }): Promise<{ trashId?: string } | Err> {
+export async function repoMoveDone(
+  ctx: RepoCtx,
+  input: { name: string; tokenId: string; artifactName: string; trash: boolean; refs?: Record<string, string>; remote?: string; secret?: string },
+  fetcher: typeof fetch = (i, init) => fetch(i, init)
+): Promise<{ trashId?: string } | (Err & { changed?: true })> {
+  // Before it goes: still what was copied (a push or a commit meanwhile
+  // would be only in the trash)
+  let changed = false;
+  if (input.trash && input.refs && input.remote && input.secret) {
+    const auth = "Basic " + btoa("x:" + input.secret);
+    try {
+      const now = await remoteSource(input.remote.replace(/\/+$/, ""), {
+        fetch: (i, init) => fetcher(i, { ...init, headers: { ...((init?.headers as Record<string, string>) || {}), Authorization: auth } }),
+        ofsDelta: false,
+        refsOnly: true
+      });
+      const want = input.refs;
+      changed = now.refs.length !== Object.keys(want).length || now.refs.some((r) => want[r.name] !== r.sha);
+    } catch (e) {
+      changed = true;
+      console.log("move refs check failed", errText(e));
+    }
+  }
   if (ctx.artifacts) await withRepo(ctx.artifacts, input.artifactName, (r) => r.revokeToken(input.tokenId)).catch((e) => console.log("move token revoke failed", errText(e)));
+  if (changed) return { error: "It changed during the copy (a push or a commit), or couldn't be checked.", changed: true };
   if (!input.trash) return {};
   const t = await trashRepo(ctx, { repo: input.name }, "move");
   if ("error" in t) return { error: String(t.error) };

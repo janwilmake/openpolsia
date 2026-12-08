@@ -17,7 +17,7 @@
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
-import { applyDomainMove, planDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
 import { recordAudit, emailOf } from "../platform/audit";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
@@ -197,7 +197,15 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
     await done(false);
     return { ok: false, answer: fail(`Not moved: ${copy.error} ${c.from.slug}'s repo is unchanged.`), what };
   }
-  const gone = await done(true);
+  const gone = await src("repoDone", { name: source.name, tokenId: source.tokenId, artifactName: source.artifactName, trash: true, refs: copy.refs, remote: source.remote, secret: source.secret });
+  if (isErr(gone) && (gone as { changed?: boolean }).changed) {
+    const dropped = await dst("repoDrop", { name: source.name });
+    return {
+      ok: false,
+      what,
+      answer: fail(`Not moved: ${gone.error} ${c.from.slug}'s repo is unchanged${isErr(dropped) ? `; the copy in ${c.to.slug} couldn't be deleted (${dropped.error}): deleteRepo it there` : ""}. Try again.`)
+    };
+  }
   return {
     ok: true,
     what,
@@ -298,25 +306,45 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
   const incarnation = new Date().toISOString();
   const added = { documents: [] as string[], secrets: [] as string[] };
   let began = false;
+  let held = false;
   let frozenAt = 0;
   let signupsAfter = 0;
+  const alarms: { env: string; cls: string; name: string; at: number }[] = [];
   const abort = async (why: string) => {
-    if (began) await dst("inAbort", { name, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
-    if (frozenAt) await src("outUnfreeze", { name }).catch(() => {});
+    if (began) await dst("inAbort", { name, incarnation, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
+    if (held) await src("outUnfreeze", { name }).catch(() => {});
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
+  /** Every page of the files (R2) copied here; a cut-short copy throws */
+  const copyFiles = async (onlyChanged: boolean) => {
+    let n = 0;
+    let cur: string | null = null;
+    for (let i = 0; ; i++) {
+      if (i >= 5000) throw new Error(`${name} has more files than a move copies (500,000). Write to support to move it.`);
+      const p = await dst("filesPage", { from: c.from.id, name, cursor: cur, onlyChanged });
+      if (isErr(p)) throw new Error(p.error);
+      n += p.copied;
+      cur = p.cursor;
+      if (!cur) return n;
+    }
+  };
+  // From here no deploys, rollbacks, scripts or new objects until the switch
+  const h = await src("outHold", { name, incarnation: plan.incarnation, fingerprint: plan.fingerprint });
+  if (isErr(h)) return { ok: false, what, answer: fail(`Not moved: ${h.error}`) };
+  held = true;
   try {
     // Its rows: the app row first (the target's begins with it), then versions, files, documents, sign-ups, analytics
     let cursor: unknown = null;
-    for (let i = 0; i < 10_000; i++) {
+    for (let i = 0; ; i++) {
+      if (i >= 20_000) throw new Error(`${name} has more rows than a move copies. Write to support to move it.`);
       const text = await src("outRows", { name, incarnation: plan.incarnation, cursor });
       if (isErr(text)) return abort(text.error);
       const page = JSON.parse(text as string) as { app?: Record<string, unknown>; rows: { table: string; rows: { id?: number }[] }[]; cursor: unknown };
       for (const g of page.rows) if (g.table === "static_signup") for (const r of g.rows) signupsAfter = Math.max(signupsAfter, Number(r.id) || 0);
       if (page.app) {
+        began = true;
         const b = await dst("inBegin", { app: page.app, incarnation });
         if (isErr(b)) return abort(b.error);
-        began = true;
       }
       const r = await dst("inRows", { name, text });
       if (isErr(r)) return abort(r.error);
@@ -328,22 +356,10 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
     if (isErr(s)) return abort(s.error);
     added.secrets.push(...s.added);
     // The files, a first pass while the app still runs
-    const copyFiles = async (onlyChanged: boolean) => {
-      let n = 0;
-      let cur: string | null = null;
-      for (let i = 0; i < 1000; i++) {
-        const p = await dst("filesPage", { from: c.from.id, name, cursor: cur, onlyChanged });
-        if (isErr(p)) throw new Error(p.error);
-        n += p.copied;
-        cur = p.cursor;
-        if (!cur) break;
-      }
-      return n;
-    };
-    if (files?.files) await copyFiles(false);
+    await copyFiles(false);
 
     // ----- The freeze: its data only reads while it is copied -----
-    const fz = await src("outFreeze", { name, incarnation: plan.incarnation });
+    const fz = await src("outFreeze", { name, incarnation: plan.incarnation, fingerprint: plan.fingerprint });
     if (isErr(fz)) return abort(fz.error);
     frozenAt = Date.now();
     for (const o of plan.objects) {
@@ -351,11 +367,10 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
       const parse = (v: unknown) => (isErr(v) ? v : JSON.parse(v as string));
       const counts = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "counts" }));
       if (isErr(counts)) return abort(counts.error);
-      const steps: unknown[] = [];
+      if (typeof counts.alarm === "number") alarms.push({ ...object, at: counts.alarm });
       const put = async (body: Record<string, unknown>) => {
         const r = parse(await dst("inObject", { name, object, body }));
         if (isErr(r)) throw new Error(r.error);
-        steps.push(r);
         return r;
       };
       await put({ phase: "begin" });
@@ -364,7 +379,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
       const schema = page.schema;
       await put({ phase: "tables", tables: schema.tables.map((t: { sql: string }) => ({ sql: t.sql })) });
       let cur = page.cursor;
-      for (let i = 0; cur && i < 100_000; i++) {
+      for (let i = 0; cur; i++) {
+        if (i >= 200_000) throw new Error(`${o.cls} "${o.name}" has more pages than a move copies.`);
         page = parse(await src("outObject", { name, incarnation: plan.incarnation, object, op: "export", cursor: cur }));
         if (isErr(page)) return abort(page.error);
         if (page.rows?.length) await put({ phase: "rows", rows: page.rows });
@@ -376,38 +392,64 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
       if (differ) return abort(`the copy of ${o.cls} "${o.name}" (${o.env}) doesn't match the original (${differ}).`);
     }
     // What was written to its files meanwhile (writes through env.FILES don't freeze)
-    if (files?.files) await copyFiles(true);
-    const en = await dst("inEnable", { name, off: plan.off });
+    await copyFiles(true);
+    const [have, want] = await Promise.all([dst("filesSize", { name }), src("filesSize", { name })]);
+    if (!isErr(have) && !isErr(want) && have.files < want.files) return abort(`its files didn't all copy (${have.files} of ${want.files}).`);
+    const en = await dst("inEnable", { name, off: plan.off, alarms });
     if (isErr(en)) return abort(en.error);
   } catch (e) {
     return abort(String((e as Error)?.message || e).slice(0, 300));
   }
 
-  // ----- The switch -----
-  if (domains) {
-    const d = await applyDomainMove(c.env, domains, c.from, c.to);
-    if (!d.ok) return abort(`its domains couldn't switch (${d.error})`);
+  // ----- The switch: its domains point here, then the old copy goes -----
+  const warnings: string[] = [];
+  let switched = false;
+  let fin: any;
+  try {
+    if (domains) {
+      const d = await applyDomainMove(c.env, domains, c.from, c.to);
+      if (!d.ok) return abort(`its domains couldn't switch (${d.error})`);
+      switched = true;
+    }
+    fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
+  } catch (e) {
+    fin = { error: String((e as Error)?.message || e).slice(0, 200) };
   }
-  const fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter });
+  if (isErr(fin)) {
+    // Back as it was: the domains to the old copy (it still runs), the new one away
+    if (switched && domains) {
+      const back = await applyDomainMove(c.env, reverseDomainMove(domains), c.to, c.from).catch((e: unknown) => ({ ok: false as const, error: String(e) }));
+      if (!back.ok) {
+        console.error("move: domains not switched back", back.error);
+        return {
+          ok: false,
+          what,
+          answer: fail(
+            `Half moved: ${name} runs in ${c.to.slug} and its domains point there, but the old copy in ${c.from.slug} couldn't be put away (${fin.error}) and the domains couldn't be switched back. Turn the old one off: setAppEnabled {name: "${name}", enabled: false, company: "${c.from.slug}"}, then deleteApp it there once the new one is checked.`
+          )
+        };
+      }
+    }
+    return abort(`the old copy couldn't be put away (${fin.error}).`);
+  }
   const freezeSeconds = frozenAt ? Math.round((Date.now() - frozenAt) / 100) / 10 : 0;
   // Sign-ups saved in the old company during the copy
-  let lateSignups = 0;
-  if (!isErr(fin) && fin.lateRows) {
-    lateSignups = (JSON.parse(fin.lateRows).rows[0]?.rows || []).length;
-    if (lateSignups) {
+  if (fin.lateRows) {
+    const late = (JSON.parse(fin.lateRows).rows[0]?.rows || []).length;
+    if (late) {
       const r = await dst("inRows", { name, text: fin.lateRows, late: true }).catch((e: unknown) => ({ error: String(e) }));
-      if (isErr(r)) console.error("move: late sign-ups not copied", r.error.slice(0, 200));
+      if (isErr(r)) {
+        console.error("move: late sign-ups not copied", r.error.slice(0, 200));
+        warnings.push(`${late} sign-up${late === 1 ? "" : "s"} saved during the move stayed with the old copy (in ${c.from.slug}'s trash): restore it there to read them.`);
+      }
     }
   }
   // A last pass over the files: what the old copy wrote until it stopped
-  if (files?.files) {
-    let cur: string | null = null;
-    for (let i = 0; i < 1000; i++) {
-      const p: any = await dst("filesPage", { from: c.from.id, name, cursor: cur, onlyChanged: true }).catch(() => null);
-      if (!p || isErr(p)) break;
-      cur = p.cursor;
-      if (!cur) break;
-    }
+  try {
+    await copyFiles(true);
+  } catch (e) {
+    console.error("move: last files pass", String(e).slice(0, 200));
+    warnings.push(`Files the old copy wrote in its last seconds may not be here: they are with the old copy in ${c.from.slug} (its trash) for ${TRASH_DAYS} days.`);
   }
   return {
     ok: true,
@@ -422,9 +464,8 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
       ...(stays.length ? { stays } : {}),
       ...(after.length ? { after } : {}),
       ...(plan.objects.length ? { readOnlySeconds: freezeSeconds } : {}),
-      oldCopy: isErr(fin)
-        ? `It runs in ${c.to.slug}; the old copy in ${c.from.slug} couldn't be put in its trash (${fin.error}): deleteApp it there.`
-        : `In ${c.from.slug}'s trash for ${TRASH_DAYS} days (trash id ${fin.trashId}${fin.documentsTrashId ? `, its documents ${fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back as it was before the move.`,
+      ...(warnings.length ? { warnings } : {}),
+      oldCopy: `In ${c.from.slug}'s trash for ${TRASH_DAYS} days (trash id ${fin.trashId}${fin.documentsTrashId ? `, its documents ${fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back, turned off.`,
       note: `listApps in ${c.to.slug} shows its addresses${domains ? " (its own domains serve it from there already)" : " (its preview and live addresses are the target company's now)"}. Tell the founder in one line${stays.length ? ", with what stays" : ""}.`
     })
   };

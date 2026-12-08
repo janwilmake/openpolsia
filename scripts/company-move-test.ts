@@ -22,6 +22,7 @@ import { fakeCompany } from "./app-fakes";
 import { runMoveTool } from "../src/mcp/mcp-move";
 import { runMoveStep } from "../src/platform/move-steps";
 import { saveSecret } from "../src/platform/secrets";
+import { CompanyTrash } from "../src/platform/trash";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -128,6 +129,11 @@ export class App extends DurableObject {
         await this.env.FILES.put("f/" + t + ".txt", "file " + t);
         return Response.json({ ok: true });
       }
+      if (url.pathname === "/alarm") {
+        await this.ctx.storage.setAlarm(Number(url.searchParams.get("at")));
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
       if (url.pathname === "/list") {
         const k = await this.ctx.storage.get("k:a");
         const f = await this.env.FILES.get("f/a.txt");
@@ -153,6 +159,7 @@ export class App extends DurableObject {
 }
 export default { fetch: (request, env) => env.APP.get(env.APP.idFromName("main")).fetch(request) };
 `;
+const ALARM_AT = Date.now() + 3 * 3600_000;
 const SETTINGS = JSON.stringify({ secrets: ["API_KEY"], kv: ["CACHE"], crons: [{ name: "tick", schedule: "0 * * * *" }] });
 
 function world() {
@@ -248,6 +255,7 @@ async function notesApp(w: ReturnType<typeof world>, name = "notes") {
   const v2 = await c1.apps.deploy({ name, goLive: true }, "acme");
   assert.equal(v2.error, undefined, String(v2.error));
   for (const t of ["a", "bb"]) assert.deepEqual((await w.req("c1", name, `/add?t=${t}`)).json, { ok: true });
+  assert.deepEqual((await w.req("c1", name, `/alarm?at=${ALARM_AT}`)).json, { ok: true });
   const listed = await w.req("c1", name, "/list");
   const before = listed.json;
   assert.ok(before, listed.status + " " + listed.text.slice(0, 300) + " " + listed.error);
@@ -306,8 +314,9 @@ await test("an app moves with everything: versions, documents, its object's rows
     await c2.hosts.settle();
     const notesThere = (await w.req("c2", "notes", "/list")).json.notes.map((n: any) => n.text);
     assert.deepEqual(notesThere, ["a", "bb", "cron"]);
-    // New writes there work
+    // New writes there work; the alarm is set there
     assert.deepEqual((await w.req("c2", "notes", "/add?t=c")).json, { ok: true });
+    assert.deepEqual((await w.req("c2", "notes", "/getalarm")).json, { at: ALARM_AT });
     // Gone from acme, into its trash; its files stay until the trash is purged
     assert.ok(!c1.apps.list("acme").some((a: any) => a.name === "notes"));
     const trash = [...c1.sql.exec("SELECT kind, name, data FROM trash")] as any[];
@@ -388,13 +397,62 @@ await test("a failure on the way: the target's copy is deleted again (app, docum
   }
 });
 
+await test("the switch fails (the old copy can't be put away): its domains point back at the old copy, the new one (turned on already) is deleted there, the old one writes again", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    const now = new Date().toISOString();
+    w.db
+      .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('notes.example.org', 'c1', 'notes', 'production', 'active', 't', 'cf_1', ?, ?)`)
+      .run(now, now);
+    w.failing.set("outFinish", 1);
+    const out = await w.move({ name: "notes", withDomains: true });
+    assert.ok(out.error);
+    assert.match(out.body.error, /^Not moved: the old copy couldn't be put away \(step outFinish failed \(test\)\)\. acme's notes is as it was \(writes work again\), and nothing of it is left in beta\.$/);
+    assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain WHERE hostname = 'notes.example.org'`), [{ company_id: "c1", app_name: "notes" }]);
+    assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'notes'")].length, 0, "the copy there, turned on already, is gone");
+    assert.equal([...c2.sql.exec("SELECT 1 FROM app_cron WHERE app = 'notes'")].length, 0, "and its crons");
+    assert.ok(c1.apps.list("acme").some((a: any) => a.name === "notes"));
+    assert.deepEqual((await w.req("c1", "notes", "/add?t=ccc")).json, { ok: true });
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a restore from the trash of a moved app brings the old copy back turned off (it never runs next to the new one)", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const out = await w.move({ name: "notes" });
+    assert.equal(out.error, false, out.text);
+    const id = String(out.body.oldCopy.match(/trash id ([^,)]+)/)[1]);
+    const r = (await new CompanyTrash(c1.sql, { app: c1.apps.trashHandler(() => "acme") }).restore(id)) as any;
+    assert.ok(!r.error, JSON.stringify(r));
+    assert.match(r.note, /turned off \(the app runs in beta\)/);
+    const row = [...c1.sql.exec("SELECT disabled_at, disabled_by FROM app WHERE name = 'notes'")][0] as any;
+    assert.ok(row.disabled_at);
+    assert.equal(row.disabled_by, "founder");
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test("the freeze: while its data is copied the app reads but can't write; after, it writes again; deploys of a moving app wait", async () => {
   const w = world();
   try {
     await notesApp(w);
     const c1 = w.companies.c1;
     const a = [...c1.sql.exec("SELECT created_at FROM app WHERE name = 'notes'")][0] as any;
-    const fz = await c1.apps.moveOut.freeze("notes", a.created_at);
+    const plan = c1.apps.moveOut.plan("notes") as any;
+    assert.match(String((c1.apps.moveOut as any).hold("notes", a.created_at, "other").error), /changed since the plan/);
+    assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /isn't held/);
+    assert.ok(!("error" in c1.apps.moveOut.hold("notes", a.created_at, plan.fingerprint)));
+    // Held: no deploys (from the start of the copy)
+    assert.match(String((await c1.apps.deploy({ name: "notes", goLive: true }, "acme")).error), /moving/i);
+    const fz = await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint);
     assert.ok(!("error" in fz), JSON.stringify(fz));
     assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 2, "reads work");
     const write = await w.req("c1", "notes", "/add?t=zz");
@@ -404,6 +462,11 @@ await test("the freeze: while its data is copied the app reads but can't write; 
     await c1.apps.moveOut.unfreeze("notes");
     assert.deepEqual((await w.req("c1", "notes", "/add?t=zz")).json, { ok: true });
     assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 3);
+    // A document edited during the copy: the freeze (and the switch) see it
+    assert.ok(!("error" in c1.apps.moveOut.hold("notes", a.created_at, plan.fingerprint)));
+    c1.write("apps/notes/README.md", "edited during the copy");
+    assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /changed during the copy/);
+    assert.deepEqual((await w.req("c1", "notes", "/add?t=yy")).json, { ok: true }, "unfrozen again");
   } finally {
     w.cleanup();
   }
@@ -473,6 +536,13 @@ await test("kind repo: copied, then the old one to its trash (its read token rev
     assert.deepEqual(done.map((d) => d.trash), [false, false, false, true]);
     assert.ok(!out.text.includes("tok-secret"));
     assert.match((await repo({ name: "nope" })).body.error, /No repo named "nope"/);
+    // The original changed during the copy: the copy there goes, the original stays
+    const drops: string[] = [];
+    w.stubs.set("repoDone", (_id, a) => (a.trash ? { error: "It changed during the copy (a push or a commit), or couldn't be checked.", changed: true } : {}));
+    w.stubs.set("repoDrop", (id, a) => (drops.push(`${id}:${a.name}`), { ok: true }));
+    const changed = await repo();
+    assert.match(changed.body.error, /^Not moved: It changed during the copy .*acme's repo is unchanged\. Try again\.$/);
+    assert.deepEqual(drops, ["c2:shop"]);
   } finally {
     w.cleanup();
   }

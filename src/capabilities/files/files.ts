@@ -1068,7 +1068,8 @@ export async function copyAppFilesPage(
     const key = toPrefix + head.key.slice(fromPrefix.length);
     if (o.onlyChanged) {
       const there = await env.FILES.head(key);
-      if (there && there.uploaded.getTime() >= head.uploaded.getTime() && there.size === head.size) continue;
+      // Copied already, or written there since (never overwritten by an older one)
+      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
     }
     const obj = await env.FILES.get(head.key);
     if (!obj) continue;
