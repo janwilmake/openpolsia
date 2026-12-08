@@ -106,7 +106,9 @@ second per queue with up to 250 consumers. So a queue spreads:
    size limits; its dead letters go through the same send path to the
    dead-letter queue's shards. Logs name the shard: `queue jobs (shard 3):
    ...`; `batch.queue` stays the queue's name.
-6. Deleting the app deletes every shard (they are the app's objects in
+6. Shards are runtime r20: a version deployed before stays one object
+   until it is deployed again or upgraded (opadmin.sh runtime-upgrade).
+7. Deleting the app deletes every shard (they are the app's objects in
    `app_object`, swept like any other). Backlog per shard: queryAppDb
    className `__Queue`, objectName `jobs`, `jobs#1`, ...; the width:
    `SELECT width FROM qmeta` on `jobs`.
