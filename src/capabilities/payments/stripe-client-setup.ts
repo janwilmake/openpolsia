@@ -104,7 +104,7 @@ export async function clientEmailRefusal(db: D1Database, companyId: string, emai
   const inbound = await inboundMailboxRefusal(db, email, companyId);
   if (inbound) return inbound;
   if (!(await inTeamOrInvited(db, companyId, email))) {
-    return `Invite them first (members invite with ${email}): the link goes only to someone in the team or invited, at exactly the address of the Google account they will take the company over with (Gmail: with its dots).`;
+    return `Invite them first (members invite with ${email}; role owner hands the company over when they accept): the link goes only to someone in the team or invited, at exactly the address of the Google account they will take the company over with (Gmail: with its dots).`;
   }
   return null;
 }

@@ -6,7 +6,10 @@
 // MEMBERS_MAX others in company_member (migration 0072), each "admin" or
 // "member". Seats are free; billing stays with the owner. A person joins by
 // an emailed invite they accept signed in with the Google account of that
-// email; their own agent then sees the company in listCompanies.
+// email; their own agent then sees the company in listCompanies. An owner
+// invite (the owner only) hands the company over in one step: accepting it
+// makes them the owner and the inviter an admin at once (handOver, below,
+// the same as accepting a transfer to someone in the team already).
 //
 // One permission check: roleOf (the caller's role now, on every request)
 // and toolRole (the least role a tool call needs). Owner > admin > member.
@@ -43,6 +46,10 @@ export type Role = "owner" | "admin" | "member";
 export type MemberRole = Exclude<Role, "owner">;
 export const MEMBER_ROLES: readonly MemberRole[] = ["admin", "member"];
 export const isMemberRole = (v: unknown): v is MemberRole => v === "admin" || v === "member";
+/** The roles an invite can have: "owner" is a handover (the owner only:
+ *  accepting it makes them the owner and the inviter an admin, at once) */
+export type InviteRole = MemberRole | "owner";
+export const isInviteRole = (v: unknown): v is InviteRole => v === "owner" || isMemberRole(v);
 
 /** People besides the owner, members and open invites together (an abuse
  *  limit: seats are free for now) */
@@ -333,7 +340,7 @@ export async function companyPeople(db: D1Database, companyId: string): Promise<
 export interface InviteRow {
   id: string;
   email: string;
-  role: MemberRole;
+  role: InviteRole;
   invited_by: string;
   created_at: string;
   expires_at: number;
@@ -357,27 +364,78 @@ export async function openInvites(db: D1Database, companyId: string, now = Date.
 const SEATS_SQL = (c: string, n: string) =>
   `((SELECT COUNT(*) FROM company_member WHERE company_id = ${c}) + (SELECT COUNT(*) FROM company_invite WHERE company_id = ${c} AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${n}))`;
 
+/** SQL: an open owner invite (a handover) of company ?C at time ?N */
+const OPEN_OWNER_INVITE_SQL = (c: string, n: string) =>
+  `EXISTS (SELECT 1 FROM company_invite WHERE company_id = ${c} AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${n})`;
+
 /** A new invite, only while the company has a free seat (one statement:
  *  two at once can't pass the limit). The same email invited again replaces
- *  its open invite. null: no seat. */
+ *  its open invite, but a member's or admin's invite never replaces an
+ *  owner invite (it fails). An owner invite: only by the owner, and only
+ *  while no other handover is open (an owner invite to someone else, a
+ *  transfer). false: no seat, or one of those. */
 export async function insertInvite(
   db: D1Database,
-  v: { id: string; tokenHash: string; companyId: string; email: string; role: MemberRole; invitedBy: string },
+  v: { id: string; tokenHash: string; companyId: string; email: string; role: InviteRole; invitedBy: string },
   now = Date.now()
 ): Promise<boolean> {
   const [, ins] = await db.batch([
-    db.prepare(`UPDATE company_invite SET revoked_at = ?1 WHERE company_id = ?2 AND email = ?3 AND accepted_at IS NULL AND revoked_at IS NULL`).bind(now, v.companyId, v.email),
+    db
+      .prepare(`UPDATE company_invite SET revoked_at = ?1 WHERE company_id = ?2 AND email = ?3 AND accepted_at IS NULL AND revoked_at IS NULL AND (role != 'owner' OR ?4 = 'owner')`)
+      .bind(now, v.companyId, v.email, v.role),
     db
       .prepare(
         `INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ${SEATS_SQL("?3", "?9")} < ?10`
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ${SEATS_SQL("?3", "?9")} < ?10
+           AND NOT EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?3 AND email = ?4 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?9)
+           AND (?5 != 'owner' OR (EXISTS (SELECT 1 FROM "company" WHERE id = ?3 AND user_id = ?6)
+             AND NOT ${OPEN_OWNER_INVITE_SQL("?3", "?9")} AND NOT EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?3 AND expires_at > ?9)))`
       )
       .bind(v.id, v.tokenHash, v.companyId, v.email, v.role, v.invitedBy, new Date(now).toISOString(), now + INVITE_TTL_MS, now, MEMBERS_MAX)
   ]);
   return Number(ins?.meta?.changes) > 0;
 }
 
-/** Accept an invite, once, for this signed-in user (their email must be
+/** A transfer proposal (members transfer), only while no owner invite is
+ *  open; it replaces the company's open transfer. false: an owner invite is
+ *  open. */
+export async function insertTransfer(db: D1Database, v: { companyId: string; tokenHash: string; fromUser: string; toUser: string }, now = Date.now()): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `INSERT OR REPLACE INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT ${OPEN_OWNER_INVITE_SQL("?1", "?7")}`
+    )
+    .bind(v.companyId, v.tokenHash, v.fromUser, v.toUser, new Date(now).toISOString(), now + TRANSFER_TTL_MS, now)
+    .run();
+  return Number(r?.meta?.changes) > 0;
+}
+
+/** The company's open handover, if any: an owner invite (to an email) or
+ *  a transfer (to someone in the team). One at a time (insertInvite,
+ *  insertTransfer). */
+export async function openHandover(
+  db: D1Database,
+  companyId: string,
+  now = Date.now()
+): Promise<{ kind: "invite"; email: string; expiresAt: number } | { kind: "transfer"; toUser: string; expiresAt: number } | null> {
+  const inv = (await openInvites(db, companyId, now)).find((i) => i.role === "owner");
+  if (inv) return { kind: "invite", email: inv.email, expiresAt: inv.expires_at };
+  const t = await openTransfer(db, companyId, now);
+  return t ? { kind: "transfer", toUser: t.to_user, expiresAt: t.expires_at } : null;
+}
+
+/** Withdraw the company's open handover, an owner invite or a transfer
+ *  (members cancelTransfer, or revoke with its email). true: there was one. */
+export async function cancelHandover(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+  const [inv, t] = await db.batch([
+    db.prepare(`UPDATE company_invite SET revoked_at = ?2 WHERE company_id = ?1 AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?2`).bind(companyId, now),
+    db.prepare(`DELETE FROM company_transfer WHERE company_id = ?1 AND expires_at > ?2`).bind(companyId, now)
+  ]);
+  return Number(inv?.meta?.changes) + Number(t?.meta?.changes) > 0;
+}
+
+/** Accept a member's or an admin's invite (an owner invite is a handover:
+ *  completeOwnerInvite), once, for this signed-in user (their email must be
  *  the invite's and verified; the inviter must still be the owner, or an
  *  admin for a member's invite; a seat is
  *  counted again without this invite). true: they are in now. */
@@ -389,7 +447,7 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
     db
       .prepare(
         `UPDATE company_invite SET accepted_at = ?3, accepted_by = ?2
-          WHERE token_hash = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?3
+          WHERE token_hash = ?1 AND role IN ('admin', 'member') AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?3
             AND lower(email) = (SELECT lower(email) FROM "user" WHERE id = ?2 AND emailVerified = 1)
             AND EXISTS (SELECT 1 FROM "company" c WHERE c.id = company_invite.company_id AND c.user_id != ?2
               AND (c.user_id = company_invite.invited_by
@@ -469,17 +527,19 @@ const LEGACY_BOUGHT_DOMAIN_SQL = `EXISTS (SELECT 1 FROM domain_registration WHER
 /** A query on migration 0073's columns before it is applied. */
 const clientMissing = (e: unknown) => /no such (column|table): .*(onboarded_by|onboarding_for|registrant_email|handed_over|stripe_setup_link)/i.test(String((e as Error)?.message ?? e));
 
-/** What stops a transfer to toUser now (null: not known yet; then only
- *  what blocks anyone), in words for the owner; [] when nothing. The same
- *  conditions are in completeTransfer's UPDATE (the page's check can't be
- *  raced). Fails closed: a query that fails is a blocker too. */
-export async function transferBlockers(db: D1Database, companyId: string, toUser: string | null = null): Promise<string[]> {
+/** What stops a handover to toUser now (null: not known yet; then only
+ *  what blocks anyone), in words for the owner; [] when nothing. An owner
+ *  invite to someone without an account yet: toEmail, the invite's (they
+ *  accept only signed in with Google as that email). The same conditions
+ *  are in handOver's UPDATE (the page's check can't be raced). Fails
+ *  closed: a query that fails is a blocker too. */
+export async function transferBlockers(db: D1Database, companyId: string, toUser: string | null = null, inviteEmail: string | null = null): Promise<string[]> {
   const out: string[] = [];
   try {
     const owner = await db.prepare(`SELECT u.email, u.name FROM "company" c LEFT JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(companyId).first<{ email: string | null; name: string | null }>();
     const maker = owner?.name || owner?.email || "the owner";
     const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
-    const toEmail = to?.email || null;
+    const toEmail = to?.email || inviteEmail?.toLowerCase() || null;
     let live: { who: string | null } | null;
     let regs: { domain: string; state: string; registrant: string | null }[];
     const LIVE = `FROM stripe_account WHERE company_id = ? AND mode = 'live' AND (details_submitted = 1 OR charges_enabled = 1)`;
@@ -509,54 +569,70 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
   return out;
 }
 
-/** What a transfer to toUser takes along in their name (set up for them
+/** What a handover to toUser takes along in their name (set up for them
  *  from day 1): live payments (verified, or a set-up link sent to them) and
- *  registered domains. Empty before migration 0073, or on a failed read. */
-export async function transferCarries(db: D1Database, companyId: string, toUser: string): Promise<{ payments: "live" | "pending" | null; domains: string[] }> {
+ *  registered domains. An owner invite to someone without an account yet:
+ *  inviteEmail. Empty before migration 0073, or on a failed read. */
+export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[] }> {
   try {
-    const to = await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>();
-    if (!to?.email) return { payments: null, domains: [] };
+    const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
+    const email = to?.email || inviteEmail?.toLowerCase() || null;
+    if (!email) return { payments: null, domains: [] };
     const acct = await db
       .prepare(`SELECT lower(onboarded_by_email) AS who, lower(onboarding_for_email) AS sent FROM stripe_account WHERE company_id = ? AND mode = 'live'`)
       .bind(companyId)
       .first<{ who: string | null; sent: string | null }>();
     const { results } = await db
       .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND lower(registrant_email) = ? ORDER BY domain`)
-      .bind(companyId, to.email)
+      .bind(companyId, email)
       .all<{ domain: string }>();
-    return { payments: acct?.who === to.email ? "live" : !acct?.who && acct?.sent === to.email ? "pending" : null, domains: (results ?? []).map((r) => r.domain) };
+    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain) };
   } catch {
     return { payments: null, domains: [] };
   }
 }
 
-/** SQL: the company is on its owner's paid plan now (subscribed, active). */
+// ---------- The plan in a handover (one place: the pricing may change) ----------
+// The company leaves the old owner's plan (their slot frees) and takes the
+// new owner's, as a new company of theirs would (plan.ts). One on the old
+// owner's paid plan moves only into a free slot of the new owner's (else
+// nothing moves: the page sends them to billing first, and it keeps running
+// on the old owner's plan); any other moves at once. The SQL below and
+// transferPlan are the only places that say so; the words for people are
+// mcp-members.ts planLine.
+
+/** SQL: the company ?2 is on its owner's paid plan now (subscribed, active). */
 const PAID_NOW_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?2 AND c.active = 1 AND b.subscription_status = 'active')`;
+/** SQL (in UPDATE "company" SET): the plan company ?2 takes with its new owner ?1, at ?3 */
+const HANDOVER_PLAN_SET = `active = ${NEW_COMPANY_ACTIVE_SQL}, activated_at = CASE WHEN ${NEW_COMPANY_ACTIVE_SQL} = 1 THEN ?3 END`;
+/** SQL: the plan lets company ?2 move to new owner ?1 now */
+const HANDOVER_PLAN_OK = `(NOT ${PAID_NOW_SQL} OR ${NEW_COMPANY_ACTIVE_SQL} = 1)`;
 
 /** Whether the company is on its owner's paid plan now, and whether the
- *  new owner's plan has a free slot for it (NEW_COMPANY_ACTIVE_SQL: 1). */
-export async function transferPlan(db: D1Database, companyId: string, toUser: string): Promise<{ paidNow: boolean; slot: boolean; subscribed: boolean }> {
+ *  new owner's plan has a free slot for it (NEW_COMPANY_ACTIVE_SQL: 1).
+ *  toUser null (an invite to someone without an account yet): no plan. */
+export async function transferPlan(db: D1Database, companyId: string, toUser: string | null): Promise<{ paidNow: boolean; slot: boolean; subscribed: boolean }> {
   const r = await db
-    .prepare(
-      `SELECT ${PAID_NOW_SQL} AS paid, ${NEW_COMPANY_ACTIVE_SQL} AS slot, (SELECT subscription_status FROM user_billing WHERE user_id = ?1) AS status`
-    )
+    .prepare(`SELECT ${PAID_NOW_SQL} AS paid, ${NEW_COMPANY_ACTIVE_SQL} AS slot, (SELECT subscription_status FROM user_billing WHERE user_id = ?1) AS status`)
     .bind(toUser, companyId)
     .first<{ paid: number; slot: number | null; status: string | null }>()
     .catch(() => null);
   return { paidNow: !!r?.paid, slot: r?.slot === 1, subscribed: r?.status === "active" };
 }
 
-/**
- * Complete a transfer, once: true when this call did it. One D1 batch (a
- * transaction), each step only where this very transfer happened:
+// ---------- The handover itself: one batch for both ways ----------
+
+/*
+ * handOver: hand a company over, once: the result when this call did it, else null.
+ * Two ways lead here, with one link each: a transfer (members transfer, to
+ * someone in the team: completeTransfer) and an owner invite (members invite
+ * with role owner, to anyone by email: completeOwnerInvite). One D1 batch (a
+ * transaction), each step only where this very handover happened:
  * - the company's owner becomes the new one, only while nothing blocks it
  *   (no live payments or real domain bought here in anyone's name but the
  *   new owner's verified email: the same as transferBlockers, checked in the
- *   same statement); active as a new company of theirs would be (plan.ts):
- *   a company on the old owner's paid plan moves only into a free slot of
- *   the new owner's (else nothing happens: the page sends them to billing
- *   first), any other at once;
- * - the new owner's member row goes, the old owner becomes an admin;
+ *   same statement) and the plan lets it (HANDOVER_PLAN_OK);
+ * - the new owner's member row goes (if any), the old owner becomes an admin;
  * - the company's saved details (company-identity.ts: usually the old
  *   owner's own name, phone and address) go, unless they are the new
  *   owner's (their email: a client's details entered for them);
@@ -567,55 +643,117 @@ export async function transferPlan(db: D1Database, companyId: string, toUser: st
  *   or sandbox) are theirs: renewals and emails go to them, and the old
  *   owner's saved card is cleared, so it is never charged again (the new
  *   owner adds one: domain-sales.ts);
- * - the transfer row goes.
- * The caller does the rest (the DO, the wallet, the emails: mcp-members.ts).
- * Before migration 0073: the same as before it (any live payments or real
- * domain blocks; nothing of the client's to keep).
+ * - any other open handover of the company goes; the link is used up.
+ * The caller does the rest (the DO, the wallet, the emails: mcp-members.ts
+ * afterTransfer). Before migration 0073: the same as before it (any live
+ * payments or real domain blocks; nothing of the client's to keep).
  */
-export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now()): Promise<{ fromUser: string; at: string } | null> {
+interface HandoverWay {
+  /** SQL: this very handover's link is still open */
+  pending: string;
+  /** SQL: what else the move needs */
+  gate: string;
+  /** SQL: the statement that uses the link up (the batch's last) */
+  consume: string;
+}
+
+// Every statement's parameters: ?1 new owner, ?2 company, ?3 now (ISO),
+// ?4 old owner, ?5 the link's token hash, ?6 now (ms), ?7 MEMBERS_MAX
+const MOVED = `EXISTS (SELECT 1 FROM "company" WHERE id = ?2 AND user_id = ?1)`;
+const TRANSFER_PENDING = `EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND to_user = ?1 AND from_user = ?4 AND expires_at > ?6)`;
+const INVITE_PENDING = `EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?2 AND token_hash = ?5 AND role = 'owner' AND invited_by = ?4
+  AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?6 AND lower(email) = ${TO_EMAIL_SQL})`;
+const WAYS: Record<"transfer" | "invite", HandoverWay> = {
+  // To someone in the team already
+  transfer: {
+    pending: TRANSFER_PENDING,
+    gate: `EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2 AND user_id = ?1)`,
+    consume: `DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND ${MOVED}`
+  },
+  // To the invite's verified email; the old owner takes a seat as an admin
+  invite: {
+    pending: INVITE_PENDING,
+    gate: `(SELECT COUNT(*) FROM company_member WHERE company_id = ?2 AND user_id != ?1) < ?7`,
+    consume: `UPDATE company_invite SET accepted_at = ?6, accepted_by = ?1 WHERE company_id = ?2 AND token_hash = ?5 AND ${MOVED} AND ${INVITE_PENDING}`
+  }
+};
+
+async function handOver(
+  db: D1Database,
+  way: HandoverWay,
+  v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number },
+  legacy: boolean
+): Promise<{ fromUser: string; at: string } | null> {
+  // The steps after the move check only that ?1 owns it now (MOVED) and
+  // the link is open: so never start when ?1 isn't moving in from ?4 (a
+  // stale link to someone who owns it already). Every handover also drops
+  // the company's other open handovers, so none outlives an owner change.
+  const cur = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(v.companyId).first<{ user_id: string }>();
+  if (!cur || cur.user_id !== v.fromUser || v.fromUser === v.toUser) return null;
+  const at = new Date(v.now).toISOString();
+  const params = [v.toUser, v.companyId, at, v.fromUser, v.tokenHash, v.now, MEMBERS_MAX];
+  // Bind as many as the statement names (D1 refuses extra ones)
+  const bind = (sql: string) => db.prepare(sql).bind(...params.slice(0, Math.max(...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])))));
+  const here = `${MOVED} AND ${way.pending}`;
+  const [took] = await db.batch([
+    bind(
+      `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
+        WHERE id = ?2 AND user_id = ?4 AND ${way.pending} AND ${way.gate} AND ${HANDOVER_PLAN_OK}
+          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL}`
+    ),
+    bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${here}`),
+    bind(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT ?2, ?4, 'admin', ?1, ?3 WHERE ${here}`),
+    bind(`DELETE FROM company_identity WHERE company_id = ?2 AND NOT COALESCE(lower(email) = ${TO_EMAIL_SQL}, 0) AND ${here}`),
+    ...(legacy
+      ? [bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND ${here}`)]
+      : [
+          bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND NOT COALESCE(lower(onboarding_for_email) = ${TO_EMAIL_SQL}, 0) AND ${here}`),
+          bind(`DELETE FROM stripe_setup_link WHERE company_id = ?2 AND NOT EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live') AND ${here}`),
+          // The domains: the new owner's from now on; the old owner's card goes
+          bind(
+            `UPDATE domain_registration SET handed_over_from = user_id, handed_over_at = ?3, user_id = ?1, stripe_customer_id = NULL, payment_method_id = NULL, card_label = NULL, oneclick_at = NULL, updated_at = ?3
+              WHERE company_id = ?2 AND state = 'registered' AND user_id != ?1 AND ${here}`
+          )
+        ]),
+    bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${here}`),
+    // Any other handover of the company (the old owner's) goes
+    bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash != ?5 AND ${here}`),
+    bind(`UPDATE company_invite SET revoked_at = ?6 WHERE company_id = ?2 AND role = 'owner' AND token_hash != ?5 AND accepted_at IS NULL AND revoked_at IS NULL AND ${here}`),
+    bind(way.consume)
+  ]);
+  return Number(took?.meta?.changes) > 0 ? { fromUser: v.fromUser, at } : null;
+}
+
+/** handOver, and again as before migration 0073 when it isn't applied */
+async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number }) {
   try {
-    return await completeTransferWith(db, companyId, tokenHash, toUser, now, false);
+    return await handOver(db, way, v, false);
   } catch (e) {
     if (!clientMissing(e)) throw e;
-    return completeTransferWith(db, companyId, tokenHash, toUser, now, true);
+    return handOver(db, way, v, true);
   }
 }
 
-async function completeTransferWith(db: D1Database, companyId: string, tokenHash: string, toUser: string, now: number, legacy: boolean): Promise<{ fromUser: string; at: string } | null> {
+/** Complete a transfer (members transfer, /transfer/<token>), once: see handOver. */
+export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now()): Promise<{ fromUser: string; at: string } | null> {
   const t = await db
     .prepare(`SELECT from_user, to_user FROM company_transfer WHERE company_id = ? AND token_hash = ? AND expires_at > ?`)
     .bind(companyId, tokenHash, now)
     .first<{ from_user: string; to_user: string }>();
   if (!t || t.to_user !== toUser) return null;
-  const at = new Date(now).toISOString();
-  // ?1 new owner, ?2 company, ?3 now (ISO), ?4 old owner, ?5 token hash
-  const pending = `EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND to_user = ?1 AND from_user = ?4)`;
-  const moved = `EXISTS (SELECT 1 FROM "company" WHERE id = ?2 AND user_id = ?1)`;
-  const bind = (sql: string) => db.prepare(sql).bind(toUser, companyId, at, t.from_user, tokenHash);
-  const [took] = await db.batch([
-    bind(
-      `UPDATE "company" SET user_id = ?1, active = ${NEW_COMPANY_ACTIVE_SQL}, activated_at = CASE WHEN ${NEW_COMPANY_ACTIVE_SQL} = 1 THEN ?3 END
-        WHERE id = ?2 AND user_id = ?4 AND ${pending}
-          AND EXISTS (SELECT 1 FROM company_member WHERE company_id = ?2 AND user_id = ?1)
-          AND (NOT ${PAID_NOW_SQL} OR ${NEW_COMPANY_ACTIVE_SQL} = 1)
-          AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL}`
-    ),
-    bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${moved} AND ${pending}`),
-    bind(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT ?2, ?4, 'admin', ?1, ?3 WHERE ${moved} AND ${pending}`),
-    bind(`DELETE FROM company_identity WHERE company_id = ?2 AND NOT COALESCE(lower(email) = ${TO_EMAIL_SQL}, 0) AND ${moved} AND ${pending}`),
-    ...(legacy
-      ? [bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND ${moved} AND ${pending}`)]
-      : [
-          bind(`DELETE FROM stripe_account WHERE company_id = ?2 AND mode = 'live' AND details_submitted = 0 AND charges_enabled = 0 AND NOT COALESCE(lower(onboarding_for_email) = ${TO_EMAIL_SQL}, 0) AND ${moved} AND ${pending}`),
-          bind(`DELETE FROM stripe_setup_link WHERE company_id = ?2 AND NOT EXISTS (SELECT 1 FROM stripe_account WHERE company_id = ?2 AND mode = 'live') AND ${moved} AND ${pending}`),
-          // The domains: the new owner's from now on; the old owner's card goes
-          bind(
-            `UPDATE domain_registration SET handed_over_from = user_id, handed_over_at = ?3, user_id = ?1, stripe_customer_id = NULL, payment_method_id = NULL, card_label = NULL, oneclick_at = NULL, updated_at = ?3
-              WHERE company_id = ?2 AND state = 'registered' AND user_id != ?1 AND ${moved} AND ${pending}`
-          )
-        ]),
-    bind(`DELETE FROM stripe_account_attempt WHERE company_id = ?2 AND mode = 'live' AND ${moved} AND ${pending}`),
-    bind(`DELETE FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND ${moved}`)
-  ]);
-  return Number(took?.meta?.changes) > 0 ? { fromUser: t.from_user, at } : null;
+  return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now });
+}
+
+/** Accept an owner invite (members invite with role owner, /invite/<token>),
+ *  once, for this signed-in user: their verified email must be the
+ *  invite's, its inviter still the owner, a seat free for the inviter as an
+ *  admin. See handOver. */
+export async function completeOwnerInvite(db: D1Database, tokenHash: string, toUser: string, now = Date.now()): Promise<{ companyId: string; fromUser: string; at: string } | null> {
+  const i = await db
+    .prepare(`SELECT company_id, invited_by FROM company_invite WHERE token_hash = ? AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
+    .bind(tokenHash, now)
+    .first<{ company_id: string; invited_by: string }>();
+  if (!i) return null;
+  const done = await handOverAny(db, WAYS.invite, { companyId: i.company_id, fromUser: i.invited_by, toUser, tokenHash, now });
+  return done ? { companyId: i.company_id, ...done } : null;
 }

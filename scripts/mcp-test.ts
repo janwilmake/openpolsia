@@ -6213,7 +6213,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
   const rules: Record<SkillName, RegExp[]> = {
     "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/,
       // For someone else, then hand it over (for-someone-else.md)
-      /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`members` action "transfer"/,
+      /never `setupPayments` without `for`/, /Never make an account, sign in or accept terms or a consent screen for them/, /Whose name is the domain in\?/, /`members` action "invite" with role "owner"/,
       // Recipe batch B: the brand kit
       /Original work only/, /never copy or imitate another company's logo/, /search their country's trademark register/, /at least 4\.5 to 1/, /Fix a "too low" pair before you show the founder/, /no AI image generation/, /no claims, numbers or reviews they didn't give/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],

@@ -1551,7 +1551,7 @@ await test("setupPayments for: only someone invited or in the team, at a mailbox
   assert.ok(sameMailbox("ada.lovelace@gmail.com", "adalovelace@gmail.com"));
   assert.ok(!sameMailbox("ada.lovelace@example.com", "adalovelace@example.com"), "dots count outside Gmail");
   assert.match(String((await run(clientTools().setupPayments, { country: "NL", for: { email: "not-an-email" } })).error), /for\.email/);
-  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "klant@example.com" } })).error), /Invite them first \(members invite with klant@example\.com\)/);
+  assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "klant@example.com" } })).error), /Invite them first \(members invite with klant@example\.com; role owner hands the company over when they accept\)/);
   assert.match(String((await run(clientTools().setupPayments, { country: "BE", for: { email: "Founder@Acme.example" } })).error), /is your own address/);
   // Mail that comes into OpenPolsia: the companies' addresses, any company's email domain, domains bought here
   d1db.prepare("INSERT INTO mail_domain (domain, company_id) VALUES ('beta-shop.com', 'c2')").run();

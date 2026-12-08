@@ -213,7 +213,7 @@ export const COVERED: Record<string, string> = {
   analytics: "Cookie-free analytics per channel, SEO basics",
   routines: "Weekly review, routines, approval cards",
   team: "Team: invite members and admins by email, roles, ownership transfer (members)",
-  handover: "Start a company for a client, then hand it over: members invite, then transfer (the start-my-business skill, for-someone-else.md)"
+  handover: "Start a company for a client, then hand it over in one step: members invite with role owner (the start-my-business skill, for-someone-else.md)"
 };
 
 /** Every type gets these. */

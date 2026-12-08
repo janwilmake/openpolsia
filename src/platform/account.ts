@@ -277,7 +277,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
     else if (r.state === "checkout") blockers.push(`A checkout for ${r.domain} is open: pay it or wait an hour.`);
     else blockers.push(`${r.domain} is being registered: try again in an hour.`);
   }
-  if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: members transfer).");
+  if (companies.length) notices.push("To keep a company, hand it over to someone first (ask your AI: members invite with role owner).");
   return { email: u.email, brand, companies, teams, blockers, notices };
 }
 
