@@ -1134,9 +1134,9 @@ export function exportedClasses(indexJs: string): string[] {
  * wrapped; `appClass`: requests go to class App (no default export of its
  * own); else the default export is the app's fetch handler.
  */
-export function wrapperSource(o: { soft: number; hard: number; classes: string[]; appClass: boolean; scriptPath?: string }): string {
+export function wrapperSource(o: { soft: number; hard: number; classes: string[]; appClass: boolean; scriptPath?: string; entry?: string }): string {
   const classes = o.classes.filter((c) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c) && c !== "default" && c !== "Main");
-  return `import * as user from "./index.js";
+  return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
@@ -1191,6 +1191,9 @@ const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
  *  browser script: serveFiles never serves it. */
 export function isServerModule(path: string, content: string): boolean {
   if (path === "index.js") return true;
+  // TypeScript sources and the modules built from them and from npm
+  // packages (app-build.ts)
+  if (/\.(m?ts|tsx|jsx)$/i.test(path) || path.startsWith("__openpolsia/")) return true;
   return /\.m?js$/i.test(path) && /^\s*(import|export)\b/m.test(content);
 }
 
@@ -1198,8 +1201,11 @@ export function isServerModule(path: string, content: string): boolean {
  *  read at deploy and run time, never served to visitors. */
 export const APP_SETTINGS_FILE = "openpolsia.json";
 
-/** A file that is never served as a file: the settings file. */
-export const isPrivateFile = (path: string) => path === APP_SETTINGS_FILE;
+/** A file that is never served as a file: the settings file, and a worker
+ *  repo's own files at the folder's root (wrangler's config, its .dev.vars
+ *  and .env files with keys, package.json, tsconfig.json). */
+export const isPrivateFile = (path: string) =>
+  path === APP_SETTINGS_FILE || /^(\.dev\.vars.*|\.env(\..*)?|wrangler\.(toml|jsonc?)|package(-lock)?\.json|tsconfig\.json)$/.test(path);
 
 /** Files serveFiles may serve: everything except server modules, the
  *  settings file and images (the DO serves an app's images itself, before

@@ -4596,7 +4596,9 @@ await test("the downloads recipe, end to end in a preview: the waiver box, Check
     // Tampered and expired links
     const [id, exp, sig] = path!.slice("/download/".length).split(".");
     assert.equal((await visit(`/download/${id}.${Number(exp) + 1}.${sig}`)).status, 404, "a changed expiry");
-    assert.equal((await visit(`/download/${id}.${exp}.${sig.slice(0, -1)}${sig.endsWith("A") ? "B" : "A"}`)).status, 404, "a changed signature");
+    // (Its first character: the last one of a base64url HMAC holds padding
+    // bits, so A and B there can decode to the same signature)
+    assert.equal((await visit(`/download/${id}.${exp}.${sig.startsWith("A") ? "B" : "A"}${sig.slice(1)}`)).status, 404, "a changed signature");
     const hmac = async (key: Uint8Array, data: string) => new Uint8Array(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(data)));
     const linkKey = await hmac(new TextEncoder().encode(whsec), "download links");
     const past = Math.floor(Date.now() / 1000) - 60;
