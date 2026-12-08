@@ -562,8 +562,6 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
     assert.match(terms, /<strong>Our fee<\/strong> goes by each company's revenue in a calendar month \(UTC\), counted like tax\s+brackets/);
     assert.match(terms, /Each company on the Company plan includes an amount of app usage a month, at our provider's list/);
     assert.ok(!/VAT/.test(terms.split("<h3>10. Subscription</h3>")[1].split("<h3>11")[0]), "no VAT paragraph");
-    const docs = await (await call("/docs")).text();
-    assert.match(docs, /Prepaid credit for apps' use above the \$50 a month each paid company includes/);
     for (const [path, re] of [
       ["/payments", /By monthly revenue: 20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000, 5% above; Stripe's fees included/],
       ["/website", /\$50 of apps' use a month included/],

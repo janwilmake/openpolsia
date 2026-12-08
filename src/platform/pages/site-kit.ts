@@ -594,7 +594,7 @@ export interface FooterLinks {
   capabilities: { path: string; name: string }[];
 }
 
-export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string }): string {
+export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string; /** The page's own <title> and meta tags instead of these (info-pages.ts: the legal pages keep theirs) */ head?: string }): string {
   const url = `${SITE}${o.path}`;
   const ld = o.ld && o.ld.length ? `\n  <script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": o.ld }).replace(/</g, "\\u003c")}</script>` : "";
   const col = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
@@ -604,7 +604,7 @@ export function page(o: { path: string; title: string; description: string; body
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${o.title}</title>
+  ${o.head ?? `<title>${o.title}</title>
   <meta name="description" content="${esc(o.description)}" />
   <link rel="canonical" href="${url}" />
   <meta property="og:type" content="website" />
@@ -613,7 +613,7 @@ export function page(o: { path: string; title: string; description: string; body
   <meta property="og:description" content="${esc(o.description)}" />
   <meta property="og:url" content="${url}" />
   <meta property="og:image" content="${SITE}/logo-1024.png" />
-  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:card" content="summary" />`}
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>${CSS}${o.css || ""}</style>${ld}
@@ -646,6 +646,8 @@ ${o.body}
         { path: "/works-with", name: "Works with" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" },
+        { path: "/security", name: "Security" },
+        { path: "/status", name: "Status" },
         { path: "/report", name: "Report content" }
       ])}
     </div>

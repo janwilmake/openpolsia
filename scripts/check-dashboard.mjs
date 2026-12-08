@@ -14,9 +14,11 @@
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
 //   again" notices; DNS text and Cloudflare's words are escaped; its inline
 //   script parses.
-// - The docs page (/docs, public/docs.html): every tool it names is a real
-//   one, every real tool is named, the safety and support lines, relative
-//   links to our own pages; every public page's footer links it.
+// - The docs page (/docs, public/docs.html): short; connect, links to
+//   /capabilities, /security and /agents, support, the anchors other places
+//   link to, relative links to our own pages; every public page's footer
+//   links it. Terms, privacy, security, DPA and docs in the site's look
+//   (info-pages.ts) keep their text, ids, title and meta as written.
 // - The guides (pages/guides.ts): a page per AI client (clients.ts), per
 //   capability (capabilities.ts), /agents and the comparisons. Each with its
 //   own title and description, canonical and og: tags, JSON-LD (FAQ the
@@ -48,6 +50,7 @@ writeFileSync(
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
+    `export { inSiteLook } from ${JSON.stringify(join(root, "src/platform/pages/info-pages.ts"))};`,
     `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
@@ -262,36 +265,46 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
 // ---------- The docs page: the stores ask for a documentation URL ----------
 {
+  // Short (Jan, 8 Dec): what the connector directories need; what it can do
+  // is /capabilities, safety /security, the steps per client /agents
   const docs = readFileSync(join(root, "public/docs.html"), "utf8");
-  // The real tools: mcp-tool-meta.ts, and the MCP App tools that set their
-  // own title (mcp-apps.ts)
-  const appSource = readFileSync(join(root, "src/mcp/mcp-apps.ts"), "utf8");
-  const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1])]);
-  const table = docs.slice(docs.indexOf('id="tools"'), docs.indexOf('id="safety"'));
-  const named = [...table.matchAll(/<code>(\w+)<\/code>/g)].map((x) => x[1]);
-  check("docs: names only real tools", named.length > 50 && named.every((n) => real.has(n)), named.filter((n) => !real.has(n)).join(", "));
-  check("docs: names every tool, stripeRead and stripeWrite too", ["stripeRead", "stripeWrite"].every((n) => real.has(n)) && [...real].every((n) => named.includes(n)), [...real].filter((n) => !named.includes(n)).join(", "));
-  check("docs: no tool named twice, not the old stripeRequest", new Set(named).size === named.length && !docs.includes("stripeRequest"));
-  check("docs: no image generation (generateImage left the MCP)", !docs.includes("generateImage") && !docs.includes("design assets"));
+  check("docs: no old tool names (stripeRequest, generateImage)", !docs.includes("stripeRequest") && !docs.includes("generateImage") && !docs.includes("design assets"));
   check(
-    "docs: Stripe, safety, troubleshooting and support",
-    docs.includes("Read and write the company's Stripe account; live writes wait for the founder's confirmation link") &&
-      docs.includes("waits for your click on a confirmation link") &&
-      docs.includes("marked as untrusted") &&
-      docs.includes("stay in the trash for 7 days") &&
+    "docs: what it can do (/capabilities), safety (/security), troubleshooting and support",
+    docs.includes('href="/capabilities"') &&
+      docs.includes('href="/security"') &&
       docs.includes('id="troubleshooting"') &&
+      docs.includes('id="support"') &&
       docs.includes('href="mailto:support@firmkit.cc"') &&
       docs.includes('href="/terms"') &&
       docs.includes('href="/privacy"') &&
       docs.includes('href="/pricing"')
   );
   check(
-    "docs: how to connect in Claude, Claude Code and ChatGPT, with OpenPolsia's URL (the brand layer renames it)",
-    docs.includes("Add custom connector") &&
-      docs.includes("claude mcp add --transport http OpenPolsia https://openpolsia.com/mcp") &&
-      docs.includes("Add custom MCP server") &&
-      !/firmkit\.cc\/(mcp|docs)/.test(docs)
+    "docs: how to connect, OpenPolsia's URL (the brand layer renames it) and the steps per client on /agents",
+    docs.includes('id="connect"') && docs.includes("<code>https://openpolsia.com/mcp</code>") && docs.includes('href="/agents"') && !/firmkit\.cc\/(mcp|docs)/.test(docs)
   );
+  // Anchors that emails and store listings link to (weekly-review.ts docsUrl, store/chatgpt/plugin.json)
+  check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
+  // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
+  const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "security", "dpa", "docs"]) {
+    const src = readFileSync(join(root, `public/${f}.html`), "utf8");
+    const out = m.inSiteLook(src, `/${f}`, { toc: f === "docs" });
+    const own = src.slice(src.indexOf("</div>", src.indexOf('<div class="header">')) + 6, src.lastIndexOf('<hr class="divider" />'));
+    const kept = out.slice(out.indexOf("<main>"), out.indexOf("</main>")).replace(/<nav class="toc"[\s\S]*?<\/nav>/, "");
+    const ids = [...src.matchAll(/ id="([^"]+)"/g)].map((x) => x[1]);
+    check(
+      `${f}: served in the site's look, its text and ids as written, its <title> and meta, the site's menu and footer`,
+      text(kept) === text(own) &&
+        ids.every((id) => out.includes(` id="${id}"`)) &&
+        out.includes(src.match(/<title>[\s\S]*?<\/title>/)[0]) &&
+        (src.match(/<meta name="description"[^>]*>/)?.[0] ?? "") === (out.match(/<meta name="description"[^>]*>/)?.[0] ?? "") &&
+        out.includes('<link rel="canonical"') === src.includes('<link rel="canonical"') &&
+        out.includes('<nav class="top">') &&
+        out.includes('<footer class="foot">')
+    );
+  }
   const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(h));
   check("docs: links to our own pages are relative", ownLinks.length === 0, ownLinks.join(", "));
   for (const f of ["public/mcp.html", "public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
@@ -431,7 +444,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       wwCompanions.every((x) => ww.includes(`<a href="${x.docs.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">${x.name.replace(/&/g, "&amp;")}</a> <span class="tag">Official</span>${x.beta ? ' <span class="tag dim">Beta</span>' : ""}`))
   );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
-  check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && readFileSync(join(root, "public/docs.html"), "utf8").includes('href="/works-with"') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
+  check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
 
   // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
@@ -456,8 +469,8 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
 
-  // The docs and the landing page link them
-  const docs = readFileSync(join(root, "public/docs.html"), "utf8");
+  // The docs (its text links /agents; the site's footer every client page and the comparisons) and the landing page link them
+  const docs = m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs", { toc: true });
   const docLinks = [...clientPaths, "/agents", "/vs/polsia", "/vs/diy"];
   check("docs: links every client page, /agents and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
