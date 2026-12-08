@@ -143,7 +143,7 @@ interface Call {
 }
 let calls: Call[] = [];
 const emails: any[] = [];
-const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string } = { calls: [], refunds: [] };
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string; customers?: any[] } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
   const payload = JSON.stringify(event);
@@ -302,6 +302,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const f = new URLSearchParams(req.method === "POST" ? body : url.search.slice(1));
     stripe.calls.push({ method: req.method, path: url.pathname, form: f, key: req.headers.get("idempotency-key") });
     const p = url.pathname;
+    if (p === "/v1/customers/search") return Response.json({ data: stripe.customers || [] });
+    if (p === "/v1/customers/cus_found") return Response.json({ id: "cus_found" });
     if (p === "/v1/customers") return Response.json({ id: "cus_bv1" });
     if (p === "/v1/identity/verification_sessions") return Response.json({ id: "vs_1", url: "https://verify.stripe.com/x" });
     if (p === "/v1/identity/verification_sessions/vs_1") return Response.json({ id: "vs_1", status: "verified", verified_outputs: stripe.identity, last_verification_report: { document: { issuing_country: stripe.docCountry || "NL", ...(stripe.docNumber ? { number: stripe.docNumber } : {}) } } });
@@ -1669,6 +1671,25 @@ await test("Microsoft's review: Disapproved is rejected", async () => {
   net.msEditorial = "Disapproved";
   assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: true });
   net.msEditorial = undefined;
+});
+await test("the company's Stripe customer: one made before (its id lost here) is found and brought up to date, never a second one; a search that fails fails the top-up", async () => {
+  reset();
+  stripe.calls = [];
+  const d = fresh(0);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv" });
+  stripe.customers = [{ id: "cus_found" }];
+  assert.ok((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" })).ok);
+  assert.ok(stripe.calls.some((c) => c.path === "/v1/customers/cus_found" && c.form.get("name") === "Acme B.V."));
+  assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"), "no second customer");
+  assert.equal((d.db.prepare(`SELECT stripe_customer FROM ad_profile WHERE company_id = 'c1'`).get() as any).stripe_customer, "cus_found");
+  stripe.customers = undefined;
+  // The search failing: no customer made, the top-up refused (tried again later)
+  d.db.exec(`UPDATE ad_profile SET stripe_customer = NULL`);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => (new Request(i, init).url.includes("/v1/customers/search") ? Response.json({ error: { message: "rate limited" } }, { status: 429 }) : realFetch(i, init))) as typeof fetch;
+  await assert.rejects(createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" }), /rate limited/);
+  globalThis.fetch = realFetch;
+  assert.ok(!stripe.calls.some((c) => c.path === "/v1/customers"));
 });
 // ---------- Status and the stubs ----------
 
