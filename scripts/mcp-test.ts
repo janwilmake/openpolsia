@@ -623,7 +623,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
-      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
+      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret", "moveSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
@@ -2628,7 +2628,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const names = list.result.tools.map((t: any) => t.name);
   assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
   const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names"], "no value argument");
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names", "level", "app"], "no value argument");
   assert.match(tool.description, /never ask for a value in the chat/);
   // The call log: a line per save with the name only
   const saves = callArgs("secretLink");

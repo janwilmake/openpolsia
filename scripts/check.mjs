@@ -31,6 +31,7 @@ const TESTS = {
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-scripts": ["app-scripts-test"],
+  "secret-levels": ["secret-levels-test"], // secrets on the account, the company or one app (secrets.ts): precedence, who the account level reaches, a handover, moveSecret, masking, an app's move, the page's card
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite)
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run

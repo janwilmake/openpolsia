@@ -8,7 +8,9 @@
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
 //   a link to each one's settings, the parked domains, the apps-domain
-//   address, the email address), its repos and its domain pages.
+//   address, the email address), its repos and its domain pages; for
+//   admins and the owner its secrets with their level and Move to… (the
+//   owner's account secrets and their switch here: the owner only).
 // - /account: Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
@@ -82,6 +84,24 @@ const ACCOUNT_SCRIPT = `function account(btn, path, done) {
     .catch(function() { line.textContent = 'Try again.'; btn.disabled = false; });
 }`;
 
+// The Secrets card: Move to… and the owner's switch for their account
+// secrets here (POST /api/company/<id>/secrets/..., worker.ts; names and
+// levels only, never a value)
+const SECRETS_SCRIPT = `function secretsPost(path, body, el) {
+  var id = document.getElementById('secrets').getAttribute('data-company');
+  el.disabled = true;
+  fetch('/api/company/' + encodeURIComponent(id) + '/secrets/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(body) })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { if (d && d.ok) { location.reload(); return; } alert((d && d.error) || 'Try again.'); el.disabled = false; if (el.tagName === 'SELECT') el.value = ''; })
+    .catch(function() { el.disabled = false; });
+}
+function moveSecret(sel) {
+  if (sel.value) secretsPost('move', { name: sel.getAttribute('data-name'), from: sel.getAttribute('data-from'), to: sel.value }, sel);
+}
+function accountSecrets(btn) {
+  secretsPost('account', { on: btn.getAttribute('data-on') === '1' }, btn);
+}`;
+
 const REVOKE_SCRIPT = `function revoke(btn) {
   var id = btn.getAttribute('data-grant');
   if (!id || !confirm('Revoke this agent? It stops working at once.')) return;
@@ -121,6 +141,7 @@ h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color
 button{font:600 13px var(--sans);border-radius:999px;padding:5px 12px;cursor:pointer;border:1px solid var(--rule);background:transparent;color:var(--ink);white-space:nowrap}
 button:hover{border-color:var(--muted)}
 button:disabled{opacity:.5;cursor:default}
+select{font:13px var(--sans);border-radius:999px;padding:4px 8px;border:1px solid var(--rule);background:transparent;color:var(--ink)}
 /* rows: one per company, address or agent */
 ul.rows{list-style:none}
 .rows li{display:flex;align-items:center;gap:10px 14px;padding:9px 0;border-top:1px solid var(--rule);min-width:0}
@@ -257,12 +278,38 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
   return shell({ title: "Companies", brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
 }
 
+/** The company page's Secrets card (CompanyDO.secretsCard): names and
+ *  levels ("account", "company", "app:<name>"), never a value */
+export type SecretsCardView = { secrets: { name: string; level: string; apps: string[] }[]; apps: string[]; owner: boolean; accountOn: boolean; shared: boolean };
+
+const levelLabel = (l: string) => (l.startsWith("app:") ? `App ${l.slice(4)}` : l === "account" ? "Account" : "Company");
+
+function secretsCard(companyId: string, v: SecretsCardView): string {
+  const levels = ["account", "company", ...v.apps.map((a) => `app:${a}`)];
+  const rows = v.secrets
+    .map((s) => {
+      const to = s.level === "account" && !v.owner ? [] : levels.filter((l) => l !== s.level && (l !== "account" || v.owner));
+      const move = to.length
+        ? `<select aria-label="Move ${escapeHtml(s.name)} to" data-name="${escapeHtml(s.name)}" data-from="${escapeHtml(s.level)}" onchange="moveSecret(this)"><option value="">Move to…</option>${to
+            .map((l) => `<option value="${escapeHtml(l)}">${escapeHtml(levelLabel(l))}</option>`)
+            .join("")}</select>`
+        : "";
+      return `<li><span class="name">${escapeHtml(s.name)}</span><span class="end">${s.apps.length ? escapeHtml(s.apps.join(", ")) : ""}<span class="pill off">${escapeHtml(levelLabel(s.level))}</span>${move}</span></li>`;
+    })
+    .join("");
+  const account =
+    v.owner && v.shared
+      ? `<li><span class="name">Account secrets here</span><span class="end"><span class="pill${v.accountOn ? "" : " off"}">${v.accountOn ? "On" : "Off"}</span><button type="button" data-on="${v.accountOn ? "" : "1"}" onclick="accountSecrets(this)">${v.accountOn ? "Turn off" : "Turn on"}</button></span></li>`
+      : "";
+  return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
+}
+
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses and domain pages. Settings for
  *  admins and the owner (the domain page's role, worker.ts); the domains
  *  bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -286,10 +333,10 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
-  }${
+  }${admin && i.secrets ? secretsCard(c.id, i.secrets) : ""}${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
-  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
+  return shell({ title: c.name, brand, current: "companies", email: i.email, me: i.me, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : "", admin && i.secrets ? SECRETS_SCRIPT : ""] });
 }
 
 function agentRows(grants: GrantListItem[]): string {

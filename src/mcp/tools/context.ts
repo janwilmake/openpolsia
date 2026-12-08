@@ -56,7 +56,8 @@ export interface ToolContext {
     grantId: string;
     userId?: string;
     origin: string;
-    onSecretChange?: (name: string, saved: boolean) => Promise<void>;
+    /** accountOf: the owner's id, when it was one of their account secrets */
+    onSecretChange?: (name: string, saved: boolean, accountOf?: string) => Promise<void>;
     inSession?: boolean;
     companyArg?: boolean;
     chatgpt?: boolean;

@@ -214,6 +214,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   // The company's settings, its name in public, who is in it
   decideCard: "admin",
   deleteSecret: "admin",
+  moveSecret: "admin",
   assignDomain: "admin",
   updateCompany: "admin",
   setAppEnabled: "admin",
@@ -269,6 +270,13 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
   // The company's details (company-identity.ts) are often the owner's own
   // name, phone and address, and the registrant of domains they buy
   if (name === "updateCompany" && (args.identity !== undefined || args.clearIdentity !== undefined)) return "owner";
+  // Account secrets are the owner's own, for every company they own
+  // (secrets.ts): setting, deleting, moving them in or out, letting them
+  // reach this company
+  const account = (v: unknown) => String(v ?? "").trim().toLowerCase() === "account";
+  if ((name === "uploadSecretLink" || name === "deleteSecret") && account(args.level)) return "owner";
+  if (name === "moveSecret" && (account(args.from) || account(args.to))) return "owner";
+  if (name === "updateCompany" && args.accountSecrets !== undefined) return "owner";
   return Object.prototype.hasOwnProperty.call(TOOL_ROLES, name) ? TOOL_ROLES[name] : "owner";
 }
 

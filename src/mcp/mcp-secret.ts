@@ -14,8 +14,12 @@
 //   to server, with the move kit (firmkit-move: uploadSecretLink {names}
 //   gives one link per name and the request for its /__firmkit/secrets).
 //
+// A link is for one level (secrets.ts): the company's (as before), one
+// app's, or the owner's own account (level "account": the owner's link
+// only, saved in D1 for every company they own).
+//
 // The link is the credential: 32 random bytes, only a hash stored
-// (mcp_secret_link, migration 0041), for one grant, company and name,
+// (mcp_secret_link, migration 0041; its level: 0100), for one grant, company and name,
 // valid 15 minutes, used once. Opening it (GET) uses nothing, so a link
 // preview can't spend it. A save is checked in the worker
 // (handleMcpSecretLink: the link, the grant still live and its user still
@@ -44,7 +48,22 @@ import { b64url, sha256Hex } from "../platform/encode";
 import { brandOfHost } from "../platform/brand";
 import { companyWithRole, type Role } from "../platform/members";
 import { chatNote } from "../platform/chat-note";
-import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "../platform/secrets";
+import {
+  MAX_SECRETS,
+  MAX_SECRET_VALUE,
+  accountSecretsFor,
+  memberAddError,
+  levelText,
+  newSecretNameError,
+  parseLevel,
+  saveAccountSecret,
+  saveSecret,
+  secretCount,
+  secretExists,
+  secretNameError,
+  secretValueError,
+  type SecretLevel
+} from "../platform/secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
 import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { argsSummary } from "./mcp";
@@ -77,13 +96,17 @@ const MINUTES = SECRET_LINK_TTL_MS / 60_000;
 export async function createSecretLink(
   db: D1Database,
   origin: string,
-  l: { grantId: string; companyId: string; name: string; replace?: boolean; routineEvents?: string[] }
+  l: { grantId: string; companyId: string; name: string; replace?: boolean; routineEvents?: string[]; level?: SecretLevel }
 ): Promise<{ url: string; expiresAt: string; curl: string }> {
   const token = "opsl_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + SECRET_LINK_TTL_MS;
+  // The level only when it isn't the company's (its column: migration 0100)
+  const level = l.level && l.level !== "company" ? l.level : null;
   await db
-    .prepare(`INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, replace, created_at, expires_at, routine_events) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(await hashOf(token), l.grantId, l.companyId, l.name, l.replace ? 1 : 0, new Date().toISOString(), expires, l.routineEvents ? l.routineEvents.join(",") : null)
+    .prepare(
+      `INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, replace, created_at, expires_at, routine_events${level ? ", level" : ""}) VALUES (?, ?, ?, ?, ?, ?, ?, ?${level ? ", ?" : ""})`
+    )
+    .bind(await hashOf(token), l.grantId, l.companyId, l.name, l.replace ? 1 : 0, new Date().toISOString(), expires, l.routineEvents ? l.routineEvents.join(",") : null, ...(level ? [level] : []))
     .run();
   const url = `${origin}${SECRET_LINK_PATH}${token}`;
   return { url, expiresAt: new Date(expires).toISOString(), curl: `curl -sS -X PUT --data-binary @- '${url}'` };
@@ -95,32 +118,52 @@ export async function createSecretLink(
 export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
-      "Get a one-time URL to add a secret (an API key) for the company, or replace its value; never ask for a value in the chat or put one in a tool call. " +
+      "Get a one-time URL to add a secret (an API key), or replace its value; never ask for a value in the chat or put one in a tool call. " +
+      'level: "company" (default), "app" with app (only that app can get it), or "account" (the owner\'s own, for every company they own; the owner only). The same name may be on several levels: the most specific wins (app > company > account); moveSecret moves one later. ' +
       "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$OPENAI_API_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
       `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you. ` +
       `names (up to ${SECRET_LINKS_PER_CALL}) gives one link per name, and the request with which an old Cloudflare Worker running the move kit (${MOVE_KIT_INSTALL}) sends its own secret values straight to them, server to server. For a third-party key (Stripe, OpenAI, ...) better make a new key at the provider for the app here and revoke the old one after the switch.`,
     inputSchema: z.object({
       name: z.string().optional().describe("Capital letters, digits and _, e.g. OPENAI_API_KEY"),
-      names: z.array(z.string()).optional().describe(`Several names at once (one link each), at most ${SECRET_LINKS_PER_CALL}`)
+      names: z.array(z.string()).optional().describe(`Several names at once (one link each), at most ${SECRET_LINKS_PER_CALL}`),
+      level: z.string().optional().describe('"company" (default), "app" (with app) or "account" (the owner\'s own, for every company they own)'),
+      app: z.string().optional().describe('The app, for level "app"')
     }),
-    execute: async ({ name: raw, names: many }) => {
+    execute: async ({ name: raw, names: many, level: rawLevel, app }) => {
       if (!ctx.mcp) return { error: "Secret links are for connected agents (MCP) only." };
+      const level = parseLevel(rawLevel, app);
+      if (typeof level !== "string") return level;
+      // The owner's own account: their link only (members.ts toolRole too)
+      let owner: string | null = null;
+      if (level === "account") {
+        owner = String((await ctx.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(ctx.companyId).first<{ user_id: string }>())?.user_id || "");
+        if (!owner || owner !== ctx.mcp.userId) return { error: "Account secrets are the owner's own (every company they own): only the owner adds them." };
+      }
+      const existsAt = async (name: string) =>
+        level === "account" ? !!(await ctx.db.prepare(`SELECT 1 AS x FROM account_secret WHERE user_id = ? AND name = ?`).bind(owner, name).first().catch(() => null)) : secretExists(ctx.sql, name, level);
       const batch = Array.isArray(many) && many.length > 0;
       const given = batch ? many! : raw !== undefined ? [raw] : [];
       if (!given.length) return { error: `Give name (one secret) or names (up to ${SECRET_LINKS_PER_CALL}).` };
       if (given.length > SECRET_LINKS_PER_CALL) return { error: `At most ${SECRET_LINKS_PER_CALL} names a call.` };
       const list = [...new Set(given.map((n) => String(n ?? "").trim().toUpperCase()))];
       const wanted: { name: string; exists: boolean }[] = [];
+      // A member never changes what an app gets (secrets.ts memberAddError)
+      const account = ctx.mcp.role === "member" ? await accountSecretsFor(ctx.db, ctx.sql, ctx.companyId) : null;
       for (const name of list) {
-        const exists = !![...ctx.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
+        const exists = await existsAt(name);
         const bad = exists ? secretNameError(name) : newSecretNameError(name);
         if (bad) return { error: batch ? `${name || '""'}: ${bad}` : bad };
         // Replacing a key apps already use (a payment or mail key) can send
         // money or data elsewhere: admins and the owner only (members.ts)
         if (exists && ctx.mcp.role === "member") return { error: `${name} exists already: replacing it needs an admin or the owner. A member adds new secrets only.` };
+        const shadows = ctx.mcp.role === "member" ? memberAddError(ctx.sql, account, name, level) : null;
+        if (shadows) return { error: shadows };
         wanted.push({ name, exists });
       }
-      const have = Number(([...ctx.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any)?.n) || 0;
+      const have =
+        level === "account"
+          ? Number((await ctx.db.prepare(`SELECT COUNT(*) AS n FROM account_secret WHERE user_id = ?`).bind(owner).first<{ n: number }>().catch(() => null))?.n) || 0
+          : secretCount(ctx.sql, level);
       const added = wanted.filter((w) => !w.exists).length;
       if (added && have + added > MAX_SECRETS) {
         return {
@@ -137,7 +180,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
           if (!links.length) return { error: `This connection made ${linksPerDay} secret links today, the most a day (UTC). Try again tomorrow.` };
           break;
         }
-        const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists });
+        const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists, level });
         links.push({ name: w.name, url: link.url, replaces: w.exists, curl: link.curl });
         expiresAt = link.expiresAt;
       }
@@ -147,6 +190,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
           url: l.url,
           name: l.name,
           replaces: l.replaces,
+          ...(level === "company" ? {} : { level }),
           expiresAt,
           curl: l.curl,
           note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
@@ -176,7 +220,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
 export type SecretSaveAnswer = { ok: true; name: string; setAt: string } | { ok: false; error: string };
 /** The company DO's method (company-do.ts). */
 export interface SecretStub {
-  mcpSecret(name: string, value: string, onlyNew?: boolean): Promise<SecretSaveAnswer>;
+  mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer>;
 }
 
 interface LinkRow {
@@ -188,6 +232,8 @@ interface LinkRow {
   used_at: number | null;
   /** A routine's token link: its events, comma-separated (name: its trig_ id) */
   routine_events: string | null;
+  /** The secret's level when not the company's (migration 0100) */
+  level?: string | null;
 }
 
 const json = (body: Record<string, unknown>, status = 200, extra: Record<string, string> = {}) =>
@@ -287,7 +333,8 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   const token = url.pathname.slice(SECRET_LINK_PATH.length);
   if (!TOKEN.test(token)) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
   const hash = await hashOf(token);
-  const link = await env.DB.prepare(`SELECT grant_id, company_id, name, replace, expires_at, used_at, routine_events FROM mcp_secret_link WHERE token_hash = ?`)
+  // (*: the level column, once migration 0100 is applied)
+  const link = await env.DB.prepare(`SELECT * FROM mcp_secret_link WHERE token_hash = ?`)
     .bind(hash)
     .first<LinkRow>();
   if (!link) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
@@ -334,6 +381,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         replaces: link.replace === 1,
         minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000),
         routineEvents: routineEvents ?? undefined,
+        level: link.level ? levelText(link.level as SecretLevel) : undefined,
         error
       }, brandOfHost(url.hostname)),
       status
@@ -365,7 +413,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   const giveBack = () => env.DB.prepare(`UPDATE mcp_secret_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(hash, now).run().catch(() => {});
   // The grant and the owner again, as they are now
   const still = await linkOwner(env.DB, link);
-  if (!still || (isForm && still.ownerId !== owner.ownerId)) {
+  if (!still || (isForm && still.ownerId !== owner.ownerId) || (link.level === "account" && still.role !== "owner")) {
     await giveBack();
     return revoked();
   }
@@ -385,7 +433,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link${replaced}`;
         ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("routine link note failed", String((e as Error)?.name || "error").slice(0, 60))));
       }
-    } else out = await stub.mcpSecret(link.name, value, still.role === "member");
+    } else out = await stub.mcpSecret(link.name, value, still.role === "member", link.level || undefined, grant.user_id);
   } catch (e) {
     // It may have been saved: the link stays used
     threw = true;
@@ -403,7 +451,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         grant.id,
         grant.client_name,
         routineEvents ? "routineLink" : "secretLink",
-        argsSummary(routineEvents ? { routine: link.name, events: routineEvents, via: isForm ? "page" : "curl" } : { name: link.name, via: isForm ? "page" : "curl" }),
+        argsSummary(routineEvents ? { routine: link.name, events: routineEvents, via: isForm ? "page" : "curl" } : { name: link.name, ...(link.level ? { level: link.level } : {}), via: isForm ? "page" : "curl" }),
         out.ok ? 1 : 0,
         Date.now() - now
       )
@@ -440,21 +488,38 @@ export async function pruneMcpSecretLinks(db: D1Database): Promise<void> {
 // ---------- The link: the company DO's side ----------
 
 /** Store a value that came by link (the worker checked the link and the
- *  grant): as the dashboard and the old setSecret did, then the same step
- *  after, and one note in the company chat (the name only). Once saved it
- *  answers ok, whatever fails after (the worker would give the link back). */
-export async function receiveSecret(d: McpDeps, name: string, value: string, onlyNew = false): Promise<SecretSaveAnswer> {
+ *  grant): at the link's level (the company's when none), then the same
+ *  step after, and one note in the company chat (the name only). Once
+ *  saved it answers ok, whatever fails after (the worker would give the
+ *  link back). An account secret only from the company's owner (userId:
+ *  the link's grant), into their account. */
+export async function receiveSecret(d: McpDeps, name: string, value: string, onlyNew = false, rawLevel?: string, userId?: string): Promise<SecretSaveAnswer> {
+  const level = parseLevel(rawLevel);
+  if (typeof level !== "string") return { ok: false, error: level.error };
   // A member's link adds new secrets only (members.ts): one that exists by
   // now is an admin's or the owner's to replace
-  if (onlyNew && [...d.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", String(name).trim().toUpperCase())][0]) {
+  if (onlyNew && level !== "account" && secretExists(d.sql, String(name).trim().toUpperCase(), level)) {
     return { ok: false, error: "This secret exists now: replacing it needs an admin or the owner." };
   }
-  const out = await saveSecret(d.sql, d.env?.BETTER_AUTH_SECRET || "", d.companyId, { name, value });
+  // Nor one that would change what an app gets now (secrets.ts memberAddError)
+  if (onlyNew && level !== "account") {
+    const shadows = memberAddError(d.sql, await accountSecretsFor(d.db, d.sql, d.companyId), String(name).trim().toUpperCase(), level);
+    if (shadows) return { ok: false, error: shadows };
+  }
+  let accountOf: string | undefined;
+  if (level === "account") {
+    const owner = (await d.db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(d.companyId).first<{ user_id: string }>())?.user_id;
+    if (!owner || owner !== userId) return { ok: false, error: "Only the company's owner adds account secrets." };
+    accountOf = owner;
+  }
+  const authSecret = d.env?.BETTER_AUTH_SECRET || "";
+  const out = accountOf ? await saveAccountSecret(d.db, authSecret, accountOf, { name, value }) : await saveSecret(d.sql, authSecret, d.companyId, { name, value }, level);
   if ("error" in out) return { ok: false, error: out.error };
   try {
-    await d.onSecretChange?.(out.secret.name, true);
+    await d.onSecretChange?.(out.secret.name, true, accountOf);
     d.onDataChange?.("secrets");
-    if (chatNote(d.sql, `${MCP_NOTE_LABEL} set the secret ${noteValue(out.secret.name)} through a one-time link.`, "mcp")) d.onDataChange?.("chat");
+    const where = level === "company" ? "" : ` (${levelText(level)})`;
+    if (chatNote(d.sql, `${MCP_NOTE_LABEL} set the secret ${noteValue(out.secret.name)}${where} through a one-time link.`, "mcp")) d.onDataChange?.("chat");
   } catch (e) {
     console.error("secret saved, the step after failed", String((e as Error)?.message || e).slice(0, 200));
   }

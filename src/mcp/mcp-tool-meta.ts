@@ -168,6 +168,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // Adds a secret, or replaces its value
   uploadSecretLink: destructive("Secret Upload Link", false),
   deleteSecret: destructive("Delete Secret", true),
+  // Deletes it at from unless copy
+  moveSecret: destructive("Move Secret", false),
 
   // Stripe (read from Stripe now)
   stripeStatus: read("Payments Status", true),

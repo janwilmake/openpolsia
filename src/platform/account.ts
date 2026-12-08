@@ -365,7 +365,9 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       adsIdentity: cleanAll(await rows(db, `SELECT * FROM ad_kyc WHERE user_id = ?`, userId), ["session_id"]),
       // Which terms they accepted, and the notices we emailed them (notices.ts)
       terms: cleanAll(await rows(db, `SELECT * FROM user_terms WHERE user_id = ? ORDER BY at`, userId)),
-      notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId))
+      notices: cleanAll(await rows(db, `SELECT notice_id, email, variant, status, at, event_at FROM notice_send WHERE user_id = ? ORDER BY at`, userId)),
+      // The account's own secrets (secrets.ts): names and dates, never a value
+      secrets: await rows(db, `SELECT name, created_at, updated_at FROM account_secret WHERE user_id = ? ORDER BY name`, userId)
     },
     plan: billing ? clean(billing) : null,
     invoices,
@@ -668,6 +670,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM domain_oauth_state WHERE user_id = ?`,
     `DELETE FROM ad_oauth_state WHERE user_id = ?`,
     `DELETE FROM wallet WHERE user_id = ?`,
+    `DELETE FROM account_secret WHERE user_id = ?`,
+    `DELETE FROM account_secret_retired WHERE user_id = ?`,
     `DELETE FROM account_delete_link WHERE user_id = ?`,
     // Notices we sent stay (proof a contractual notice went out), without the
     // address; which terms they accepted (user_terms) stays as it is

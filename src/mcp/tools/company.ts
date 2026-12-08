@@ -1,8 +1,20 @@
-// The company: whoami, listTasks, listSecrets, deleteSecret, getAnalytics,
-// checkDomain, assignDomain, updateCompany and sendMessage.
+// The company: whoami, listTasks, listSecrets, deleteSecret, moveSecret,
+// getAnalytics, checkDomain, assignDomain, updateCompany and sendMessage.
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { listSecrets, deleteSecret } from "../../platform/secrets";
+import {
+  appSecretLevels,
+  deleteAccountSecret,
+  deleteSecret,
+  levelText,
+  listSecrets,
+  moveSecret,
+  parseLevel,
+  setAccountSecretsFor,
+  NO_ACCOUNT_SECRETS,
+  type AccountSecrets,
+  type SecretLevel
+} from "../../platform/secrets";
 import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
@@ -34,21 +46,35 @@ import { planPriceText } from "../../capabilities/payments/stripe";
  *  their session is there), for links to the founder's pages. */
 const platformOrigin = (ctx: ToolContext) => ctx.mcp?.origin || `https://${PLATFORM_DOMAIN}`;
 
+/** The owner's account secrets as this company sees them now (secrets.ts). */
+const accountOf = async (ctx: ToolContext): Promise<AccountSecrets> => (ctx.apps ? await ctx.apps.accountSecrets(true).catch(() => NO_ACCOUNT_SECRETS) : NO_ACCOUNT_SECRETS);
+/** The caller is the company's owner (the account level is theirs). */
+const callerOwns = (ctx: ToolContext, account: AccountSecrets) => !!account.ownerId && (ctx.mcp?.userId ?? "") === account.ownerId;
+const ACCOUNT_OWNER_ONLY = "Account secrets are the owner's own (every company they own): only the owner sets, moves or deletes them.";
+
 export function companyInfoTools(ctx: ToolContext) {
   const sql = ctx.sql;
   return {
     listSecrets: tool({
       description:
-        "List the company's secrets (API keys): names, dates and the apps that use them, never a value. " +
-        'A worker app names the ones it needs in its openpolsia.json ({"secrets": ["NAME"]}) and reads env.NAME. uploadSecretLink adds or replaces one.',
+        "List the secrets (API keys) apps here can get, never a value: each with its level (\"account\": the owner's own, for every company they own; \"company\"; \"app:<name>\": one app's), its date and the apps that get it from there; and per app, the level each name it lists comes from (missing: none). " +
+        'A worker app names the ones it needs in its openpolsia.json ({"secrets": ["NAME"]}) and reads env.NAME; the same name may be on several levels, the most specific wins (app > company > account). uploadSecretLink adds or replaces one, moveSecret moves or copies one to another level.',
       inputSchema: z.object({}),
       execute: async () => {
-        let secrets: { name: string; setAt: string; apps: string[] }[] = [];
+        const account = await accountOf(ctx);
+        const owner = callerOwns(ctx, account);
+        let secrets: ReturnType<typeof listSecrets> = [];
+        let apps: ReturnType<typeof appSecretLevels> = [];
         try {
-          secrets = listSecrets(sql);
+          secrets = listSecrets(sql, account, owner);
+          apps = appSecretLevels(sql, account);
         } catch {}
         return {
-          secrets: secrets.map((s) => ({ name: s.name, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}) })),
+          secrets: secrets.map((s) => ({ name: s.name, level: s.level, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}) })),
+          ...(apps.length ? { apps: apps.map((a) => ({ app: a.app, secrets: Object.fromEntries(Object.entries(a.secrets).map(([n, l]) => [n, l ?? "missing"])) })) } : {}),
+          accountSecrets: account.on
+            ? `on: the owner's account secrets reach this company's apps${account.shared ? " (the owner turned them on here)" : " (the owner made it and nobody else was ever in it)"}`
+            : `off: others are or were in this company (or it changed owner), so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with moveSecret' : ""}`,
           howTo: 'In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
           note: "A key that isn't here: uploadSecretLink (a one-time link where the founder pastes it). Never ask for a key in the chat, never print or store one."
         };
@@ -247,9 +273,29 @@ export function companyInfoTools(ctx: ToolContext) {
           })
           .optional()
           .describe("The company's details, from the founder: the registrant of new domains"),
-        clearIdentity: z.boolean().optional().describe("Delete the saved company details")
+        clearIdentity: z.boolean().optional().describe("Delete the saved company details"),
+        accountSecrets: z
+          .boolean()
+          .optional()
+          .describe("The owner only, given alone: true lets the owner's account secrets reach this company's apps although others are or were in it, or it changed owner (everyone who can deploy here can then read the ones an app lists); false: only in a company the owner made and always had alone")
       }),
-      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear }) => {
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets }) => {
+        if (accountSecrets !== undefined) {
+          if (name || slug || description || postalAddress || identity || clear) return { error: "Give accountSecrets alone." };
+          const account = await accountOf(ctx);
+          if (!callerOwns(ctx, account)) return { error: "Only the company's owner turns their account secrets on or off here." };
+          setAccountSecretsFor(sql, accountSecrets ? account.ownerId : null);
+          ctx.apps?.accountSecretsChanged();
+          ctx.onDataChange?.("secrets");
+          return {
+            updated: true,
+            accountSecrets: accountSecrets
+              ? "on: your account secrets reach this company's apps that list them, also while others are in it"
+              : account.shared
+                ? "off: others are or were in this company (or it changed owner), so your account secrets don't reach its apps"
+                : "off once someone else joins; while you made it and nobody else was ever in it they reach its apps"
+          };
+        }
         if (!name && !slug && !description && !postalAddress && !identity && !clear) {
           return { error: "At least one of name, slug, description, postalAddress, identity or clearIdentity is required" };
         }
@@ -561,24 +607,87 @@ export function whoamiTool(ctx: ToolContext) {
   });
 }
 
-/** deleteSecret: same names, checks and limits as before; a value is never
- *  in an answer. */
+const levelInput = {
+  level: z.string().optional().describe('"company" (default), "account" (the owner\'s own, for every company they own) or "app" (with app)'),
+  app: z.string().optional().describe('The app, for level "app"')
+};
+
+/** deleteSecret: same names, checks and limits as before, at one level; a
+ *  value is never in an answer. */
 export function deleteSecretTool(ctx: ToolContext) {
   return tool({
-    description: "Delete one of the company's secrets by name, right away. Apps that list it no longer get it.",
-    inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY") }),
-    execute: async ({ name }) => {
+    description: "Delete a secret by name at one level (default the company's; listSecrets shows each one's level), right away. Apps that list it then get it from the next level that has it, else not at all.",
+    inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY"), ...levelInput }),
+    execute: async ({ name, level: rawLevel, app }) => {
       const n = String(name).trim().toUpperCase();
       if (!/^[A-Z0-9_]{1,64}$/.test(n)) return { error: "Not a secret name: capital letters, digits and _." };
-      const deleted = deleteSecret(ctx.sql, n);
-      if (!deleted) return { error: `There is no secret called ${n}.` };
+      const level = parseLevel(rawLevel, app);
+      if (typeof level !== "string") return level;
+      let ownerId: string | undefined;
+      if (level === "account") {
+        const account = await accountOf(ctx);
+        if (!callerOwns(ctx, account)) return { error: ACCOUNT_OWNER_ONLY };
+        ownerId = account.ownerId!;
+      }
+      const deleted = ownerId ? await deleteAccountSecret(ctx.db, ownerId, n) : deleteSecret(ctx.sql, n, level);
+      if (!deleted) return { error: `There is no secret called ${n} at ${levelText(level)} (listSecrets).` };
       try {
-        await ctx.mcp?.onSecretChange?.(n, false);
+        await ctx.mcp?.onSecretChange?.(n, false, ownerId);
       } catch (e) {
         console.error("secret change hook failed", String((e as Error)?.message || e).slice(0, 200));
       }
       ctx.onDataChange?.("secrets");
-      return { deleted: true, name: n };
+      return { deleted: true, name: n, ...(level === "company" ? {} : { level }) };
+    }
+  });
+}
+
+/** moveSecret: a secret to another level (or a copy there), decrypted and
+ *  sealed again inside the platform (secrets.ts moveSecret); never a value
+ *  in the call or the answer. */
+export function moveSecretTool(ctx: ToolContext) {
+  return tool({
+    description:
+      'Move a secret to another level, or copy it there (copy: true), without its value: it is never shown or typed again. Levels: "account" (the owner\'s own, for every company they own; the owner only), "company", "app:<name>" (one app\'s; or "app" with app). ' +
+      "Apps keep getting only the names their openpolsia.json lists; the most specific level that has a name wins (app > company > account). A secret of that name at the target with another value is never overwritten.",
+    inputSchema: z.object({
+      name: z.string().describe("The secret's name, e.g. OPENAI_API_KEY"),
+      from: z.string().describe('Its level now: "account", "company" or "app:<name>" (listSecrets)'),
+      to: z.string().describe('The level it goes to: "account", "company" or "app:<name>"'),
+      app: z.string().optional().describe('The app, where from or to is just "app"'),
+      copy: z.boolean().optional().describe("Keep it at from too (default: moved, gone from from)")
+    }),
+    execute: async ({ name, from: rawFrom, to: rawTo, app, copy }) => {
+      const from = parseLevel(rawFrom, app);
+      if (typeof from !== "string") return { error: `from: ${from.error}` };
+      const to = parseLevel(rawTo, app);
+      if (typeof to !== "string") return { error: `to: ${to.error}` };
+      const account = await accountOf(ctx);
+      const withAccount = from === "account" || to === "account";
+      if (withAccount && !callerOwns(ctx, account)) return { error: ACCOUNT_OWNER_ONLY };
+      const out = await moveSecret({
+        sql: ctx.sql,
+        db: ctx.db,
+        authSecret: ctx.env?.BETTER_AUTH_SECRET || "",
+        companyId: ctx.companyId,
+        ownerId: account.ownerId,
+        name,
+        from,
+        to,
+        copy: copy === true
+      });
+      if ("error" in out) return out;
+      try {
+        await ctx.mcp?.onSecretChange?.(out.name, true, withAccount ? account.ownerId! : undefined);
+      } catch (e) {
+        console.error("secret change hook failed", String((e as Error)?.message || e).slice(0, 200));
+      }
+      ctx.onDataChange?.("secrets");
+      const reach = to === "account" && !account.on ? " Account secrets don't reach this company's apps until the owner turns them on here (updateCompany accountSecrets)." : "";
+      return {
+        ...out,
+        note: `${out.name} is ${out.copied ? "also" : "now"} at ${levelText(to)}${out.alreadyThere ? " (it was there already, with the same value)" : ""}${out.copied ? `, and still at ${levelText(from)}` : ""}. Apps that list it get it from the most specific level that has it; those whose level changed start again with it.${reach}`
+      };
     }
   });
 }

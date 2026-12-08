@@ -8,7 +8,9 @@
 // AppHosts start empty), every version with its files (preview, live and
 // the rollback history), the documents of its folder, the secrets its
 // versions list (sealed for the new company inside this DO: a value never
-// leaves the two company DOs), the sign-ups saved for it, its analytics,
+// leaves the two company DOs; the app's own stay the app's, the company's
+// become the new company's, the owner's account secrets stay in the
+// account and reach the app there as that company's rules say), the sign-ups saved for it, its analytics,
 // its Durable Objects' data (each object's SQL tables and key-value keys,
 // KV namespaces included, by the wrapper's move operations: app-runtime.ts
 // MOVE_OPS_JS) and its files (R2, also its R2 buckets: files.ts
@@ -28,7 +30,7 @@ import { MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode, 
 import type { AppHostStub } from "./app-host";
 import { hostOp } from "./app-host";
 import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./app-runtime";
-import { open, seal, MAX_SECRETS } from "../../platform/secrets";
+import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { addTrash, inTrash, trashDocuments } from "../../platform/trash";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
@@ -96,6 +98,8 @@ export interface MovePort {
   env: any;
   companyId(): Promise<string>;
   authSecret(): string;
+  /** The owner's account secrets as this company sees them now */
+  accountSecrets(): Promise<AccountSecrets>;
   tier(): Promise<Tier>;
   app(name: string): MoveAppRow | undefined;
   version(id: string | null): MoveVersionRow | undefined;
@@ -116,6 +120,14 @@ export interface MovePort {
   scriptBusy(name: string): boolean;
   filesCleanupPending(name: string): Promise<boolean>;
   mainApp: string;
+}
+
+/** A secret on its way to the new company, sealed for it: the company's,
+ *  or the app's own (app) */
+export interface MoveSecret {
+  name: string;
+  sealed: string;
+  app?: true;
 }
 
 export interface MoveObject {
@@ -330,21 +342,31 @@ export class MoveOut {
     return JSON.stringify(out);
   }
 
-  /** The secrets the app's versions list, sealed for the new company
-   *  (never in the clear outside this DO). Missing ones are named. */
-  async secrets(names: string[], toCompanyId: string): Promise<{ sealed: { name: string; sealed: string }[]; missing: string[] } | Err> {
+  /** The secrets the app's versions list, each as the app gets it here
+   *  (secrets.ts resolveSecrets), sealed for the new company at the same
+   *  level (app: true for the app's own; never in the clear outside this
+   *  DO). Missing ones are named; the owner's account secrets (account)
+   *  aren't copied: they stay in the account. */
+  async secrets(names: string[], toCompanyId: string, app: string): Promise<{ sealed: MoveSecret[]; missing: string[]; account: string[] } | Err> {
     const secret = this.p.authSecret();
     if (!secret) return err("Secrets aren't available right now.");
     const companyId = await this.p.companyId();
-    const sealed: { name: string; sealed: string }[] = [];
+    const accountSecrets = await this.p.accountSecrets();
+    const resolved = resolveSecrets(this.p.sql, accountSecrets, app || null, names);
+    const sealed: MoveSecret[] = [];
     const missing: string[] = [];
+    const account: string[] = [];
     for (const name of names) {
-      const r = [...this.p.sql.exec("SELECT value_enc FROM company_secret WHERE name = ?", name)][0] as { value_enc: string } | undefined;
-      const value = r ? await open(secret, companyId, name, String(r.value_enc)) : null;
+      const r = resolved.get(name);
+      if (r?.level === "account") {
+        account.push(name);
+        continue;
+      }
+      const value = r ? await openAt(secret, r.level, companyId, null, name, r.value_enc) : null;
       if (value === null) missing.push(name);
-      else sealed.push({ name, sealed: await seal(secret, toCompanyId, name, value) });
+      else sealed.push({ name, sealed: (await sealAt(secret, r!.level, toCompanyId, null, name, value))!, ...(r!.level === "company" ? {} : { app: true }) });
     }
-    return { sealed, missing };
+    return { sealed, missing, account };
   }
 
   /** Freeze the app's objects (read-only) for the copy, and hold deploys,
@@ -427,6 +449,8 @@ export class MoveOut {
     if (this.fingerprint(a) !== fingerprint) return err(`${name} changed during the copy (a document was edited).`);
     const plan = this.plan(name);
     this.p.takeOut(a);
+    // Its own secrets are the new company's now (kept masked here a while)
+    forgetAppSecrets(this.p.sql, name);
     const item = addTrash(this.p.sql, { kind: "app", name, data: { row: a, liveUrl: null, movedTo: to.slug }, by: "move" });
     // Sign-ups saved after its rows were copied (none come after this: the
     // app is out), for the new company too
@@ -479,7 +503,7 @@ export class MoveIn {
   /** Whether the app can come here: a free name (no app, nothing in the
    *  trash under it, no documents in its folder), the plan and the limits,
    *  and no secret of the same name with another value. */
-  async check(plan: MoveOutPlan, sealed: { name: string; sealed: string }[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
+  async check(plan: MoveOutPlan, sealed: MoveSecret[]): Promise<{ ok: true; secretsNew: string[]; secretsSame: string[] } | Err> {
     const name = plan.name;
     const there = this.p.app(name);
     if (there && !this.stale(there)) {
@@ -508,19 +532,24 @@ export class MoveIn {
     const secretsNew: string[] = [];
     const secretsSame: string[] = [];
     for (const s of sealed) {
-      const r = [...this.p.sql.exec("SELECT value_enc FROM company_secret WHERE name = ?", s.name)][0] as { value_enc: string } | undefined;
+      const level = s.app ? appLevel(name) : "company";
+      const r = (s.app ? [...this.p.sql.exec("SELECT value_enc FROM app_secret WHERE app = ? AND name = ?", name, s.name)][0] : [...this.p.sql.exec("SELECT value_enc FROM company_secret WHERE name = ?", s.name)][0]) as
+        | { value_enc: string }
+        | undefined;
       if (!r) {
         secretsNew.push(s.name);
         continue;
       }
-      const [mine, theirs] = await Promise.all([open(secret, companyId, s.name, String(r.value_enc)), open(secret, companyId, s.name, s.sealed)]);
+      const [mine, theirs] = await Promise.all([openAt(secret, level, companyId, null, s.name, String(r.value_enc)), openAt(secret, level, companyId, null, s.name, s.sealed)]);
       if (mine === null || theirs === null || mine !== theirs) {
-        return err(`The target company has a secret ${s.name} with another value. Secrets are never overwritten by a move: give one of them another name (and the app's openpolsia.json), or delete it there (deleteSecret) if it is unused.`);
+        return err(`The target company has a secret ${s.name}${s.app ? ` (app ${name})` : ""} with another value. Secrets are never overwritten by a move: give one of them another name (and the app's openpolsia.json), or delete it there (deleteSecret) if it is unused.`);
       }
       secretsSame.push(s.name);
     }
-    const secretsHere = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n) || 0;
-    if (secretsHere + secretsNew.length > MAX_SECRETS) return err(`The target company would have more than ${MAX_SECRETS} secrets. Delete unused ones there first.`);
+    const isNew = (app: boolean) => sealed.filter((s) => !!s.app === app && secretsNew.includes(s.name)).length;
+    if (secretCount(this.p.sql) + isNew(false) > MAX_SECRETS || secretCount(this.p.sql, appLevel(name)) + isNew(true) > MAX_SECRETS) {
+      return err(`The target company would have more than ${MAX_SECRETS} secrets. Delete unused ones there first.`);
+    }
     return { ok: true, secretsNew, secretsSame };
   }
 
@@ -607,19 +636,27 @@ export class MoveIn {
 
   /** The secrets, sealed for this company by the old one: new ones saved,
    *  the same values left (check made sure no other value is overwritten). */
-  async secrets(sealed: { name: string; sealed: string }[]): Promise<{ ok: true; added: string[] } | Err> {
+  async secrets(sealed: MoveSecret[], app: string): Promise<{ ok: true; added: string[]; addedApp: string[] } | Err> {
     const secret = this.p.authSecret();
     const companyId = await this.p.companyId();
     const added: string[] = [];
+    const addedApp: string[] = [];
     const now = new Date().toISOString();
     for (const s of sealed) {
-      if ((await open(secret, companyId, s.name, s.sealed)) === null) return err(`The secret ${s.name} couldn't be read here.`);
+      if (s.app && !app) return err(`The secret ${s.name} is the app's own, but no app was named.`);
+      if ((await openAt(secret, s.app ? appLevel(app) : "company", companyId, null, s.name, s.sealed)) === null) return err(`The secret ${s.name} couldn't be read here.`);
+      if (s.app) {
+        if ([...this.p.sql.exec("SELECT 1 FROM app_secret WHERE app = ? AND name = ?", app, s.name)][0]) continue;
+        this.p.sql.exec("INSERT INTO app_secret (app, name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", app, s.name, s.sealed, now, now);
+        addedApp.push(s.name);
+        continue;
+      }
       const r = [...this.p.sql.exec("SELECT 1 FROM company_secret WHERE name = ?", s.name)][0];
       if (r) continue;
       this.p.sql.exec("INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?)", s.name, s.sealed, now, now);
       added.push(s.name);
     }
-    return { ok: true, added };
+    return { ok: true, added, addedApp };
   }
 
   /** One import phase on one of the new app's objects here. */
@@ -659,7 +696,7 @@ export class MoveIn {
   /** The move stopped before the switch: everything it put here goes
    *  (the app, its versions, objects and their data, the documents and
    *  secrets it added). Only an app still marked as moving. */
-  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[] }): { ok: true } {
+  abort(name: string, o: { incarnation?: string; documents?: string[]; secrets?: string[]; appSecrets?: string[] }): { ok: true } {
     const a = this.p.app(name);
     // Marked as moving, or this move's own copy (turned on already)
     if (a && (a.disabled_by === "move" || (!!o.incarnation && a.created_at === o.incarnation))) {
@@ -671,6 +708,7 @@ export class MoveIn {
     }
     for (const id of o.documents || []) this.p.sql.exec("DELETE FROM document WHERE id = ?", id);
     for (const s of o.secrets || []) this.p.sql.exec("DELETE FROM company_secret WHERE name = ?", s);
+    for (const s of o.appSecrets || []) this.p.sql.exec("DELETE FROM app_secret WHERE app = ? AND name = ?", name, s);
     return { ok: true };
   }
 }
