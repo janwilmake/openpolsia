@@ -84,6 +84,8 @@ import { invoiceMonth } from "./capabilities/ads/ads-balance";
 import { loadSanctionLists, ofacStaleAlert, screenAll } from "./capabilities/ads/ads-kyc";
 import { handleAdsStripeWebhook, ADS_STRIPE_HOOK_PATH } from "./capabilities/ads/ads-stripe-hook";
 import { handleAdsOAuthCallback, ADS_OAUTH_PATHS } from "./capabilities/ads/ads-admin";
+import { handleAccountRoutes } from "./platform/account-routes";
+import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const SANCTIONS_CRON = "40 5 * * *";
@@ -143,13 +145,15 @@ export type { Env } from "./platform/types";
  * Join and Take over buttons of an invite and a transfer (/invite/,
  * /transfer/, mcp-members.ts); and the Continue with Stripe button of a
  * client's payments link (/payments-setup/, stripe-client-setup.ts);
+ * and the Delete button of an account's deletion link (/account/,
+ * account-routes.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -278,6 +282,8 @@ export default {
       ctx.waitUntil(sendDailyReport(env));
       // Old daily counters (caps.ts)
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
+      // Account exports and deletion links past their time (account.ts)
+      ctx.waitUntil(pruneAccountLinks(env).catch((e) => console.log("account link prune failed", String(e).slice(0, 120))));
       // Sign-in sessions a week past their end (auth.ts)
       ctx.waitUntil(pruneSessions(env.DB).catch((e) => console.log("session prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
@@ -372,6 +378,8 @@ export default {
       // Agent trials not claimed in time: deleted, hourly, in batches within
       // a time budget (mcp-trial.ts)
       ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
+      // Account deletions cut off half-way, and wallet refunds of deleted accounts (account.ts)
+      ctx.waitUntil(finishAccountDeletions(env, (p) => ctx.waitUntil(p)).catch((e) => console.log("account deletions failed", String(e).slice(0, 120))));
       // A first connection with no call after an hour: one welcome email (connect-welcome.ts)
       ctx.waitUntil(sendConnectWelcomes(env).then((n) => n && console.log("connect welcomes sent", n)).catch((e) => console.log("connect welcome failed", String(e).slice(0, 120))));
     }
@@ -503,6 +511,10 @@ export default {
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
     const mcpAuth = await handleMcpOAuth(request, env, url, auth);
     if (mcpAuth) return mcpAuth;
+    // ... the founder's own account: the export's download link, the
+    // deletion's confirm link (both emailed), the dashboard's two buttons (account-routes.ts)
+    const accountRes = await handleAccountRoutes(request, env, ctx, url, auth);
+    if (accountRes) return accountRes;
     // ... and deleteCompany's confirm link (the signed-in founder clicks; mcp-account.ts)
     if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
     if (url.pathname.startsWith(TOKEN_LINK_PATH)) return handleTokenLink(request, env, url, auth);

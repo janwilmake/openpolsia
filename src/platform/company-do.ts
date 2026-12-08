@@ -2,7 +2,7 @@ import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { companyTrash } from "../mcp/tools/context";
-import { TRASH_SQL, type CompanyTrash } from "./trash";
+import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 
 import {
   visitorHash,
@@ -40,6 +40,7 @@ import {
   repoCardActions,
   deleteAllRepos,
   handleRepoHostRoute,
+  listRepos,
   type RepoCtx
 } from "../capabilities/git/repos";
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
@@ -723,6 +724,71 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { live: false, signup: false };
     if (this.analyticsBuffer.size) this.flushAnalytics();
     return companyFunnelFacts(this.ctx.storage.sql);
+  }
+
+  /** Someone who was in the team deleted their account (account.ts): the
+   *  cards they proposed or decided name "deleted account" instead. */
+  async forgetPerson(email: string): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    const e = String(email || "").trim().toLowerCase();
+    if (!e) return 0;
+    const sql = this.ctx.storage.sql;
+    let n = 0;
+    for (const col of ["proposed_by", "decided_by"]) {
+      try {
+        n += sql.exec(`UPDATE card SET ${col} = 'deleted account' WHERE lower(${col}) = ?`, e).rowsWritten;
+      } catch {}
+    }
+    return n;
+  }
+
+  /** The company's part of its owner's data export (account.ts): document
+   *  titles and texts (up to docBudget characters in all; past it, titles
+   *  only), email metadata (no bodies), cards, tasks, apps, repos, the
+   *  trash, secret names (never values), and how many list subscribers (not
+   *  who). Reads only; a wiped DO (no app table) answers nothing. */
+  async accountExport(docBudget: number): Promise<Record<string, unknown>> {
+    if (!this.hasApps()) return { empty: true };
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    const all = (q: string, ...args: unknown[]): Record<string, unknown>[] => {
+      try {
+        return [...sql.exec(q, ...args)] as Record<string, unknown>[];
+      } catch {
+        return [];
+      }
+    };
+    let budget = Math.max(0, Number(docBudget) || 0);
+    const documents = all("SELECT id, title, length(content) AS chars, created_at FROM document ORDER BY created_at").map((d) => {
+      const chars = Number(d.chars) || 0;
+      if (chars > budget) return { ...d, content: null, contentLeftOut: "too large for the export: download it with readFile" };
+      budget -= chars;
+      const row = all("SELECT content FROM document WHERE id = ?", String(d.id))[0];
+      return { ...d, content: row ? String(row.content) : null };
+    });
+    const pick = (r: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter((k) => k in r).map((k) => [k, r[k]]));
+    const emails = all("SELECT * FROM email ORDER BY created_at").map((e) => pick(e, ["id", "subject", "from_addr", "to_addr", "reply_to", "origin", "needs_reply", "created_at"]));
+    const cards = all("SELECT * FROM card ORDER BY created_at").map((c) => pick(c, ["id", "kind", "title", "body", "status", "origin", "created_at", "decided_at", "result", "proposed_by", "decided_by", "decided_via"]));
+    const tasks = all("SELECT id, title, description, status, created_at FROM task ORDER BY created_at");
+    let apps: unknown = [];
+    try {
+      apps = this.apps.list(await this.storedSlug());
+    } catch {}
+    let repos: unknown = [];
+    let trash: unknown = [];
+    let secrets: string[] = [];
+    try {
+      repos = listRepos(sql);
+    } catch {}
+    try {
+      trash = listTrash(sql).map((t) => ({ kind: t.kind, name: t.name, deletedAt: t.deletedAt, purgeAt: t.purgeAt }));
+    } catch {}
+    try {
+      secrets = listSecrets(sql).map((x) => x.name);
+    } catch {}
+    const subscribers = Number(all("SELECT COUNT(*) AS n FROM list_subscriber")[0]?.n) || 0;
+    return { documents, emails, cards, tasks, apps, repos, trash, secretNames: secrets, listSubscribers: subscribers };
   }
 
   /** A note in the chat about an account tool's write over MCP

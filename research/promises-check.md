@@ -16,15 +16,15 @@
 | Unsubscribe in marketing email | terms | **Backed** (List-Unsubscribe, newsletter one-click) | `app-mail.ts`, `newsletter.ts` |
 | Trash 7 days, then deleted | terms | **Backed** (a failed restore adds 7 days: "at least 7 days" is exact) | `trash.ts` |
 | Deleting a company deletes its data at once | terms "Your data" | **Mostly**: documents, mail, secrets, apps, repos, analytics at once, files async with retry; phone closes within 15 min; `phone_compliance` rows and ads rows stay | `companies.ts:106-160` |
-| Delete your account: email support | terms | **Partly (manual)**: no account-deletion code; only trial users are deleted | – |
-| Unused credit refunded when you close your account | terms "Wallet" | **Partly (manual)**: no code | `wallet.ts:16` (comment) |
+| Delete your account: email support | terms | **Backed → self-serve**: Delete account on the dashboard or `deleteAccount` (a confirm link emailed to the account, type the address); the page still says "email support" (wording below) | `account.ts` |
+| Unused credit refunded when you close your account | terms "Wallet" | **Backed**: a day after an account deletion, to the payments it came from (not credit we gave) | `account.ts` refundWallet |
 | Credit valid 24 months | terms | **Backed** | `wallet.ts` expireCredits |
 | A failed auto-recharge turns it off and emails you | terms | **Backed** | `wallet-stripe.ts` |
 | Live refunds: 3 a day, about €500 a day | terms | **Backed** | `stripe-proxy.ts` |
 | 3-day trial; a failed payment drops to Free | terms | **Backed** | `stripe.ts`, `plan.ts` |
 | Domain: renewal ~35 days before, auto-renew off + email on failure; released when the plan ends | terms | **Backed** | `domain-sales.ts`, `domains.ts` |
 | Domain authorization code within 5 days | terms | **Partly (manual)**: a request alerts the owner | `domain-sales.ts` |
-| Download your documents, files and repos | terms | **Backed**, one item at a time (no account export) | readFile, fileLink, repoCloneLink |
+| Download your documents, files and repos | terms | **Backed**, one item at a time, and the account export (one JSON, link emailed) | readFile, fileLink, repoCloneLink, `account.ts` |
 | Sessions stored with IP and browser (no period named) | privacy | **Partly → fixed**: expired sessions were never deleted; now 7 days after they end (daily cron) | `auth.ts` pruneSessions |
 | Google access tokens not kept | privacy | **Backed** | `auth.ts` |
 | Tool-call log 30 days, secrets masked | privacy | **Backed**; but the daily rollup (tool names per account per day) is kept with no limit | `mcp.ts`, `retention.ts` |
@@ -34,7 +34,7 @@
 | AI prompts not stored at the gateway | privacy | **Backed** | `app-ai-frontier.ts` |
 | Admin access logged | privacy | **Backed** for the admin API (`admin_audit`) | `admin.ts` |
 | Backups gone within ~30 days | privacy | **Can't check in code** (Cloudflare's point-in-time recovery; Resend, Stripe, Twilio keep their own) | – |
-| Rights requests within a month | privacy | **Partly (manual)**: no export or delete tool for account data | – |
+| Rights requests within a month | privacy | **Backed** for access, portability and erasure (self-serve); correction and objection by email | `account.ts` |
 | Sub-processors list | privacy | **Partly**: Twilio (phone, live for paid companies) is missing; Cloudflare's calls/recordings (RealtimeKit) and Turnstile not named; ad networks not yet (ads gated to Firmkit) | `phone.ts`, `meet.ts`, `src/capabilities/ads/` |
 | Breach notice | – | **No promise** on either page | – |
 | Founder's pages: withdraw consent "by replying unsubscribe" | legal.md | **Partly → fixed** in the recipe: "the unsubscribe link in our emails, or by emailing" | `skills/launch/legal.md` |
@@ -49,7 +49,7 @@ Done in this PR (code and the recipe, not the live legal text):
 
 Bigger, for later (one line each in TODO.md):
 - A notice mailer and terms versions: email every account 30+ days before terms, price or fee changes; record the version each user accepted.
-- Account deletion and export (admin endpoint): every row keyed to the user, the wallet refund, the Stripe customer.
+- ~~Account deletion and export~~: done, self-serve (`account.ts`, wording below).
 - Company deletion: `phone_compliance` rows, and ads rows before ads open to other companies.
 - A published DPA for founders (Art. 28), and the ad networks and the BV on the privacy page before ads open.
 
@@ -70,3 +70,22 @@ Privacy page:
 Terms:
 - "Sending is limited (now 20 emails a day per company)." → "Sending is limited: now 20 emails a day per company from your assistant, more for app email and newsletters by plan."
 - "stay in the trash for 7 days" (twice) → "stay in the trash for at least 7 days".
+
+## Account export and deletion: proposed wording (not live)
+
+Built 8 Dec 2026 (`src/platform/account.ts`): Export data and Delete account on the dashboard, and the tools `exportAccount` and `deleteAccount`. Both links go by email to the account's own address only, never to the agent. The live pages still describe the old way; proposed text:
+
+Terms, "11. Deleting your data":
+- "To delete your account, email support@firmkit.cc." → "To delete your account, use Delete account on your dashboard or ask your AI: we email you a link to confirm. It deletes every company you own and takes you out of other companies' teams. Your plan ends at the end of the period you paid for. Unused credit goes back to the card it came from within a few days (credit we gave you isn't paid out); your ad balance as the ads terms say. We keep invoices and payment records as the law requires. While an ad campaign runs or a payment is due, deleting waits until it is settled."
+
+Terms, "12. Availability and changes":
+- "documents, files and repos can be downloaded." → "documents, files and repos can be downloaded, and Export data on your dashboard emails you a copy of your account's data."
+
+Privacy, "7. How long we keep it":
+- "Your account: until you ask us to delete it." → "Your account: until you delete it (Delete account on your dashboard) or ask us to."
+- New: "After you delete your account we keep a record that an account was deleted and when (its random id, not your email), and, as the law requires, invoices and payment records (7 years), ad identity and sanctions checks (5 years) and domain purchase records. In other companies' activity your email is replaced by "deleted account"."
+
+Privacy, "9. Your rights":
+- Before "Email jan@wilmake.com or support@firmkit.cc": "You can download a copy of your data (Export data on your dashboard, or ask your AI; the link comes by email, works 3 days and opens signed in) and delete your account yourself. For anything else,"
+
+Not in the export (say so if asked): secret values and tokens, email bodies (the company's inbox has them), who is on a newsletter list (a count only), registrant contacts, sanctions screening results.

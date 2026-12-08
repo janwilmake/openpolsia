@@ -198,6 +198,38 @@ export function tokenShownPageHTML(label: string, token: string, mcpUrl: string)
   );
 }
 
+/** The account deletion link (account.ts): what goes, what blocks it,
+ *  and (nothing blocking) the email address to type and Delete. */
+export function accountDeletePageHTML(v: { email: string; companies: string[]; teams: string[]; blockers: string[]; notices: string[]; action: string; wrongEmail?: boolean; brand?: Brand }): string {
+  const brand = v.brand || DEFAULT_BRAND;
+  const li = (l: string[]) => l.map((x) => `<li>${escapeHtml(x)}</li>`).join("");
+  const goes = [
+    v.companies.length ? `${v.companies.length === 1 ? "Your company" : `Your ${v.companies.length} companies`} and everything in them: ${v.companies.join(", ")}` : "",
+    v.teams.length ? `Your place in ${v.teams.join(", ")}` : "",
+    `Your ${brand.name} sign-in and connected agents`
+  ].filter(Boolean);
+  const blocked = v.blockers.length > 0;
+  return page(
+    "Delete your account",
+    `<h1>Delete your account?</h1>
+<p class="muted">${escapeHtml(v.email)}</p>
+<ul class="gone">${li(goes)}</ul>
+${blocked ? `<div class="box"><strong>Not yet:</strong><ul class="gone">${li(v.blockers)}</ul></div>` : ""}
+${v.notices.length ? `<ul class="gone">${li(v.notices)}</ul>` : ""}
+${
+  blocked
+    ? `<p class="can">Fix these, then open this link again.</p>`
+    : `<div class="box">This can't be undone. Invoices are kept 7 years, as the law requires.</div>
+<form method="post" action="${escapeHtml(v.action)}">
+<label class="type">Type your email address to confirm<input name="confirm" type="email" required autocomplete="off" spellcheck="false" maxlength="320"></label>
+${v.wrongEmail ? `<p class="wrong">That isn't your email address. Nothing was deleted.</p>` : ""}
+<div class="actions"><button type="submit" class="primary">Delete my account</button></div>
+</form>`
+}
+<p class="can"><a href="/dashboard">Keep it</a></p>`
+  );
+}
+
 /** A plain message page of the delete link (done, used, expired, ...). */
 export function deleteMessagePageHTML(title: string, message: string): string {
   return page(title, `<h1>${escapeHtml(title)}</h1><p class="muted">${escapeHtml(message)}</p><p class="can"><a href="/dashboard">Dashboard</a></p>`);

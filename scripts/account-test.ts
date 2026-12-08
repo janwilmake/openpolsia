@@ -1,0 +1,551 @@
+// Checks for the account's export and deletion (src/platform/account.ts,
+// account-routes.ts; the tools exportAccount and deleteAccount):
+// node scripts/check.mjs account. The real worker (src/worker.ts) with D1 on
+// Node's SQLite, R2 and the company DO faked, Resend and Stripe faked.
+// Covered: the export (the link only by email, never in the tool's answer;
+// the file: the account, its own companies with the DO's part, memberships,
+// the wallet, the tool-call log, no secrets or tokens; the download link's
+// headers, its downloads cap, expiry, a wrong token; the daily limit; the
+// dashboard's button: signed in, same-origin only); the deletion (the link
+// only by email, opened signed in as that account; blockers on the page and refused on the click; a wrong
+// address keeps the link; Stripe refusing on the first run deletes nothing
+// and the link works again; the click: plan ended, own companies deleted,
+// others' teams left with a note, invites to them gone, connections
+// revoked, sessions and the user row gone, others' activity anonymised,
+// exports gone, the log row without the address, cookies cleared, the last
+// email, the link used once; another site's post refused); the wallet
+// refund a day later (newest payment first, not credit we gave, VAT's
+// share, one try only); a run cut off finished by the cron; eval and admin
+// accounts.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
+import { TOOL_ROLES } from "../src/platform/members";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { EXPORT_DOWNLOADS, EXPORTS_PER_DAY, WALLET_REFUND_DELAY_MS, accountStripe, deleteAccount, deletionPlan, exportPrefix, finishAccountDeletions, refundClosedWallets, walletRefundPlan } from "../src/platform/account";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (as in members-test.ts) ----------
+
+const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a instanceof Date ? a.toISOString() : a);
+function d1(db: DatabaseSync): D1Database {
+  const meta = () => ({ changes: Number((db.prepare("SELECT changes() AS n").get() as any).n), last_row_id: 0 });
+  const stmt = (q: string, args: any[] = []): any => ({
+    bind: (...a: unknown[]) => stmt(q, a.map(conv)),
+    first: async (col?: string) => {
+      const r = (db.prepare(q).all(...args) as any[])[0];
+      if (!r) return null;
+      return col ? r[col] : { ...r };
+    },
+    all: async () => ({ results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), success: true, meta: meta() }),
+    run: async () => {
+      const r = db.prepare(q).run(...args);
+      return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+    _exec: () => {
+      if (/^\s*(UPDATE|INSERT|DELETE)/i.test(q) && !/\bRETURNING\b/i.test(q)) {
+        const r = db.prepare(q).run(...args);
+        return { results: [], meta: { changes: Number(r.changes), last_row_id: 0 } };
+      }
+      return { results: (db.prepare(q).all(...args) as any[]).map((r) => ({ ...r })), meta: meta() };
+    }
+  });
+  return {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s._exec());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    exec: async (q: string) => db.exec(q)
+  } as unknown as D1Database;
+}
+
+const main = new DatabaseSync(":memory:");
+main.exec("PRAGMA foreign_keys = ON");
+main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+main.exec(`
+  CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES "user"("id"), name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);
+  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT DEFAULT 'none', stripe_customer_id TEXT, stripe_subscription_id TEXT,
+    subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT, trial_ends_at TEXT);
+  CREATE TABLE revenue_event (id TEXT PRIMARY KEY, created_at TEXT, user_id TEXT, stripe_customer_id TEXT, amount_usd REAL, kind TEXT);
+`);
+for (const m of [
+  "0047_brand", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0010_alert_log", "0041_mcp_secret_link", "0042_mcp_sessions", "0050_mcp_grant_ref",
+  "0051_onboarding", "0044_routine_triggers", "0045_stripe_approval_link", "0046_signup_source", "0022_files", "0027_stripe_connect", "0065_domain_sales",
+  "0055_wallet", "0070_company_identity", "0029_stripe_app_rules", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team",
+  "0067_founder_activity", "0072_members", "0074_mcp_skill_use", "0076_mcp_token_link", "0080_phone", "0081_ads", "0082_ads_suspensions", "0083_ads_balance",
+  "0084_ads_approval", "0085_company_audit", "0086_ads_kyc", "0087_notices", "0088_account"
+]) {
+  main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+}
+const DB = d1(main);
+const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+const nowIso = new Date().toISOString();
+
+const SECRET = "test-better-auth-secret-0123456789abcdef";
+const ORIGIN = "https://openpolsia.com";
+
+function addUser(id: string, email: string, name = id) {
+  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`, id, name, email, nowIso, nowIso);
+  run(`INSERT INTO "account" (id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES (?, ?, 'google', ?, ?, ?)`, "acc_" + id, "g" + id, id, nowIso, nowIso);
+}
+function addCompany(id: string, userId: string, name: string, slug: string) {
+  run(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, ?, ?, ?, 'describe', ?, 1)`, id, userId, name, slug, nowIso);
+}
+
+async function sessionCookie(userId: string): Promise<string> {
+  const token = "sess_" + userId + "_" + crypto.randomUUID().replace(/-/g, "");
+  const exp = new Date(Date.now() + 7 * 86400_000).toISOString();
+  run(`INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId, ipAddress, userAgent) VALUES (?, ?, ?, ?, ?, ?, '203.0.113.9', 'Test')`, crypto.randomUUID(), exp, token, nowIso, nowIso, userId);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(token)))));
+  return `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+}
+
+function connect(userId: string, client = "cl"): { token: string; grant: string } {
+  const grant = "g_" + userId + "_" + crypto.randomUUID().slice(0, 8);
+  const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
+  run(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', ?, 'Claude', ?)`, grant, userId, client, nowIso);
+  const hash = createHash("sha256").update("mcp:" + token).digest("hex");
+  run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, ?, ?)`, hash, grant, client, ORIGIN + "/mcp", Date.now() + 3600_000, Date.now());
+  return { token, grant };
+}
+
+// ---------- Fakes: the company DO, R2, Resend, Stripe ----------
+
+const destroyed: string[] = [];
+const notes: { company: string; text: string }[] = [];
+const forgotten: { company: string; email: string }[] = [];
+const COMPANY_DO = {
+  idFromName: (n: string) => n,
+  get: (id: string) => ({
+    accountExport: async (budget: number) => ({
+      documents: [{ id: "d1", title: "Plan", chars: 5, created_at: nowIso, content: budget > 0 ? "hello" : null }],
+      emails: [{ id: "e1", subject: "Hi", from_addr: "a@example.com", to_addr: "acme@openpolsia.app", origin: "external", created_at: nowIso }],
+      cards: [],
+      secretNames: ["STRIPE_KEY"],
+      listSubscribers: 3
+    }),
+    teamNote: async (text: string) => void notes.push({ company: id, text }),
+    forgetPerson: async (email: string) => (forgotten.push({ company: id, email }), 1),
+    mcpAccountNote: async () => {},
+    appWalletFinal: async () => ({ ok: true }),
+    mcpTools: async () => [],
+    fetch: async (req: Request) => {
+      if (new URL(req.url).pathname === "/destroy") destroyed.push(id);
+      return Response.json({ ok: true });
+    }
+  })
+};
+
+const r2 = new Map<string, string>();
+const FILES = {
+  put: async (key: string, value: string) => void r2.set(key, String(value)),
+  get: async (key: string) => (r2.has(key) ? { body: r2.get(key)!, size: r2.get(key)!.length } : null),
+  delete: async (keys: string | string[]) => {
+    for (const k of Array.isArray(keys) ? keys : [keys]) r2.delete(k);
+  },
+  list: async (o: { prefix?: string } = {}) => ({ objects: [...r2.keys()].filter((k) => k.startsWith(o.prefix || "")).map((key) => ({ key, size: r2.get(key)!.length })), truncated: false })
+};
+
+const mails: { to: string; subject: string; text: string }[] = [];
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url === "https://api.resend.com/emails") {
+    const b = JSON.parse(String(init?.body));
+    mails.push({ to: b.to[0], subject: b.subject, text: b.text || b.html || "" });
+    return Response.json({ id: "em_" + mails.length });
+  }
+  throw new Error("no network in checks: " + url);
+}) as typeof fetch;
+
+const stripe = { endPlan: [] as string[], endPlanFails: false, refunds: [] as { pi: string; cents: number; key: string }[], payments: {} as Record<string, { received: number; refunded: number }> };
+accountStripe.endPlan = async (_env, customer) => {
+  if (stripe.endPlanFails) throw new Error("Stripe: down");
+  stripe.endPlan.push(customer);
+  return "ends 2027-01-08";
+};
+accountStripe.invoices = async () => [{ number: "INV-1", total: 50, hostedInvoiceUrl: "https://invoice.stripe.com/i/x" }];
+accountStripe.walletPayment = async (_env, pi) => stripe.payments[pi] ?? { received: 0, refunded: 0 };
+accountStripe.refund = async (_env, pi, cents, key) => {
+  stripe.refunds.push({ pi, cents, key });
+  return "re_" + stripe.refunds.length;
+};
+
+const env: any = {
+  DB,
+  COMPANY_DO,
+  FILES,
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: SECRET,
+  GOOGLE_CLIENT_ID: "google-client",
+  GOOGLE_CLIENT_SECRET: "google-secret",
+  RESEND_API_KEY: "re_test",
+  STRIPE_SECRET_KEY: "sk_test_platform",
+  ADMIN_EMAILS: "boss@example.com"
+};
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+async function call(input: string, init: RequestInit = {}): Promise<Response> {
+  const req = new Request(input, { redirect: "manual", ...init });
+  if (!req.headers.has("cf-connecting-ip")) req.headers.set("cf-connecting-ip", "203.0.113.9");
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.all(pending.splice(0).map((p) => Promise.resolve(p).catch(() => {})));
+  return res;
+}
+let rpcId = 1;
+async function tool(token: string, name: string, args: Record<string, unknown> = {}) {
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_min:%'`).run();
+  const res = await call(ORIGIN + "/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } })
+  });
+  const r: any = await res.json();
+  assert.ok(r.result, JSON.stringify(r));
+  return { isError: !!r.result.isError, text: r.result.content[0].text as string, data: JSON.parse(r.result.content[0].text) };
+}
+const form = (cookie: string | null, body: string, site = "same-origin") => ({
+  method: "POST",
+  headers: { ...(cookie ? { cookie } : {}), "sec-fetch-site": site, "content-type": "application/x-www-form-urlencoded" },
+  body
+});
+const linkIn = (text: string, path: string) => (text.match(new RegExp(`https://[a-z.]+${path}op[a-z]{2}_[A-Za-z0-9_-]{43}`)) || [])[0];
+const lastMailTo = (to: string) => [...mails].reverse().find((m) => m.to === to)!;
+
+// ---------- The people ----------
+
+addUser("u1", "olive@example.com", "Olive");
+addUser("u2", "dave@example.com", "Dave");
+addUser("u3", "boss@example.com", "Boss");
+addCompany("c1", "u1", "Acme", "acme");
+addCompany("c2", "u1", "Beta", "beta");
+addCompany("c3", "u2", "Dave Co", "dave-co");
+run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c3', 'u1', 'member', 'u2', ?)`, nowIso);
+run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', 'u2', 'admin', 'u1', ?)`, nowIso);
+run(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_1', 'h1', 'c3', 'olive@example.com', 'admin', 'u2', ?, ?)`, nowIso, Date.now() + 86400_000);
+run(`INSERT INTO user_billing (user_id, subscription_status, stripe_customer_id, subscribed_company_count) VALUES ('u1', 'active', 'cus_olive', 2)`);
+run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u1', 'olive@example.com', 'Claude', 'writeFile', 'x', 1)`, nowIso);
+run(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', 'email', 'trig_1', 'SEALED-ROUTINE-TOKEN', ?, ?)`, nowIso, nowIso);
+run(`INSERT INTO phone_account (company_id, user_id, account_sid, auth_token_sealed, key_secret_sealed, status, created_at, updated_at) VALUES ('c1', 'u1', 'ACx', 'SEALED-AUTH', 'SEALED-KEY', 'closed', ?, ?)`, nowIso, nowIso);
+// The wallet: two top-ups ($20 and $30, the newest with VAT: $36.30 paid), a $5 credit we gave, $12 spent
+run(`INSERT INTO wallet (user_id, auto_on, payment_method_id, card_label, created_at, updated_at) VALUES ('u1', 1, 'pm_1', 'visa 4242', ?, ?)`, nowIso, nowIso);
+run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 20000000, 'pi:pi_old', 'pi_old', ?)`, nowIso);
+run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 30000000, 'pi:pi_new', 'pi_new', ?)`, nowIso);
+run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, note, actor, created_at) VALUES ('u1', 'adjustment', 5000000, 'adj:1', 'goodwill', 'admin', ?)`, nowIso);
+run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, created_at) VALUES ('u1', 'spend', -12000000, 'c1', 'spend:c1:x', ?)`, nowIso);
+stripe.payments.pi_new = { received: 3630, refunded: 0 };
+stripe.payments.pi_old = { received: 2000, refunded: 0 };
+
+const olive = connect("u1");
+const dave = connect("u2");
+run(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'c1', ?, 'Claude', 'writeFile', '{"path":"x"}', 1, 5)`, nowIso, olive.grant);
+
+// ---------- The tools ----------
+
+await test("the tools: account tools of the caller's own account, with titles and hints", () => {
+  for (const n of ["exportAccount", "deleteAccount"]) {
+    assert.ok(ACCOUNT_TOOL_NAMES.includes(n), n);
+    assert.equal(TOOL_ROLES[n], "self");
+    assert.ok(TOOL_META[n]?.title);
+  }
+  assert.equal(TOOL_META.deleteAccount.annotations.destructiveHint, true);
+});
+
+// ---------- The export ----------
+
+let exportLink = "";
+let oliveCookie = "";
+await test("exportAccount: the link goes only to the founder's own email, never in the answer", async () => {
+  const r = await tool(olive.token, "exportAccount");
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.emailed, "olive@example.com");
+  assert.doesNotMatch(r.text, /opex_|\/account\/export\//, "no link for the agent");
+  const m = lastMailTo("olive@example.com");
+  assert.match(m.subject, /data export/);
+  exportLink = linkIn(m.text, "/account/export/");
+  assert.ok(exportLink, m.text);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_export WHERE user_id = 'u1'`)[0].n, 1);
+  assert.equal(q(`SELECT token_hash FROM account_export`)[0].token_hash.includes("opex_"), false, "only the hash is stored");
+});
+
+await test("the file: only signed in as that account; the account, own companies with their data, memberships, wallet, calls; no secrets", async () => {
+  const out = await call(exportLink);
+  assert.equal(out.status, 302, "signed out: on to Google sign-in, the link alone isn't enough");
+  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  const daves = await call(exportLink, { headers: { cookie: await sessionCookie("u2") } });
+  assert.equal(daves.status, 410, "another account");
+  assert.equal(q(`SELECT downloads FROM account_export`)[0].downloads, 0, "not counted");
+  oliveCookie = await sessionCookie("u1");
+  const res = await call(exportLink, { headers: { cookie: oliveCookie } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-disposition") || "", /^attachment; filename="account-export-\d{4}-\d{2}-\d{2}\.json"$/);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  const text = await res.text();
+  const f = JSON.parse(text);
+  assert.equal(f.format, "openpolsia-account-export");
+  assert.equal(f.account.user.email, "olive@example.com");
+  assert.deepEqual(f.companies.map((c: any) => c.company.name).sort(), ["Acme", "Beta"]);
+  const acme = f.companies.find((c: any) => c.company.id === "c1");
+  assert.equal(acme.documents[0].content, "hello");
+  assert.equal(acme.emails[0].subject, "Hi");
+  assert.equal(acme.emails[0].body, undefined, "no email bodies");
+  assert.deepEqual(acme.members.map((m: any) => m.email), ["dave@example.com"]);
+  assert.equal(acme.routines[0].trigger_id, "trig_1");
+  assert.equal(acme.phone.account[0].account_sid, "ACx");
+  assert.deepEqual(f.memberships.map((m: any) => m.company), ["Dave Co"]);
+  assert.equal(f.companies.some((c: any) => c.company.id === "c3"), false, "not others' companies' data");
+  assert.equal(f.wallet.ledger.length, 4);
+  assert.equal(f.wallet.settings[0].payment_method_id, undefined);
+  assert.equal(f.toolCalls[0].tool, "writeFile");
+  assert.equal(f.invoices[0].number, "INV-1");
+  assert.equal(f.account.sessions.length, 0);
+  for (const s of ["SEALED-ROUTINE-TOKEN", "SEALED-AUTH", "SEALED-KEY", "token_hash", "token_enc", "opat_", "accessToken"]) assert.ok(!text.includes(s), `no ${s}`);
+});
+
+await test("the download link: a wrong or expired token, and at most a few downloads", async () => {
+  assert.equal((await call(ORIGIN + "/account/export/opex_" + "A".repeat(43), { headers: { cookie: oliveCookie } })).status, 410);
+  assert.equal((await call(ORIGIN + "/account/export/nope", { headers: { cookie: oliveCookie } })).status, 404);
+  assert.equal((await call(exportLink, { method: "POST" })).status, 405, "GET only");
+  const mine = { headers: { cookie: oliveCookie } };
+  for (let i = 1; i < EXPORT_DOWNLOADS; i++) assert.equal((await call(exportLink, mine)).status, 200);
+  assert.equal((await call(exportLink, mine)).status, 410, "used too often");
+  run(`UPDATE account_export SET downloads = 0, expires_at = ?`, Date.now() - 1);
+  assert.equal((await call(exportLink, mine)).status, 410, "expired");
+  run(`UPDATE account_export SET expires_at = ?`, Date.now() + 86400_000);
+});
+
+await test("exports a day: limited", async () => {
+  for (let i = 1; i < EXPORTS_PER_DAY; i++) assert.equal((await tool(olive.token, "exportAccount")).isError, false);
+  const r = await tool(olive.token, "exportAccount");
+  assert.equal(r.isError, true);
+  assert.match(r.data.error, /exports a day/);
+});
+
+await test("the dashboard's buttons: signed in, same-origin only", async () => {
+  assert.equal((await call(ORIGIN + "/api/account/export", { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 401);
+  const cookie = await sessionCookie("u2");
+  assert.equal((await call(ORIGIN + "/api/account/export", { method: "POST", headers: { cookie, "sec-fetch-site": "cross-site" } })).status, 403);
+  const res = await call(ORIGIN + "/api/account/export", { method: "POST", headers: { cookie, "sec-fetch-site": "same-origin" } });
+  assert.equal(res.status, 200);
+  const j: any = await res.json();
+  assert.deepEqual(j, { ok: true, email: "dave@example.com" });
+  assert.ok(linkIn(lastMailTo("dave@example.com").text, "/account/export/"));
+});
+
+// ---------- The deletion ----------
+
+await test("deleteAccount: the confirm link only by email; blockers in the answer and on the page", async () => {
+  run(`INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, created_at, updated_at) VALUES ('ac1', 'c1', 'u1', 'google', 'Spring', 'active', '{}', 'h', 1000, 10000, 1000, ?, ?)`, nowIso, nowIso);
+  const r = await tool(olive.token, "deleteAccount");
+  assert.equal(r.isError, false, r.text);
+  assert.doesNotMatch(r.text, /opad_|\/account\/delete\//, "no link for the agent");
+  assert.equal(r.data.blockers.length, 1);
+  assert.match(r.data.blockers[0], /Acme: 1 ad campaign is still running/);
+  const link = linkIn(lastMailTo("olive@example.com").text, "/account/delete/");
+  assert.ok(link);
+  oliveCookie = await sessionCookie("u1");
+  const page = await (await call(link, { headers: { cookie: oliveCookie } })).text();
+  assert.match(page, /Not yet:/);
+  assert.doesNotMatch(page, /<form/, "no Delete while blocked");
+  const post = await call(link, form(oliveCookie, "confirm=olive%40example.com"));
+  assert.equal(post.status, 409);
+  assert.ok(q(`SELECT id FROM "user" WHERE id = 'u1'`).length, "nothing deleted");
+  run(`UPDATE ad_campaign SET status = 'closed'`);
+});
+
+let deleteLink = "";
+await test("the page: signed in as that account only; what goes; a wrong address keeps the link; another site's post is refused", async () => {
+  await tool(olive.token, "deleteAccount");
+  deleteLink = linkIn(lastMailTo("olive@example.com").text, "/account/delete/");
+  const out = await call(deleteLink);
+  assert.equal(out.status, 302, "signed out: on to Google sign-in");
+  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  assert.equal((await call(deleteLink, form(null, "confirm=olive%40example.com"))).status, 401, "the link alone deletes nothing");
+  const other = await call(deleteLink, { headers: { cookie: await sessionCookie("u2") } });
+  assert.equal(other.status, 410, "another account's session");
+  assert.doesNotMatch(await other.text(), /olive/);
+  assert.equal((await call(deleteLink, form(await sessionCookie("u2"), "confirm=olive%40example.com"))).status, 410);
+  const page = await (await call(deleteLink, { headers: { cookie: oliveCookie } })).text();
+  assert.match(page, /Your 2 companies and everything in them: Acme, Beta/);
+  assert.match(page, /Your place in Dave Co/);
+  assert.match(page, /Unused wallet credit you bought \(now \$38\.00\) goes back to your card/, "the $5 we gave (unspent: the newest credit) isn't paid out");
+  assert.match(page, /<form method="post"/);
+  const wrong = await call(deleteLink, form(oliveCookie, "confirm=dave%40example.com"));
+  assert.equal(wrong.status, 400);
+  assert.match(await wrong.text(), /That isn't your email address/);
+  assert.equal((await call(deleteLink, form(oliveCookie, "confirm=olive%40example.com", "cross-site"))).status, 403);
+  assert.equal((await call(deleteLink, { headers: { cookie: oliveCookie } })).status, 200, "still usable");
+  assert.ok(q(`SELECT id FROM "user" WHERE id = 'u1'`).length, "nothing deleted");
+});
+
+await test("Stripe refusing on the first run: nothing deleted, the link works again", async () => {
+  stripe.endPlanFails = true;
+  const res = await call(deleteLink, form(oliveCookie, "confirm=Olive%40Example.com"));
+  stripe.endPlanFails = false;
+  assert.equal(res.status, 409);
+  assert.match(await res.text(), /nothing was deleted/i);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM account_deletion`)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'u1'`)[0].n, 2);
+  assert.equal((await call(deleteLink, { headers: { cookie: oliveCookie } })).status, 200);
+});
+
+await test("the click: plan ended, companies deleted, teams left, connections and the user gone, a log without the address", async () => {
+  const cookie = oliveCookie;
+  const exportKeys = q(`SELECT r2_key FROM account_export WHERE user_id = 'u1'`).map((r) => r.r2_key);
+  assert.ok(exportKeys.length && exportKeys.every((k) => r2.has(k)));
+  // A file whose row is gone (an earlier R2 failure) goes too: the whole prefix
+  const orphan = (await exportPrefix("u1")) + "orphan.json";
+  r2.set(orphan, "{}");
+  run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u2', 'dave@example.com', 'Claude', 'members', '{"action":"invite","email":"olive@example.com"}', 1)`, nowIso);
+  // Another address that ends in hers, another case, and a company she wasn't in
+  run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'c3', 'mcp', 'u2', 'dave@example.com', 'Claude', 'sendMail', 'to jolive@example.com, cc OLIVE@example.com', 1)`, nowIso);
+  run(`INSERT INTO company_audit (at, company_id, actor_kind, actor_id, actor_label, via, action, detail, ok) VALUES (?, 'cz', 'mcp', 'u9', 'zed@example.com', 'Claude', 'sendMail', 'to olive@example.com', 1)`, nowIso);
+  run(`INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, at, updated_at) VALUES ('n1', 'u1', 'olive@example.com', 'openpolsia', 'a', 'delivered', ?, ?)`, nowIso, nowIso);
+  run(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u1', 'tv1', 'accepted', 'consent', ?)`, nowIso);
+  const res = await call(deleteLink, form(cookie, "confirm=+olive%40example.com+"));
+  const html = await res.text();
+  assert.equal(res.status, 200, html);
+  assert.match(html, /Account deleted/);
+  assert.ok(res.headers.getSetCookie().some((c) => /^__Secure-better-auth\.session_token=;.*Max-Age=0/.test(c)), "signed out");
+  assert.deepEqual(stripe.endPlan, ["cus_olive"]);
+  assert.deepEqual(destroyed.sort(), ["c1", "c2"]);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = 'u1'`)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u1'`)[0].n, 0, "left Dave Co");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c1'`)[0].n, 0, "Acme's team gone with it");
+  assert.ok(notes.some((n) => n.company === "c3" && n.text === "Someone left the company: they deleted their account."));
+  assert.deepEqual(forgotten, [{ company: "c3", email: "olive@example.com" }], "their cards there name them no more");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_invite WHERE email = 'olive@example.com'`)[0].n, 0);
+  for (const t of [`"user" WHERE id = 'u1'`, `"session" WHERE "userId" = 'u1'`, `"account" WHERE "userId" = 'u1'`, `mcp_grant WHERE user_id = 'u1'`, `mcp_call WHERE grant_id = '${olive.grant}'`, `wallet WHERE user_id = 'u1'`, `account_export WHERE user_id = 'u1'`, `account_delete_link WHERE user_id = 'u1'`]) {
+    assert.equal(q(`SELECT COUNT(*) AS n FROM ${t}`)[0].n, 0, t);
+  }
+  assert.ok(exportKeys.every((k) => !r2.has(k)), "the export files gone");
+  assert.equal(r2.has(orphan), false, "and any other file under their prefix");
+  assert.equal(q(`SELECT actor_label FROM company_audit WHERE company_id = 'c3' AND actor_id = 'u1'`)[0].actor_label, "deleted account");
+  assert.deepEqual(
+    q(`SELECT detail FROM company_audit WHERE company_id = 'c3' AND actor_id = 'u2' ORDER BY id`).map((r) => r.detail),
+    ['{"action":"invite","email":"deleted account"}', "to jolive@example.com, cc deleted account"],
+    "named in that company's entries no more; another address left as it is"
+  );
+  assert.equal(q(`SELECT detail FROM company_audit WHERE company_id = 'cz'`)[0].detail, "to olive@example.com", "a company she wasn't in: untouched");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = 'u1'`)[0].n, 4, "bookkeeping kept");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM user_billing WHERE user_id = 'u1'`)[0].n, 1);
+  assert.equal(q(`SELECT email FROM notice_send WHERE user_id = 'u1'`)[0].email, "deleted account", "the notice's record stays, without the address");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM user_terms WHERE user_id = 'u1'`)[0].n, 1, "which terms they accepted stays");
+  const log = q(`SELECT * FROM account_deletion WHERE user_id = 'u1'`)[0];
+  assert.ok(log.done_at);
+  assert.equal(log.companies, 2);
+  assert.equal(log.teams, 1);
+  assert.equal(log.plan, "ends 2027-01-08");
+  assert.ok(Date.parse(log.wallet_refund_after) > Date.now() + WALLET_REFUND_DELAY_MS - 60_000);
+  assert.ok(!JSON.stringify(log).includes("olive"), "no address in the log");
+  const bye = lastMailTo("olive@example.com");
+  assert.match(bye.subject, /account was deleted/);
+  assert.match(bye.text, /\(\$38\.00\) goes back to your card/);
+  assert.equal((await tool(olive.token, "whoami").catch(() => ({ isError: true }))).isError, true, "the agent is out");
+  assert.equal((await call(deleteLink, form(cookie, "confirm=olive%40example.com"))).status, 401, "signed out: the session went with the account");
+  assert.equal(q(`SELECT used_at FROM account_delete_link`).length, 0, "the link's row went too");
+});
+
+await test("the wallet refund two days later: newest payment first, not credit we gave, VAT's share, once", async () => {
+  assert.equal(await refundClosedWallets(env), 0, "not due yet");
+  const later = Date.now() + WALLET_REFUND_DELAY_MS + 60_000;
+  assert.equal(await refundClosedWallets(env, later), 1);
+  // Balance $43, of which $5 given: $38 back. $30 credit of pi_new (paid $36.30 with VAT), then $8 of pi_old
+  assert.deepEqual(
+    stripe.refunds.map((r) => [r.pi, r.cents]),
+    [
+      ["pi_new", 3630],
+      ["pi_old", 800]
+    ]
+  );
+  assert.ok(stripe.refunds.every((r) => r.key.startsWith("wallet-close:u1:")));
+  assert.equal(q(`SELECT wallet_refund_cents FROM account_deletion WHERE user_id = 'u1'`)[0].wallet_refund_cents, 4430);
+  assert.equal(await refundClosedWallets(env, later + 3600_000), 0, "one try only");
+  assert.equal(stripe.refunds.length, 2);
+});
+
+await test("the refund: credit we gave that was spent doesn't reduce it; a refunded top-up counts less; never past the balance", async () => {
+  // A $10 gift (oldest), spent; then a $50 top-up, $5 of it refunded at Stripe already; $12 spent
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, note, actor, created_at) VALUES ('u5', 'adjustment', 10000000, 'adj:u5', 'goodwill', 'admin', ?)`, nowIso);
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, created_at) VALUES ('u5', 'spend', -10000000, 'cx', 'spend:u5:1', ?)`, nowIso);
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u5', 'topup', 50000000, 'pi:pi_u5', 'pi_u5', ?)`, nowIso);
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u5', 'refund', -5000000, 'refund:ch_u5:500', 'pi_u5', ?)`, nowIso);
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, created_at) VALUES ('u5', 'spend', -12000000, 'cx', 'spend:u5:2', ?)`, nowIso);
+  const plan = await walletRefundPlan(DB, "u5");
+  assert.equal(plan.micros, 33_000_000, "$33: the balance, all of it bought");
+  assert.deepEqual(plan.payments.map((p) => [p.stripe_id, p.micros]), [["pi_u5", 33_000_000]]);
+  // A gift after the top-up is the newest credit: it isn't paid out
+  run(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, note, actor, created_at) VALUES ('u5', 'adjustment', 4000000, 'adj:u5b', 'sorry', 'admin', ?)`, nowIso);
+  assert.equal((await walletRefundPlan(DB, "u5")).micros, 33_000_000, "$37 balance, $4 of it given");
+});
+
+await test("a domain checkout still open blocks; one that ran out doesn't", async () => {
+  addUser("u6", "dom@example.com");
+  addCompany("c6", "u6", "Dom Co", "dom-co");
+  const reg = (id: string, at: string) =>
+    run(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, created_at, updated_at) VALUES (?, ?, 'c6', 'u6', 1, 'checkout', 1000, 1000, 1300, '{}', ?, ?, ?)`,
+      id, id + ".com", at, at, at
+    );
+  reg("old", new Date(Date.now() - 3 * 3600_000).toISOString());
+  assert.deepEqual((await deletionPlan(env, "u6"))!.blockers, []);
+  reg("fresh", nowIso);
+  assert.match((await deletionPlan(env, "u6"))!.blockers.join(" "), /A checkout for fresh\.com is open/);
+});
+
+await test("a run cut off: the hourly cron finishes it", async () => {
+  addUser("u4", "cut@example.com");
+  addCompany("c4", "u4", "Cut Co", "cut-co");
+  run(`INSERT INTO account_deletion (user_id, brand, started_at) VALUES ('u4', 'openpolsia', ?)`, new Date(Date.now() - 3600_000).toISOString());
+  const again = await deleteAccount(env, "u4", () => {});
+  assert.equal(again.ok, false, "a second click while it runs");
+  assert.equal(again.partial, true);
+  assert.equal(await finishAccountDeletions(env, () => {}), 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE id = 'u4'`)[0].n, 0);
+  assert.ok(destroyed.includes("c4"));
+  assert.ok(q(`SELECT done_at FROM account_deletion WHERE user_id = 'u4'`)[0].done_at);
+});
+
+await test("an admin account is blocked; an eval connection can't use the tools", async () => {
+  const boss = connect("u3");
+  const r = await tool(boss.token, "deleteAccount");
+  assert.match(r.data.blockers[0], /admin account/);
+  run(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('openpolsia_eval_free', 'Eval', 'eval-free@evals.openpolsia.invalid', 1, ?, ?)`, nowIso, nowIso);
+  addCompany("ce", "openpolsia_eval_free", "Eval Co", "eval-co");
+  const ev = connect("openpolsia_eval_free", "eval-runner");
+  run(`UPDATE mcp_grant SET company_id = 'ce' WHERE id = ?`, ev.grant);
+  for (const n of ["exportAccount", "deleteAccount"]) {
+    const e = await tool(ev.token, n);
+    assert.equal(e.isError, true, n);
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

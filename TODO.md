@@ -50,7 +50,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] **Newsletter**: optional Turnstile widget (`TURNSTILE_SITE_KEY`, secret `TURNSTILE_SECRET_KEY`); check 20,000 emails a day fits the Resend plan.
 - [ ] **Frontier models in apps**: optional daily spend cap on the gateway; top up the AI Gateway credits before they run out.
 - [ ] **Agent trial**: decide worker apps for trials and a fourth tier ([agent-first-trial.md](research/agent-first-trial.md)). File the Public Suffix List entry ([psl-submission.md](research/psl-submission.md)).
-- [ ] **Legal text**: OK the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits); Claude puts it live with the notice.
+- [ ] **Legal text**: OK the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits; self-serve export and account deletion, live since 8 Dec but the pages still say "email support"); Claude puts it live with the notice.
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, `testRoutineTrigger`; check it has the Firmkit tools.
 - [ ] **Stores, your login needed** (Claude has the values): Gemini Connected Apps form, Perplexity connector form, Meta Muse, ClawHub publish script, Kimi, Rakazo, n8n template. Later: Copilot Studio, awesome-copilot.
 - [ ] **Listings**: check the MCP Bundles page is published; tick "tested in Cline" ([cline#4515](https://github.com/cline/mcp-marketplace/issues/4515)); awesome-claude-code form opens 20 Dec ([distribution-plan.md](research/distribution-plan.md)).
@@ -71,7 +71,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] Later: a sweep for lost disputes whose webhook never came.
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Split `src/capabilities/hosting/apps.ts` (5,000+ lines).
-- [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): account deletion and export (with `user_terms` and `notice_send`); `phone_compliance` and ads rows on company deletion.
+- [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): `phone_compliance` and ads rows on company deletion.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).

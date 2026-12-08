@@ -3,7 +3,8 @@
 // founder. OpenPolsia moved to Claude, the Add to Claude button (the same
 // link as the landing page, public/mcp.html), the connected agents with
 // Revoke (POST /api/mcp/grants/:id/revoke, worker.ts), billing (Stripe's
-// portal, /api/billing/portal) and sign out. The return addresses of Stripe
+// portal, /api/billing/portal), sign out, and the account's export and
+// delete links (emailed: account-routes.ts). The return addresses of Stripe
 // and Cloudflare that still land here get one line (NOTICES), from a fixed
 // list: nothing from the URL is shown.
 import { escapeHtml } from "../types";
@@ -131,6 +132,8 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
     <footer>
       <a id="billing" onclick="billing(this)">Billing</a>
       <a onclick="signOut()">Sign out</a>
+      <a onclick="account(this, '/api/account/export', 'Export emailed')">Export data</a>
+      <a onclick="account(this, '/api/account/delete-link', 'Delete link emailed')">Delete account</a>
       <a href="/pricing">Pricing</a>
       <a href="/docs">Docs</a>
       <a href="/terms">Terms</a>
@@ -158,6 +161,15 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
       fetch('/api/terms/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ version: btn.getAttribute('data-version') }) })
         .then(function(r) { if (r.ok) document.getElementById('terms').remove(); else btn.disabled = false; })
         .catch(function() { btn.disabled = false; });
+    }
+    function account(a, path, done) {
+      if (a.getAttribute('data-busy')) return;
+      a.setAttribute('data-busy', '1');
+      a.textContent = '…';
+      fetch(path, { method: 'POST', credentials: 'include' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) { a.textContent = d && d.ok ? done : (d && d.error) || 'Try again'; })
+        .catch(function() { a.textContent = 'Try again'; a.removeAttribute('data-busy'); });
     }
     function signOut() {
       fetch('/api/auth/sign-out', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: '{}' })

@@ -1941,6 +1941,22 @@ export function socialTools(ctx: ToolContext) {
   };
 }
 
+/** The social accounts a person connected to the company (through their
+ *  own connections) are disconnected when they leave (members remove, an
+ *  account deleted: account.ts): a personal account stays with its person.
+ *  Colleagues' accounts (inviteSocial) stay. */
+export async function disconnectTheirAccounts(env: Env, companyId: string, userId: string): Promise<number> {
+  const { results } = await env.DB.prepare(`SELECT id FROM mcp_grant WHERE user_id = ?`).bind(userId).all<{ id: string }>();
+  const theirs = new Set((results ?? []).map((g) => g.id));
+  let n = 0;
+  for (const row of await companyAccounts(env.DB, companyId)) {
+    const grant = (row as unknown as { grant_id?: string | null }).grant_id;
+    if (row.owner_kind !== "founder" || !grant || !theirs.has(grant)) continue;
+    if (await disconnectAccount(env, env.DB, companyId, row).catch(() => false)) n++;
+  }
+  return n;
+}
+
 /** One account deleted (only the row as read: a reconnect of it at the
  *  same moment stays) and its tokens revoked; false: gone already. */
 export async function disconnectAccount(env: Env | undefined, db: D1Database, companyId: string, row: AccountRow): Promise<boolean> {

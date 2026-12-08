@@ -43,6 +43,7 @@
 import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
 import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
+import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
 import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
@@ -288,6 +289,16 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
     name: "connectionToken",
     description: `For an app or agent platform that can't sign in (OAuth) and only takes a fixed header, e.g. Genspark, Taskade, Vapi, Retell: a one-use link (${TOKEN_LINK_TTL_MS / 60_000} minutes) for the founder. They open it signed in and click Create; the page shows the server URL and the header "Authorization: Bearer <token>" once. The token reaches the founder's whole account for a year, or until revokeConnection. Only when the founder asks for it; never ask for the token in the chat.`,
     inputSchema: { type: "object", properties: { label: { type: "string", description: "The app it is for, e.g. Genspark (1-40 characters)" } }, required: ["label"], additionalProperties: false }
+  },
+  {
+    name: "exportAccount",
+    description: `Email the founder a copy of their account's data (their right of access and portability): one JSON file with the account, its sign-ins, connections and their tool-call log, the plan, invoices, the wallet, and every company they own (settings, domains, team, files list, apps, repos, documents, email metadata, cards, activity, ads, phone). Secrets, tokens and email bodies are left out. The download link goes only to the founder's own email address (never to you) and works ${EXPORT_TTL_MS / 86400_000} days. ${EXPORTS_PER_DAY} a day. Only when the founder asks.`,
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "deleteAccount",
+    description: `When the founder asks to delete their whole account. Nothing is deleted here: we email them a confirm link (only to their own address, never to you; ${ACCOUNT_DELETE_TTL_MS / 60_000} minutes); they open it signed in, type their email address and click Delete. That deletes every company they own as deleteCompany does, takes them out of others' teams, ends the plan at the end of its paid period and refunds unused wallet credit; invoices are kept 7 years. blockers: what stops it now (a running ad campaign, a failed payment): help the founder clear those first. Suggest exportAccount before.`,
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   // The usage wallet (wallet-tools.ts)
   ...WALLET_TOOLS,
@@ -646,6 +657,22 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         label,
         expiresInMinutes: TOKEN_LINK_TTL_MS / 60_000,
         note: `Give the founder this link. They open it signed in and click Create; the page shows the server URL and the header to paste into ${label}. The token is never shown to you. It works ${Math.round(STATIC_TOKEN_TTL_MS / 86400_000)} days, or until revokeConnection.`
+      });
+    }
+
+    case "exportAccount":
+    case "deleteAccount": {
+      // An eval run's connection: its user is internal (no address, evals.ts)
+      if (isEvalGrant(state.grant)) return fail("This is an eval run's connection: it has no account to export or delete.");
+      const r = name === "exportAccount" ? await requestExport(env, userId, state.origin) : await requestDeleteLink(env, userId, state.origin);
+      if (!r.ok) return fail(r.error);
+      if (name === "exportAccount") return answer({ emailed: r.email, expiresInDays: EXPORT_TTL_MS / 86400_000, note: `${r.note} Tell the founder to check their inbox. You never get the link.` });
+      const blockers: string[] = (r as { blockers?: string[] }).blockers ?? [];
+      return answer({
+        emailed: r.email,
+        expiresInMinutes: ACCOUNT_DELETE_TTL_MS / 60_000,
+        blockers,
+        note: `${r.note}${blockers.length ? " Until the blockers are cleared, the page only lists them." : ""} You never get the link.`
       });
     }
 
