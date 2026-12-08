@@ -86,7 +86,7 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP } from "./app-runtime";
+import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP, QUEUE_CLASS } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
 
@@ -135,7 +135,10 @@ export const HOST_LIMITS = {
   budgetMs: 10_000,
   /** A busy lease (the company's limit on objects busy at once) is renewed
    *  when less than this is left */
-  leaseRenewMs: 2_000
+  leaseRenewMs: 2_000,
+  /** A queue's object out of subrequests can't set its own alarm (a
+   *  subrequest): the AppHost sets it this soon */
+  spentAlarmMs: 2_000
 };
 
 /** The usage.ts metrics an object's answer carries (USAGE_HEADER, a call's
@@ -162,7 +165,7 @@ export interface HostControl {
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
-  appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number } | { error: string }>;
+  appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number; free?: number } | { error: string }>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
 }
 
@@ -333,8 +336,14 @@ export class AppHost extends DurableObject<Env> {
    *  until when), and the stop whose facet was closed already */
   private budget: { until: string; at: number } | null = null;
   private budgetClosed = "";
-  /** This object's place among the company's busy objects, until when */
+  /** The facet ran out of subrequests (its answer said spent): restarted
+   *  once idle */
+  private facetSpent = false;
+  /** This object's place among the company's busy objects, until when, and
+   *  how many of those were free then (the facet hears it: a queue grows
+   *  only while enough are free) */
   private leaseUntil = 0;
+  private leasesFree: number | null = null;
   private leasing: Promise<string | null> | null = null;
   /** This object's id is in D1 (app_host_object), checked once per instance */
   private mapped = false;
@@ -472,11 +481,12 @@ export class AppHost extends DurableObject<Env> {
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
       try {
-        out = await facet.__openpolsiaCall(method, args, s.name, this.modeFor(s));
+        out = await facet.__openpolsiaCall(method, args, s.name, this.modeFor(s), this.hostInfo());
       } catch (e) {
         out = { error: String((e as Error)?.message || e).slice(0, 3000) };
       }
       this.count(s, usageOfAnswer(out?.usage));
+      await this.spent(s, out);
       this.queueLines(s, linesOf(out?.logs, `call ${method}`), out?.error ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
@@ -541,17 +551,63 @@ export class AppHost extends DurableObject<Env> {
       await this.host.storage.setAlarm(Date.now() + 60_000);
       return;
     }
+    // A facet out of subrequests that couldn't restart yet: now, when idle
+    if (this.facetSpent && this.active === 0) this.restartSpent();
     this.begin(spec);
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
       if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
-      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec));
+      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec), this.hostInfo());
       this.count(spec, usageOfAnswer(out?.usage));
+      await this.spent(spec, out);
       this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
       if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
     } finally {
       this.end();
+    }
+  }
+
+  /** What the facet hears with each call and alarm (runtime r20 on; older
+   *  runtimes ignore it). */
+  private hostInfo(): { leasesFree?: number } {
+    return this.leasesFree === null ? {} : { leasesFree: this.leasesFree };
+  }
+
+  /** Cloudflare counts a facet's subrequests over its whole life, not per
+   *  call or alarm (measured: an object's 1,001st outgoing call, over any
+   *  number of calls and alarms, throws "Too many subrequests by single
+   *  Worker invocation" until the instance is replaced; a queue stalled
+   *  there every ~900 batches). The runtime (r20 on) marks its answer
+   *  spent when its own code saw Cloudflare's error (never from the app's
+   *  log lines). Unless it holds WebSockets (keep: hibernating or
+   *  ws.accept()ed), the facet restarts once no request, call, alarm or
+   *  cron is in progress (end), never under one.
+   *  A queue's object can't set its alarm then (a subrequest): set here.
+   *  Only RPC calls and alarms are watched, not fetch (serveOne). */
+  private async spent(spec: HostSpec, out: any) {
+    if (out?.spent !== true) return;
+    // keep: it holds WebSockets (a restart would close them)
+    this.facetSpent = out.keep !== true;
+    if (spec.cls !== QUEUE_CLASS) return;
+    try {
+      const at = Date.now() + HOST_LIMITS.spentAlarmMs;
+      const now = await this.host.storage.getAlarm();
+      if (now === null || now === undefined || now > at) await this.host.storage.setAlarm(at);
+    } catch (e) {
+      console.error("app host: alarm not set", String(e).slice(0, 200));
+    }
+  }
+  private restartSpent() {
+    // Not while an app script runs in it (its own time limit ends it):
+    // after it, at the next end
+    if (this.scriptRun) return;
+    this.facetSpent = false;
+    this.startedFrom = null;
+    try {
+      this.host.facets?.abort("obj", new Error("This object made 1,000 subrequests: restarted."));
+    } catch (e) {
+      console.error("app host: restart failed", String(e).slice(0, 200));
     }
   }
 
@@ -834,6 +890,7 @@ export class AppHost extends DurableObject<Env> {
   private end() {
     if (--this.active > 0) return;
     this.active = 0;
+    if (this.facetSpent) this.restartSpent();
     if (this.usageSpec) this.count(this.usageSpec, { do_ms: Math.max(0, Date.now() - this.activeSince) });
     // Idle: what waits goes now (no timer keeps the object billed)
     if (this.pendingLines || Object.keys(this.usage).length) this.flushLater(HOST_LIMITS.usageFlushMs);
@@ -868,6 +925,7 @@ export class AppHost extends DurableObject<Env> {
         .then((r) => {
           if ("error" in r) return r.error;
           this.leaseUntil = Date.now() + r.ms;
+          this.leasesFree = typeof r.free === "number" ? r.free : null;
           return null;
         })
         .catch(() => null)

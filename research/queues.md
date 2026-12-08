@@ -4,9 +4,11 @@
 `[[queues.producers]]` / `[[queues.consumers]]` pair runs here with zero
 code changes, built the way KV namespaces are (app-runtime.ts
 KV_STORE_JS): an internal Durable Object class per app (`__Queue`,
-QUEUE_STORE_JS), one object per queue, an AppHost each, so requests, rows,
-storage, limits, the budget and deletion are the app's like any of its
-objects. Tests: `npm run check:app-queues` (scripts/app-queues-test.ts).
+QUEUE_STORE_JS), one object per queue, spread over more objects (shards)
+under load, an AppHost each, so requests, rows, storage, limits, the budget
+and deletion are the app's like any of its objects. Tests: `npm run
+check:app-queues` (scripts/app-queues-test.ts). Load test:
+`prototypes/queue-bench` (numbers below).
 
 ## What the app sees
 
@@ -21,9 +23,10 @@ objects. Tests: `npm run check:app-queues` (scripts/app-queues-test.ts).
   and the app's normal env; `ctx.waitUntil` work is awaited.
 - Settings from `[[queues.consumers]]`: `max_batch_size` (default 10, max
   100), `max_batch_timeout` (default 5 s, max 60 s), `max_retries` (default
-  3, max 100), `dead_letter_queue`, `retry_delay`, `max_concurrency` (taken
-  as 1: one delivery at a time per queue). A pull consumer
-  (`type = "http_pull"`) isn't set up (a deploy note).
+  3, max 100), `dead_letter_queue`, `retry_delay`, `max_concurrency` (1 to
+  250 as on Cloudflare: the most objects the queue spreads over, at most
+  32; default 8). A pull consumer (`type = "http_pull"`) isn't set up (a
+  deploy note).
 - deployApp lists each producer under `config.env` and each consumer's
   settings under `config.queues`.
 
@@ -71,6 +74,58 @@ objects. Tests: `npm run check:app-queues` (scripts/app-queues-test.ts).
 5. A queue whose code has no handler logs that and tries again hourly; a
    message older than 4 days is deleted with a log line.
 
+## Shards (auto-scaling)
+
+Measured on production (December 2026, below), one queue object delivers
+about 250 messages a second at batch 10 and 2,000 at batch 100 (one
+delivery at a time, ~40 ms of bookkeeping per batch: the lease, its
+`storage.sync()`, the deletes, the alarm), and takes ~16,000 sends a second
+(the write rate, 3 rows per message). Cloudflare Queues does ~5,000 a
+second per queue with up to 250 consumers. So a queue spreads:
+
+1. Every queue starts at width 1: its first object (shard 0) is named by
+   the queue, as before, so a queue stored before shards keeps its
+   messages and works unchanged.
+2. Shard 0 keeps the width (table `qmeta`) and says it in every answer to
+   a send. Producers keep it 10 s per isolate (one send then asks shard 0
+   again) and send each batch to a random shard below it: `jobs`,
+   `jobs#1`, ... `jobs#<width-1>` (object names allow `#<n>` for this).
+   A send a shard refuses before storing it (busy, the company's busy
+   objects or object limit, the budget, the write rate) goes to shard 0.
+   Once stored, nothing fails the send (an alarm that can't be set is
+   logged and set by the next send or alarm), so a fallback never stores
+   a message twice.
+3. After each alarm a shard checks whether it is behind: 2 batches ready,
+   or its oldest ready message waited 5 s past its batch timeout. Behind
+   for longer than the batch timeout, it tells shard 0 (`grow`, at most
+   every 5 s), with whether new messages came in meanwhile. Shard 0
+   doubles the width only then (more objects only help new messages: a
+   burst already stored drains where it is), at most every 10 s (what
+   producers need to notice), up to `max_concurrency` (at most 32) or 8.
+   Each busy shard takes one of the company's 200 busy objects, so the
+   width doesn't grow while fewer than 50 of those are free (the AppHost
+   passes the count from its lease to the object with each call).
+4. With no shard behind for 3 minutes, shard 0 halves the width (one step
+   per 3 minutes). Shards past the width get no new messages once
+   producers notice (10 s), deliver what they hold, and sit idle (an idle
+   object costs nothing).
+5. Each shard has its own messages, lease, retries, 4 days' retention and
+   size limits; its dead letters go through the same send path to the
+   dead-letter queue's shards. Logs name the shard: `queue jobs (shard 3):
+   ...`; `batch.queue` stays the queue's name.
+6. Shards are runtime r20: a version deployed before stays one object
+   until it is deployed again or upgraded (opadmin.sh runtime-upgrade).
+   An older runtime delivers only shard 0, so promoteApp and rollbackApp
+   refuse to put a version on r19 or before live while a live queue
+   spreads over more than one object (its width above 1, or changed in
+   the last 10 s while producers may still use the old one) or any live
+   shard past the first holds messages; every shard is checked and the
+   refusal names them (deployApp always gives the current runtime).
+7. Deleting the app deletes every shard (they are the app's objects in
+   `app_object`, swept like any other). Backlog per shard: queryAppDb
+   className `__Queue`, objectName `jobs`, `jobs#1`, ...; the width:
+   `SELECT width FROM qmeta` on `jobs`.
+
 Producer and consumer are in the same app. A queue produced by one app and
 consumed by another is the service-binding problem (below): deploy says
 "no consumer here" / "nothing in this app sends to it" as notes, and the
@@ -108,8 +163,28 @@ messages wait (4 days).
   count); each queue is one of the company's objects (APP_OBJECT_LIMITS:
   10,000 on the paid plan, none besides App "main" on the free plan, where
   worker apps don't run anyway).
-- Throughput: one object per queue (~1,000 requests a second) and its write
-  rate (ROWS_PER_SECOND); one delivery at a time per queue.
+- Throughput: per object, one delivery at a time and its write rate
+  (ROWS_PER_SECOND 50,000: ~16,000 messages sent a second); up to 8
+  objects per queue (shards; max_concurrency up to 32), and the company's
+  200 objects busy at once (BUSY_OBJECTS_MAX) for all its apps, 50 of them
+  kept free from queue growth.
+- Subrequests: Cloudflare counts a sandbox object's outgoing calls over
+  the instance's whole life, not per call or alarm (measured: the 1,001st,
+  across any number of calls and alarms, throws "Too many subrequests by
+  single Worker invocation" until the instance is replaced). A queue
+  stalled there every ~900 batches (one call by the handler, one alarm set
+  per 10 batches) for ~30 s, and its batch counted as a failed attempt.
+  Now (r20) the object's answer says `spent` when its own code saw that
+  error (not the app's log lines); the AppHost restarts it once no
+  request, call, alarm or cron is in progress and it holds no WebSockets
+  (hibernating or `ws.accept()`ed), and for a queue sets its alarm 2 s
+  later (the object can't: setAlarm is a subrequest). The batch that ran
+  out isn't an attempt when the instance had delivered before; in a fresh
+  instance it is, so a handler that needs over 1,000 calls per batch
+  reaches max_retries and the dead-letter queue. A spent queue object
+  delivers nothing more until it restarts (its alarms return at once), so
+  a restart that waits for idle never costs healthy messages attempts.
+  Only RPC calls and alarms are watched, not fetch.
 - Backlog: a queue's object is limited like any object (10 GB), and while
   the company's objects are full sends throw (deliveries go on). A queue
   object over the soft limit still runs its alarm (other objects' alarms
@@ -127,18 +202,43 @@ rows deleted, plus per batch the alarm (a request), its lease row and the
 alarm set, and the object's busy time and storage, all counted by the
 existing AppHost and wrapper meters. The consumer's run counts as the
 alarm's request plus the handler's own work. So about $4 per million
-messages sent and consumed, versus Cloudflare's $1.20 (3 ops): more per
+messages sent and consumed (measured: $0.79 for ~245,000 messages, about
+3.3 rows written each), versus Cloudflare's $1.20 (3 ops): more per
 message, but no new metric, the same budget stop, and no per-account queue
 to create or clean up. Batching rows (one row per `sendBatch`) would bring
 it closer to Cloudflare's price if that matters.
 
 ## Left
 
-- A live smoke test on a moved worker (TODO.md).
+- A live smoke test on a moved worker (TODO.md); the shard curve after
+  deploy: `prototypes/queue-bench/run.sh`.
 - A queue shared by two apps (needs service bindings, below).
 - A view of a queue's backlog in the dashboard. Today queryAppDb reads it
   (className "__Queue", objectName the queue: `SELECT COUNT(*) FROM msg`;
   deployApp's note says so); appLogs and appUsage show deliveries and cost.
+
+## Load test (production, 8 December 2026, before shards)
+
+`prototypes/queue-bench`: an app with four queues; `/send` sends n
+messages with `sendBatch` of 100 (p at once) from inside one request, the
+consumer records per-second counts and latency (enqueue time in the body
+to the handler's start) in a Durable Object; the handler is empty or waits
+50 ms, and records each batch with one call. "100k" ran as 8-10 parallel
+requests; past ~16,000 sends a second the object refuses ("writes too
+fast"), so 54-78% of those arrived.
+
+| batch / timeout, handler | sent | send rate /s | delivery /s (steady) | p50 / p95 latency | trouble |
+|---|---|---|---|---|---|
+| 10 / 5 s, empty | 10k | 5,400 | 250 (118 overall) | 22 s / 84 s | stalled at 908 batches (subrequests), 10 delivered twice |
+| 10 / 5 s, empty | 77.6k of 100k | 15,500 | 250 (130 overall) | 320 s / 567 s | 22.4k sends refused; ~8 stalls; 20 twice |
+| 10 / 5 s, 50 ms | 10k | 4,800 | 100 (72 overall) | 52 s / 136 s | one stall |
+| 100 / 1 s, empty | 10k | 12,100 | 2,000 | 3.6 s / 5.8 s | none |
+| 100 / 1 s, empty | 70.9k of 100k | 13,500 | 2,000 (1,830) | 22 s / 36 s | 29.1k sends refused |
+| 100 / 1 s, 50 ms | 10k | 5,000 | 1,000 | 6.4 s / 10.4 s | none |
+| 100 / 1 s, 50 ms | 54.1k of 100k | 15,000 | 1,000 | 27 s / 52 s | 45.9k sends refused |
+
+Cost: $0.79 of app usage for the whole run (793k rows written). Latency is
+the backlog's drain time: one object delivers one batch at a time.
 
 ## Service bindings (3 workers)
 

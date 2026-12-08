@@ -1,0 +1,35 @@
+main = "index.js"
+
+[[durable_objects.bindings]]
+name = "STATS"
+class_name = "Stats"
+
+[[queues.producers]]
+binding = "Q10"
+queue = "q10"
+[[queues.producers]]
+binding = "Q10S"
+queue = "q10s"
+[[queues.producers]]
+binding = "Q100"
+queue = "q100"
+[[queues.producers]]
+binding = "Q100S"
+queue = "q100s"
+
+[[queues.consumers]]
+queue = "q10"
+max_batch_size = 10
+max_batch_timeout = 5
+[[queues.consumers]]
+queue = "q10s"
+max_batch_size = 10
+max_batch_timeout = 5
+[[queues.consumers]]
+queue = "q100"
+max_batch_size = 100
+max_batch_timeout = 1
+[[queues.consumers]]
+queue = "q100s"
+max_batch_size = 100
+max_batch_timeout = 1
