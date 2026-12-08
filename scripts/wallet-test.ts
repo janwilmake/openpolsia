@@ -714,7 +714,7 @@ await test("tools: the four account tools, hidden from ChatGPT, each with a titl
     assert.ok(CHATGPT_HIDDEN_TOOLS.includes(n), `${n} hidden from ChatGPT`);
     assert.ok(TOOL_META[n]?.title, `${n} has a title`);
   }
-  assert.equal(TOOL_META.wallet.annotations.readOnlyHint, true);
+  assert.equal(TOOL_META.wallet.annotations.readOnlyHint, false, "its monthlyTopUp lowers, pauses or stops the top-up");
   const { db, d1 } = freshDb();
   const { env } = envOf(d1);
   reconciledNow(db);

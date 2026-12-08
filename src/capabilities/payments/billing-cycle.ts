@@ -20,7 +20,9 @@
 // Only while pricing v3 is on: before it nothing here runs.
 import { LIFECYCLE, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
-import { allowanceOf } from "./wallet";
+import { allowanceOf, expiringView } from "./wallet";
+import { monthlyView } from "./monthly-topup";
+import { expiringSoon, expiryRule, lotsOf } from "./credit-lots";
 import { CARD_HOW, autoChargeOf } from "../../platform/pricing";
 import { builderEarned, prevMonth, monthRange } from "./builder-share";
 import { reserveDailyCap } from "../../platform/caps";
@@ -171,7 +173,41 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
   }
   // The statement for last month, from the 2nd
   if (new Date(now).getUTCDate() >= 2) sent += await statements(env, prevMonth(now), now, pay, limit);
+  sent += await expiryNotices(env, now, pay, limit);
   return { sent };
+}
+
+/** Credit that expires within 30 days (credit-lots.ts): one email per
+ *  account and month of the first such date, at least a dollar. */
+export async function expiryNotices(env: NoticeEnv, now: number, pay: string, limit = 300): Promise<number> {
+  const rule = expiryRule(env, now);
+  const d = new Date(now);
+  // Lots counted from before this expire within 30 days (or did)
+  const cutoff = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - rule.validMonths, d.getUTCDate() + 31)).toISOString();
+  if (rule.floor && rule.floor >= cutoff) return 0;
+  const users =
+    (
+      await env.DB.prepare(
+        `SELECT user_id FROM wallet_ledger GROUP BY user_id
+          HAVING SUM(amount_micros) >= 1000000 AND MIN(CASE WHEN amount_micros > 0 THEN created_at END) < ? LIMIT ?`
+      )
+        .bind(cutoff, limit)
+        .all<{ user_id: string }>()
+        .catch(() => null)
+    )?.results ?? [];
+  let sent = 0;
+  for (const u of users) {
+    const soon = expiringSoon(await lotsOf(env.DB, u.user_id, rule), now);
+    if (soon.micros < 1_000_000 || !soon.first) continue;
+    if (!(await claim(env.DB, u.user_id, "expiry", soon.first.slice(0, 7), now))) continue;
+    const usd = `$${(Math.floor(soon.micros / 10_000) / 100).toFixed(2)}`;
+    const lines = [
+      `${usd} of your usage credit expires on ${soon.first.slice(0, 10)}: credit is valid ${rule.validMonths} months, and the oldest is used first.`,
+      `Your apps, phone and AI use it until then. Your wallet and monthly top-up: ${pay}`
+    ];
+    if (await mail(env, u.user_id, `${usd} of your credit expires on ${soon.first.slice(0, 10)}`, lines, `billing-expiry-${u.user_id}-${soon.first.slice(0, 7)}`)) sent++;
+  }
+  return sent;
 }
 
 /** Last month's statement per account: cost per company, builder share, net. */
@@ -248,7 +284,15 @@ export async function walletSpendCents(db: D1Database, userId: string, now = Dat
  *  auto-recharge, both limits, this month's spend), the free allowance,
  *  and the lifecycle's notes. For the owner only. */
 export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
-  const [auto, limits, allowance, state] = await Promise.all([autoChargeOf(env.DB, userId), spendLimits(env.DB, userId), allowanceOf(env.DB, userId), billingState(env, userId)]);
+  const origin = billingUrl.replace(/\/billing.*$/, "");
+  const [auto, limits, allowance, state, monthly, expiring] = await Promise.all([
+    autoChargeOf(env.DB, userId),
+    spendLimits(env.DB, userId),
+    allowanceOf(env.DB, userId),
+    billingState(env, userId),
+    monthlyView(env.DB, userId, origin).catch(() => null),
+    expiringView(env.DB, userId, env).catch(() => null)
+  ]);
   return {
     autoCharge: {
       ready: auto.ready,
@@ -262,6 +306,8 @@ export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRI
         : { next: `Not ready: ask the founder once, early (before the first paid thing: an app with code, a phone number, ads, a domain, email above the free daily limit). ${CARD_HOW}` })
     },
     allowance: { monthlyUsd: allowance.usd, usedUsd: allowance.usedUsd, leftUsd: allowance.leftUsd, note: "Free each month for the whole account; then usage is paid from the wallet at cost + 10%." },
+    ...(monthly ? { monthlyTopUp: monthly } : {}),
+    ...(expiring ? { creditExpiring: { usd: expiring.usd, firstOn: expiring.firstOn } } : {}),
     ...(billingView(state, billingUrl) ? { billing: billingView(state, billingUrl) } : {}),
     planSettings: billingUrl
   };

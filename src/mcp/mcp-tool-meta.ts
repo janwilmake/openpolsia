@@ -56,7 +56,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // The usage wallet (wallet-tools.ts): a Checkout link; a lower cap stops
   // apps at once (a raise is a confirm link); auto-recharge charges the
   // saved card
-  wallet: read("Usage Wallet"),
+  // Also lowers, pauses or stops the monthly top-up (monthlyTopUp)
+  wallet: destructive("Usage Wallet", false, true),
   topUpLink: write("Wallet Top-Up Link", false, true),
   setWalletCap: destructive("Set Wallet Cap", true),
   autoRecharge: destructive("Wallet Auto-Recharge", true, true),

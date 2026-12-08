@@ -42,7 +42,8 @@
 // and the ones that hold stop at what they used).
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
 import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
-import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds } from "../../platform/pricing";
+import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
+import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryRule, lotsOf } from "./credit-lots";
 
 export const WALLET = {
   /** A company's monthly wallet cap (USD) without a setting, and the most */
@@ -65,10 +66,10 @@ export const WALLET = {
   closeDays: 3,
   /** Credit is valid this many months after it was added (the terms of
    *  2027-02-01; Jan, 8 Dec 2026: was 24) ... */
-  validMonths: 12,
+  validMonths: CREDIT_VALID.months,
   /** ... counted from this time for credit added before it (nobody loses
    *  credit before 1 Feb 2028) */
-  validFrom: "2027-02-01T00:00:00.000Z",
+  validFrom: CREDIT_VALID.from,
   /** The wallet-low email (auto-recharge off): available below this (USD) */
   lowAlert: 5,
   /** The company DO reads D1's view again at most this often, and draws
@@ -87,8 +88,6 @@ export const usdOf = (micros: number) => (Number(micros) || 0) / MICROS;
 /** Dollars and cents in text: "$12.34" (a fraction of a cent shows as $0.00). */
 export const money = (usd: number) => `${usd < 0 ? "-" : ""}$${Math.abs(Math.round(usd * 100) / 100).toFixed(2)}`;
 
-/** Ledger kinds that add credit (expiry counts against these). */
-const CREDIT_KINDS = ["topup", "recharge", "adjustment", "dispute_won", "builder_share", "plan_credit"];
 
 const BALANCE = (user: string) => `(SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${user})`;
 const RESERVED = (user: string) => `(SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ${user} AND closed = 0)`;
@@ -473,37 +472,50 @@ export async function adjustWallet(db: D1Database, o: { userId: string; usd: num
  * credit first, and so do the holds companies have now (they are spending
  * that will be booked), so neither is counted against newer credit. Daily
  * (worker.ts cron); once a day per user (its ref has the day); only users
- * with something to expire.
+ * with something to expire. Under pricing v3's billing part (`env`,
+ * credit-lots.ts): 12 months per lot, credit from before the notice's
+ * date counted from it.
  */
-export async function expireCredits(db: D1Database, now = Date.now()): Promise<number> {
+export async function expireCredits(db: D1Database, now = Date.now(), env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): Promise<number> {
+  return expireLots(db, now, env);
+}
+
+/** Per lot (credit-lots.ts): what is left of lots past their validity,
+ *  booked once a day per user. */
+async function expireLots(db: D1Database, now: number, env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): Promise<number> {
+  const rule = expiryRule(env, now);
+  // Lots added (or counted from) before this may have expired
   const d = new Date(now);
-  const cutoff = nowIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - WALLET.validMonths, d.getUTCDate()));
+  const cutoff = nowIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - rule.validMonths, d.getUTCDate() + 1));
+  if (rule.floor && rule.floor >= cutoff) return 0;
   const kinds = CREDIT_KINDS.map((k) => `'${k}'`).join(", ");
   const { results } = await db
     .prepare(
-      `SELECT user_id, expirable FROM (
-         SELECT user_id,
-                MIN(SUM(amount_micros) - ${RESERVED("l.user_id")},
-                    COALESCE(SUM(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 AND MAX(created_at, ?2) < ?1 THEN amount_micros END), 0)
-                    - COALESCE(-SUM(CASE WHEN amount_micros < 0 AND kind != 'expiry' THEN amount_micros END), 0)
-                    - COALESCE(-SUM(CASE WHEN kind = 'expiry' THEN amount_micros END), 0)
-                    - ${RESERVED("l.user_id")}) AS expirable
-           FROM wallet_ledger l
-          WHERE user_id IN (SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN (${kinds}) AND amount_micros > 0 AND MAX(created_at, ?2) < ?1)
-          GROUP BY user_id)
-        WHERE expirable > 0 LIMIT 500`
+      `SELECT user_id FROM wallet_ledger GROUP BY user_id
+        HAVING SUM(amount_micros) > 0 AND MIN(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 THEN created_at END) < ?1 LIMIT 2000`
     )
-    .bind(cutoff, WALLET.validFrom)
-    .all<{ user_id: string; expirable: number }>();
+    .bind(cutoff)
+    .all<{ user_id: string }>();
   let n = 0;
-  for (const { user_id, expirable } of results ?? []) {
+  for (const { user_id } of results ?? []) {
+    const micros = expiredLeft(await lotsOf(db, user_id, rule), now);
+    if (micros < CENT) continue;
     const out = await db
       .prepare(`INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, note, created_at) VALUES (?, 'expiry', ?, ?, ?, ?)`)
-      .bind(user_id, -Math.floor(Number(expirable)), `expiry:${user_id}:${dayOf(now)}`, `credit added before ${cutoff.slice(0, 10)} (valid ${WALLET.validMonths} months)`, nowIso(now))
+      .bind(user_id, -Math.floor(micros), `expiry:${user_id}:${dayOf(now)}`, `credit older than ${rule.validMonths} months`, nowIso(now))
       .run();
     if (out.meta?.changes) n++;
   }
   return n;
+}
+
+/** Credit that expires in the next 30 days (the rule in effect), for the
+ *  wallet tool and whoami; null when none. */
+export async function expiringView(db: D1Database, userId: string, env: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }, now = Date.now()): Promise<{ usd: number; firstOn: string; validMonths: number } | null> {
+  const rule = expiryRule(env, now);
+  const soon = expiringSoon(await lotsOf(db, userId, rule).catch(() => []), now);
+  if (soon.micros < CENT || !soon.first) return null;
+  return { usd: Math.round(soon.micros / CENT) / 100, firstOn: soon.first.slice(0, 10), validMonths: rule.validMonths };
 }
 
 // ---------- Settings (the tools) ----------
