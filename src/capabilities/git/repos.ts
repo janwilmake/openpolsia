@@ -25,11 +25,24 @@
 // are <companyId>--<name>. The binding creates repos, mints tokens and reads
 // history and files; commits are pushed over Git smart HTTP (see git-pack.ts),
 // because neither the binding nor the REST API can write files.
+//
+// Git, not only documents: importRepo brings an existing repository with
+// its whole history (every branch and tag, from a public https url or an
+// uploaded git bundle, see git-import.ts), and repoPushLink gives a
+// short-lived write URL for `git push` straight to Artifacts. What comes in
+// by git moves the branch without touching the documents, so the row keeps
+// two commits: last_commit (the branch head the pages show, read again
+// after pushes: syncRow) and docs_commit (what the documents match).
+// commitFolder only builds on docs_commit and otherwise refuses, so it never
+// undoes pushed work; restoreFromRepo of a pushed commit joins them again.
 
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
+import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, pushRefs, type GitObject } from "./git-pack";
+import { IMPORT_LIMITS, ImportError, bundleSource, pickDefaultBranch, remoteSource, sourceUrl, type ImportSource } from "./git-import";
 import { isImageTitle } from "../files/images";
+import { FilesError, ScopedFiles } from "../files/files";
+import { strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
 import { companyBrand } from "../../platform/brand";
 import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
@@ -54,8 +67,10 @@ export const MAX_LINK_DAYS = 30;
 /** Per company per day (in the DO), and for all companies together (D1, caps.ts). */
 export const COMMITS_PER_DAY = 50;
 export const LINKS_PER_DAY = 20;
+/** A new repo's branch (an imported one keeps its own: repo.branch) */
 const BRANCH = "main";
-const REF = `refs/heads/${BRANCH}`;
+/** Push links: write, at most this long (MCP: repoPushLink) */
+export const MAX_PUSH_LINK_HOURS = 24;
 /** Repo names: what is left for <name> in <companyId>--<name> */
 const MAX_NAME = 25;
 
@@ -74,11 +89,31 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
   last_message TEXT,
   tree_sha TEXT,
   files TEXT,
-  public INTEGER NOT NULL DEFAULT 0
+  public INTEGER NOT NULL DEFAULT 0,
+  branch TEXT NOT NULL DEFAULT 'main',
+  docs_commit TEXT,
+  push_until INTEGER,
+  exec TEXT
 )`;
 /** Columns added after the table first shipped: [table, column, definition]
- *  for the DO's "add missing columns" step (company-do.ts). */
-export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [["repo", "public", "INTEGER NOT NULL DEFAULT 0"]];
+ *  for the DO's "add missing columns" step (company-do.ts).
+ *  branch: the branch commitFolder writes and the pages show (an imported
+ *  repo keeps its own default branch, e.g. master).
+ *  docs_commit: the commit the folder's documents were last committed as or
+ *  restored from; '' when they match none (an import, a push). NULL in rows
+ *  from before: then it is last_commit. commitFolder only builds on it, so
+ *  it never overwrites what came in by git.
+ *  push_until: when the last push link expires (ms); until a sync after
+ *  that, the pages first read the branch head (syncRow).
+ *  exec: the last commit's executable files (JSON list), kept executable
+ *  by commitFolder (a document has no mode). */
+export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [
+  ["repo", "public", "INTEGER NOT NULL DEFAULT 0"],
+  ["repo", "branch", "TEXT NOT NULL DEFAULT 'main'"],
+  ["repo", "docs_commit", "TEXT"],
+  ["repo", "push_until", "INTEGER"],
+  ["repo", "exec", "TEXT"]
+];
 
 /** Single-use owner sign-in handoffs to the repos host (see repos-host.ts):
  *  a nonce is taken once, rows are dropped after they expire. */
@@ -112,6 +147,8 @@ export interface RepoCtx {
   /** BETTER_AUTH_SECRET: encrypts the clone proxy's stored read token
    *  (without it the token is minted per request and not stored) */
   authSecret?: string;
+  /** The worker's bindings: importRepo reads a bundle from the company files (FILES) */
+  env?: { FILES?: R2Bucket };
 }
 
 interface RepoRow {
@@ -126,7 +163,15 @@ interface RepoRow {
   tree_sha: string | null;
   files: string | null;
   public?: number | null;
+  branch?: string | null;
+  docs_commit?: string | null;
+  push_until?: number | null;
+  exec?: string | null;
 }
+
+const branchOf = (r: RepoRow) => r.branch || "main";
+/** The commit the documents match: '' for none (see REPO_COLUMN_MIGRATIONS). */
+const docsCommitOf = (r: RepoRow) => (r.docs_commit ?? r.last_commit) || "";
 
 type Err = { error: string; paywall?: PaywallFeature };
 const fail = (error: string): Err => ({ error });
@@ -324,11 +369,12 @@ function folderTitles(sql: any, folder: string): Map<string, string> {
 
 // ---------- Create ----------
 
-export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }): Promise<{ repo: RepoView } | Err> {
-  if (!ctx.artifacts) return fail(NO_BINDING);
-  const name = normalizeRepoName(input.name);
+/** Check a new repo's name, folder and the repo limit, and take its place
+ *  (its row, without a remote yet). */
+function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined): { name: string; artifactName: string } | Err {
+  const name = normalizeRepoName(rawName);
   if (!name) return fail("name is required: letters, digits, dots, dashes or underscores (max 25).");
-  const folder = normalizeFolder(input.folder);
+  const folder = normalizeFolder(rawFolder);
   if (folder === null) return fail('folder must be a document folder such as "apps/booking" or "apps/site" (no "..", ".git" or empty parts), or empty for all files.');
   if (getRow(ctx.sql, name)) return fail(`A repo named "${name}" already exists.`);
   // Its history is still kept: a new repo would take it over
@@ -350,6 +396,14 @@ export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: s
     folder,
     new Date().toISOString()
   );
+  return { name, artifactName };
+}
+
+export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: string }): Promise<{ repo: RepoView } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const placed = reserveRow(ctx, input.name, input.folder);
+  if ("error" in placed) return placed;
+  const { name, artifactName } = placed;
   let remote: string;
   try {
     const created = await ctx.artifacts.create(artifactName, { setDefaultBranch: BRANCH });
@@ -372,6 +426,201 @@ export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: s
   return { repo: listRepos(ctx.sql).find((r) => r.name === name)! };
 }
 
+// ---------- Import (git-import.ts) ----------
+
+/** History counted for the answer (first-parent commits on the branch) */
+const IMPORT_COUNT_LIMIT = 1000;
+
+export interface ImportResult {
+  repo: RepoView;
+  branch: string;
+  branches: number;
+  tags: number;
+  /** Commits on the branch, first parent (at most IMPORT_COUNT_LIMIT, then commitsMore) */
+  commits: number;
+  commitsMore?: boolean;
+  page: string;
+  note: string;
+}
+
+/** A new repo with an existing repository's whole history: every branch and
+ *  tag from a public https url, or from a git bundle in the company files.
+ *  Nothing is kept when it fails (the row, the Artifacts repo). */
+export async function importRepo(
+  ctx: RepoCtx,
+  input: { name: string; url?: string; bundle?: string; folder?: string },
+  fetcher: typeof fetch = (i, init) => fetch(i, init)
+): Promise<ImportResult | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const url = String(input.url ?? "").trim();
+  const bundle = String(input.bundle ?? "").trim();
+  if (!url === !bundle) return fail("Give url (a public https repository) or bundle (the path of an uploaded git bundle in the company files): one of them.");
+  let base: string | null = null;
+  if (url) {
+    const b = sourceUrl(url);
+    if (typeof b !== "string") return fail(b.error);
+    base = b;
+  }
+  if (bundle && (!ctx.env?.FILES || !ctx.db)) return fail("Company files aren't available here, so a bundle can't be read.");
+  // No folder (or "") is repos/<name>: never all of the company's documents
+  const placed = reserveRow(ctx, input.name, String(input.folder ?? "").trim() || `repos/${normalizeRepoName(input.name)}`);
+  if ("error" in placed) return placed;
+  const { name, artifactName } = placed;
+  // The repo's lock from here on (taken before any await): a commit, a
+  // delete or a push link waits until the import is done
+  return serialized(artifactName, () => importInto(ctx, { name, artifactName, base, bundle, fetcher }));
+}
+
+async function importInto(
+  ctx: RepoCtx,
+  o: { name: string; artifactName: string; base: string | null; bundle: string; fetcher: typeof fetch }
+): Promise<ImportResult | Err> {
+  const { name, artifactName, base, bundle, fetcher } = o;
+  const artifacts = ctx.artifacts!;
+  const capped = await reserveToday(ctx, "repo_commit");
+  if (capped) {
+    ctx.sql.exec("DELETE FROM repo WHERE name = ?", name);
+    return capped;
+  }
+  let source: ImportSource | null = null;
+  let created = false;
+  try {
+    if (base) source = await remoteSource(base, { fetch: fetcher, ofsDelta: true });
+    else {
+      const files = new ScopedFiles({ bucket: ctx.env!.FILES!, db: ctx.db!, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", scope: { kind: "company" } });
+      const f = await files.get(bundle);
+      if (!f) {
+        throw new ImportError(
+          `No file "${bundle}" in the company files. Upload it first: uploadLink {folder: "", path: "${bundle}"}, then run its curl command with the bundle (git bundle create repo.bundle --all).`
+        );
+      }
+      if (f.size > IMPORT_LIMITS.packBytes + IMPORT_LIMITS.bundleHeaderBytes) {
+        await f.body?.cancel().catch(() => {});
+        throw new ImportError(
+          `The bundle is ${Math.ceil(f.size / 1048576)} MB; one import takes at most ${Math.round(IMPORT_LIMITS.packBytes / 1048576)} MB. Create the repo with createRepo and push its history in parts with repoPushLink.`
+        );
+      }
+      if (!f.body) throw new ImportError("The bundle couldn't be read.");
+      source = await bundleSource(f.body);
+    }
+    const branch = pickDefaultBranch(source.refs, source.head)!.slice("refs/heads/".length);
+    let made: ArtifactsCreateRepoResult;
+    try {
+      made = await artifacts.create(artifactName, { setDefaultBranch: branch });
+      created = true;
+    } catch (e) {
+      if ((e as any)?.code === "ALREADY_EXISTS") throw new ImportError(`Storage for a repo named "${name}" exists already. Pick another name.`);
+      throw e;
+    }
+    const target = { remote: made.remote, token: made.token };
+    try {
+      const { refs: existing, caps } = await advertisedRefs(target);
+      if ([...existing.keys()].some((r) => r.startsWith("refs/"))) throw new ImportError(`Storage for a repo named "${name}" exists already. Pick another name.`);
+      await pushRefs(
+        target,
+        source.refs.map((r) => ({ ref: r.name, oldSha: ZERO_SHA, newSha: r.sha })),
+        source.pack,
+        caps,
+        IMPORT_LIMITS.timeoutMs
+      );
+    } finally {
+      // The initial token (write, 24 h) was only for this push
+      await withRepo(artifacts, artifactName, (r) => r.revokeToken(made.token)).catch((e) => console.log("import token revoke failed", errText(e)));
+    }
+    ctx.sql.exec("UPDATE repo SET remote = ?, branch = ?, docs_commit = '' WHERE name = ?", made.remote, branch, name);
+    // The import is done: reading it back may fail (then the pages read it later)
+    let row: RepoRow | undefined;
+    try {
+      row = await syncRow(ctx, name);
+    } catch (e) {
+      console.log("import sync failed", errText(e));
+      ctx.sql.exec("UPDATE repo SET push_until = ? WHERE name = ?", Date.now(), name);
+      row = getRow(ctx.sql, name);
+    }
+    let commits = 0;
+    try {
+      commits = (await withRepo(artifacts, artifactName, (r) => r.log({ ref: branch, limit: IMPORT_COUNT_LIMIT }))).length;
+    } catch {}
+    const tags = source.refs.filter((r) => r.name.startsWith("refs/tags/")).length;
+    return {
+      repo: listRepos(ctx.sql).find((r) => r.name === name)!,
+      branch,
+      branches: source.refs.length - tags,
+      tags,
+      commits,
+      ...(commits >= IMPORT_COUNT_LIMIT ? { commitsMore: true } : {}),
+      page: reposHostUrl(ctx.companySlug, name),
+      note:
+        `Imported with its history; it opens on ${branch}. Keep pushing to it with git: repoPushLink. ` +
+        `The documents don't change: restoreFromRepo puts a commit's files into ${row?.folder || "the folder"} if the AI should edit them there (then commitFolder works on it again).`
+    };
+  } catch (e) {
+    await source?.pack.cancel().catch(() => {});
+    if (created) await artifacts.delete(artifactName).catch((e2) => console.log("import cleanup failed", errText(e2)));
+    ctx.sql.exec("DELETE FROM repo WHERE name = ?", name);
+    releaseDailyCount(ctx.sql, "repo_commit");
+    if (e instanceof ImportError || e instanceof FilesError) return fail(e.message);
+    return fail("Import failed: " + errText(e));
+  }
+}
+
+// ---------- Push links ----------
+
+export interface PushLink {
+  repo: string;
+  branch: string;
+  pushUrl: string;
+  expiresAt: string;
+  commands: { pushAll: string; addRemote: string };
+  note: string;
+}
+
+/** A write URL for `git push` (the token in it, Basic auth), valid
+ *  `hours`. The pages and commitFolder follow what is pushed (syncRow). */
+export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: number }): Promise<PushLink | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const found = getRow(ctx.sql, input.repo);
+  if (!found) return fail(`No repo named "${input.repo}".`);
+  // After a running import or commit (its lock): the row is complete then
+  return serialized(found.artifact_name, async () => {
+    const row = getRow(ctx.sql, found.name);
+    if (!row || row.artifact_name !== found.artifact_name) return fail(`No repo named "${input.repo}".`);
+    return mintPushLink(ctx, row, input.hours);
+  });
+}
+
+async function mintPushLink(ctx: RepoCtx, row: RepoRow, rawHours?: number): Promise<PushLink | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const hours = Math.min(Math.max(Math.round(rawHours || 1), 1), MAX_PUSH_LINK_HOURS);
+  const capped = await reserveToday(ctx, "repo_link");
+  if (capped) return capped;
+  try {
+    const token = await withRepo(ctx.artifacts, row.artifact_name, (r) => r.createToken("write", hours * 3600));
+    const url = new URL(row.remote || (await withRepo(ctx.artifacts, row.artifact_name, (r) => r.info())).remote);
+    url.username = "x";
+    url.password = token.plaintext.split("?expires=")[0];
+    const pushUrl = url.toString();
+    const until = Date.parse(token.expiresAt) || Date.now() + hours * 3600_000;
+    ctx.sql.exec("UPDATE repo SET push_until = MAX(COALESCE(push_until, 0), ?) WHERE name = ?", until, row.name);
+    return {
+      repo: row.name,
+      branch: branchOf(row),
+      pushUrl,
+      expiresAt: token.expiresAt,
+      commands: {
+        pushAll: `git push '${pushUrl}' --all && git push '${pushUrl}' --tags`,
+        addRemote: `git remote add firmkit '${pushUrl}'   # then: git push firmkit ${branchOf(row)}`
+      },
+      note:
+        `Works for ${hours} hour${hours === 1 ? "" : "s"}, then get a new one (git remote set-url firmkit '<new url>'). It can push, force-push and delete branches: it is a password, so keep it out of files, commits and chats. ` +
+        `The repo page shows what was pushed. The documents${row.folder ? ` in ${row.folder}` : ""} don't change: commitFolder refuses until restoreFromRepo brings a pushed commit into them.`
+    };
+  } catch (e) {
+    releaseDailyCount(ctx.sql, "repo_link");
+    return fail("Couldn't create a push link: " + errText(e));
+  }
+}
+
 // ---------- Commit ----------
 
 export type CommitResult =
@@ -379,14 +628,33 @@ export type CommitResult =
   | { repo: string; unchanged: true; commit: string | null; files: number }
   | Err;
 
-/** Snapshot the repo's folder into a commit on main and push it. */
+/** Snapshot the repo's folder into a commit on its branch and push it. */
 export function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
   const row = getRow(ctx.sql, input.repo);
   if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
-  return serialized(row.artifact_name, () => commitRow(ctx, row.name, input.message));
+  return serialized(row.artifact_name, async () => {
+    await syncIfPushed(ctx, row.name);
+    return commitRow(ctx, row.name, input.message);
+  });
 }
 
-async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<CommitResult> {
+class OutOfSync extends Error {
+  constructor(public head: string) {
+    super("out of sync");
+  }
+}
+
+function outOfSyncError(row: RepoRow, head: string): Err {
+  return fail(
+    `The branch ${branchOf(row)} has commits that the documents${row.folder ? ` in ${row.folder}` : ""} don't have (${head.slice(0, 7)}, from an import or a git push), so commitFolder would undo them. ` +
+      `Keep working with git (repoPushLink), or first put that commit's files into the documents with restoreFromRepo {repo: "${row.name}", commit: "${head}"}.`
+  );
+}
+
+/** onHead: build on the branch's head even when the documents don't come
+ *  from it (a restore: the founder chose those files). exec: the
+ *  executable files (default: the last commit's). */
+async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { onHead?: boolean; exec?: Set<string> } = {}): Promise<CommitResult> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const row = getRow(ctx.sql, name);
   if (!row) return fail(`No repo named "${name}".`);
@@ -406,12 +674,19 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
     blobs.push(b);
     shaByPath.set(path, b.sha);
   }
-  const { root, trees } = await buildTrees(shaByPath);
-  if (row.last_commit && row.tree_sha === root) return { repo: row.name, unchanged: true, commit: row.last_commit, files: files.size };
+  // A document has no mode: files that were executable stay so
+  const exec = new Set([...(opts.exec || execOf(row))].filter((p) => shaByPath.has(p)));
+  const { root, trees } = await buildTrees(shaByPath, exec);
+  if (row.last_commit && row.tree_sha === root) {
+    // The documents are that commit's files (again)
+    if (docsCommitOf(row) !== row.last_commit) ctx.sql.exec("UPDATE repo SET docs_commit = ? WHERE name = ?", row.last_commit, row.name);
+    return { repo: row.name, unchanged: true, commit: row.last_commit, files: files.size };
+  }
 
   const capped = await reserveToday(ctx, "repo_commit");
   if (capped) return capped;
   const artifacts = ctx.artifacts;
+  const ref = `refs/heads/${branchOf(row)}`;
   // The author: the company's address on its brand's mail domain
   const authorEmail = companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
   try {
@@ -420,7 +695,10 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
       try {
         const target = { remote: row.remote || (await repo.info()).remote, token: token.plaintext };
         const { refs, caps } = await advertisedRefs(target);
-        const head = refs.get(REF) || ZERO_SHA;
+        const head = refs.get(ref) || ZERO_SHA;
+        // The branch has commits the documents don't (an import, a git
+        // push): a snapshot of the documents on top would undo them
+        if (head !== ZERO_SHA && head !== docsCommitOf(row) && !opts.onHead) throw new OutOfSync(head);
         // Blobs the server has (ours from the last commit): left out of the pack
         let known = new Set<string>();
         if (head !== ZERO_SHA && head === row.last_commit) {
@@ -436,14 +714,16 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
           message: message || "Update"
         });
         const pack = await buildPack([commit, ...trees, ...blobs.filter((b) => !known.has(b.sha))]);
-        await pushPack(target, REF, head, commit.sha, pack, caps);
+        await pushPack(target, ref, head, commit.sha, pack, caps);
         ctx.sql.exec(
-          "UPDATE repo SET last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, remote = ? WHERE name = ?",
+          "UPDATE repo SET last_commit = ?, docs_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, exec = ?, remote = ? WHERE name = ?",
+          commit.sha,
           commit.sha,
           new Date().toISOString(),
           String(message || "Update").split("\n")[0].slice(0, 200),
           root,
           JSON.stringify(Object.fromEntries(shaByPath)),
+          JSON.stringify([...exec]),
           target.remote,
           row.name
         );
@@ -455,24 +735,135 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
     });
   } catch (e) {
     releaseDailyCount(ctx.sql, "repo_commit");
+    if (e instanceof OutOfSync) return outOfSyncError(row, e.head);
     return fail("Commit failed: " + errText(e));
   }
+}
+
+// ---------- Git pushes and imports: the row follows the branch ----------
+
+/** The files of a commit: path -> blob sha (regular and executable files),
+ *  which of them are executable, and the entries a document can't be
+ *  (symlinks, submodules). At most `cap` files: more throws with strict,
+ *  else the rest is left out (truncated). */
+async function treeFiles(
+  repo: ArtifactsRepo,
+  treeHash: string,
+  cap: number,
+  strict = false
+): Promise<{ files: Map<string, string>; exec: Set<string>; special: string[]; truncated: boolean }> {
+  const files = new Map<string, string>();
+  const exec = new Set<string>();
+  const special: string[] = [];
+  let truncated = false;
+  async function walk(hash: string, prefix: string) {
+    const entries = (await repo.readTree(hash)) || [];
+    for (const e of entries) {
+      if (files.size >= cap) {
+        if (strict) throw new Error(`More than ${cap} files in that commit.`);
+        truncated = true;
+        return;
+      }
+      const path = prefix + e.name;
+      if (e.type === "tree") await walk(e.hash, path + "/");
+      else if (e.type === "blob" || e.type === "exec") {
+        files.set(path, e.hash);
+        if (e.type === "exec") exec.add(path);
+      } else special.push(path);
+    }
+  }
+  await walk(treeHash, "");
+  return { files, exec, special, truncated };
+}
+
+/** The executable files of the last commit (exec column) */
+function execOf(row: RepoRow): Set<string> {
+  try {
+    const a = JSON.parse(row.exec || "[]");
+    return new Set(Array.isArray(a) ? a.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Read the branch's head from Artifacts and, when it moved (a git push,
+ *  an import), point the row at it: last commit, its tree and files (the
+ *  pages list them). The documents don't change: docs_commit keeps the
+ *  commit they match, so commitFolder won't build on what came by git.
+ *  Run under the repo's lock (serialized). */
+async function syncRow(ctx: RepoCtx, name: string): Promise<RepoRow | undefined> {
+  const row = getRow(ctx.sql, name);
+  if (!row || !ctx.artifacts) return row;
+  const branch = branchOf(row);
+  const update = (c: ArtifactsCommitMetadata | null, tree: string | null, files: string | null, exec: string | null) =>
+    ctx.sql.exec(
+      "UPDATE repo SET docs_commit = COALESCE(docs_commit, last_commit, ''), last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, exec = ? WHERE name = ? AND artifact_name = ?",
+      c?.hash ?? null,
+      c ? new Date(c.committedAt * 1000).toISOString() : null,
+      c ? c.message.split("\n")[0].slice(0, 200) : null,
+      tree,
+      files,
+      exec,
+      row.name,
+      row.artifact_name
+    );
+  await withRepo(ctx.artifacts, row.artifact_name, async (r) => {
+    const head = (await r.log({ ref: branch, limit: 1 }))[0] || null;
+    if ((head?.hash ?? null) === (row.last_commit ?? null)) return;
+    if (!head) return update(null, null, null, null);
+    const t = await treeFiles(r, head.treeHash, MAX_COMMIT_FILES);
+    update(head, head.treeHash, JSON.stringify(Object.fromEntries(t.files)), JSON.stringify([...t.exec]));
+  });
+  return getRow(ctx.sql, name);
+}
+
+/** How often the pages read a pushed-to repo's head (per DO, in memory) */
+const SYNC_EVERY_MS = 10_000;
+/** A push started before its link expired may still be running */
+const PUSH_GRACE_MS = 15 * 60_000;
+const lastSync = new Map<string, number>();
+
+/** syncRow while a push link may be in use (push_until, and one sync after
+ *  it ended), at most every SYNC_EVERY_MS. Under the repo's lock. */
+async function syncIfPushed(ctx: RepoCtx, name: string): Promise<RepoRow | undefined> {
+  const row = getRow(ctx.sql, name);
+  if (!row?.push_until || !ctx.artifacts) return row;
+  const now = Date.now();
+  if (now - (lastSync.get(row.artifact_name) || 0) < SYNC_EVERY_MS) return row;
+  lastSync.set(row.artifact_name, now);
+  try {
+    const fresh = await syncRow(ctx, name);
+    // The links have expired and this read came after: done until the next link
+    if (now > Number(row.push_until) + PUSH_GRACE_MS) ctx.sql.exec("UPDATE repo SET push_until = NULL WHERE name = ? AND push_until = ?", name, row.push_until);
+    return fresh;
+  } catch (e) {
+    console.log("repo sync failed", errText(e));
+    return row;
+  }
+}
+
+/** For the pages and repoHistory: the row, after syncIfPushed. */
+async function freshRow(ctx: RepoCtx, row: RepoRow): Promise<RepoRow> {
+  if (!row.push_until) return row;
+  return (await serialized(row.artifact_name, () => syncIfPushed(ctx, row.name))) || row;
 }
 
 // ---------- History ----------
 
 export async function repoHistory(ctx: RepoCtx, input: { repo: string; limit?: number }) {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const row = getRow(ctx.sql, input.repo);
-  if (!row) return fail(`No repo named "${input.repo}".`);
+  const found = getRow(ctx.sql, input.repo);
+  if (!found) return fail(`No repo named "${input.repo}".`);
+  const row = await freshRow(ctx, found);
   if (!row.last_commit) return { repo: row.name, folder: row.folder, commits: [] };
   // The AI asks for at most 100 (its tool's schema); the repo pages for 101
   const limit = Math.min(Math.max(Math.floor(input.limit || 20), 1), 101);
   try {
-    const log = await withRepo(ctx.artifacts, row.artifact_name, (r) => r.log({ ref: BRANCH, limit }));
+    const log = await withRepo(ctx.artifacts, row.artifact_name, (r) => r.log({ ref: branchOf(row), limit }));
     return {
       repo: row.name,
       folder: row.folder,
+      branch: branchOf(row),
       commits: log.map((c) => ({
         commit: c.hash,
         message: c.message.slice(0, 500),
@@ -506,22 +897,6 @@ function cardRoom(sql: any): Err | null {
   return pendingCardCount(sql) >= MAX_PENDING_CARDS
     ? fail(`There are already ${MAX_PENDING_CARDS} cards waiting for the founder. Don't add more until they handle some.`)
     : null;
-}
-
-/** The files of a commit: path -> blob sha (regular and executable files). */
-async function commitFiles(repo: ArtifactsRepo, treeHash: string): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  async function walk(hash: string, prefix: string) {
-    const entries = (await repo.readTree(hash)) || [];
-    for (const e of entries) {
-      const path = prefix + e.name;
-      if (e.type === "tree") await walk(e.hash, path + "/");
-      else if (e.type === "blob" || e.type === "exec") out.set(path, e.hash);
-      if (out.size > MAX_COMMIT_FILES) throw new Error(`More than ${MAX_COMMIT_FILES} files in that commit.`);
-    }
-  }
-  await walk(treeHash, "");
-  return out;
 }
 
 /** restoreFromRepo: put a repo's folder back to an earlier commit, now.
@@ -600,17 +975,20 @@ export function repoCardActions(ctx: RepoCtx): CardActions {
 async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: DeleteBudget): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const sql = ctx.sql;
-  const row = getRow(sql, name);
+  const row = await syncIfPushed(ctx, name);
   if (!row) return fail("The repo no longer exists.");
   if (!/^[0-9a-f]{40}$/.test(hash)) return fail("That isn't a valid commit.");
   const short = hash.slice(0, 7);
 
-  // 1. Save the current version, so the restore itself can be undone
+  // 1. Save the current version, so the restore itself can be undone. Not
+  // when the branch has commits the documents don't have (an import, a git
+  // push): a commit of the documents would undo those; the documents this
+  // restore replaces still go to the trash (step 3).
   const loaded = folderFiles(sql, row.folder);
   if ("error" in loaded) return fail(`Didn't restore: ${loaded.error}`);
   const current = loaded.files;
   let before: string | undefined;
-  if (current.size) {
+  if (current.size && docsCommitOf(row) === (row.last_commit || "")) {
     const saved = await commitRow(ctx, row.name, `Before restoring to ${short}`);
     if ("error" in saved) return fail(`Didn't restore: saving the current version failed first (${saved.error}).`);
     before = saved.commit || undefined;
@@ -618,12 +996,21 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
 
   // 2. Read the commit's files; only blobs that differ from the documents
   let wanted = new Map<string, string>();
+  let wantedExec = new Set<string>();
+  let special: string[] = [];
   const contents = new Map<string, Uint8Array>();
+  // Files a document can't hold as they are (binary, not an image): written
+  // back as text they would break, and the restore's commit with them
+  const binary: string[] = [];
   try {
     await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
       const commit = await repo.readCommit(hash);
       if (!commit) throw new Error("That commit isn't in this repo.");
-      wanted = await commitFiles(repo, commit.treeHash);
+      const t = await treeFiles(repo, commit.treeHash, MAX_COMMIT_FILES, true);
+      wanted = t.files;
+      wantedExec = t.exec;
+      special = t.special;
+      if (special.length) return;
       const have = new Map<string, string>();
       for (const [path, f] of current) have.set(path, await blobSha(f.bytes));
       let total = 0;
@@ -634,11 +1021,23 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
         const bytes = new Uint8Array(await blob.arrayBuffer());
         total += bytes.length;
         if (total > MAX_COMMIT_BYTES) throw new Error("That version is too large to restore.");
+        if (!isImageTitle(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
         contents.set(path, bytes);
       }
     });
   } catch (e) {
     return fail("Restore failed: " + errText(e));
+  }
+  if (special.length) {
+    return fail(
+      `Didn't restore: that commit has symlinks or submodules, which documents can't hold: ${special.slice(0, 5).join(", ")}${special.length > 5 ? ", …" : ""}. Work on this repo with git instead (repoPushLink).`
+    );
+  }
+  if (binary.length) {
+    return fail(
+      `Didn't restore: ${binary.length} file${binary.length === 1 ? "" : "s"} in that commit can't be documents (binary): ${binary.slice(0, 5).join(", ")}${binary.length > 5 ? ", …" : ""}. ` +
+        "Work on this repo with git instead (repoPushLink)."
+    );
   }
 
   // 3. Write them back: changed and missing files, and remove files added
@@ -682,7 +1081,7 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   const written = writes.length;
 
   // 4. Record the restore as a commit, so the repo matches the documents again
-  const after = await commitRow(ctx, row.name, `Restore to ${short}`);
+  const after = await commitRow(ctx, row.name, `Restore to ${short}`, { onHead: true, exec: wantedExec });
   const note = "error" in after ? ` (The repo wasn't updated: ${after.error})` : "";
   return {
     summary: `Restored ${row.folder || "all files"} to ${short}: ${written} file${written === 1 ? "" : "s"} written, ${removed} removed.${note}`,
@@ -722,28 +1121,32 @@ export async function cloneLink(ctx: RepoCtx, input: { repo: string; expiresInDa
   return mintCloneLink(ctx, row, input.expiresInDays || 7);
 }
 
-/** Revoke every read token (clone link) of a repo. Push tokens are left
- *  alone (they live minutes and a push may be using one), and so are the
- *  clone proxy's (a public repo's permanent address isn't a link; going
- *  private revokes those). */
+/** Revoke every clone link and push link of a repo. Not the clone proxy's
+ *  tokens (a public repo's permanent address isn't a link; going private
+ *  revokes those). Under the repo's lock, so no commit's own push token is
+ *  in use. */
 export async function revokeCloneLinks(ctx: RepoCtx, input: { repo: string }): Promise<{ repo: string; revoked: number } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
+  const artifacts = ctx.artifacts;
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
-  try {
-    const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name)] as { id: string }[]).map((t) => t.id));
-    return { repo: row.name, revoked: await revokeReadTokens(ctx.artifacts, row.artifact_name, proxy) };
-  } catch (e) {
-    return fail("Couldn't revoke the links: " + errText(e));
-  }
+  return serialized(row.artifact_name, async () => {
+    try {
+      const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name)] as { id: string }[]).map((t) => t.id));
+      return { repo: row.name, revoked: await revokeReadTokens(artifacts, row.artifact_name, proxy, true) };
+    } catch (e) {
+      return fail("Couldn't revoke the links: " + errText(e));
+    }
+  });
 }
 
-/** Revoke a repo's active read tokens except `keep`, a page at a time. */
-async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep: Set<string>): Promise<number> {
+/** Revoke a repo's active read tokens (with writeToo, push links too)
+ *  except `keep`, a page at a time. */
+async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep: Set<string>, writeToo = false): Promise<number> {
   return withRepo(artifacts, artifactName, async (r) => {
     let n = 0;
     for (let page = 0; page < 20; page++) {
-      const active = (await r.listTokens()).tokens.filter((t) => t.scope === "read" && t.state === "active" && !keep.has(t.id));
+      const active = (await r.listTokens()).tokens.filter((t) => (t.scope === "read" || writeToo) && t.state === "active" && !keep.has(t.id));
       if (!active.length) break;
       for (const t of active) if (await r.revokeToken(t.id)) n++;
     }
@@ -975,8 +1378,9 @@ function hostRepoOf(sql: any, row: RepoRow): HostRepo {
 /** A folder page (the repo page is its top folder), a redirect when the
  *  path is a file, or null when it isn't there for this visitor. */
 export async function hostRepoPage(ctx: RepoCtx, name: string, owner: boolean, path = ""): Promise<HostRepoPage | HostRedirect | null> {
-  const row = findRepo(ctx.sql, name);
-  if (!visible(row, owner)) return null;
+  const found = findRepo(ctx.sql, name);
+  if (!visible(found, owner)) return null;
+  const row = await freshRow(ctx, found);
   const p = pagePath(path);
   if (p === null) return null;
   const files = repoFiles(row);
@@ -1005,8 +1409,9 @@ async function pageHistory(ctx: RepoCtx, row: RepoRow): Promise<{ commits: HostC
 /** A file page (content only when asked for and small enough), a redirect
  *  when the path is a folder, or null when it isn't there for this visitor. */
 export async function hostBlobPage(ctx: RepoCtx, name: string, owner: boolean, path: string, withContent: boolean): Promise<HostBlobPage | HostRedirect | null> {
-  const row = findRepo(ctx.sql, name);
-  if (!visible(row, owner)) return null;
+  const found = findRepo(ctx.sql, name);
+  if (!visible(found, owner)) return null;
+  const row = await freshRow(ctx, found);
   const p = pagePath(path);
   if (!p) return null;
   const files = repoFiles(row);
@@ -1024,8 +1429,9 @@ export async function hostRawFile(
   owner: boolean,
   path: string
 ): Promise<{ repo: string; body: Uint8Array | Blob; text: boolean } | { tooLarge: true; size: number } | { unavailable: true } | null> {
-  const row = findRepo(ctx.sql, name);
-  if (!visible(row, owner)) return null;
+  const found = findRepo(ctx.sql, name);
+  if (!visible(found, owner)) return null;
+  const row = await freshRow(ctx, found);
   const p = pagePath(path);
   const sha = p ? repoFiles(row).get(p) : undefined;
   if (!sha) return null;
@@ -1044,8 +1450,9 @@ export async function hostRawFile(
 
 /** The commits page. */
 export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): Promise<{ repo: HostRepo; commits: HostCommit[] | null; commitsMore: boolean } | null> {
-  const row = findRepo(ctx.sql, name);
-  if (!visible(row, owner)) return null;
+  const found = findRepo(ctx.sql, name);
+  if (!visible(found, owner)) return null;
+  const row = await freshRow(ctx, found);
   return { repo: hostRepoOf(ctx.sql, row), ...(await pageHistory(ctx, row)) };
 }
 
@@ -1131,7 +1538,8 @@ export async function trashRepo(ctx: RepoCtx, input: { repo: string }, by = "ai"
     let linksLeft = false;
     try {
       await revokeProxyTokens(ctx, cur.artifact_name);
-      if (ctx.artifacts) await revokeReadTokens(ctx.artifacts, cur.artifact_name, new Set());
+      // Push links too (no commit runs: this holds the repo's lock)
+      if (ctx.artifacts) await revokeReadTokens(ctx.artifacts, cur.artifact_name, new Set(), true);
     } catch (e) {
       linksLeft = true;
       console.log("repo links not revoked", errText(e));
@@ -1167,7 +1575,7 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       const limit = repoLimit(ctx.paidSubscriber);
       if (count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
       ctx.sql.exec(
-        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until, exec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         r.name,
         r.artifact_name,
         r.folder || "",
@@ -1178,7 +1586,12 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
         r.last_message ?? null,
         r.tree_sha ?? null,
         r.files ?? null,
-        Number(r.public) === 1 ? 1 : 0
+        Number(r.public) === 1 ? 1 : 0,
+        typeof r.branch === "string" && r.branch ? r.branch : BRANCH,
+        r.docs_commit ?? null,
+        // Pushed to before it went to the trash: the pages read its head once
+        r.push_until ? Date.now() : null,
+        typeof r.exec === "string" ? r.exec : null
       );
       return {
         restored: `repo ${r.name}`,
@@ -1380,7 +1793,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
   return {
     createRepo: tool({
       description:
-        "Create a Git repository that mirrors one folder of the company's files (or all files when folder is empty). Use it for software the company delivers, e.g. one repo per customer. Nothing is committed yet: call commitFolder after.",
+        "Create a Git repository that mirrors one folder of the company's files (or all files when folder is empty). Use it for software the company delivers, e.g. one repo per customer. Nothing is committed yet: call commitFolder after. To bring an existing repo with its history (from GitHub etc.), use importRepo instead.",
       inputSchema: z.object({
         name: z.string().describe("Short repo name, e.g. 'booking-app' or 'acme-site' (letters, digits, dashes; max 25)"),
         folder: z.string().optional().describe("Document folder it mirrors, e.g. 'apps/booking' or 'apps/site'. Empty: all files")
@@ -1390,6 +1803,35 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
         if (!("error" in out)) onChange?.("repo");
         return out;
       }
+    }),
+
+    importRepo: tool({
+      description:
+        "Create a repo from an existing Git repository with its whole history: every branch and tag, commits as they are. " +
+        "url: a public https repository (e.g. https://github.com/acme/shop). A private one: in it run `git bundle create repo.bundle --all`, upload the file with uploadLink {folder: \"imports\", path: \"shop.bundle\"}, then bundle: \"imports/shop.bundle\". " +
+        `At most ${Math.round(IMPORT_LIMITS.packBytes / 1048576)} MB packed and ${IMPORT_LIMITS.objects} objects. Keep pushing to it with repoPushLink.`,
+      inputSchema: z.object({
+        name: z.string().describe("Short repo name, e.g. 'shop' (letters, digits, dashes; max 25)"),
+        url: z.string().optional().describe("Public https address of the repository"),
+        bundle: z.string().optional().describe("Path of an uploaded git bundle in the company files, e.g. 'imports/shop.bundle'"),
+        folder: z.string().optional().describe("Document folder restoreFromRepo writes its files to (default repos/<name>)")
+      }),
+      execute: async (input) => {
+        const out = await importRepo(ctx, input);
+        if (!("error" in out)) onChange?.("repo");
+        return out;
+      }
+    }),
+
+    repoPushLink: tool({
+      description:
+        "A short-lived write URL for `git push` to a repo from the founder's shell (all branches and tags, like any Git remote). The URL holds a token: use it in commands, never in files or messages. " +
+        "The repo page and repoHistory show what was pushed; commitFolder won't overwrite pushed commits.",
+      inputSchema: z.object({
+        repo: z.string().describe("Repo name"),
+        hours: z.number().int().min(1).max(MAX_PUSH_LINK_HOURS).optional().describe(`Hours the URL works (default 1, max ${MAX_PUSH_LINK_HOURS})`)
+      }),
+      execute: async ({ repo, hours }) => pushLink(ctx, { repo, hours })
     }),
 
     commitFolder: tool({

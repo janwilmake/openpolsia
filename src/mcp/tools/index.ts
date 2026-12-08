@@ -98,6 +98,8 @@ export const MCP_TOOL_NAMES = [
   "stripeBranding",
   "restoreAppDb",
   "deleteRepo",
+  "importRepo",
+  "repoPushLink",
   ...MCP_DASHBOARD_TOOLS,
   "setRoutineTrigger",
   "listRoutineTriggers",
@@ -145,7 +147,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
       assignDomain: info.assignDomain,
       getAnalytics: info.getAnalytics,
       updateCompany: info.updateCompany,
-      // Git repos: createRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, deleteRepo
+      // Git repos: createRepo, importRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, repoPushLink, deleteRepo
       ...repoTools(ctx, ctx.onDataChange, deleteBudget),
       // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
       ...trashTools(

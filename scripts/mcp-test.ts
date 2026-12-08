@@ -620,6 +620,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
+      // Git with history: import a repository, push to a repo (repos.ts, git-import.ts)
+      "importRepo", "repoPushLink",
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
       // The weekly review's email to the founder (weekly-review.ts)
       "sendWeeklyUpdate",
