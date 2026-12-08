@@ -444,7 +444,9 @@ export function trashDocuments(
  *  stay, kept under a new id. Restoring it undoes the change: the
  *  documents in `added` (what the change wrote) go to a trash entry of
  *  their own, the ones it replaced come back (DOCUMENT_TRASH, replace).
- *  The name starts "<n> document(s) replaced by ". */
+ *  The name starts "<n> document(s) replaced by ", or, when the change
+ *  only added documents (none moved, no versions), "<n> document(s) added
+ *  by ": its restore then only removes those. */
 export function trashReplaced(
   sql: any,
   input: { moved: string[]; versions: { id: string; title: string; content: string; created_at: string }[]; added: string[] },
@@ -454,7 +456,8 @@ export function trashReplaced(
 ): { trashed: Trashed[]; count: number } | { error: string } {
   const moved = [...new Set(input.moved)].map((id) => [...sql.exec("SELECT id, title, content, created_at FROM document WHERE id = ?", id)][0]).filter(Boolean) as any[];
   const count = moved.length + input.versions.length;
-  if (!count) return { error: "Nothing to put in the trash." };
+  const added = [...new Set(input.added)].slice(0, MAX_TRASH_DOCUMENTS);
+  if (!count && !added.length) return { error: "Nothing to put in the trash." };
   if (count > MAX_TRASH_DOCUMENTS) return { error: `That is ${count} documents; at most ${MAX_TRASH_DOCUMENTS} go to the trash at once.` };
   const id = newTrashId();
   const rows = [
@@ -477,8 +480,8 @@ export function trashReplaced(
   const item = addTrash(sql, {
     id,
     kind: "document",
-    name: `${count} document${count === 1 ? "" : "s"} replaced by ${what}`,
-    data: { ...extra, count, titles: titles.slice(0, 20), replace: true, added: [...new Set(input.added)].slice(0, MAX_TRASH_DOCUMENTS) },
+    name: count ? `${count} document${count === 1 ? "" : "s"} replaced by ${what}` : `${added.length} document${added.length === 1 ? "" : "s"} added by ${what}`,
+    data: { ...extra, count, titles: titles.slice(0, 20), replace: true, added },
     by
   });
   return { trashed: [{ id: item.id, line: item.line }], count };
@@ -502,7 +505,7 @@ export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({
         for (const r of [...sql.exec("SELECT id FROM document WHERE title = ?", d.title)] as any[]) if (!back.has(String(r.id))) remove.add(String(r.id));
       }
       if (remove.size) {
-        const what = row.name.replace(/^\d+ documents? replaced by /, "");
+        const what = row.name.replace(/^\d+ documents? (replaced|added) by /, "");
         const t = trashDocuments(sql, { ids: [...remove] }, "ai", {
           name: `${remove.size} document${remove.size === 1 ? "" : "s"} replaced by the undo of ${what}`,
           replace: true,
@@ -524,7 +527,7 @@ export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({
       }
     }
     return {
-      restored: data.replace ? `the ${docs.length} document${docs.length === 1 ? "" : "s"} from before the restore` : docs.length === 1 ? `document ${docs[0].title}` : `${docs.length} documents`,
+      restored: data.replace && !docs.length ? "the state from before: the documents it added are gone (into the trash)" : data.replace ? `the ${docs.length} document${docs.length === 1 ? "" : "s"} from before the restore` : docs.length === 1 ? `document ${docs[0].title}` : `${docs.length} documents`,
       ids: docs.slice(0, 50).map((d) => d.id),
       ...(inverse
         ? { trashed: inverse, undoNote: `The versions it replaced (also any changes made since) are in the trash: restoreFromTrash {id: "${inverse[0].id}"} puts them back.` }

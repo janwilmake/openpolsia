@@ -17,11 +17,11 @@ export const ADS_FEE_BPS = 1000;
 export const ADS_PAYOR = "Wilmake B.V.";
 
 /** The seller of the ads (research/ads-legal.md): the BV, as on its
- *  business register. vat: empty until known (the line is left out). */
+ *  business register. vat: the btw-identificatienummer (VIES-checked 8 Dec 2026). */
 export const ADS_SELLER = {
   name: ADS_PAYOR,
   kvk: "42216559",
-  vat: "",
+  vat: "NL870221140B01",
   address: "Herengracht 161, 1015 BJ Amsterdam, Netherlands",
   support: "support@firmkit.cc"
 } as const;

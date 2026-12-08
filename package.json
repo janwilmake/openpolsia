@@ -21,6 +21,7 @@
     "check:app-wrangler": "node scripts/check.mjs app-wrangler",
     "check:do-import": "node scripts/check.mjs do-import",
     "check:do-import-workerd": "node scripts/check.mjs do-import-workerd",
+    "check:app-queues": "node scripts/check.mjs app-queues",
     "check:app-platform": "node scripts/check.mjs app-platform",
     "check:admin": "node scripts/check.mjs admin",
     "check:app-auth": "node scripts/check.mjs app-auth",

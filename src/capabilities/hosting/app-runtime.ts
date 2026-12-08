@@ -27,6 +27,8 @@
 // (app-serve.ts) removes them at the edge and in the company DO, so only the
 // company DO can send an internal operation.
 
+import type { AppConfig } from "./app-config";
+
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
 export const RUNTIME_VERSION = "r18";
 
@@ -885,6 +887,7 @@ const OBJECTS_JS = `const __CLASSES = __CLASS_LIST__;
 const __ALIASES = __ALIAS_LIST__;
 const __KV_LIST = __KV_NAMES__;
 const __R2_MAP = __R2_BUCKETS__;
+const __Q_PRODUCERS = __QUEUE_PRODUCERS__;
 const __RESERVED = ${JSON.stringify(RESERVED_METHODS)};
 const __envs = new WeakMap();
 /** What the objects' SQL, key-value writes and WebSocket handlers used
@@ -1117,6 +1120,8 @@ function __envOf(env) {
     for (const name of Object.keys(__ALIASES)) if (out.OBJECTS[__ALIASES[name]]) out[name] = out.OBJECTS[__ALIASES[name]];
     // KV namespaces: env.CACHE is the namespace's object, by the KV API
     for (const name of __KV_LIST) out[name] = __kvOf(env.__OBJECTS, name);
+    // Queue producers: env.JOBS sends to the queue's object
+    for (const name of Object.keys(__Q_PRODUCERS)) out[name] = __queueOf(env.__OBJECTS, __Q_PRODUCERS[name].queue, __Q_PRODUCERS[name].delay || 0);
     __envs.set(env, out);
   }
   return out;
@@ -1497,7 +1502,8 @@ function __wrapObject(Base, cls) {
     async __openpolsiaAlarmOf(info, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; __servedMark(this.__openpolsia); }
-      if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
+      // (A queue's alarm runs anyway: delivering and expiring shrink it)
+      if (__sizeOf(this.ctx) > LIMIT && cls !== "__Queue") return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {
         await this.alarm(info || { retryCount: 0, isRetry: false });
@@ -1832,6 +1838,472 @@ function __kvOf(binding, name) {
 }
 `;
 
+// ---------- Queues (app-config.ts queues; research/queues.md) ----------
+
+/** The internal Durable Object class of queues: one object per queue (named
+ *  by the queue's name), an AppHost each like any object of the app, so its
+ *  requests, rows, storage, limits, alarms and budget stop are the app's. */
+export const QUEUE_CLASS = "__Queue";
+
+/** Cloudflare's Queues limits and defaults
+ *  (https://developers.cloudflare.com/queues/platform/limits/): a message
+ *  128 KB, sendBatch 100 messages and 256 KB, a delay up to 12 hours, a
+ *  message kept 4 days; max_batch_size 10 (at most 100), max_batch_timeout
+ *  5 s (at most 60), max_retries 3 (at most 100). Here also: one delivery
+ *  at a time per queue (max_concurrency 1), at most `rounds` batches and
+ *  `runMs` per alarm, `handlerMs` for one batch's handler with its
+ *  waitUntil work (Cloudflare allows 15 minutes of wall time; 5 keeps an
+ *  alarm, with its 30 s of rounds before it, well inside the alarm's own
+ *  15), `busyRetryMs` when an alarm finds a delivery still running,
+ *  `noHandlerMs` between tries while the code has no queue handler,
+ *  `deadLetterWaitMs` when the dead-letter queue can't take messages now,
+ *  and `perApp` queues per app. */
+export const QUEUE_LIMITS = {
+  messageBytes: 128_000,
+  batchMessages: 100,
+  batchBytes: 256_000,
+  maxDelaySeconds: 43_200,
+  retentionMs: 4 * 86_400_000,
+  defaultBatchSize: 10,
+  maxBatchSize: 100,
+  defaultBatchTimeout: 5,
+  maxBatchTimeout: 60,
+  defaultRetries: 3,
+  maxRetries: 100,
+  rounds: 10,
+  runMs: 30_000,
+  noHandlerMs: 3_600_000,
+  deadLetterWaitMs: 300_000,
+  handlerMs: 300_000,
+  busyRetryMs: 60_000,
+  perApp: 20
+} as const;
+
+/**
+ * A queue's object (inside the app's sandbox, wrapped like the app's own
+ * classes: rows and size counted). Table msg (seq, a random id, the body as
+ * TEXT or BLOB, its content type, enqueued_at, visible_at, attempts: failed
+ * deliveries so far) and lease (the seqs of the delivery in progress: when
+ * the object restarts in the middle of one, they count as a failed attempt
+ * on the next alarm).
+ *
+ * send(list) inserts (guarded: no sends while the company's objects are
+ * full or read-only) and sets the object's alarm (through the AppHost:
+ * facets can't set their own) for when a batch is due: at once when
+ * max_batch_size messages are ready, else max_batch_timeout after the first
+ * ready one, and in any case when the oldest message turns 4 days old. The
+ * alarm delivers batches to the app's own queue(batch, env, ctx) handler
+ * (export default { queue }) in this object, with the app's env, up to
+ * QUEUE_LIMITS.rounds batches, then sets the next alarm. After the handler:
+ * ack()ed messages go, retry()ed ones come back after their delay;
+ * returning acks the rest, a throw retries the rest. A message that failed
+ * max_retries + 1 times goes to the dead-letter queue (another queue object
+ * of the app) or is dropped, with a log line (appLogs). The delivery's own
+ * bookkeeping (lease, deletes, retries) is unguarded but counted, so a
+ * full company still drains its queues. __QC: the consumers' settings by
+ * queue name (app-config.ts).
+ */
+const QUEUE_STORE_JS = `const __QL = ${JSON.stringify(QUEUE_LIMITS)};
+const __QC = __QUEUE_CONSUMERS__;
+function __qBlob(u) { return u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer; }
+function __qBytes(v) {
+  if (v === null || v === undefined) return new Uint8Array(0);
+  if (v instanceof Uint8Array) return v;
+  if (v instanceof ArrayBuffer) return new Uint8Array(v);
+  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  return new TextEncoder().encode(String(v));
+}
+/** The app's queue handler (export default { queue }, or a method queue of
+ *  a WorkerEntrypoint class), called with this object's env; null: none. */
+function __queueHandler(env) {
+  const d = user.default;
+  if (d && typeof d === "object" && typeof d.queue === "function") return (batch, ctx) => d.queue(batch, env, ctx);
+  if (typeof d === "function" && d.prototype && typeof d.prototype.queue === "function") {
+    return (batch, ctx) => {
+      let inst;
+      try { inst = new d(ctx, env); } catch (e) { inst = Object.create(d.prototype); inst.ctx = ctx; inst.env = env; }
+      return inst.queue(batch);
+    };
+  }
+  return null;
+}
+function __qText(e) {
+  let text = "Error";
+  try { text = __str(e); } catch (x) {}
+  return text.length > 4000 ? text.slice(0, 4000) + "... (" + text.length + " characters)" : text;
+}
+/** Whether \`p\` is still running after \`ms\` (true) or ended (false).
+ *  Checked by the clock at least every second, so it ends on time. */
+function __qDeadline(p, ms) {
+  const end = Date.now() + ms;
+  return new Promise((resolve) => {
+    let timer = null;
+    const tick = () => {
+      if (Date.now() >= end) return resolve(true);
+      timer = setTimeout(tick, Math.min(1000, Math.max(1, end - Date.now())));
+    };
+    const done = () => { if (timer) clearTimeout(timer); resolve(false); };
+    Promise.resolve(p).then(done, done);
+    tick();
+  });
+}
+function __qDelayOf(o) {
+  if (!o || o.delaySeconds === undefined || o.delaySeconds === null) return null;
+  const d = Number(o.delaySeconds);
+  if (!Number.isFinite(d) || d < 0 || d > __QL.maxDelaySeconds) throw new RangeError("delaySeconds must be between 0 and " + __QL.maxDelaySeconds + " (12 hours).");
+  return Math.floor(d);
+}
+class __QueueStore extends __DO {
+  __q() { return (this.__openpolsia && this.__openpolsia.name) || ""; }
+  /** The delivery's own statements: unguarded, but their rows counted */
+  __x(q, ...b) { return __trackCursor(__rawExec(this.ctx.storage.sql, q, ...b)); }
+  /** The tables, or null before the first send (reads never write). */
+  __has() {
+    const sql = this.ctx.storage.sql;
+    if (this.__ready) return sql;
+    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'msg'").toArray().length) return null;
+    this.__ready = true;
+    return sql;
+  }
+  __init() {
+    const sql = this.ctx.storage.sql;
+    if (this.__ready) return sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS msg (seq INTEGER PRIMARY KEY, id TEXT NOT NULL, body BLOB, type TEXT NOT NULL, enqueued_at INTEGER NOT NULL, visible_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)");
+    sql.exec("CREATE INDEX IF NOT EXISTS msg_visible ON msg (visible_at)");
+    sql.exec("CREATE TABLE IF NOT EXISTS lease (id INTEGER PRIMARY KEY CHECK (id = 1), seqs TEXT NOT NULL, at INTEGER NOT NULL)");
+    this.__ready = true;
+    return sql;
+  }
+  /** Messages from env.<binding>.send/sendBatch (QUEUE_CLIENT_JS) or
+   *  another queue's dead letters: [{body, type, delay}], checked again. */
+  async send(list) {
+    if (!Array.isArray(list) || !list.length) return 0;
+    if (list.length > __QL.batchMessages) throw new Error("Queue sendBatch failed: at most " + __QL.batchMessages + " messages at once.");
+    const now = Date.now();
+    const rows = list.map((m) => {
+      const type = m && ["v8", "json", "text", "bytes"].includes(m.type) ? m.type : null;
+      if (!type) throw new Error("Queue send failed: unknown content type.");
+      const text = typeof m.body === "string";
+      const body = text ? m.body : __qBytes(m.body);
+      const size = text ? new TextEncoder().encode(body).byteLength : body.byteLength;
+      if (size > __QL.messageBytes) throw new Error("Queue send failed: the message is " + size + " bytes; at most " + __QL.messageBytes + ".");
+      const delay = Math.min(Math.max(Math.floor(Number(m.delay) || 0), 0), __QL.maxDelaySeconds);
+      // A dead letter keeps its first enqueued_at: the 4 days count from
+      // there (a chain of dead-letter queues ends then)
+      const at = Number(m.at);
+      const enqueued = Number.isFinite(at) && at > 0 && at <= now ? Math.floor(at) : now;
+      return [crypto.randomUUID().replace(/-/g, ""), text ? body : body.byteLength ? __qBlob(body) : "", type, enqueued, now + delay * 1000];
+    });
+    const sql = this.__init();
+    this.ctx.storage.transactionSync(() => {
+      for (const r of rows) sql.exec("INSERT INTO msg (id, body, type, enqueued_at, visible_at, attempts) VALUES (?, ?, ?, ?, ?, 0)", ...r);
+    });
+    await this.__schedule(sql, false);
+    return rows.length;
+  }
+  /** The consumer's settings (null: none in this app), and whether this
+   *  sandbox's code has a handler (this.__handler). */
+  __consumer() {
+    const c = __QC[this.__q()];
+    if (!c) return null;
+    if (this.__handler === undefined) this.__handler = __queueHandler(this.env);
+    return c;
+  }
+  /** Ready messages (counted up to \`limit\`), and when the first was ready. */
+  __due(sql, now, limit) {
+    const n = Number(sql.exec("SELECT COUNT(*) AS n FROM (SELECT 1 FROM msg WHERE visible_at <= ? LIMIT ?)", now, limit).toArray()[0].n) || 0;
+    const first = sql.exec("SELECT MIN(visible_at) AS t FROM msg").toArray()[0];
+    return { n, first: first && first.t !== null && first.t !== undefined ? Number(first.t) : null };
+  }
+  /** When the next alarm is due, or null (nothing waits). */
+  __nextAt(sql, now) {
+    const oldest = sql.exec("SELECT enqueued_at FROM msg ORDER BY seq LIMIT 1").toArray()[0];
+    if (!oldest) return null;
+    let at = Number(oldest.enqueued_at) + __QL.retentionMs;
+    const c = this.__consumer();
+    if (c && !this.__handler) at = Math.min(at, now + __QL.noHandlerMs);
+    else if (c) {
+      const r = this.__due(sql, now, c.batchSize);
+      if (r.n >= c.batchSize) at = now;
+      else if (r.first !== null) at = Math.min(at, r.first + c.timeout * 1000);
+    }
+    return Math.max(at, now);
+  }
+  /** Set the alarm for what is due next; unless forced, only when sooner
+   *  than the one this instance set (each set is a request to the AppHost). */
+  async __schedule(sql, force) {
+    const now = Date.now();
+    const at = this.__nextAt(sql, now);
+    if (at === null) return;
+    if (!force && this.__alarmAt && this.__alarmAt <= at && this.__alarmAt > now - 60000) return;
+    this.__alarmAt = at;
+    await this.ctx.storage.setAlarm(at);
+  }
+  async alarm() {
+    this.__alarmAt = null;
+    // A delivery still runs in this instance (it ends by handlerMs): again later
+    if (this.__running) {
+      await this.ctx.storage.setAlarm(Date.now() + __QL.busyRetryMs);
+      return;
+    }
+    const sql = this.__has();
+    if (!sql) return;
+    this.__running = true;
+    try {
+      this.__recover();
+      this.__expire();
+      const c = this.__consumer();
+      if (c && !this.__handler) console.error("queue " + this.__q() + ": the code has no queue handler, so its messages wait (at most 4 days). Add async queue(batch, env, ctx) { ... } next to fetch in export default { ... }.");
+      else if (c) {
+        const t0 = Date.now();
+        for (let round = 0; round < __QL.rounds && Date.now() - t0 < __QL.runMs; round++) {
+          const now = Date.now();
+          const r = this.__due(sql, now, c.batchSize);
+          if (!r.n || (r.n < c.batchSize && r.first + c.timeout * 1000 > now + 25)) break;
+          const rows = sql.exec("SELECT seq, id, body, type, enqueued_at, attempts FROM msg WHERE visible_at <= ? ORDER BY visible_at, seq LIMIT ?", now, c.batchSize).toArray();
+          // Failed too often already (deliveries that never ended)
+          const spent = rows.filter((m) => Number(m.attempts) > c.retries);
+          if (spent.length) await this.__deadLetter(c, spent);
+          const fresh = rows.filter((m) => Number(m.attempts) <= c.retries);
+          if (fresh.length) await this.__deliver(c, fresh);
+        }
+      }
+    } finally {
+      this.__running = false;
+    }
+    await this.__schedule(sql, true);
+  }
+  /** A delivery that never ended (the object restarted): a failed attempt. */
+  __recover() {
+    const lease = this.__x("SELECT seqs FROM lease WHERE id = 1").toArray()[0];
+    if (!lease) return;
+    let seqs = [];
+    try { seqs = JSON.parse(lease.seqs).map(Number).filter(Number.isInteger); } catch (e) {}
+    this.ctx.storage.transactionSync(() => {
+      for (const s of seqs) this.__x("UPDATE msg SET attempts = attempts + 1 WHERE seq = ?", s);
+      this.__x("DELETE FROM lease");
+    });
+    if (seqs.length) console.warn("queue " + this.__q() + ": a delivery of " + seqs.length + " message(s) stopped before it ended (the consumer was restarted); it counts as a failed attempt.");
+  }
+  /** Messages older than 4 days go (as on Cloudflare), with a log line. */
+  __expire() {
+    const cut = Date.now() - __QL.retentionMs;
+    const old = this.__x("SELECT enqueued_at FROM msg ORDER BY seq LIMIT 1").toArray()[0];
+    if (!old || Number(old.enqueued_at) >= cut) return;
+    const n = Number(this.__x("DELETE FROM msg WHERE seq IN (SELECT seq FROM msg WHERE enqueued_at < ? ORDER BY seq LIMIT 5000)", cut).rowsWritten) || 0;
+    console.warn("queue " + this.__q() + ": " + (n || "some") + " message(s) were not consumed within 4 days and were deleted.");
+  }
+  __decode(m) {
+    const t = String(m.type);
+    if (t === "bytes") { const b = __qBytes(m.body); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+    const text = m.body === null || m.body === undefined ? "" : typeof m.body === "string" ? m.body : new TextDecoder().decode(__qBytes(m.body));
+    if (t === "text") return text;
+    if (t === "json") return JSON.parse(text);
+    return __qDec(JSON.parse(text));
+  }
+  async __deliver(c, rows) {
+    const name = this.__q();
+    this.__x("INSERT OR REPLACE INTO lease (id, seqs, at) VALUES (1, ?, ?)", JSON.stringify(rows.map((m) => Number(m.seq))), Date.now());
+    // Durable before the app's code runs: a consumer that crashes the
+    // object at once still has its attempt counted (__recover)
+    try { if (typeof this.ctx.storage.sync === "function") await this.ctx.storage.sync(); } catch (e) {}
+    // Each message's own decision (the first call wins), then the batch's
+    const decided = new Map();
+    let all = null;
+    let closed = false;
+    const items = [];
+    const broken = [];
+    for (const row of rows) {
+      let body;
+      try { body = this.__decode(row); } catch (e) { broken.push(row); continue; }
+      const seq = Number(row.seq);
+      const message = Object.freeze({
+        id: String(row.id),
+        timestamp: new Date(Number(row.enqueued_at)),
+        body,
+        attempts: Number(row.attempts) + 1,
+        ack() { if (!closed && !decided.has(seq)) decided.set(seq, { ack: true }); },
+        retry(o) { const delay = __qDelayOf(o); if (!closed && !decided.has(seq)) decided.set(seq, { ack: false, delay }); }
+      });
+      items.push({ row, seq, message });
+    }
+    const batch = Object.freeze({
+      queue: name,
+      messages: Object.freeze(items.map((i) => i.message)),
+      ackAll() { if (!closed && !all) all = { ack: true }; },
+      retryAll(o) { const delay = __qDelayOf(o); if (!closed && !all) all = { ack: false, delay }; }
+    });
+    let error = null;
+    if (items.length) {
+      const pending = [];
+      const ctx = { waitUntil(p) { pending.push(Promise.resolve(p)); }, passThroughOnException() {}, props: {} };
+      const work = (async () => {
+        try {
+          await this.__handler(batch, ctx);
+        } catch (e) {
+          error = e;
+        }
+        // Work handed to ctx.waitUntil ends within the delivery; a failure
+        // there is logged (the batch's outcome is the handler's, as on Cloudflare)
+        while (pending.length) {
+          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") { try { __push("exception", "queue " + name + ": waitUntil: " + __qText(r.reason)); } catch (x) {} }
+        }
+      })();
+      // At most handlerMs: past it the batch counts as failed (what was
+      // acked before stays acked), and later ack()/retry() calls do nothing
+      const late = await __qDeadline(work, __QL.handlerMs);
+      closed = true;
+      if (late && !error) error = new Error("the queue handler (with its waitUntil work) didn't finish within " + __QL.handlerMs / 60000 + " minutes: the batch counts as a failed attempt.");
+      if (error) { try { __push("exception", "queue " + name + ": " + __qText(error)); } catch (x) {} }
+    }
+    const now = Date.now();
+    const gone = [], again = [], spent = [...broken];
+    if (broken.length) console.error("queue " + name + ": " + broken.length + " message(s) couldn't be read back.");
+    for (const { row, seq } of items) {
+      const d = decided.get(seq) || all || (error ? { ack: false, delay: null } : { ack: true });
+      if (d.ack) gone.push(seq);
+      else if (Number(row.attempts) + 1 > c.retries) spent.push(row);
+      else again.push([now + (d.delay !== null && d.delay !== undefined ? d.delay : c.retryDelay || 0) * 1000, seq]);
+    }
+    this.ctx.storage.transactionSync(() => {
+      for (const s of gone) this.__x("DELETE FROM msg WHERE seq = ?", s);
+      for (const [at, s] of again) this.__x("UPDATE msg SET attempts = attempts + 1, visible_at = ? WHERE seq = ?", at, s);
+      this.__x("DELETE FROM lease");
+    });
+    if (spent.length) await this.__deadLetter(c, spent);
+  }
+  /** Messages that failed max_retries + 1 times: to the dead-letter queue,
+   *  or dropped. When that queue can't take them now, they wait here. */
+  async __deadLetter(c, rows) {
+    const name = this.__q();
+    const seqs = rows.map((m) => Number(m.seq));
+    const tries = c.retries + 1;
+    if (c.dlq) {
+      const b = this.__openpolsia && this.__openpolsia.env && this.__openpolsia.env.__OBJECTS;
+      try {
+        if (!b) throw new Error("no binding");
+        for (let i = 0; i < rows.length; i += __QL.batchMessages) {
+          const part = rows.slice(i, i + __QL.batchMessages).map((m) => ({ body: m.body === null || m.body === undefined ? "" : m.body, type: String(m.type), delay: 0, at: Number(m.enqueued_at) }));
+          await b.call(${JSON.stringify(QUEUE_CLASS)}, c.dlq, "send", [part]);
+        }
+      } catch (e) {
+        console.error("queue " + name + ": " + rows.length + " message(s) failed " + tries + " time(s), but the dead-letter queue " + c.dlq + " didn't take them (" + __qText(e).slice(0, 300) + "); trying again in " + __QL.deadLetterWaitMs / 60000 + " minutes.");
+        const at = Date.now() + __QL.deadLetterWaitMs;
+        this.ctx.storage.transactionSync(() => { for (const s of seqs) this.__x("UPDATE msg SET visible_at = ? WHERE seq = ?", at, s); });
+        return;
+      }
+    }
+    this.ctx.storage.transactionSync(() => { for (const s of seqs) this.__x("DELETE FROM msg WHERE seq = ?", s); });
+    console.warn("queue " + name + ": " + rows.length + " message(s) failed " + tries + " time(s) (max_retries " + c.retries + ")" + (c.dlq ? " and went to the dead-letter queue " + c.dlq + "." : " and were deleted (no dead_letter_queue)."));
+  }
+}
+`;
+
+/**
+ * env.<queue producer binding> in the app's sandbox: the Queues producer
+ * API on the queue's object (through env.__OBJECTS, like KV's calls).
+ * send(body, {contentType, delaySeconds}) and sendBatch([{body,
+ * contentType, delaySeconds}], {delaySeconds}); contentType "v8" (the
+ * default; kept as tagged JSON with what structured clone keeps: Date, Map,
+ * Set, bytes, BigInt, undefined, RegExp, Error), "json", "text" or "bytes";
+ * the producer's delivery_delay is the default delay. __qDec reads the
+ * tagged JSON back (in the queue's object).
+ */
+const QUEUE_CLIENT_JS = `const __QLC = ${JSON.stringify(QUEUE_LIMITS)};
+function __qEnc(v, seen) {
+  if (v === null || typeof v === "boolean" || typeof v === "string") return v;
+  if (typeof v === "number") return Number.isFinite(v) && !Object.is(v, -0) ? v : { $n: String(v) };
+  if (v === undefined) return { $u: 1 };
+  if (typeof v === "bigint") return { $i: v.toString() };
+  if (typeof v !== "object") throw new TypeError("Queue send failed: a " + typeof v + " can't be sent in a message (send plain data).");
+  if (seen.has(v)) throw new TypeError("Queue send failed: the message body refers to itself; send plain data.");
+  seen.add(v);
+  try {
+    if (v instanceof Date) return { $d: v.getTime() };
+    if (v instanceof ArrayBuffer) return { $b: __b64e(v) };
+    if (ArrayBuffer.isView(v)) return { $t: v.constructor.name, $b: __b64e(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) };
+    if (v instanceof RegExp) return { $r: [v.source, v.flags] };
+    if (v instanceof Error) return { $e: [String(v.name || "Error"), String(v.message || ""), String(v.stack || "")] };
+    if (Array.isArray(v)) return v.map((x) => __qEnc(x, seen));
+    if (v instanceof Map) return { $m: [...v].map(([k, x]) => [__qEnc(k, seen), __qEnc(x, seen)]) };
+    if (v instanceof Set) return { $s: [...v].map((x) => __qEnc(x, seen)) };
+    // Any other object (a class instance too, as structured clone does): its own fields
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = __qEnc(v[k], seen);
+    return { $o: o };
+  } finally { seen.delete(v); }
+}
+/** The typed arrays a "v8" body may hold (any other name: its bytes as an ArrayBuffer) */
+const __Q_VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
+function __qDec(v) {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map(__qDec);
+  if ("$o" in v) { const o = {}; for (const k of Object.keys(v.$o)) o[k] = __qDec(v.$o[k]); return o; }
+  if ("$n" in v) return Number(v.$n);
+  if ("$u" in v) return undefined;
+  if ("$i" in v) return BigInt(v.$i);
+  if ("$d" in v) return new Date(v.$d);
+  if ("$e" in v) { const C = { TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[v.$e[0]] || Error; const e = new C(v.$e[1]); try { e.stack = v.$e[2]; } catch (x) {} return e; }
+  if ("$t" in v) { const b = __b64d(v.$b).buffer; const C = __Q_VIEWS[v.$t]; if (v.$t === "DataView") return new DataView(b); return C ? new C(b) : b; }
+  if ("$b" in v) return __b64d(v.$b).buffer;
+  if ("$r" in v) return new RegExp(v.$r[0], v.$r[1]);
+  if ("$m" in v) return new Map(v.$m.map(([k, x]) => [__qDec(k), __qDec(x)]));
+  if ("$s" in v) return new Set(v.$s.map(__qDec));
+  return v;
+}
+function __qDelay(raw, fallback, op) {
+  if (raw === undefined || raw === null) return fallback;
+  const d = Number(raw);
+  if (!Number.isFinite(d) || d < 0 || d > __QLC.maxDelaySeconds) throw new RangeError("Queue " + op + " failed: delaySeconds must be between 0 and " + __QLC.maxDelaySeconds + " (12 hours).");
+  return Math.floor(d);
+}
+/** One message as the queue's object takes it ({body, type, delay}), and its size. */
+function __qMsg(body, o, delay, op) {
+  o = o || {};
+  const type = o.contentType === undefined || o.contentType === null ? "v8" : o.contentType;
+  let data;
+  if (type === "text") {
+    if (typeof body !== "string") throw new TypeError("Queue " + op + ' failed: a "text" message body must be a string.');
+    data = body;
+  } else if (type === "bytes") {
+    if (body instanceof ArrayBuffer) data = new Uint8Array(body.slice(0));
+    else if (ArrayBuffer.isView(body)) data = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    else throw new TypeError("Queue " + op + ' failed: a "bytes" message body must be an ArrayBuffer or a typed array.');
+  } else if (type === "json") {
+    data = JSON.stringify(body);
+    if (data === undefined) throw new TypeError("Queue " + op + ' failed: a "json" message body must be JSON (not undefined or a function).');
+  } else if (type === "v8") {
+    data = JSON.stringify(__qEnc(body, new Set()));
+  } else throw new TypeError("Queue " + op + " failed: unknown contentType " + JSON.stringify(String(type)) + ': use "text", "bytes", "json" or "v8".');
+  const size = typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength;
+  if (size > __QLC.messageBytes) throw new Error("Queue " + op + " failed: the message is " + size + " bytes; at most " + __QLC.messageBytes + " (128 KB). Put large data in env.FILES or a KV namespace and send its key.");
+  return { m: { body: data, type, delay: __qDelay(o.delaySeconds, delay, op) }, size };
+}
+function __queueOf(binding, queue, delay) {
+  const call = (list) => binding.call(${JSON.stringify(QUEUE_CLASS)}, queue, "send", [list]);
+  return Object.freeze({
+    async send(body, o) {
+      await call([__qMsg(body, o, delay, "send").m]);
+    },
+    async sendBatch(messages, o) {
+      if (!messages || typeof messages[Symbol.iterator] !== "function") throw new TypeError("Queue sendBatch failed: give a list of {body, contentType?, delaySeconds?}.");
+      const all = [...messages];
+      if (all.length > __QLC.batchMessages) throw new Error("Queue sendBatch failed: " + all.length + " messages; at most " + __QLC.batchMessages + " at once.");
+      const d = __qDelay(o && o.delaySeconds, delay, "sendBatch");
+      let total = 0;
+      const list = all.map((x) => {
+        if (!x || typeof x !== "object" || !("body" in x)) throw new TypeError("Queue sendBatch failed: each message is {body, contentType?, delaySeconds?}.");
+        const r = __qMsg(x.body, x, d, "sendBatch");
+        total += r.size;
+        return r.m;
+      });
+      if (total > __QLC.batchBytes) throw new Error("Queue sendBatch failed: the messages are " + total + " bytes together; at most " + __QLC.batchBytes + " (256 KB) a batch.");
+      if (list.length) await call(list);
+    }
+  });
+}
+`;
+
 /**
  * env.<R2 binding> in the app's sandbox: the R2 Bucket API's common part on
  * env.FILES, the bucket's objects under r2/<bucket>/ of the app's files
@@ -1981,6 +2453,7 @@ export function wrapperSource(o: {
   aliases?: Record<string, string>;
   kv?: string[];
   r2?: Record<string, string>;
+  queues?: AppConfig["queues"];
 }): string {
   const classes = o.classes.filter((c) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c) && c !== "default" && c !== "Main");
   const envName = (n: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n) && n !== "OBJECTS" && n !== "__OBJECTS" && n !== "FILES";
@@ -1992,10 +2465,17 @@ export function wrapperSource(o: {
   const r2: Record<string, string> = {};
   // (an R2 binding named FILES replaces env.FILES, as on Cloudflare)
   for (const [name, bucket] of Object.entries(o.r2 || {})) if ((envName(name) || name === "FILES") && !(name in aliases) && !kv.includes(name) && /^[a-z0-9-]{3,63}$/.test(bucket)) r2[name] = bucket;
-  const own = (c: string) => (c === KV_CLASS ? "__KVStore" : `user.${c}`);
+  // Queues (app-config.ts): producers on env, consumers' settings in the queues' objects
+  const queues = classes.includes(QUEUE_CLASS) ? o.queues || {} : {};
+  const producers: Record<string, { queue: string; delay?: number }> = {};
+  for (const [name, p] of Object.entries(queues.producers || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && !(name in r2)) producers[name] = p;
+  const own = (c: string) => (c === KV_CLASS ? "__KVStore" : c === QUEUE_CLASS ? "__QueueStore" : `user.${c}`);
+  const usesDO = classes.includes(KV_CLASS) || classes.includes(QUEUE_CLASS);
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
-${classes.includes(KV_CLASS) ? `import { DurableObject as __DO } from "cloudflare:workers";\n${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
+${usesDO ? `import { DurableObject as __DO } from "cloudflare:workers";` : ""}
+${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
+${classes.includes(QUEUE_CLASS) ? `${QUEUE_STORE_JS.replace("__QUEUE_CONSUMERS__", () => JSON.stringify(queues.consumers || {}))}\n${QUEUE_CLIENT_JS}` : ""}
 ${Object.keys(r2).length ? R2_JS : ""}
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
@@ -2042,7 +2522,8 @@ async function readOnlyQuery(ctx, request) {
 ${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes))
   .replace("__ALIAS_LIST__", () => JSON.stringify(aliases))
   .replace("__KV_NAMES__", () => JSON.stringify(kv))
-  .replace("__R2_BUCKETS__", () => JSON.stringify(r2))}
+  .replace("__R2_BUCKETS__", () => JSON.stringify(r2))
+  .replace("__QUEUE_PRODUCERS__", () => JSON.stringify(producers))}
 ${o.appClass ? "" : PLAIN_MAIN_JS}
 ${classes.map((c) => `export const ${c} = __wrapObject(${own(c)}, ${JSON.stringify(c)});`).join("\n")}
 `;

@@ -7,12 +7,25 @@
 //   folder with index.html: that is a static site).
 // - TypeScript (.ts, .mts, .tsx) and JSX: types stripped with sucrase (no
 //   type check). "./x", "./x.js" and "./x.ts" find x.ts, as tsc and wrangler do.
+//   What wrangler's esbuild also does: class decorators become plain code
+//   (lowerClassDecorators), `export { T } from "./x"` of a type of x goes,
+//   and `assert { type: "json" }` becomes `with`.
 // - npm: a bare import ("hono", "@scope/pkg/sub") must be in package.json
 //   (dependencies or devDependencies; package-lock.json's exact version
 //   when there is one, else the range). Its esm.sh build (target es2022)
 //   and every module that imports, fetched now from esm.sh only, are stored
 //   with the version: nothing is fetched while the app runs. Direct
 //   dependencies that import each other share one copy (esm.sh's ?deps=).
+//   A package's "cloudflare:workers" import stays the runtime's module, and
+//   named imports of a CommonJS package that esm.sh gives a default only
+//   read that default (as esbuild's interop does).
+//
+// Why not esbuild-wasm (what wrangler runs): its wasm is about 14 MB, more
+// than the whole platform worker, and every deploy would compile it; the
+// modules here stay one per file, so an error names the file and line. A
+// survey of about 260 real Worker repos (scripts/app-build-survey.ts) is
+// how the cases above were found; what still fails there is mostly not the
+// build (files not in the repo, other workers' bindings, too many files).
 //
 // The output is a set of modules under __openpolsia/ (a prefix no app file
 // can have): the entry at ENTRY_MODULE, changed app modules under
@@ -22,6 +35,8 @@
 // that needs nothing changed stays where it is. An app with index.js that
 // needs none of this isn't built at all (no output, same as before).
 import { transform } from "sucrase";
+import { parse as sucraseParse } from "sucrase/dist/esm/parser/index.js";
+import { TokenType as tt } from "sucrase/dist/esm/parser/tokenizer/types.js";
 import { init as lexerInit, parse as lexerParse } from "es-module-lexer/minimal/js";
 
 export const BUILD_DIR = "__openpolsia/";
@@ -120,6 +135,137 @@ function rewriteSpecifiers(src: string, f: (spec: string, dynamic: boolean) => s
     at = i.end;
   }
   return out + src.slice(at);
+}
+
+/** The line breaks of a piece of code replaced by one line: the code after
+ *  it keeps its line numbers. */
+const linesOf = (s: string) => "\n".repeat(s.split("\n").length - 1);
+
+/** `import data from "./x.json" assert { type: "json" }`: the old keyword,
+ *  which today's runtimes refuse as a syntax error, as `with`. */
+export function importAssertToWith(src: string): string {
+  if (!lexerReady || !/\bassert\s*\{/.test(src)) return src;
+  let imports: ReturnType<typeof lexerParse>[0];
+  try {
+    imports = lexerParse(src)[0];
+  } catch {
+    return src;
+  }
+  let out = "";
+  let at = 0;
+  for (const i of imports) {
+    // (the lexer doesn't see `assert` as attributes: right after the quote)
+    if (i.t !== 1 || i.n === undefined) continue;
+    const m = src.slice(i.e, i.e + 20).match(/^(["']\s*)assert(\s*\{)/);
+    if (!m) continue;
+    out += src.slice(at, i.e) + m[1] + "with" + m[2];
+    at = i.e + m[0].length;
+  }
+  return at ? out + src.slice(at) : src;
+}
+
+/** The names a module exports; null when it also has `export * from`
+ *  (those names aren't known here) or can't be read. */
+export function exportNames(src: string): Set<string> | null {
+  if (!lexerReady) return null;
+  try {
+    const [imports, exports] = lexerParse(src);
+    if (imports.some((i) => i.t === 1 && /^export\s*\*/.test(src.slice(i.ss, i.se)))) return null;
+    return new Set(exports.map((e) => e.n));
+  } catch {
+    return null;
+  }
+}
+
+/** `export { A, B as C } from "spec"` without the names the module at spec
+ *  doesn't export (names(spec) null: unknown, kept as it is). */
+export function pruneTypeReExports(src: string, names: (spec: string) => Set<string> | null): string {
+  if (!lexerReady || !/\bexport\s*\{/.test(src)) return src;
+  let imports: ReturnType<typeof lexerParse>[0];
+  try {
+    imports = lexerParse(src)[0];
+  } catch {
+    return src;
+  }
+  let out = "";
+  let at = 0;
+  for (const i of imports) {
+    if (i.t !== 1 || i.n === undefined) continue;
+    const stmt = src.slice(i.ss, i.s);
+    const m = stmt.match(/^export\s*\{([^}]*)\}\s*from\s*["']$/);
+    if (!m) continue;
+    const have = names(i.n);
+    if (!have) continue;
+    const parts = m[1].split(",").map((p) => p.trim()).filter(Boolean);
+    const kept = parts.filter((p) => {
+      const local = p.match(/^([A-Za-z_$][\w$]*)/)?.[1];
+      return !local || have.has(local);
+    });
+    if (kept.length === parts.length) continue;
+    // (as many line breaks as before: the lines after keep their numbers)
+    out += src.slice(at, i.ss) + `export { ${kept.join(", ")} }` + linesOf(stmt) + " from " + stmt.slice(-1);
+    at = i.s;
+  }
+  return at ? out + src.slice(at) : src;
+}
+
+/** The names an npm module exports, following its `export * from` to the
+ *  other stored modules (null: one that can't be followed). */
+function npmExportNames(name: string, modules: Map<string, string>, seen = new Set<string>()): Set<string> | null {
+  if (seen.has(name)) return new Set();
+  seen.add(name);
+  const src = modules.get(name);
+  if (src === undefined) return null;
+  try {
+    const [imports, exports] = lexerParse(src);
+    const out = new Set(exports.map((e) => e.n));
+    for (const i of imports) {
+      if (i.t !== 1 || !/^export\s*\*\s*from/.test(src.slice(i.ss, i.se))) continue;
+      const to = i.n === undefined ? null : resolvePath(name, i.n);
+      const more = to === null ? null : npmExportNames(to, modules, seen);
+      if (!more) return null;
+      for (const n of more) if (n !== "default") out.add(n);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** `import a, { b, c as d } from "pkg"` where pkg exports only a default
+ *  (a CommonJS package as esm.sh builds it when it can't find the names):
+ *  `import a from "pkg"; const { b, c: d } = a;` on the same line. */
+export function cjsNamedImports(src: string, names: (spec: string) => Set<string> | null): string {
+  if (!lexerReady) return src;
+  let imports: ReturnType<typeof lexerParse>[0];
+  try {
+    imports = lexerParse(src)[0];
+  } catch {
+    return src;
+  }
+  let out = "";
+  let at = 0;
+  let n = 0;
+  for (const i of imports) {
+    if (i.t !== 1 || i.n === undefined) continue;
+    const have = names(i.n);
+    if (!have || !have.has("default")) continue;
+    const head = src.slice(i.ss, i.s - 1);
+    const m = head.match(/^import\s*(?:([A-Za-z_$][\w$]*)\s*,\s*)?\{([^}]*)\}\s*from\s*$/);
+    if (!m) continue;
+    const parts = m[2].split(",").map((p) => p.trim()).filter(Boolean);
+    const pairs = parts.map((p) => p.match(/^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/));
+    if (!parts.length || pairs.some((p) => !p) || pairs.some((p) => have.has(p![1]))) continue;
+    const obj = m[1] || `__opCjs${++n}`;
+    const quote = src[i.s - 1];
+    const binds = pairs.map((p) => (p![2] && p![2] !== p![1] ? `${p![1]}: ${p![2]}` : p![1])).join(", ");
+    // the statement up to the specifier's closing quote, then the binding
+    const end = src[i.e] === quote ? i.e + 1 : i.e;
+    const semi = src.slice(end).match(/^\s*;/)?.[0] ?? "";
+    out += src.slice(at, i.ss) + `import ${obj} from ${quote}${i.n}${quote}; const { ${binds} } = ${obj};` + linesOf(src.slice(i.ss, end + semi.length));
+    at = end + semi.length;
+  }
+  return at ? out + src.slice(at) : src;
 }
 
 /** A specifier that points at a file of the app itself: relative ("./x.js",
@@ -267,17 +413,144 @@ export async function moduleGraph(have: Map<string, string>, entry: string): Pro
 
 // ---------- TypeScript ----------
 
+/** The helper that applies class decorators (lowerClassDecorators): last
+ *  one first, as TypeScript and esbuild do. A decorator gets the class and,
+ *  for the standard (TC39) kind, its context; what it returns replaces the
+ *  class. "experimentalDecorators" ones take the class alone and ignore
+ *  the context. */
+const DECORATE_HELPER =
+  "\nfunction __opDecorate(ds, c, name) { const inits = []; const ctx = { kind: \"class\", name, metadata: {}, addInitializer(f) { inits.push(f); } }; for (let i = ds.length - 1; i >= 0; i--) { const r = ds[i](c, ctx); if (r !== undefined) c = r; } for (const f of inits) f.call(c); return c; }\n";
+
+/**
+ * Class decorators (`@Name`, `@Name.x`, `@Name(...)` before a class
+ * statement, before or after `export`), which no Workers runtime can run
+ * yet and sucrase leaves as they are, written as plain code with the same
+ * effect:
+ *
+ *   @A @B(x) export class C extends D { ... }
+ * becomes
+ *   const __opDecorators1 = [ A, B(x),] export class C extends D { ... } C = __opDecorate(__opDecorators1, C, "C");
+ *
+ * (on the same lines: error lines stay right). A class binding can be
+ * assigned, and an exported one is exported as it is then, so the module
+ * exports the decorated class. The tokens are sucrase's (strings, template
+ * literals, regexes and comments count right). Decorators on methods,
+ * fields, accessors or parameters, or on a class expression: an error.
+ */
+export function lowerClassDecorators(path: string, src: string): { code: string } | { error: string } {
+  if (!src.includes("@")) return { code: src };
+  let tokens: ReturnType<typeof sucraseParse>["tokens"];
+  try {
+    tokens = sucraseParse(src, /\.[jt]sx$/i.test(path), !/\.jsx$/i.test(path), false).tokens;
+  } catch {
+    return { code: src }; // a syntax error: transform says where
+  }
+  const text = (i: number) => (i < tokens.length ? src.slice(tokens[i].start, tokens[i].end) : "");
+  // By token type: "@" or "(" in a template string is text, not a token
+  const is = (i: number, type: number) => i < tokens.length && tokens[i].type === type;
+  const lineOf = (i: number) => src.slice(0, i).split("\n").length;
+  const fail = (at: number, why: string) => ({ error: `${path}:${lineOf(tokens[at].start)}: ${why}` });
+  /** The index after the ")" that closes the "(" at i */
+  const pastParens = (i: number) => {
+    for (let depth = 0; i < tokens.length; i++) {
+      if (is(i, tt.parenL)) depth++;
+      else if (is(i, tt.parenR) && --depth === 0) return i + 1;
+    }
+    return i;
+  };
+  /** Each context id's last "}" (a class body's closing brace), found in
+   *  one pass over the tokens, the first time a class needs it */
+  let closes: Map<number, number> | null = null;
+  const closeOf = () => {
+    if (!closes) {
+      closes = new Map();
+      for (let b = 0; b < tokens.length; b++) if (tokens[b].contextId !== null && is(b, tt.braceR)) closes.set(tokens[b].contextId!, b);
+    }
+    return closes;
+  };
+  const edits: { at: number; end: number; text: string }[] = [];
+  let n = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (!is(i, tt.at)) continue;
+    // A run of decorators: each "@" expression, and where it ends
+    const decs: { at: number; end: number }[] = [];
+    let j = i;
+    while (is(j, tt.at)) {
+      let k = j + 1;
+      if (is(k, tt.parenL)) k = pastParens(k);
+      else {
+        if (!is(k, tt.name)) return fail(j, "a decorator must be a name, like @Name or @Name(...)");
+        k++;
+        while (is(k, tt.dot) && is(k + 1, tt.name)) k += 2;
+        if (is(k, tt.lessThan)) return fail(j, `a decorator with type arguments (@${text(k - 1)}<...>) isn't supported: write it without them, like @${text(k - 1)}(...)`);
+        if (is(k, tt.parenL)) k = pastParens(k);
+      }
+      decs.push({ at: tokens[j].start, end: tokens[k - 1].end });
+      j = k;
+    }
+    // After the decorators: [export [default]] [abstract] class
+    const before: string[] = [];
+    for (let b = i - 1; b >= 0 && (is(b, tt._export) || is(b, tt._default)); b--) before.unshift(text(b));
+    let k = j;
+    const mods: string[] = [];
+    while (is(k, tt._export) || is(k, tt._default) || is(k, tt._abstract) || is(k, tt._declare)) mods.push(text(k++));
+    if (!is(k, tt._class)) return fail(i, "decorators work on a class only (here: a method, field, accessor or parameter). Write that member without its decorator");
+    if (tokens[k].isExpression) return fail(i, "decorators work on a class statement only (not a class expression): write `@Dec class Name { ... }`");
+    if ([...before, ...mods].includes("declare")) {
+      // A declared class has no code: its decorators go away
+      edits.push({ at: tokens[i].start, end: tokens[j - 1].end, text: src.slice(tokens[i].start, tokens[j - 1].end).replace(/[^\n]/g, " ") });
+      i = j - 1;
+      continue;
+    }
+    // The class body: the closing brace sucrase gave the class's context id
+    const close = tokens[k].contextId === null ? undefined : closeOf().get(tokens[k].contextId!);
+    if (close === undefined || close <= k) return fail(i, "the class after this decorator has no body");
+    const named = is(k + 1, tt.name) && text(k + 1) !== "implements";
+    let name = named ? text(k + 1) : "";
+    if (!name) {
+      name = "__OpDecoratedClass" + (n + 1);
+      edits.push({ at: tokens[k].end, end: tokens[k].end, text: " " + name });
+    }
+    const list = `__opDecorators${++n}`;
+    let run = "";
+    let from = tokens[i].start;
+    for (const d of decs) {
+      run += src.slice(from, d.at) + " " + src.slice(d.at + 1, d.end) + ",";
+      from = d.end;
+    }
+    if (before.length) {
+      // "export @A class C": the list goes before "export"
+      const exportAt = tokens[i - before.length].start;
+      edits.push({ at: exportAt, end: exportAt, text: `const ${list} = [${run}]; ` });
+      edits.push({ at: tokens[i].start, end: tokens[j - 1].end, text: "" });
+    } else edits.push({ at: tokens[i].start, end: tokens[j - 1].end, text: `const ${list} = [${run}];` });
+    edits.push({ at: tokens[close].end, end: tokens[close].end, text: ` ${name} = __opDecorate(${list}, ${name}, ${JSON.stringify(name)});` });
+    i = j - 1;
+  }
+  if (!edits.length) return { code: src };
+  edits.sort((a, b) => a.at - b.at || a.end - b.end);
+  let out = "";
+  let at = 0;
+  for (const e of edits) {
+    out += src.slice(at, e.at) + e.text;
+    at = Math.max(at, e.end);
+  }
+  return { code: out + src.slice(at) + (n ? DECORATE_HELPER : "") };
+}
+
 /** A .ts/.tsx/.jsx file as JavaScript (types stripped; JSX with the
- *  automatic runtime of `jsxImportSource`). */
+ *  automatic runtime of `jsxImportSource`; class decorators as plain code). */
 export function stripTypes(path: string, src: string, jsxImportSource = "react"): { code: string } | { error: string } {
   const transforms: ("typescript" | "jsx")[] = /\.tsx$/i.test(path) ? ["typescript", "jsx"] : /\.jsx$/i.test(path) ? ["jsx"] : ["typescript"];
-  // What sucrase would drop without a word: namespaces with code, decorators
+  // What sucrase would drop without a word: namespaces with code
   const lineOf = (i: number) => src.slice(0, i).split("\n").length;
   const ns = src.match(/(^|\n)[ \t]*(export[ \t]+)?(namespace|module)[ \t]+[A-Za-z_$][\w$.]*[ \t]*\{/);
   if (ns && ns.index !== undefined) return { error: `${path}:${lineOf(ns.index + ns[1].length)}: namespaces aren't supported (only "declare namespace" for types): use a module (a file with exports) instead` };
-  // (CSS at-rules in a template string are no decorators)
-  const dec = src.match(/(^|\n)[ \t]*@(?!(import|media|font-face|keyframes|supports|container|layer|page|charset|namespace|property|tailwind|apply)\b)[A-Za-z_$][\w$.]*(\(|[ \t]*\n|[ \t]+(export|class|async|get|set|static|public|private|protected|readonly|[A-Za-z_$][\w$]*[ \t]*\())/);
-  if (dec && dec.index !== undefined) return { error: `${path}:${lineOf(dec.index + dec[1].length)}: decorators aren't supported: write the code without them` };
+  // What sucrase leaves as it is: decorators (before the types go, so an
+  // import used only in a decorator isn't dropped as a type)
+  const lowered = lowerClassDecorators(path, src);
+  if ("error" in lowered) return lowered;
+  src = lowered.code;
   try {
     const out = transform(src, { transforms, disableESTransforms: true, jsxRuntime: "automatic", jsxImportSource, production: true, filePath: path });
     return { code: out.code };
@@ -578,6 +851,8 @@ async function installNpm(
     modules.set(
       me,
       rewriteSpecifiers(t.text, (spec) => {
+        const builtin = runtimeBuiltin(spec);
+        if (builtin) return builtin;
         const target = esmTarget(spec, t.url, t.pkg);
         return target === null ? null : relativeSpec(me, nameOf(target));
       })
@@ -589,10 +864,20 @@ async function installNpm(
   return { entries, modules, packages, notes: [...notes] };
 }
 
+/** A module of the Workers runtime that an esm.sh module imports. esm.sh
+ *  writes a package's `import ... from "cloudflare:workers"` (a Durable
+ *  Object helper) as "/cloudflare:workers?target=es2022", a path it can't
+ *  serve: the import becomes "cloudflare:workers" again. null: not one. */
+export function runtimeBuiltin(spec: string): string | null {
+  const m = (spec.startsWith(NPM_ORIGIN + "/") ? spec.slice(NPM_ORIGIN.length) : spec).match(/^\/(cloudflare:[a-z][a-z0-9-]*)(?:[?#].*)?$/);
+  return m ? m[1] : null;
+}
+
 /** The esm.sh path an import inside an esm.sh module points at; null for
  *  one left as it is: "cloudflare:" modules, and the rest esm.sh never
  *  writes as an import (a bare name, another site: text in a string). */
 function esmTarget(spec: string, from: string, pkg: string): string | null {
+  if (runtimeBuiltin(spec)) return null;
   if (spec.startsWith(NPM_ORIGIN + "/")) spec = spec.slice(NPM_ORIGIN.length);
   if (/^\/error\.js/.test(spec)) {
     const u = new URL(spec, NPM_ORIGIN);
@@ -659,11 +944,16 @@ export async function buildApp(files: { path: string; content: string }[], entry
     let code = src;
     if (ts) {
       const out = stripTypes(path, src, jsxImportSource);
-      if ("error" in out) return { error: `${out.error} (TypeScript is turned into JavaScript without a type check; enums and parameter properties work, decorators and namespaces don't.)` };
+      if ("error" in out) return { error: `${out.error} (TypeScript is turned into JavaScript without a type check; enums, parameter properties and class decorators work; decorators on members and namespaces don't.)` };
       code = out.code;
     }
     const specs = new Map<string, Target>();
     let rewrite = false;
+    const withAttrs = importAssertToWith(code);
+    if (withAttrs !== code) {
+      code = withAttrs;
+      rewrite = true;
+    }
     const staticSpecs = new Set(importSpecifiers(code, false));
     for (const spec of new Set(importSpecifiers(code))) {
       const dynamic = !staticSpecs.has(spec);
@@ -712,6 +1002,25 @@ export async function buildApp(files: { path: string; content: string }[], entry
   }
   if (entry === "index.js" && ![...mods.values()].some((m) => m.ts || m.rewrite)) return { built: false };
 
+  // A TypeScript file's `export { A, B } from "./x"` where A is only a type
+  // of x: A goes (sucrase can't know; tsc and esbuild drop it too)
+  // (until nothing changes: a chain of such re-exports)
+  for (let more = true, rounds = 0; more && rounds <= mods.size; rounds++) {
+    more = false;
+    for (const m of mods.values()) {
+      if (!m.ts) continue;
+      const code = pruneTypeReExports(m.code, (spec) => {
+        const t = m.specs.get(spec);
+        const target = t?.kind === "app" ? mods.get(t.path) : undefined;
+        return target ? exportNames(target.code) : null;
+      });
+      if (code !== m.code) {
+        m.code = code;
+        more = true;
+      }
+    }
+  }
+
   // npm packages, from esm.sh
   let npm: Awaited<ReturnType<typeof installNpm>> | null = null;
   if (npmImports.size) {
@@ -720,6 +1029,16 @@ export async function buildApp(files: { path: string; content: string }[], entry
     } catch (e) {
       if (e instanceof NpmError) return { error: e.message };
       throw e;
+    }
+    // A CommonJS package that esm.sh exports as default only: its named
+    // imports read the default object, as wrangler's bundler does
+    const npmNames = new Map<string, Set<string> | null>();
+    for (const [key, mod] of npm.entries) npmNames.set(key, npmExportNames(mod, npm.modules));
+    for (const m of mods.values()) {
+      m.code = cjsNamedImports(m.code, (spec) => {
+        const t = m.specs.get(spec);
+        return t?.kind === "npm" ? (npmNames.get(t.key) ?? null) : null;
+      });
     }
   }
 

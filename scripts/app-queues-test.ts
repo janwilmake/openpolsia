@@ -1,0 +1,608 @@
+// Tests for a Cloudflare Worker repo's queues, deployed as they are
+// (app-config.ts parseQueues; the wrapper's QUEUE_STORE_JS and
+// QUEUE_CLIENT_JS in app-runtime.ts; research/queues.md): the wrangler
+// settings with Cloudflare's defaults and limits, env.<binding>.send and
+// sendBatch with the four content types, batches by size and by
+// max_batch_timeout, ack/retry/ackAll/retryAll and a throw, delays,
+// max_retries to the dead-letter queue (and dropped without one), a
+// delivery that never ended, 4 days' retention, no queue handler, the
+// object limits and metering. The worker code really runs (Node imports the
+// generated modules); the Worker Loader is a fake (scripts/app-fakes.ts).
+// Time moves by Date.now (the queue's code reads only that).
+// Run: npm run check:app-queues (scripts/check.mjs bundles this).
+import assert from "node:assert/strict";
+import { fakeCompany } from "./app-fakes";
+import { appConfigOf, hasQueueHandler, parseQueues } from "../src/capabilities/hosting/app-config";
+import { QUEUE_CLASS, QUEUE_LIMITS } from "../src/capabilities/hosting/app-runtime";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { hostStub } from "../src/capabilities/hosting/app-host";
+import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- The clock ----------
+
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
+const later = (ms: number) => {
+  skew += ms;
+};
+
+type Files = Record<string, string>;
+
+const TOML = `main = "index.js"
+[[kv_namespaces]]
+binding = "LOG"
+
+[[queues.producers]]
+binding = "JOBS"
+queue = "jobs"
+
+[[queues.consumers]]
+queue = "jobs"
+max_batch_size = 3
+max_batch_timeout = 2
+max_retries = 2
+dead_letter_queue = "jobs-dlq"
+
+[[queues.consumers]]
+queue = "jobs-dlq"
+max_batch_timeout = 0
+`;
+
+/** A producer (fetch) and a consumer (queue) that records each batch in
+ *  KV; a message's body.mode says what the consumer does with it. */
+const WORKER = `function desc(v) {
+  if (v instanceof Date) return { date: v.getTime() };
+  if (v instanceof Map) return { map: [...v].map(([k, x]) => [k, desc(x)]) };
+  if (v instanceof Set) return { set: [...v].map(desc) };
+  if (typeof v === "bigint") return { bigint: String(v) };
+  if (v === undefined) return { undef: true };
+  if (v instanceof ArrayBuffer) return { buf: [...new Uint8Array(v)] };
+  if (v instanceof Uint8Array) return { u8: [...v] };
+  if (v instanceof Error) return { error: v.message };
+  if (typeof v === "string" && v.length > 1000) return { long: v.length };
+  if (Array.isArray(v)) return v.map(desc);
+  if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = desc(v[k]); return o; }
+  return v;
+}
+async function list(env, key) { return JSON.parse((await env.LOG.get(key)) || "[]"); }
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const p = url.searchParams;
+    try {
+      if (url.pathname === "/send") await env.JOBS.send(JSON.parse(p.get("body") || "{}"), p.has("delay") ? { delaySeconds: Number(p.get("delay")) } : undefined);
+      else if (url.pathname === "/batch") await env.JOBS.sendBatch(Array.from({ length: Number(p.get("n")) }, (_, i) => ({ body: { i, mode: p.get("mode") || "ok" } })));
+      else if (url.pathname === "/modes") await env.JOBS.sendBatch(p.get("m").split(",").map((mode, i) => ({ body: { i, mode } })));
+      else if (url.pathname === "/types") {
+        await env.JOBS.sendBatch([
+          { body: { at: new Date(5), m: new Map([["a", 1]]), s: new Set([2]), big: 3n, u: undefined, bytes: new Uint8Array([1, 2]), e: new TypeError("boom"), nan: NaN } },
+          { body: { j: [1, "two"] }, contentType: "json" },
+          { body: "plain", contentType: "text" },
+          { body: new Uint8Array([9, 8]), contentType: "bytes" }
+        ]);
+      }
+      else if (url.pathname === "/big") await env.JOBS.send("x".repeat(Number(p.get("n"))), { contentType: "text" });
+      else if (url.pathname === "/bigbatch") await env.JOBS.sendBatch([1, 2, 3].map(() => ({ body: "y".repeat(100000), contentType: "text" })));
+      else if (url.pathname === "/fn") await env.JOBS.send({ f() {} });
+      else if (url.pathname === "/badtype") await env.JOBS.send("x", { contentType: "xml" });
+      else if (url.pathname === "/textnotstring") await env.JOBS.send(5, { contentType: "text" });
+      else if (url.pathname === "/seen") return Response.json(await list(env, "seen"));
+      else if (url.pathname === "/batches") return Response.json(await list(env, "batches"));
+      return Response.json("ok");
+    } catch (e) {
+      return Response.json({ error: String((e && e.message) || e) });
+    }
+  },
+  async queue(batch, env, ctx) {
+    const seen = await list(env, "seen");
+    const batches = await list(env, "batches");
+    batches.push([batch.queue, batch.messages.length]);
+    for (const m of batch.messages) seen.push({ q: batch.queue, body: desc(m.body), attempts: m.attempts, id: m.id, ts: m.timestamp instanceof Date });
+    await env.LOG.put("seen", JSON.stringify(seen));
+    await env.LOG.put("batches", JSON.stringify(batches));
+    let fail = false;
+    for (const m of batch.messages) {
+      const mode = m.body && m.body.mode;
+      if (mode === "retry") m.retry({ delaySeconds: 30 });
+      if (mode === "ack") m.ack();
+      if (mode === "throw") fail = true;
+      if (mode === "retryAll") batch.retryAll();
+      if (mode === "ackAll") batch.ackAll();
+      if (mode === "later") ctx.waitUntil(Promise.reject(new Error("late work failed")));
+      if (mode === "hang") await new Promise(() => {});
+    }
+    if (fail) throw new Error("consumer failed on purpose");
+  }
+};
+`;
+
+async function deployed(files: Files = { "wrangler.toml": TOML, "index.js": WORKER }, name = "demo") {
+  const c = fakeCompany();
+  for (const [p, content] of Object.entries(files)) c.write(`apps/${name}/${p}`, content);
+  const out = (await c.apps.deploy({ name }, "acme")) as any;
+  const req = async (path: string) => {
+    const r = await c.apps.serve(name, "preview", new Request(`https://${name}--acme.openpolsia.app${path}`));
+    const text = await r.response.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: r.response.status, text, json };
+  };
+  const id = (q: string) => `c1:${name}:preview:${QUEUE_CLASS}:${q}`;
+  /** The queue's alarm (its AppHost's) */
+  const alarmOf = async (q: string) => (await c.hosts.storages.get(id(q))?.getAlarm()) ?? null;
+  /** The queue's AppHost alarm fires (Cloudflare would call it at alarmOf) */
+  const fire = async (q = "jobs") => {
+    const h = c.hosts.hosts.get(id(q));
+    assert.ok(h, `queue ${q} has an object`);
+    await h.alarm({ retryCount: 0, isRetry: false });
+  };
+  /** The queue's messages as stored */
+  const rows = (q = "jobs") => {
+    const st = c.facets.storages.get(`${name}:preview:${QUEUE_CLASS}:${q}`);
+    if (!st) return [];
+    try {
+      return st.sql.exec("SELECT seq, attempts, visible_at, enqueued_at, type FROM msg ORDER BY seq").toArray() as any[];
+    } catch {
+      return [];
+    }
+  };
+  /** A call to the queue's object as the producer's binding makes it */
+  const callQueue = async (q: string, method: string, args: unknown[]) => {
+    const apps = c.apps as any;
+    const a = apps.app(name);
+    const spec = await apps.specFor(a, "preview", apps.version(a.preview_version), QUEUE_CLASS, q);
+    return hostStub(c.workerEnv, spec, QUEUE_CLASS, q).call(spec, method, args);
+  };
+  const logs = async () => {
+    await c.hosts.settle();
+    c.apps.flushLogs();
+    return readAppLogs(c.sql as any, { app: name, env: "preview", limit: 200 }).map((r) => r.text);
+  };
+  return { c, out, req, alarmOf, fire, rows, logs, callQueue, cleanup: () => c.cleanup() };
+}
+
+// ---------- The config ----------
+
+await test("parseQueues: producers and consumers with Cloudflare's defaults (batch 10, 5 s, 3 retries); delivery_delay, retry_delay, the dead-letter queue; pull consumers are a note", () => {
+  const r = parseQueues(
+    {
+      producers: [{ binding: "JOBS", queue: "jobs", delivery_delay: 30 }, { binding: "MAIL", queue: "mail" }],
+      consumers: [
+        { queue: "jobs" },
+        { queue: "mail", max_batch_size: 100, max_batch_timeout: 0.5, max_retries: 0, retry_delay: 60, dead_letter_queue: "mail-dead", max_concurrency: 5 },
+        { queue: "pulled", type: "http_pull" }
+      ]
+    },
+    "wrangler.toml"
+  ) as any;
+  assert.deepEqual(r.value, {
+    producers: { JOBS: { queue: "jobs", delay: 30 }, MAIL: { queue: "mail" } },
+    consumers: {
+      jobs: { batchSize: QUEUE_LIMITS.defaultBatchSize, timeout: QUEUE_LIMITS.defaultBatchTimeout, retries: QUEUE_LIMITS.defaultRetries },
+      mail: { batchSize: 100, timeout: 0.5, retries: 0, retryDelay: 60, dlq: "mail-dead" }
+    }
+  });
+  assert.match(r.notes.join(" "), /pull consumer of queue pulled/);
+  assert.doesNotMatch(r.notes.join(" "), /no consumer here/);
+  const err = (q: unknown) => (parseQueues(q, "wrangler.toml") as any).error as string;
+  assert.match(err({ consumers: [{ queue: "a", max_batch_size: 101 }] }), /max_batch_size of queue a .* from 1 to 100/);
+  assert.match(err({ consumers: [{ queue: "a", max_batch_timeout: 61 }] }), /max_batch_timeout .* from 0 to 60/);
+  assert.match(err({ consumers: [{ queue: "a", max_retries: 101 }] }), /max_retries .* from 0 to 100/);
+  assert.match(err({ consumers: [{ queue: "a", max_retries: 1.5 }] }), /whole number/);
+  assert.match(err({ consumers: [{ queue: "a", dead_letter_queue: "a" }] }), /its own dead_letter_queue/);
+  assert.match(err({ consumers: [{ queue: "a" }, { queue: "a" }] }), /consumes queue a twice/);
+  assert.match(err({ producers: [{ binding: "J", queue: "bad name" }] }), /queue's name/);
+  assert.match(err({ producers: [{ binding: "1J", queue: "a" }] }), /binding name for env/);
+  assert.match(err({ producers: [{ binding: "J", queue: "a", delivery_delay: 50000 }] }), /delivery_delay .* 43200/);
+  assert.match(err({ producers: [{ binding: "J", queue: "a" }, { binding: "J", queue: "b" }] }), /two queue producers named J/);
+  assert.match(err({ producers: Array.from({ length: 21 }, (_, i) => ({ binding: "Q" + i, queue: "q" + i })) }), /21 queues; at most 20/);
+  assert.match(err([]), /producers and consumers/);
+  // Dead-letter queues in a ring never end: refused; a chain that ends is fine
+  assert.match(err({ consumers: [{ queue: "a", dead_letter_queue: "b" }, { queue: "b", dead_letter_queue: "a" }] }), /go round in a circle \(a → b → a\)/);
+  assert.match(err({ consumers: [{ queue: "x", dead_letter_queue: "a" }, { queue: "a", dead_letter_queue: "b" }, { queue: "b", dead_letter_queue: "c" }, { queue: "c", dead_letter_queue: "a" }] }), /circle \(a → b → c → a\)/);
+  assert.ok((parseQueues({ consumers: [{ queue: "a", dead_letter_queue: "b" }, { queue: "b", dead_letter_queue: "c" }, { queue: "c" }] }, "x") as any).value);
+  // A producer without a consumer here, a consumer nothing here sends to: notes
+  const n = (parseQueues({ producers: [{ binding: "J", queue: "out" }], consumers: [{ queue: "in" }] }, "wrangler.toml") as any).notes.join(" ");
+  assert.match(n, /no consumer here for queue out/);
+  assert.match(n, /nothing in this app sends to queue in/);
+  // A dead-letter queue counts as sent to
+  assert.equal((parseQueues({ producers: [{ binding: "J", queue: "a" }], consumers: [{ queue: "a", dead_letter_queue: "d" }, { queue: "d" }] }, "x") as any).notes.length, 0);
+  // The static look for a handler: a method, a property, shorthand; not batch.queue
+  const has = (code: string) => hasQueueHandler([{ path: "index.js", content: code }]);
+  assert.ok(has("export default { async queue(batch) {} }"));
+  assert.ok(has("export default { fetch, queue }"));
+  assert.ok(has("export default { fetch: app.fetch, queue: consume }"));
+  assert.ok(!has("console.log(batch.queue, x); const queued = 1;"));
+});
+
+await test("appConfigOf: the wrangler config's queues (TOML and JSON); queues are no longer named as not set up", () => {
+  const toml = appConfigOf(new Map(Object.entries({ "wrangler.toml": TOML, "index.js": WORKER })), null, { worker: true }) as any;
+  assert.deepEqual(toml.config.queues, {
+    producers: { JOBS: { queue: "jobs" } },
+    consumers: { jobs: { batchSize: 3, timeout: 2, retries: 2, dlq: "jobs-dlq" }, "jobs-dlq": { batchSize: 10, timeout: 0, retries: 3 } }
+  });
+  assert.doesNotMatch(toml.notes.join(" "), /queue/);
+  const json = appConfigOf(new Map(Object.entries({ "wrangler.jsonc": '{ // jobs\n"main": "index.js", "queues": {"producers": [{"binding": "Q", "queue": "q"}], "consumers": [{"queue": "q", "max_batch_size": 1}]}}', "index.js": WORKER })), null, { worker: true }) as any;
+  assert.deepEqual(json.config.queues, { producers: { Q: { queue: "q" } }, consumers: { q: { batchSize: 1, timeout: 5, retries: 3 } } });
+});
+
+// ---------- Send and consume ----------
+
+await test("send and consume: a batch after max_batch_timeout, at once when max_batch_size are ready, several batches in one alarm; the handler gets id, timestamp, body and attempts with the app's env", async () => {
+  const t = await deployed();
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    assert.ok(t.out.config.env.some((l: string) => /^JOBS: queue jobs \(send, sendBatch/.test(l)), t.out.config.env.join("\n"));
+    assert.match(t.out.config.queues.join(" "), /jobs: batches of up to 3 \(or after 2 s\).*2 retries, then the dead-letter queue jobs-dlq/);
+    const before = Date.now();
+    assert.equal((await t.req('/send?body={"n":1}')).json, "ok");
+    assert.equal(t.rows().length, 1);
+    const at = await t.alarmOf("jobs");
+    assert.ok(at >= before + 2000 && at <= Date.now() + 2000, "due max_batch_timeout after the message: " + (at - before));
+    // Early: nothing is due yet, the alarm stays
+    await t.fire();
+    assert.deepEqual((await t.req("/seen")).json, []);
+    assert.equal(t.rows().length, 1);
+    assert.ok((await t.alarmOf("jobs")) >= before + 2000);
+    later(2100);
+    await t.fire();
+    const seen = (await t.req("/seen")).json;
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].body, { n: 1 });
+    assert.equal(seen[0].attempts, 1);
+    assert.equal(seen[0].q, "jobs");
+    assert.equal(seen[0].ts, true);
+    assert.match(seen[0].id, /^[0-9a-f]{32}$/);
+    assert.equal(t.rows().length, 0, "returned: acked, deleted");
+    // A full batch is due at once
+    await t.req("/batch?n=3");
+    assert.ok((await t.alarmOf("jobs")) <= Date.now(), "3 ready of max_batch_size 3: now");
+    await t.fire();
+    // 7 more: two full batches now, the last one after the timeout
+    await t.req("/batch?n=7");
+    // The backlog, read with queryAppDb
+    const q = (await t.c.apps.queryDb({ name: "demo", env: "preview", sql: "SELECT COUNT(*) AS n FROM msg", className: QUEUE_CLASS, objectName: "jobs" })) as any;
+    assert.deepEqual(q.rows, [{ n: 7 }], JSON.stringify(q));
+    await t.fire();
+    assert.equal(t.rows().length, 1);
+    later(2100);
+    await t.fire();
+    assert.deepEqual((await t.req("/batches")).json, [["jobs", 1], ["jobs", 3], ["jobs", 3], ["jobs", 3], ["jobs", 1]]);
+    assert.equal(t.rows().length, 0);
+    // One object per queue, registered as the app's objects
+    const objs = [...t.c.sql.exec("SELECT cls, name FROM app_object WHERE app = 'demo'")] as any[];
+    assert.ok(objs.some((o) => o.cls === QUEUE_CLASS && o.name === "jobs"), JSON.stringify(objs));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("content types: v8 (the default: Date, Map, Set, BigInt, undefined, bytes, Error, NaN), json, text and bytes come back as sent", async () => {
+  const t = await deployed();
+  try {
+    assert.equal((await t.req("/types")).json, "ok");
+    assert.deepEqual(t.rows().map((r) => r.type), ["v8", "json", "text", "bytes"]);
+    await t.fire();
+    later(2100);
+    await t.fire();
+    const seen = (await t.req("/seen")).json.map((s: any) => s.body);
+    assert.deepEqual(seen[0], { at: { date: 5 }, m: { map: [["a", 1]] }, s: { set: [2] }, big: { bigint: "3" }, u: { undef: true }, bytes: { u8: [1, 2] }, e: { error: "boom" }, nan: null });
+    assert.deepEqual(seen[1], { j: [1, "two"] });
+    assert.equal(seen[2], "plain");
+    assert.deepEqual(seen[3], { buf: [9, 8] });
+    // A "v8" body names typed arrays from a list only (anything else: its bytes)
+    const forged = JSON.stringify({ $o: { a: { $t: "Function", $b: btoa("ab") }, f: { $t: "Float32Array", $b: btoa(String.fromCharCode(0, 0, 128, 63)) } } });
+    await t.callQueue("jobs", "send", [[{ body: forged, type: "v8", delay: 0 }]]);
+    later(2100);
+    await t.fire();
+    assert.deepEqual((await t.req("/seen")).json.at(-1).body, { a: { buf: [97, 98] }, f: { "0": 1 } });
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("ack, retry and retryAll per message and per batch; a throw retries what wasn't acked; returning acks the rest; retry delays; ctx.waitUntil's failure is logged", async () => {
+  const t = await deployed();
+  try {
+    // ok and ack go; retry waits 30 s
+    await t.req("/modes?m=ok,ack,retry");
+    await t.fire();
+    let r = t.rows();
+    assert.equal(r.length, 1);
+    assert.equal(r[0].attempts, 1);
+    assert.ok(r[0].visible_at >= Date.now() + 29_000, "retry({delaySeconds: 30})");
+    later(10_000);
+    await t.fire();
+    assert.equal((await t.req("/seen")).json.length, 3, "not before its delay");
+    later(22_100);
+    await t.fire();
+    const seen = (await t.req("/seen")).json;
+    assert.equal(seen.at(-1).attempts, 2, "delivered again, attempts 2");
+    // retried again: attempts 2 of max_retries 2
+    assert.equal(t.rows()[0].attempts, 2);
+    t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!.sql.exec("DELETE FROM msg");
+    // A throw: the acked one goes, the other comes back at once (retry_delay 0)
+    await t.req("/modes?m=ack,throw,ok");
+    await t.fire();
+    r = t.rows();
+    assert.equal(r.length, 2, "throw and ok come back");
+    assert.deepEqual(r.map((x) => x.attempts), [1, 1]);
+    t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!.sql.exec("DELETE FROM msg");
+    // retryAll: all but the explicitly acked one; ackAll: all
+    await t.req("/modes?m=retryAll,ack,ok");
+    await t.fire();
+    assert.equal(t.rows().length, 2);
+    t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!.sql.exec("DELETE FROM msg");
+    await t.req("/modes?m=ackAll,retry,ok");
+    await t.fire();
+    assert.equal(t.rows().length, 1, "the message's own retry wins over ackAll");
+    t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!.sql.exec("DELETE FROM msg");
+    await t.req("/modes?m=later,ok,ok");
+    await t.fire();
+    assert.equal(t.rows().length, 0, "a failed waitUntil doesn't retry the batch");
+    const lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: .*consumer failed on purpose/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /queue jobs: waitUntil: .*late work failed/.test(l)), lines.join("\n"));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("max_retries: after max_retries + 1 failed deliveries a message goes to the dead-letter queue (consumed like any queue); without one it is dropped; both logged", async () => {
+  const t = await deployed();
+  try {
+    await t.req('/send?body={"mode":"throw","k":"x"}');
+    const enqueued = t.rows()[0].enqueued_at;
+    // A retry is ready at once (retry_delay 0), then batched again (max_batch_timeout 2 s)
+    for (let i = 0; i < 2; i++) {
+      later(2100);
+      await t.fire();
+    }
+    assert.equal(t.rows()[0].attempts, 2);
+    later(2100);
+    await t.fire();
+    assert.equal(t.rows().length, 0, "3 deliveries of max_retries 2: gone from jobs");
+    assert.deepEqual(t.rows("jobs-dlq").map((r) => r.attempts), [0], "in the dead-letter queue, attempts from 0");
+    assert.equal(t.rows("jobs-dlq")[0].enqueued_at, enqueued, "the first enqueued_at: the 4 days count from there");
+    assert.ok((await t.alarmOf("jobs-dlq")) <= Date.now() + 10, "max_batch_timeout 0: due at once");
+    // The dead-letter queue's consumer fails too: 4 deliveries (its default 3 retries), then dropped
+    for (let i = 0; i < 4; i++) {
+      later(10);
+      await t.fire("jobs-dlq");
+    }
+    assert.equal(t.rows("jobs-dlq").length, 0);
+    const seen = (await t.req("/seen")).json;
+    assert.deepEqual(seen.map((s: any) => `${s.q}:${s.attempts}`), ["jobs:1", "jobs:2", "jobs:3", "jobs-dlq:1", "jobs-dlq:2", "jobs-dlq:3", "jobs-dlq:4"]);
+    assert.deepEqual(seen[3].body, { mode: "throw", k: "x" });
+    const lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: 1 message\(s\) failed 3 time\(s\) \(max_retries 2\) and went to the dead-letter queue jobs-dlq/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /queue jobs-dlq: 1 message\(s\) failed 4 time\(s\) \(max_retries 3\) and were deleted \(no dead_letter_queue\)/.test(l)), lines.join("\n"));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("delays: delaySeconds and a producer's delivery_delay hold a message back; sendBatch's delaySeconds is each message's default", async () => {
+  const toml = TOML.replace('binding = "JOBS"\nqueue = "jobs"', 'binding = "JOBS"\nqueue = "jobs"\ndelivery_delay = 20');
+  const t = await deployed({ "wrangler.toml": toml, "index.js": WORKER });
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    await t.req('/send?body={"a":1}');
+    await t.req('/send?body={"a":2}&delay=0');
+    const r = t.rows();
+    assert.ok(r[0].visible_at >= Date.now() + 19_000, "delivery_delay 20");
+    assert.ok(r[1].visible_at <= Date.now(), "delaySeconds 0 wins");
+    later(2100);
+    await t.fire();
+    assert.deepEqual((await t.req("/seen")).json.map((s: any) => s.body.a), [2]);
+    later(20_000);
+    await t.fire();
+    assert.deepEqual((await t.req("/seen")).json.map((s: any) => s.body.a), [2, 1]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+// ---------- Limits and errors ----------
+
+await test("Cloudflare's limits: a message 128 KB, sendBatch 100 messages and 256 KB, a delay of at most 12 hours; content types and bodies that can't be sent; clear errors", async () => {
+  const t = await deployed();
+  try {
+    assert.equal((await t.req(`/big?n=${QUEUE_LIMITS.messageBytes}`)).json, "ok");
+    assert.match((await t.req(`/big?n=${QUEUE_LIMITS.messageBytes + 1}`)).json.error, /the message is 128001 bytes; at most 128000 \(128 KB\)\. Put large data in env\.FILES/);
+    assert.match((await t.req("/batch?n=101")).json.error, /101 messages; at most 100 at once/);
+    assert.match((await t.req("/bigbatch")).json.error, /300000 bytes together; at most 256000 \(256 KB\)/);
+    assert.match((await t.req('/send?body={}&delay=43201')).json.error, /delaySeconds must be between 0 and 43200/);
+    assert.match((await t.req('/send?body={}&delay=-1')).json.error, /delaySeconds/);
+    assert.match((await t.req("/badtype")).json.error, /unknown contentType "xml"/);
+    assert.match((await t.req("/textnotstring")).json.error, /"text" message body must be a string/);
+    assert.match((await t.req("/fn")).json.error, /a function can't be sent/);
+    assert.equal(t.rows().length, 1, "only the message within the limit");
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("deploy: a producer's name OpenPolsia uses or that clashes is refused; bad settings are refused; a consumer without a queue handler is a note and its messages wait (tried again hourly, logged)", async () => {
+  const bad = async (files: Files) => {
+    const t = await deployed(files);
+    t.cleanup();
+    return t.out.error as string;
+  };
+  const prod = (binding: string) => `main = "index.js"\n[[queues.producers]]\nbinding = "${binding}"\nqueue = "q"\n`;
+  assert.match(await bad({ "wrangler.toml": prod("FILES"), "index.js": "export default { fetch() {} }" }), /env\.FILES \(a queue producer\) is a name OpenPolsia sets/);
+  assert.match(await bad({ "wrangler.toml": prod("X") + '[vars]\nX = "1"\n', "index.js": "export default { fetch() {} }" }), /env\.X is both a var and a queue producer/);
+  assert.match(await bad({ "wrangler.toml": 'main = "index.js"\n[[queues.consumers]]\nqueue = "q"\nmax_batch_size = 500\n', "index.js": "export default { fetch() {} }" }), /max_batch_size of queue q/);
+  // A static site leaves queues out
+  const st = await deployed({ "wrangler.toml": TOML.replace('main = "index.js"\n', ""), "index.html": "<h1>hi</h1>" });
+  try {
+    assert.equal(st.out.error, undefined, st.out.error);
+    assert.match(JSON.stringify(st.out), /queues and cron triggers are left out/);
+  } finally {
+    st.cleanup();
+  }
+  const noHandler = WORKER.replace("async queue(batch, env, ctx) {", "async notAQueueHandler(batch, env, ctx) {");
+  const t = await deployed({ "wrangler.toml": TOML, "index.js": noHandler });
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    assert.match(t.out.config.notes.join(" "), /queue consumers \(jobs, jobs-dlq\), but no queue handler was found/);
+    await t.req("/batch?n=3");
+    await t.fire();
+    assert.equal(t.rows().length, 3, "they wait");
+    const at = await t.alarmOf("jobs");
+    assert.ok(at >= Date.now() + QUEUE_LIMITS.noHandlerMs - 1000 && at <= Date.now() + QUEUE_LIMITS.noHandlerMs, "tried again in an hour");
+    assert.ok((await t.logs()).some((l) => /queue jobs: the code has no queue handler/.test(l)));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a delivery that never ended (the consumer restarted) counts as a failed attempt; a message not consumed within 4 days is deleted; a producer-only queue keeps its messages until then", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/batch?n=2");
+    const st = t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!;
+    const seqs = t.rows().map((r) => r.seq);
+    st.sql.exec("INSERT INTO lease (id, seqs, at) VALUES (1, ?, ?)", JSON.stringify([seqs[0]]), Date.now());
+    later(2100);
+    await t.fire();
+    const seen = (await t.req("/seen")).json;
+    assert.deepEqual(seen.map((s: any) => s.attempts), [2, 1], "the interrupted one is on its second attempt");
+    assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM lease").toArray()[0].n, 0);
+    const lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: a delivery of 1 message\(s\) stopped before it ended/.test(l)), lines.join("\n"));
+  } finally {
+    t.cleanup();
+  }
+  // Producer only: the alarm is for the 4 days' end
+  const toml = `main = "index.js"\n[[kv_namespaces]]\nbinding = "LOG"\n[[queues.producers]]\nbinding = "JOBS"\nqueue = "jobs"\n`;
+  const p = await deployed({ "wrangler.toml": toml, "index.js": WORKER });
+  try {
+    assert.match(p.out.config.notes.join(" "), /no consumer here for queue jobs/);
+    const before = Date.now();
+    await p.req('/send?body={"old":1}');
+    const at = await p.alarmOf("jobs");
+    assert.ok(at >= before + QUEUE_LIMITS.retentionMs && at <= Date.now() + QUEUE_LIMITS.retentionMs);
+    later(QUEUE_LIMITS.retentionMs - 60_000);
+    await p.req('/send?body={"new":1}');
+    later(61_000);
+    await p.fire();
+    assert.equal(p.rows().length, 1, "the old one went, the new one stays");
+    assert.ok((await p.logs()).some((l) => /queue jobs: 1 message\(s\) were not consumed within 4 days and were deleted/.test(l)));
+  } finally {
+    p.cleanup();
+  }
+});
+
+await test("the company's objects full: sends are refused; deliveries and their bookkeeping (lease, retries, deletes) go on", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/modes?m=ok,ok");
+    const full = (on: boolean) => t.c.sql.exec("UPDATE app_object SET bytes = ? WHERE app = 'demo' AND cls = ?", on ? 60 * 1024 * 1024 * 1024 : 0, QUEUE_CLASS);
+    full(true);
+    // A send with the company's mode now (a running sandbox learns it with its next spec)
+    const apps = t.c.apps as any;
+    const a = apps.app("demo");
+    const spec = await apps.specFor(a, "preview", apps.version(a.preview_version), QUEUE_CLASS, "jobs");
+    assert.equal(spec.mode, "full");
+    await assert.rejects(hostStub(t.c.workerEnv, spec, QUEUE_CLASS, "jobs").call(spec, "send", [[{ body: "x", type: "text", delay: 0 }]]), /full/);
+    // The consumer can't make its KV namespace now (no new objects while
+    // full): it throws, and the queue records both retries anyway
+    later(2100);
+    await t.fire();
+    assert.deepEqual(t.rows().map((r) => r.attempts), [1, 1]);
+    assert.ok((await t.logs()).some((l) => /queue jobs: .*hold more than 50 GB together/.test(l)));
+    // Data deleted: delivered and deleted
+    full(false);
+    later(2100);
+    await t.fire();
+    assert.equal(t.rows().length, 0);
+    assert.deepEqual((await t.req("/seen")).json.map((s: any) => s.attempts), [2, 2]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a handler that never settles: the lease is written (and made durable) first; a second alarm meanwhile comes back in a minute; after 5 minutes the batch counts as failed, what was acked stays acked", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/modes?m=ack,hang");
+    later(2100);
+    const first = t.fire();
+    const st = t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)! as any;
+    for (let i = 0; i < 50 && !(await t.req("/seen")).json.length; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(JSON.parse(st.sql.exec("SELECT seqs FROM lease").toArray()[0].seqs).length, 2);
+    assert.ok(st.syncs >= 1, "storage.sync() before the handler");
+    await t.fire();
+    const at = await t.alarmOf("jobs");
+    assert.ok(at >= Date.now() + QUEUE_LIMITS.busyRetryMs - 1000 && at <= Date.now() + QUEUE_LIMITS.busyRetryMs, "the busy alarm comes back in a minute");
+    later(QUEUE_LIMITS.handlerMs + 1000);
+    await first;
+    const r = t.rows();
+    assert.deepEqual(r.map((x) => x.attempts), [1], "the acked one went; the hanging one failed once");
+    assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM lease").toArray()[0].n, 0);
+    assert.ok((await t.logs()).some((l) => /queue jobs: .*didn't finish within 5 minutes/.test(l)));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a queue object over its database's soft limit still delivers and expires (that shrinks it); sends to it are refused", async () => {
+  const soft = APP_OBJECT_LIMITS.paid.soft;
+  (APP_OBJECT_LIMITS.paid as any).soft = 64 * 1024;
+  const t = await deployed();
+  try {
+    assert.equal((await t.req("/big?n=100000")).json, "ok");
+    assert.match((await t.req("/big?n=10")).json.error, /full/);
+    later(2100);
+    await t.fire();
+    assert.equal(t.rows().length, 0, "delivered while over the limit");
+    assert.equal((await t.req("/seen")).json.length, 1);
+  } finally {
+    (APP_OBJECT_LIMITS.paid as any).soft = soft;
+    t.cleanup();
+  }
+});
+
+await test("metering: sends and deliveries are the queue object's requests, rows and time, counted as the app's usage", async () => {
+  const t = await deployed();
+  try {
+    await t.c.hosts.settle();
+    const month = new Date(Date.now()).toISOString().slice(0, 7);
+    const usage = () => {
+      const out: Record<string, number> = {};
+      for (const r of t.c.apps.usage.rows(month)) if (r.app === "demo") out[r.metric] = r.amount;
+      return out;
+    };
+    const u0 = usage();
+    await t.req("/batch?n=3");
+    await t.fire();
+    await t.c.hosts.settle();
+    const u1 = usage();
+    assert.ok((u1.do_requests || 0) - (u0.do_requests || 0) >= 3, "send, setAlarm, the alarm (and KV's): " + JSON.stringify(u1));
+    assert.ok((u1.rows_written || 0) - (u0.rows_written || 0) >= 6, "3 inserted, 3 deleted (and the lease): " + JSON.stringify(u1));
+    assert.ok((u1.rows_read || 0) > (u0.rows_read || 0));
+  } finally {
+    t.cleanup();
+  }
+});
+
+Date.now = realNow;
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

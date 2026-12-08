@@ -121,7 +121,7 @@ All five: a new account for someone a network suspended is circumvention, and th
 `ADS_LIVE` stays off until every box is ticked.
 
 **Jan**
-- [ ] The BV: VAT number confirmed, ads activity on its KvK registration (SBI 73.11, **unverified**), a bookkeeping ledger with the accounts in the VAT checklist.
+- [ ] The BV: VAT number confirmed (NL870221140B01, valid in VIES 8 Dec 2026), ads activity on its KvK registration (SBI 73.11, **unverified**), a bookkeeping ledger with the accounts in the VAT checklist.
 - [ ] The BV's own Stripe account with Stripe Tax as above; a written note to Stripe about ad resale, and the question whether top-ups are "stored value" for Visa's 3DS liability shift.
 - [ ] Sign the one-page W ↔ BV platform agreement and pick the fee method.
 - [ ] Network billing profiles in the BV's name with its VAT number; the BV's credit card on Google, Meta and Snap (TikTok: prepaid by bank transfer).
