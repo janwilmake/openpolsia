@@ -63,6 +63,7 @@
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
 import type { Tier } from "../capabilities/hosting/app-serve";
+import { pricingV3BillingStart } from "./pricing";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
 export const USAGE_METRICS = {
@@ -187,16 +188,21 @@ const OWN_MARKUP: ReadonlySet<string> = new Set(Object.keys(MEET_LIST_PRICES));
  *  a month that started already would be marked up as a whole.
  *  Calls are exempt in proportion to the month's whole cost (markupOf):
  *  the included amount isn't tied to any metric. */
-export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string }): number {
-  const raw = String(env.USAGE_MARKUP_FROM || "").trim();
-  const t = raw ? Date.parse(raw) : NaN;
-  if (!Number.isFinite(t)) return Infinity;
-  return t === monthStart(t) ? t : nextMonthStart(t);
+export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): number {
+  const first = (v: string | undefined) => {
+    const raw = String(v || "").trim();
+    const t = raw ? Date.parse(raw) : NaN;
+    if (!Number.isFinite(t)) return Infinity;
+    return t === monthStart(t) ? t : nextMonthStart(t);
+  };
+  // Pricing v3's billing part (pricing.ts) starts the mark-up too: whichever is first
+  const v3 = pricingV3BillingStart(env);
+  return Math.min(first(env.USAGE_MARKUP_FROM), Number.isFinite(v3) ? first(new Date(v3).toISOString()) : Infinity);
 }
 
 /** The usage mark-up has started (the texts that state usage prices say so
  *  from then on). */
-export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
+export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
 
 /** A month ("2027-01") whose usage carries the mark-up, by its start. */
 export const monthMarkedUp = (month: string, from: number): boolean => Date.parse(`${month}-01T00:00:00Z`) >= from;
@@ -434,7 +440,29 @@ export class CompanyUsage {
   /** When the usage mark-up starts (ms, usageMarkupStart; Infinity: never),
    *  set by CompanyApps from USAGE_MARKUP_FROM */
   markupFrom = Infinity;
+  /** Pricing v3 (pricing.ts), the owner without a running subscription:
+   *  the included amount is what this company drew of the account's free
+   *  allowance this month (allowanceDrawn), not the plan's. Set by CompanyApps. */
+  allowanceMode = false;
   constructor(private sql: any) {}
+
+  /** What this company drew of the account's allowance in `month` (USD). */
+  allowanceDrawn(month: string): number {
+    return Number(this.setting(`allowance:${month}`)) || 0;
+  }
+  /** Add a draw of the allowance (USD); a month's other keys go. */
+  addAllowance(month: string, usd: number) {
+    this.ensure();
+    this.sql.exec("DELETE FROM usage_setting WHERE k LIKE 'allowance:%' AND k != ?", `allowance:${month}`);
+    this.setSetting(`allowance:${month}`, String(Math.round((this.allowanceDrawn(month) + usd) * 1e6) / 1e6));
+  }
+  /** The account's allowance was found used up in `month` (no more draws then). */
+  allowanceEmpty(month: string): boolean {
+    return this.setting("allowance_empty") === month;
+  }
+  noteAllowanceEmpty(month: string) {
+    this.setSetting("allowance_empty", month);
+  }
   /** The plan's included amount for this company (USD) */
   defaultOf(tier: Tier): number {
     return tier === "paid" ? this.paidIncluded : USAGE_CAPS.free;
@@ -822,7 +850,9 @@ export class CompanyUsage {
     const useCloud = enforce && !!cloudCost && cloudCost.total > ours.total;
     const amounts = useCloud ? cloud!.amounts : total;
     const cost = useCloud ? cloudCost! : ours;
-    const included = this.capOf(tier, raise);
+    // Pricing v3 without a subscription: what this company drew of the
+    // account's allowance; else the plan's
+    const included = this.allowanceMode ? this.allowanceDrawn(month) : this.capOf(tier, raise);
     // Above the included amount, from USAGE_MARKUP_FROM on: cost + 10%
     // (paid companies: a free one stops at its included amount, no wallet)
     const markup = markupOf(cost, included, tier === "paid" && monthMarkedUp(month, this.markupFrom));
@@ -837,7 +867,8 @@ export class CompanyUsage {
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
-    const ratio = cap > 0 ? billed / cap : 1;
+    // A limit of 0 (pricing v3: nothing drawn yet) stops only once something was used
+    const ratio = cap > 0 ? billed / cap : billed > 0 ? 1 : 0;
     const reached = ratio >= 1;
     const stop: BudgetStop | null = !reached
       ? null
@@ -860,7 +891,8 @@ export class CompanyUsage {
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise, this.paidIncluded),
       ratio,
-      warn: billed >= USAGE_CAPS.warnAt * included,
+      // Pricing v3: the warning is the account's allowance used up (the wallet pays from here)
+      warn: this.allowanceMode ? this.allowanceEmpty(month) : billed >= USAGE_CAPS.warnAt * included,
       reached,
       stop,
       wallet: w
@@ -1013,7 +1045,7 @@ export async function mirrorUsage(
     const cloud = usage.cloudOf(month, total);
     for (const [metric, amount] of [
       ["cost_usd", usageCost(total).total],
-      ["cap_usd", usage.capOf(tier, raise)],
+      ["cap_usd", usage.allowanceMode ? usage.allowanceDrawn(month) : usage.capOf(tier, raise)],
       ...(cloud ? [["cloud_usd", usageCost(cloud.amounts).total] as const] : []),
       // This month only: what the budget counts and the wallet's part
       // (wallet.ts reads them for the wallet tool)

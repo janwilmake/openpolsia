@@ -9,7 +9,13 @@
 // Filling a slot is always one conditional statement ("... AND fewer
 // active companies than the plan covers"), checked through meta.changes, so
 // two requests at once can never make more companies active than paid for.
+//
+// Pricing v3 (pricing.ts, PRICING_V3_FROM): no slots. Every company is
+// active (isInactive is false), activateCompany has nothing to do, and the
+// gate is the owner's: a running subscription or auto-charge ready
+// (passesGate); an own domain needs neither (canOwnDomain).
 import type { Env } from "./types";
+import { autoChargeOf, pricingV3On } from "./pricing";
 
 /** How often a founder can swap which company is active. */
 export const SWITCH_INTERVAL_MS = 24 * 3600 * 1000;
@@ -19,7 +25,14 @@ export interface Plan {
   /** Companies the plan covers */
   count: number;
   lastSwitchAt: string | null;
+  /** Pricing v3 is on: companies are free, no slots */
+  free?: boolean;
+  /** Pricing v3: the owner's saved card with auto-recharge on */
+  ready?: boolean;
 }
+
+/** The answer when someone asks to activate a company under pricing v3. */
+export const NO_SLOTS = "Every company is active: companies are free, there are no plan slots any more.";
 
 /** SQL: the number of active companies of user ?1 */
 const ACTIVE_COUNT_SQL = `(SELECT COUNT(*) FROM "company" WHERE user_id = ?1 AND active = 1)`;
@@ -36,11 +49,27 @@ export async function getPlan(env: Env, userId: string): Promise<Plan> {
   )
     .bind(userId)
     .first<{ subscription_status: string; subscribed_company_count: number | null; last_company_switch_at: string | null }>();
+  const free = pricingV3On(env);
   return {
     subscribed: b?.subscription_status === "active",
     count: b?.subscribed_company_count ?? 0,
     lastSwitchAt: b?.last_company_switch_at ?? null,
+    ...(free ? { free, ready: (await autoChargeOf(env.DB, userId)).ready } : {})
   };
+}
+
+/** The owner passes the gate for what costs money or risks shared
+ *  reputation (worker apps, phone, ads, email on an own domain): v3, a
+ *  running subscription or auto-charge ready; before, the plan covering
+ *  this company. */
+export function passesGate(plan: Plan, company: { active?: number | null }): boolean {
+  if (plan.free) return plan.subscribed || !!plan.ready;
+  return plan.subscribed && !isInactive(plan, company);
+}
+
+/** An own domain on the website: v3, every company; before, the plan covering it. */
+export function canOwnDomain(plan: Plan, company: { active?: number | null }): boolean {
+  return plan.free ? true : plan.subscribed && !isInactive(plan, company);
 }
 
 /** When the next swap is possible (ISO), or null when it is possible now. */
@@ -52,7 +81,7 @@ export function nextSwitchAt(plan: Plan, now = Date.now()): string | null {
 
 /** A subscriber's company that their plan doesn't cover right now. */
 export function isInactive(plan: Plan, company: { active?: number | null }): boolean {
-  return plan.subscribed && company.active !== 1;
+  return !plan.free && plan.subscribed && company.active !== 1;
 }
 
 /** Wake a company once it is active: crons paused for the plan get another look. */
@@ -84,6 +113,8 @@ function fillSlot(env: Env, userId: string, companyId: string, now: string): D1P
  * Returns the companies it made active (and woke).
  */
 export async function syncActiveCompanies(env: Env, userId: string, count: number): Promise<string[]> {
+  // Pricing v3: no slots, nothing to pause or fill
+  if (pricingV3On(env)) return [];
   const { results } = await env.DB.prepare(
     `SELECT id, active, activated_at, created_at FROM "company" WHERE user_id = ? ORDER BY created_at ASC, id ASC`
   )
@@ -163,6 +194,7 @@ export type ActivateResult =
  */
 export async function activateCompany(env: Env, userId: string, companyId: string, replaceCompanyId?: string): Promise<ActivateResult> {
   const plan = await getPlan(env, userId);
+  if (plan.free) return { ok: false, status: 400, error: NO_SLOTS };
   if (!plan.subscribed) return { ok: false, status: 400, error: "On the free plan all your companies are usable already." };
   const target = await env.DB.prepare(`SELECT id, active FROM "company" WHERE id = ? AND user_id = ?`)
     .bind(companyId, userId)

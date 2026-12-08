@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { autoChargeOf, pricingV3On } from "../../platform/pricing";
 import type { Env } from "../../platform/types";
 import { recordRevenue } from "../../platform/metrics";
 import { releaseUserDomains } from "../domains/domains";
@@ -472,12 +473,19 @@ export async function handleWebhook(
         // The funnel: the subscription ended (before a paid invoice: a cancelled trial)
         await recordFunnel(env.DB, owner.user_id, "cancelled", { at: new Date(event.created * 1000).toISOString() });
         await setTrialEnd(env, { userId: owner.user_id }, {});
-        await releaseUserDomains(env, owner.user_id).catch((e) =>
-          console.log("custom domain release on cancel failed", String(e).slice(0, 120))
-        );
-        await releaseUserMailDomains(env, owner.user_id).catch((e) =>
-          console.log("mail domain release on cancel failed", String(e).slice(0, 120))
-        );
+        // Pricing v3 (pricing.ts): an own domain needs no plan, and email on
+        // it stays while the owner's card gate holds
+        const v3 = pricingV3On(env);
+        if (!v3) {
+          await releaseUserDomains(env, owner.user_id).catch((e) =>
+            console.log("custom domain release on cancel failed", String(e).slice(0, 120))
+          );
+        }
+        if (!v3 || !(await autoChargeOf(env.DB, owner.user_id)).ready) {
+          await releaseUserMailDomains(env, owner.user_id).catch((e) =>
+            console.log("mail domain release on cancel failed", String(e).slice(0, 120))
+          );
+        }
       }
       await env.DB.prepare(
         `UPDATE user_billing SET subscription_status = 'cancelled', stripe_subscription_id = NULL WHERE stripe_subscription_id = ?`

@@ -26,7 +26,7 @@
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
 import { companyWithRole } from "../../platform/members";
 import { googleSignInRedirect, type createAuth } from "../../platform/auth";
-import { getPlan, isInactive } from "../../platform/plan";
+import { canOwnDomain, getPlan, isInactive, passesGate } from "../../platform/plan";
 import {
   addBareDomain,
   cleanAppName,
@@ -96,7 +96,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   if (!company) return json({ error: "Not found" }, 404);
 
   const plan = await getPlan(env, company.user_id);
-  const eligible = plan.subscribed && !isInactive(plan, company);
+  const eligible = canOwnDomain(plan, company);
   const cloudflare = cloudflareConnectAvailable(env);
   const action = m[4] || "";
   const notEligible = () =>
@@ -174,7 +174,7 @@ async function setupRoutes(request: Request, env: Env, url: URL, auth: Auth): Pr
   const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, (sm || wm)![1], session.user.id, "admin");
   if (!company) return json({ error: "Not found" }, 404);
   const plan = await getPlan(env, company.user_id);
-  const eligible = plan.subscribed && !isInactive(plan, company);
+  const eligible = canOwnDomain(plan, company);
   if (wm) {
     const row = await getWildcard(env.DB, wm[2], company.id);
     if (!row) return json({ error: "Not found" }, 404);
@@ -228,7 +228,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, companyId, session.user.id, "admin");
     if (!company) return back();
     const plan = await getPlan(env, company.user_id);
-    if (!available || !plan.subscribed || isInactive(plan, company)) return back(company.id, "failed", app, domainEnv);
+    if (!available || !canOwnDomain(plan, company)) return back(company.id, "failed", app, domainEnv);
     // From the "*" panel (zone=): start from "*" itself, so only its record
     // is made and no address of the app is touched
     const zone = url.searchParams.get("zone") || "";
@@ -244,7 +244,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
     const plan = await getPlan(env, company.user_id);
-    if (!available || !plan.subscribed || isInactive(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    if (!available || !passesGate(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
     const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
     if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company.id, "expired"), 302);
     if (!(await usesCloudflare(row.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
@@ -254,7 +254,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, url.searchParams.get("company") || "", session.user.id, "admin");
     if (!company) return back();
     const plan = await getPlan(env, company.user_id);
-    if (!available || !plan.subscribed || isInactive(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    if (!available || !passesGate(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
     const d = await cleanMailDomain(url.searchParams.get("domain"));
     const lp = cleanLocalPart(url.searchParams.get("local"));
     if ("error" in d || "error" in lp) return Response.redirect(mailPageUrl(url.origin, company.id, "claim_failed"), 302);
@@ -277,7 +277,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, companyId, session.user.id, "admin");
     if (!company) return false;
     const plan = await getPlan(env, company.user_id);
-    return plan.subscribed && !isInactive(plan, company);
+    return canOwnDomain(plan, company);
   };
   if (p === "/api/domains/cloudflare/replace" && request.method === "POST") {
     const body = await request.json<{ state?: unknown; replace?: unknown }>().catch(() => ({}) as { state?: unknown; replace?: unknown });
@@ -324,7 +324,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
       companyId: company.id,
       slug: company.slug,
       address: companyAddress(company.slug, await companyBrand(env.DB, company.id)),
-      eligible: plan.subscribed && !inactive,
+      eligible: passesGate(plan, company),
       inactive,
       cloudflare: cloudflareConnectAvailable(env),
       // Suggested: the domain of the website's own address
@@ -336,7 +336,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   const html = domainPageHTML({
     company: { id: company.id, name: company.name },
     app,
-    eligible: plan.subscribed && !inactive,
+    eligible: canOwnDomain(plan, company),
     inactive,
     cloudflare: cloudflareConnectAvailable(env),
     production: statuses.find((s) => s.env === "production") || null,

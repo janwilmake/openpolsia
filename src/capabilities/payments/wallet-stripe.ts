@@ -33,6 +33,7 @@
 //   and emails the owner once.
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
+import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
 import { getStripe, createOrGetCustomer, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { reserveDailyCap } from "../../platform/caps";
 import { sendPlatformEmail } from "../email/mail";
@@ -57,7 +58,7 @@ import type { Env } from "../../platform/types";
 export const TOPUP_KIND = "wallet_topup";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX">;
+type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">>;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -295,22 +296,28 @@ async function rechargeTax(env: WalletEnv, o: { customer: string; cents: number;
  * answer from Stripe keeps its id, and the next try sends the same
  * idempotency key: a charge whose answer was lost is never made twice.
  */
-export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now()): Promise<"charged" | "pending" | "failed" | "skipped"> {
+export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now(), o: { needCents?: number } = {}): Promise<"charged" | "pending" | "failed" | "skipped"> {
   const db = env.DB;
+  // A purchase (agent-spend.ts, pricing v3) that needs more than is
+  // available: recharge when below what it needs too, and at least the
+  // shortfall (never less than the set amount); the monthly maximum holds
+  const need = Math.max(0, Math.round(o.needCents ?? 0));
+  const shortfall = need ? Math.max(0, need * 10_000 - (await walletNumbers(db, userId)).available) : 0;
+  const atLeast = Math.ceil(shortfall / 10_000);
   const fresh = `rc_${crypto.randomUUID()}`;
   const iso = new Date(now).toISOString();
   const monthFrom = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString();
   const row = await db
     .prepare(
       `UPDATE wallet SET recharge_inflight = CASE WHEN recharge_inflight LIKE 'rc!_%' ESCAPE '!' THEN recharge_inflight ELSE ?2 END, recharge_inflight_at = ?3, updated_at = ?3
-        WHERE user_id = ?1 AND auto_on = 1 AND payment_method_id IS NOT NULL
+        WHERE user_id = ?1 AND auto_on = 1 AND payment_method_id IS NOT NULL${pricingV3BillingOn(env) ? " AND recharge_failed_at IS NULL" : ""}
           AND (recharge_inflight IS NULL OR recharge_inflight_at < ?4)
-          AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1 AND kind = 'recharge' AND created_at >= ?5) + auto_amount_cents * 10000 <= auto_month_max_cents * 10000
+          AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1 AND kind = 'recharge' AND created_at >= ?5) + MAX(auto_amount_cents, ?7) * 10000 <= auto_month_max_cents * 10000
           AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1)
-            - (SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ?1 AND closed = 0) < auto_below_cents * 10000
-        RETURNING auto_amount_cents AS cents, payment_method_id AS pm, recharge_inflight AS claim`
+            - (SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ?1 AND closed = 0) < MAX(auto_below_cents * 10000, ?6)
+        RETURNING MAX(auto_amount_cents, ?7) AS cents, payment_method_id AS pm, recharge_inflight AS claim`
     )
-    .bind(userId, fresh, iso, new Date(now - WALLET.inflightStaleMs).toISOString(), monthFrom)
+    .bind(userId, fresh, iso, new Date(now - WALLET.inflightStaleMs).toISOString(), monthFrom, need * 10_000, atLeast)
     .first<{ cents: number; pm: string; claim: string }>();
   if (!row) return "skipped";
   const claim = row.claim;
@@ -367,6 +374,18 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
 /** A recharge failed: auto-recharge off, nothing in flight, and one email
  *  (only when this turned it off). */
 export async function rechargeFailed(env: WalletEnv, userId: string, ref: string, reason: string, paymentIntent?: string): Promise<void> {
+  // Pricing v3 (billing-cycle.ts): auto-recharge stays on; the 7 days of
+  // grace start, the card isn't tried again until paid, and the founder
+  // hears at once (then daily, billing-cycle.ts billingNotices)
+  if (pricingV3BillingOn(env)) {
+    const first = await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = ?, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NULL RETURNING auto_amount_cents AS cents`)
+      .bind(new Date().toISOString(), new Date().toISOString(), userId)
+      .first<{ cents: number }>();
+    await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, ref, paymentIntent ?? ref).run();
+    if (!first) return;
+    await emailOwner(env, userId, "Your card was declined: please pay", failedLines(Number(first.cents), reason), `wallet-recharge-failed-${ref}`);
+    return;
+  }
   const off = await env.DB.prepare(`UPDATE wallet SET auto_on = 0, updated_at = ? WHERE user_id = ? AND auto_on = 1 RETURNING auto_amount_cents AS cents`)
     .bind(new Date().toISOString(), userId)
     .first<{ cents: number }>();
@@ -384,6 +403,16 @@ export async function rechargeFailed(env: WalletEnv, userId: string, ref: string
   );
 }
 
+/** The failed-recharge email (pricing v3): what happens, plainly. */
+export function failedLines(cents: number, reason: string): string[] {
+  return [
+    `We couldn't charge your saved card ${money(cents / 100)} for your usage wallet (${String(reason).slice(0, 60)}).`,
+    `Everything keeps running for ${LIFECYCLE.graceDays} days; ads stop now. Pay on your billing page (${BILLING_HINT}): a top-up there, or a new card, and all goes on as before.`,
+    `After ${LIFECYCLE.graceDays} days, AI, outgoing calls and texts and bulk email pause until it is paid. Your website, sign-ups, incoming email and calls and your customers' payments keep running. Nothing is deleted.`
+  ];
+}
+const BILLING_HINT = "/billing, signed in";
+
 // ---------- Payments from the webhook ----------
 
 /** A wallet payment that succeeded: read back from Stripe (or as the
@@ -398,6 +427,8 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   const asked = Number(pi.metadata.credit_cents);
   const cents = Math.min(Number.isInteger(asked) && asked > 0 ? asked : pi.amount_received, pi.amount_received);
   const credited = await creditPayment(env.DB, { userId, kind, cents, paymentIntent: pi.id, note: kind === "recharge" ? "auto-recharge" : "top-up" });
+  // Pricing v3: paid, so the grace after a failed recharge ends here and everything resumes (billing-cycle.ts)
+  if (pricingV3BillingOn(env)) await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = NULL, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(new Date().toISOString(), userId).run();
   const pm = pi.payment_method;
   if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
     const id = typeof pm === "string" ? pm : pm.id;

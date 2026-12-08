@@ -14,7 +14,7 @@
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
 import { companyWithRole } from "../../platform/members";
 import type { createAuth } from "../../platform/auth";
-import { getPlan, isInactive } from "../../platform/plan";
+import { getPlan, passesGate } from "../../platform/plan";
 import { cloudflareConnectAvailable, usesCloudflare } from "../domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, removeMailDomain, setLocalPart } from "./mail-domain";
 
@@ -35,10 +35,12 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
 
   if (action === "" && request.method === "POST") {
     const plan = await getPlan(env, company.user_id);
-    if (!plan.subscribed || isInactive(plan, company)) {
+    if (!passesGate(plan, company)) {
       return json(
         {
-          error: plan.subscribed
+          error: plan.free
+            ? "Email on your own domain needs a saved card with auto-recharge on: add one on your billing page (see /pricing)."
+            : plan.subscribed
             ? "This company isn't covered by your plan right now. Make it active to use email on your own domain."
             : "Email on your own domain comes with the Company plan (see /pricing)."
         },

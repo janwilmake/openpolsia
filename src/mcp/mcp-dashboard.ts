@@ -29,7 +29,7 @@
 // never found. Each write is a note in the company chat (DASHBOARD_NOTES).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { getPlan, isInactive } from "../platform/plan";
+import { canOwnDomain, getPlan, passesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
@@ -101,7 +101,8 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
 async function planOf(ctx: ToolContext, feature: "own_domain" | "mail_domain" = "own_domain"): Promise<{ eligible: boolean; refusal: { error: string; paywall: PaywallFeature } }> {
   const company = await ctx.db.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(ctx.companyId).first<Company>();
   const plan = company ? await getPlan(ctx.env!, company.user_id) : { subscribed: false, count: 0, lastSwitchAt: null };
-  const eligible = !!company && plan.subscribed && !isInactive(plan, company);
+  // Pricing v3: an own domain for every company; email on it behind the card gate
+  const eligible = !!company && (feature === "own_domain" ? canOwnDomain(plan, company) : passesGate(plan, company));
   return {
     eligible,
     refusal: plan.subscribed

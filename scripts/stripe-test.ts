@@ -4255,7 +4255,8 @@ await test("the pages say what is true now: the plan's price as Stripe has it, V
     assert.deepEqual([priceTexts({ planCents: 2000, tax: false })["{{PLAN_PRICE_TEXT}}"], priceTexts({ planCents: 2000, tax: false })["{{INCLUDED_USD}}"]], ["US$20 per company per month", "$10"]);
     assert.deepEqual([priceTexts({ planCents: 5000, tax: false })["{{PLAN_PRICE_TEXT}}"], priceTexts({ planCents: 5000, tax: false })["{{INCLUDED_USD}}"]], ["US$50 per company per month", "$50"], "before the switch: what customers see now");
     assert.equal(priceTexts({ planCents: 1999, tax: false })["{{PLAN_PRICE_EACH}}"], "US$19.99 per month");
-    assert.ok(!/\$\d/.test(Object.values(priceTexts({ planCents: null, tax: false })).join(" ")), "unknown: no amount at all, never a guess");
+    // (the free allowance is a fixed amount of its own, not the plan's price)
+    assert.ok(!/\$\d/.test(Object.entries(priceTexts({ planCents: null, tax: false })).filter(([k]) => k !== "{{FREE_ALLOWANCE_USD}}").map(([, v]) => v).join(" ")), "unknown: no amount at all, never a guess");
     // The terms: the switch to the minute, VAT by the flag
     env.FEE_FLAT_FROM = "2026-12-01T09:30:00Z";
     let t = await renderPricePage("/terms", terms, { ...env, FEE_TIERS_FROM: "2026-12" });

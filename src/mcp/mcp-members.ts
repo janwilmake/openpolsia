@@ -55,6 +55,7 @@
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
+import { PAID_THINGS, autoChargeOf, pricingV3On, usesPaidThings } from "../platform/pricing";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
 import { googleSignInRedirect, switchGoogleAccount, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
@@ -154,6 +155,12 @@ const PLAN_ONLY = "apps with code, their databases, scheduled jobs and the phone
 /** The plan, for the old owner (from) or the new one (you). The plan's rules
  *  themselves: members.ts transferPlan and the SQL next to it. */
 function planLine(p: HandoverPlan, to: "owner" | "new", from: string, origin: string): string {
+  // Pricing v3 (pricing.ts): companies are free; the owner pays its use
+  if (p.free) {
+    return to === "owner"
+      ? "Companies are free: nothing to move. Once they accept, they pay for what it uses (their card with auto-recharge, if it uses paid things); until then you do."
+      : `Companies are free. From now on you pay for what it uses (above the free allowance); worker apps, phone, ads and email on its own domain need your card with auto-recharge (${billingUrl(origin)}).`;
+  }
   if (to === "owner") {
     if (p.paidNow && p.slot) return "It leaves the founder's plan (a slot frees) and takes a free slot of the new owner's.";
     if (p.paidNow) return `It is on the founder's paid plan: the new owner needs a free slot on their own plan first (the link says how). Until they accept it keeps running here; nothing stops.`;
@@ -346,7 +353,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || "Another handover opened just now: list shows it.");
     }
     const url = state.origin + TRANSFER_PATH + token;
-    const plan = await transferPlan(db, c.id, p.user_id);
+    const plan = await transferPlan(db, c.id, p.user_id, pricingV3On(env));
     const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, plan, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} proposed ${p.email} as the new owner.`));
     return answer({
@@ -379,7 +386,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || `"${c.name}" has ${MEMBERS_MAX} people besides the owner (with open invites), the most for now: remove someone or revoke an invite first.`);
     }
     const url = state.origin + INVITE_PATH + token;
-    const plan = await transferPlan(db, c.id, known?.id ?? null);
+    const plan = await transferPlan(db, c.id, known?.id ?? null, pricingV3On(env));
     const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, plan, carries), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
     return answer({
@@ -584,7 +591,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
       name: row.name,
       from: row.inviter || "the owner",
       user,
-      complete: () => completeOwnerInvite(env.DB, hash, user.id),
+      complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now(), pricingV3On(env)),
       detail: { invite: true }
     });
   }
@@ -636,7 +643,7 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
     name: t.name,
     from: t.from_email || "the owner",
     user,
-    complete: () => completeTransfer(env.DB, t.company_id, hash, user.id),
+    complete: () => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now(), pricingV3On(env)),
     detail: {}
   });
 }
@@ -655,8 +662,16 @@ async function handoverPage(
   const { companyId, name, from, user } = v;
   const blockers = await transferBlockers(env.DB, companyId, user.id);
   if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
-  const plan = await transferPlan(env.DB, companyId, user.id);
+  const plan = await transferPlan(env.DB, companyId, user.id, pricingV3On(env));
   const carries = await transferCarries(env.DB, companyId, user.id);
+  // Pricing v3: a company that uses paid things asks the new owner for a
+  // card with auto-recharge first (they pay from then on); until they
+  // accept, the old owner pays
+  if (plan.free && (await usesPaidThings(env.DB, companyId)) && !(await autoChargeOf(env.DB, user.id)).ready) {
+    return pageOf(`Take over ${name}?`, `It uses paid things (${PAID_THINGS}). Once it's yours, you pay for them: add a card with auto-recharge first. Until you accept, ${from === "the owner" ? "the owner" : from} pays.`, 200, {
+      box: `Add a card with auto-recharge at ${billingUrl(url.origin)}, then open this link again.`
+    });
+  }
   if (plan.paidNow && !plan.slot) {
     return pageOf(`Take over ${name}?`, `It is on ${from}'s Company plan. To take it over without a pause, your plan needs a free company slot. Until then nothing moves; it keeps running on their plan.`, 200, {
       box: `${plan.subscribed ? "Add a company to your plan" : "Subscribe"} at ${billingUrl(url.origin)}, then open this link again.`

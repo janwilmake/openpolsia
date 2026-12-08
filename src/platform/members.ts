@@ -610,10 +610,17 @@ const HANDOVER_PLAN_SET = `active = ${NEW_COMPANY_ACTIVE_SQL}, activated_at = CA
 /** SQL: the plan lets company ?2 move to new owner ?1 now */
 const HANDOVER_PLAN_OK = `(NOT ${PAID_NOW_SQL} OR ${NEW_COMPANY_ACTIVE_SQL} = 1)`;
 
+/** Pricing v3 (pricing.ts, `free`): no plan and no slots, so nothing here
+ *  holds a handover back; the company is active with any owner. The words
+ *  and the new owner's card: mcp-members.ts. */
+const V3_PLAN_SET = `active = 1, activated_at = COALESCE(activated_at, ?3)`;
+
 /** Whether the company is on its owner's paid plan now, and whether the
  *  new owner's plan has a free slot for it (NEW_COMPANY_ACTIVE_SQL: 1).
- *  toUser null (an invite to someone without an account yet): no plan. */
-export async function transferPlan(db: D1Database, companyId: string, toUser: string | null): Promise<{ paidNow: boolean; slot: boolean; subscribed: boolean }> {
+ *  toUser null (an invite to someone without an account yet): no plan.
+ *  free (pricing v3): no plan at all. */
+export async function transferPlan(db: D1Database, companyId: string, toUser: string | null, free = false): Promise<{ paidNow: boolean; slot: boolean; subscribed: boolean; free?: true }> {
+  if (free) return { paidNow: false, slot: true, subscribed: false, free: true };
   const r = await db
     .prepare(`SELECT ${PAID_NOW_SQL} AS paid, ${NEW_COMPANY_ACTIVE_SQL} AS slot, (SELECT subscription_status FROM user_billing WHERE user_id = ?1) AS status`)
     .bind(toUser, companyId)
@@ -683,7 +690,7 @@ const WAYS: Record<"transfer" | "invite", HandoverWay> = {
 async function handOver(
   db: D1Database,
   way: HandoverWay,
-  v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number },
+  v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number; free?: boolean },
   legacy: boolean
 ): Promise<{ fromUser: string; at: string } | null> {
   // The steps after the move check only that ?1 owns it now (MOVED) and
@@ -699,8 +706,8 @@ async function handOver(
   const here = `${MOVED} AND ${way.pending}`;
   const [took] = await db.batch([
     bind(
-      `UPDATE "company" SET user_id = ?1, ${HANDOVER_PLAN_SET}
-        WHERE id = ?2 AND user_id = ?4 AND ${way.pending} AND ${way.gate} AND ${HANDOVER_PLAN_OK}
+      `UPDATE "company" SET user_id = ?1, ${v.free ? V3_PLAN_SET : HANDOVER_PLAN_SET}
+        WHERE id = ?2 AND user_id = ?4 AND ${way.pending} AND ${way.gate} AND ${v.free ? "1" : HANDOVER_PLAN_OK}
           AND NOT ${legacy ? LEGACY_LIVE_STRIPE_SQL : LIVE_STRIPE_SQL} AND NOT ${legacy ? LEGACY_BOUGHT_DOMAIN_SQL : BOUGHT_DOMAIN_SQL}`
     ),
     bind(`DELETE FROM company_member WHERE company_id = ?2 AND user_id = ?1 AND ${here}`),
@@ -727,7 +734,7 @@ async function handOver(
 }
 
 /** handOver, and again as before migration 0073 when it isn't applied */
-async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number }) {
+async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: string; fromUser: string; toUser: string; tokenHash: string; now: number; free?: boolean }) {
   try {
     return await handOver(db, way, v, false);
   } catch (e) {
@@ -737,25 +744,25 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: { companyId: str
 }
 
 /** Complete a transfer (members transfer, /transfer/<token>), once: see handOver. */
-export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now()): Promise<{ fromUser: string; at: string } | null> {
+export async function completeTransfer(db: D1Database, companyId: string, tokenHash: string, toUser: string, now = Date.now(), free = false): Promise<{ fromUser: string; at: string } | null> {
   const t = await db
     .prepare(`SELECT from_user, to_user FROM company_transfer WHERE company_id = ? AND token_hash = ? AND expires_at > ?`)
     .bind(companyId, tokenHash, now)
     .first<{ from_user: string; to_user: string }>();
   if (!t || t.to_user !== toUser) return null;
-  return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now });
+  return handOverAny(db, WAYS.transfer, { companyId, fromUser: t.from_user, toUser, tokenHash, now, free });
 }
 
 /** Accept an owner invite (members invite with role owner, /invite/<token>),
  *  once, for this signed-in user: their verified email must be the
  *  invite's, its inviter still the owner, a seat free for the inviter as an
  *  admin. See handOver. */
-export async function completeOwnerInvite(db: D1Database, tokenHash: string, toUser: string, now = Date.now()): Promise<{ companyId: string; fromUser: string; at: string } | null> {
+export async function completeOwnerInvite(db: D1Database, tokenHash: string, toUser: string, now = Date.now(), free = false): Promise<{ companyId: string; fromUser: string; at: string } | null> {
   const i = await db
     .prepare(`SELECT company_id, invited_by FROM company_invite WHERE token_hash = ? AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
     .bind(tokenHash, now)
     .first<{ company_id: string; invited_by: string }>();
   if (!i) return null;
-  const done = await handOverAny(db, WAYS.invite, { companyId: i.company_id, fromUser: i.invited_by, toUser, tokenHash, now });
+  const done = await handOverAny(db, WAYS.invite, { companyId: i.company_id, fromUser: i.invited_by, toUser, tokenHash, now, free });
   return done ? { companyId: i.company_id, ...done } : null;
 }

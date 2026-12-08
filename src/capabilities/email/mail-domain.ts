@@ -56,6 +56,7 @@
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { escapeHtml, type Env } from "../../platform/types";
+import { GATE_SQL, pricingV3On } from "../../platform/pricing";
 import { normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
@@ -316,6 +317,8 @@ export async function setDefaultMailDomain(db: D1Database, companyId: string, do
  *  for website domains (domains.ts), checked again inside the INSERT. */
 const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
   WHERE c.id = ?1 AND c.active = 1 AND b.subscription_status = 'active')`;
+/** Pricing v3 (pricing.ts): the owner passes the card gate (company ?1). */
+const ELIGIBLE_V3_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?1 AND ${GATE_SQL("c.user_id")})`;
 
 type Fail = { ok: false; error: string; status: number };
 
@@ -445,7 +448,7 @@ const pendingFirst = (domain: string) =>
   }) as const;
 
 /** What createMailDomain needs of the worker's bindings. */
-type CreateEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS"> & Partial<Pick<Env, "MAIL_DOMAINS_PER_COMPANY" | "RESEND_DOMAIN_LIMIT">>;
+type CreateEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS"> & Partial<Pick<Env, "MAIL_DOMAINS_PER_COMPANY" | "RESEND_DOMAIN_LIMIT" | "PRICING_V3_FROM">>;
 
 /** Add an email domain of the company: claim the row, create the domain at
  *  Resend (receiving only when the domain has no MX), start verification.
@@ -549,7 +552,7 @@ export async function createMailDomain(
     const claimed = await env.DB.prepare(
       `INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at)
        SELECT ?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND status != 'failed'), 'pending', 0, ?4
-       WHERE ${ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
+       WHERE ${pricingV3On(env) ? ELIGIBLE_V3_SQL : ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
          AND NOT EXISTS (${WAITING_SQL})`
     )
       .bind(companyId, domain, lp.localPart, now, cap)

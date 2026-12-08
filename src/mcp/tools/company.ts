@@ -5,7 +5,10 @@ import { z } from "zod/v4";
 import { listSecrets, deleteSecret } from "../../platform/secrets";
 import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
-import { checkNameForAi } from "../../capabilities/domains/domain-sales";
+import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
+import { companyBrand } from "../../platform/brand";
+import { pricingV3On } from "../../platform/pricing";
+import { accountView } from "../../capabilities/payments/billing-cycle";
 import { salesOnFor } from "../../capabilities/domains/registrar";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
@@ -99,15 +102,20 @@ export function companyInfoTools(ctx: ToolContext) {
       ? tool({
           description:
             "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
-            "With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page (you can't buy). For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.",
-          inputSchema: z.object({
-            app: z.string().optional().describe('App name; leave out for the main website ("site")'),
-            env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
-            name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
-            years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)")
-          }),
-          execute: async ({ app, env, name, years }: { app?: string; env?: "production" | "preview"; name?: string; years?: number }) =>
-            name ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt }) : checkDomainForAi(ctx.db, ctx.companyId, app, env)
+            `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page${pricingV3On(ctx.env) ? ". With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why" : " (you can't buy)"}. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
+          // Pricing v3 only: buy (the schema stays as it was before)
+          inputSchema: ((base) => (pricingV3On(ctx.env) ? base.extend({ buy: z.boolean().optional().describe("With name: buy it now on the founder's saved card (only after they said yes)") }) : base) as ReturnType<typeof withBuy>)(
+            z.object({
+              app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+              env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
+              name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
+              years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)")
+            })
+          ),
+          execute: async ({ app, env, name, years, buy }: { app?: string; env?: "production" | "preview"; name?: string; years?: number; buy?: boolean }) =>
+            name && buy === true
+              ? buyAsAgent(ctx, name, years ?? 1)
+              : name ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt }) : checkDomainForAi(ctx.db, ctx.companyId, app, env)
         })
       : tool({
           description:
@@ -411,6 +419,28 @@ async function trialView(
   };
 }
 
+/** checkDomain's schema with buy (its type) */
+const withBuy = () =>
+  z.object({
+    app: z.string().optional(),
+    env: z.enum(["production", "preview"]).optional(),
+    name: z.string().optional(),
+    years: z.number().optional(),
+    buy: z.boolean().optional()
+  });
+
+/** checkDomain buy: the agent buys on the owner's saved card (pricing v3,
+ *  domain-sales.ts agentBuyDomain); only the owner's own agent: the card is theirs. */
+async function buyAsAgent(ctx: ToolContext, name: string, years: number): Promise<Record<string, unknown>> {
+  if (!ctx.env) return { error: "Domains can't be bought from here." };
+  // Only the owner's own connection: the purchase goes on the owner's card
+  const m = ctx.mcp;
+  if (!m?.userId || (m.role ?? "owner") !== "owner" || (m.ownerId && m.ownerId !== m.userId)) return { error: "Only the owner's own AI buys on the owner's card: give the founder buyUrl (checkDomain with name) instead." };
+  const userId = m.userId;
+  if (!userId || !ctx.userEmail) return { error: "The founder's account couldn't be read. Try again in a minute." };
+  return agentBuyDomain(ctx.env, { userId, userEmail: ctx.userEmail, companyId: ctx.companyId, domain: name, years, origin: platformOrigin(ctx), brand: await companyBrand(ctx.db, ctx.companyId) });
+}
+
 /** whoami (MCP only): the company this session works on, its plan,
  *  addresses, this month's app budget, its stage and the skill for it
  *  (mcp-stage.ts), and its documents (ids for readFile). */
@@ -441,9 +471,13 @@ export function whoamiTool(ctx: ToolContext) {
       } catch {}
       const timeZone = knownTimeZone(ctx.sql);
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled, ...(previewOnly ? { previewOnly: true as const } : {}) };
-      const trial = await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
+      // Pricing v3 (pricing.ts): no plan and no trial; the owner's card, limits and allowance instead
+      const v3 = pricingV3On(ctx.env);
+      const trial = v3 ? null : await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";
+      const ownerId = ctx.mcp?.ownerId || ctx.mcp?.userId;
+      const account = v3 && ctx.env && ownerId && !notOwner && !ctx.mcp?.chatgpt ? await accountView(ctx.env, ownerId, billingUrl(platformOrigin(ctx))).catch(() => null) : null;
       // The company's details are often a person's (the owner's name, phone,
       // address): only the owner sees them (members.ts)
       const identityNow = notOwner ? null : await getIdentity(ctx.db, ctx.companyId).catch(() => null);
@@ -488,12 +522,13 @@ export function whoamiTool(ctx: ToolContext) {
                   }
             }
           : {}),
-        plan: tier === "paid" ? (planNow ? (planNow.trialEndsAt ? "trial" : "paid") : "trial or paid") : tier === "free" ? "free" : "unknown",
+        plan: v3 ? "free (companies are free; usage from the wallet above the allowance)" : tier === "paid" ? (planNow ? (planNow.trialEndsAt ? "trial" : "paid") : "trial or paid") : tier === "free" ? "free" : "unknown",
+        ...(account ?? {}),
         // The trial: its end and day-1 steps, or the offer (paywall.ts); the
         // plan is the owner's, so only for them
         ...(trial && !notOwner ? { trial } : {}),
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
-        ...(ctx.mcp && !ctx.mcp.chatgpt && !notOwner ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
+        ...(ctx.mcp && !ctx.mcp.chatgpt && !notOwner && !account ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
           email: await mailAddressOf(ctx)

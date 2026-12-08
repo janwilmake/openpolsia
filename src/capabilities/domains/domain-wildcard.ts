@@ -44,7 +44,7 @@ import type { Env } from "../../platform/types";
 import { getDomain } from "tldts";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
-  ELIGIBLE_SQL,
+  eligibleSql,
   cfConfigured,
   connectDomain,
   getDomainByHostname,
@@ -211,7 +211,7 @@ export async function addWildcard(
   try {
     const r = await env.DB.prepare(
       `INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${ELIGIBLE_SQL}`
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${eligibleSql(env)}`
     )
       .bind(zone, companyId, newToken(), proof ? now : null, proof, now)
       .run();
