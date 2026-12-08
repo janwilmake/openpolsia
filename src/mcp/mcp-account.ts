@@ -521,7 +521,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const text = typeof a.text === "string" ? a.text.trim() : "";
       const link = typeof a.link === "string" ? a.link.trim() : "";
       if (method !== "idea" && method !== "existing" && method !== "surprise") return fail('method: "idea", "existing" or "surprise"');
-      if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs text: the founder's words.`);
+      if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs the argument text (the founder's words), e.g. {"method": "${method}", "text": "..."}.`);
       if (text.length > 2000 || link.length > 500) return fail("text: at most 2,000 characters; link: at most 500.");
       if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
       const user = await founder(env, userId);

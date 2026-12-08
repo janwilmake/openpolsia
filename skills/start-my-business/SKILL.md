@@ -44,7 +44,7 @@ Only for a company you just made with `createCompany` in this conversation, stra
 4. Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. The visual check (landing-page.md), always: `screenshotPage` of the preview on desktop and phone, fix what looks wrong, at most 3 rounds.
-7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change."
+7. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change." Don't stop at a preview: its address is secret, so nobody else sees the page until it is live.
 8. On the free plan (`whoami` plan), in this same session: name the next step this business needs anyway (taking payments or pre-orders, its own domain, an app with data) and offer the 3-day trial for it in two lines with `whoami` trial.link (one trial per founder: when `whoami` trial says it was used, offer the Company plan with its subscribe link and price). A tool that answers with paywall has the same link: offer it then. No is fine: go on with step 3.
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
@@ -103,4 +103,8 @@ When customers need their own page (a client portal, a course, a membership, a S
 
 ## Done
 
-End with what is live (the links), the one thing the founder does next, and two skills that keep it going: weekly-review (how it's going) and setup-routines (Claude runs the weekly review, growth and email for them on a schedule).
+End every session the same way, in a few lines:
+
+1. What is live, with the links. Only a preview (`whoami` stage previewOnly)? Ask "Shall I put it live?" and `promoteApp` on their yes.
+2. The one next step, ready to do now: say it in one line and ask "Shall I do it now?". Pick it from where the business is: no sign-ups yet, the first post or outreach email (grow skill); sign-ups but nothing to buy, a pre-order offer (launch skill); an offer but live payments not finished (`stripeStatus`), the `setupPayments` card again (launch skill); else this week's actions (weekly-review skill).
+3. Coming back: when `whoami` weeklyReview has setUp false (not on ChatGPT), ask "Shall I email you every Monday with your visitors, sign-ups and what to do that week? One yes." On yes: the setup-routines skill, the weekly review. On no: give them one line to paste next time: "How is <company> doing, and what do I do this week?"

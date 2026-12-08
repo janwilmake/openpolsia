@@ -480,9 +480,13 @@ async function applyBranding(sql: any, env: Env, companyId: string, mode: Stripe
  *  Payments section: taking payments can still mean "Live · Stripe needs
  *  details" or "Live · Payouts paused" (payments-panel.ts statusLine). */
 export function liveModeText(s: Pick<PaymentsSummary, "live">): string {
-  const { state, due, payoutsEnabled, disabledReason } = s.live;
+  const { state, due, payoutsEnabled, disabledReason, detailsSubmitted } = s.live;
   if (state === "none") return "not set up: setupPayments makes the card for the founder";
-  if (state !== "ready") return `verifying with Stripe; still needed: ${due.join(", ") || "Stripe is checking"}`;
+  // Most live accounts stopped here: the founder opened Stripe's form and
+  // never finished it (research/drop-off.md). Say whose move it is.
+  if (state !== "ready" && !detailsSubmitted)
+    return `not finished: Stripe's form was never completed${due.length ? ` (still needed: ${due.join(", ")})` : ""}, so nobody can pay for real. setupPayments opens the form again where it was left off (a new card for the founder; with for, an email to the client that liveInNameOf names): offer it now, about ${ONBOARDING_MINUTES} minutes`;
+  if (state !== "ready") return `Stripe is checking the founder's details; still needed: ${due.join(", ") || "nothing named yet"}`;
   const issues: string[] = [];
   if (due.length)
     issues.push(`Stripe needs details: ${due.join(", ")}. setupPayments gives the founder Stripe's form to add them; until then Stripe may pause payments or payouts`);

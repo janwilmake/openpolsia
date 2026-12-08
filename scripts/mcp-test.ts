@@ -2992,8 +2992,8 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   const g = await rawConnect(four, stepClient);
   const s = (await initSession(g.access_token)).sid;
   for (const [args, re] of [
-    [{ method: "idea" }, /needs text/],
-    [{ method: "existing", text: " " }, /needs text/],
+    [{ method: "idea" }, /needs the argument text \(the founder's words\), e\.g\. \{"method": "idea", "text": "\.\.\."\}/],
+    [{ method: "existing", text: " " }, /needs the argument text/],
     [{ method: "surprise", link: "javascript:alert(1)" }, /http\(s\) address/],
     [{ method: "magic", text: "x" }, /method/],
     [{ method: "idea", text: "x".repeat(2001) }, /2,000/]
@@ -6063,7 +6063,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["handleAuth", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox"]);
+const NOT_TOOLS = new Set(["handleAuth", "getUser", "signOutUsers", "needsReply", "saidNo", "contentType", "fullPage", "printBackground", "weeklyReview", "postalAddress", "phoneRequest", "addressSid", "bundleSid", "customerName", "postalCode", "areaCode", "dailyBudgetUsd", "totalCapUsd", "landingUrl", "notRestricted", "inviteUrl", "inviteText", "inviteSubject", "chatPerDay", "salesVatRate", "viewBox", "previewOnly", "liveMode", "setUp"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -6256,6 +6256,8 @@ await test("skills: the landing page recipe: a design direction, a small startin
 await test("skills: the stage rules pick the skill from plain facts", () => {
   assert.equal(nextSkill(null).skill, "start-my-business");
   assert.equal(nextSkill({ liveWebsite: false, signUps: 3, livePayments: true }).skill, "start-my-business");
+  assert.match(nextSkill({ liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true }).why, /promoteApp "site"/);
+  assert.doesNotMatch(nextSkill({ liveWebsite: false, signUps: 0, livePayments: false }).why, /preview/);
   assert.equal(nextSkill({ liveWebsite: true, signUps: 0, livePayments: true }).skill, "grow");
   assert.equal(nextSkill({ liveWebsite: true, signUps: 2, livePayments: false }).skill, "launch");
   assert.equal(nextSkill({ liveWebsite: true, signUps: 2, livePayments: true }).skill, "weekly-review");
@@ -6355,9 +6357,17 @@ await test("skills over MCP: the instructions and whoami name the skill for the 
   assert.match(s.body.result.instructions, new RegExp(`Now: ${w1.nextSkill.skill} `), "the instructions say what whoami says");
   for (const name of SKILL_NAMES) assert.ok(s.body.result.instructions.includes(name), `the instructions name ${name}`);
 
-  // The website goes live: grow (no sign-ups yet)
+  // A preview that never went live: whoami says so, and to put it live with the founder's OK
   const doc = await sessionTool(sk.access_token, s.sid, "writeFile", { title: "apps/site/index.html", content: "<!doctype html><h1>Hi</h1>" });
   assert.equal(doc.isError, false, JSON.stringify(doc.json));
+  const pre = await sessionTool(sk.access_token, s.sid, "deployApp", { name: "site" });
+  assert.equal(pre.isError, false, JSON.stringify(pre.json));
+  const wp = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
+  assert.deepEqual(wp.stage, { liveWebsite: false, signUps: 0, livePayments: false, previewOnly: true });
+  assert.equal(wp.nextSkill.skill, "start-my-business");
+  assert.match(wp.nextSkill.why, /preview, but nothing is live[^.]*\. Show the founder the preview and, with their OK, promoteApp "site"/);
+  assert.deepEqual(wp.nextSkill, nextSkill(wp.stage));
+  // The website goes live: grow (no sign-ups yet)
   const dep = await sessionTool(sk.access_token, s.sid, "deployApp", { name: "site", goLive: true });
   assert.equal(dep.isError, false, JSON.stringify(dep.json));
   const w2 = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
