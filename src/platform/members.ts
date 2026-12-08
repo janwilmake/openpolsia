@@ -5,8 +5,8 @@
 // wallet, live payments, the Stripe account in their name) and up to
 // MEMBERS_MAX others in company_member (migration 0072), each "admin" or
 // "member". Seats are free; billing stays with the owner. A person joins by
-// an emailed invite they accept signed in with the Google account of that
-// email; their own agent then sees the company in listCompanies. An owner
+// an emailed invite they accept signed in as that email (Google, or a
+// sign-in link emailed to it); their own agent then sees the company in listCompanies. An owner
 // invite (the owner only) hands the company over in one step: accepting it
 // makes them the owner and the inviter an admin at once (handOver, below,
 // the same as accepting a transfer to someone in the team already).
