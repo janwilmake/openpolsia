@@ -685,13 +685,15 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   const refund = await walletRefundPlan(db, userId).catch(() => ({ micros: 0 }));
   const refundAfter = nowIso(now + WALLET_REFUND_DELAY_MS);
   const w = { balance: refund.micros };
+  // An ad balance left (refunded by the ads' own rule once its ads closed)
+  const adsLeft = Number((await one<{ n: number }>(db, `SELECT COALESCE(SUM(amount_micros), 0) AS n FROM ad_balance_ledger WHERE user_id = ?`, userId))?.n) || 0;
 
   // The last email, while we still have the address; then the sign-in and the user
   const lines = [
     `Your ${brand.name} account, ${u.email}, was deleted${companies ? `, with ${companies} compan${companies === 1 ? "y" : "ies"} and everything in ${companies === 1 ? "it" : "them"}` : ""}.`,
     ...(plan !== "none" && !plan.startsWith("NOT") ? ["Your plan ends at the end of the period you paid for. No more charges."] : []),
     ...(w.balance >= CENT ? [`Your unused wallet credit (${money(w.balance / MICROS)}) goes back to your card within a few days.`] : []),
-    "Ad balance left goes back to your card once the ads have closed.",
+    ...(adsLeft >= CENT ? [`Your ad balance left (${money(adsLeft / MICROS)}) goes back to your card once the ads have closed.`] : []),
     "We keep invoices and payment records for 7 years, as Dutch tax law requires. Everything else is gone.",
     `Questions: ${SUPPORT}`
   ];
