@@ -26,6 +26,7 @@ import type { Env } from "../../platform/types";
 import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import { getIdentity } from "../../platform/company-identity";
 import { bvStripe, type BalanceEnv } from "./ads-balance";
+import { bannedReason, recordKey } from "./ads-risk";
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const DAY_MS = 86_400_000;
@@ -90,7 +91,7 @@ export async function kycEvent(env: BalanceEnv & Partial<Pick<Env, "ADMIN_EMAILS
     if (session.status === "canceled") await setKyc(env.DB, userId, { status: "pending", session_id: null, reason: "canceled" }, now);
     return;
   }
-  const s = await bvStripe(env, "GET", `/v1/identity/verification_sessions/${session.id}`, { expand: ["verified_outputs", "verified_outputs.dob", "last_verification_report"] });
+  const s = await bvStripe(env, "GET", `/v1/identity/verification_sessions/${session.id}`, { expand: ["verified_outputs", "verified_outputs.dob", "last_verification_report", "last_verification_report.document.number"] });
   const out = s?.verified_outputs || {};
   const doc = s?.last_verification_report?.document || {};
   const name = [out.first_name, out.last_name].filter(Boolean).join(" ").slice(0, 200);
@@ -105,7 +106,14 @@ export async function kycEvent(env: BalanceEnv & Partial<Pick<Env, "ADMIN_EMAILS
   const own = [user?.name, ...(people ?? []).map((p) => p.name)].filter(Boolean) as string[];
   const failed =
     age !== null && age < 18 ? "under 18" : blockedCountry(docCountry) || blockedCountry(addrCountry) || blockedRegion(addrCountry, addr?.state) ? "a blocked country" : null;
-  const review = !failed && (age === null || !name ? "no full date of birth or name" : !own.some((n) => namesMatch(n, name)) ? "the ID's name doesn't match the account" : null);
+  // The person's ID as their keys (hashed): the document's country and number, and name with date of birth.
+  // Someone banned from ads under another account: a person reviews it
+  const docNumber = String(doc?.number || "").replace(/[\s-]/g, "").toUpperCase();
+  if (docNumber && docCountry) await recordKey(env, userId, "id", `doc:${docCountry}:${docNumber}`, now);
+  if (name && dob?.year && dob?.month && dob?.day) await recordKey(env, userId, "id", `name:${nameKey(name)}:${dob.year}-${dob.month}-${dob.day}`, now);
+  const banned = failed ? null : await bannedReason(env.DB, userId);
+  const review =
+    !failed && (banned ? `matches a person banned from ads (${banned})`.slice(0, 200) : age === null || !name ? "no full date of birth or name" : !own.some((n) => namesMatch(n, name)) ? "the ID's name doesn't match the account" : null);
   await setKyc(
     env.DB,
     userId,

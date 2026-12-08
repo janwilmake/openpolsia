@@ -173,5 +173,11 @@ export const metaAds: AdNetwork = {
       .filter((a: any) => /^(offsite_conversion\.|onsite_conversion\.lead|lead$|complete_registration$|purchase$)/.test(String(a?.action_type || "")))
       .reduce((s: number, a: any) => s + (Number(a?.value) || 0), 0);
     return { spendMicros: microsOfAmount(d.spend), impressions: Number(d.impressions) || 0, clicks: Number(d.clicks) || 0, conversions };
+  },
+  async review(env, _account, ext) {
+    // effective_status DISAPPROVED; ad_review_feedback says why
+    const r = await meta(env, "GET", idOf(ext.ad, "ad"), { fields: "effective_status,ad_review_feedback" });
+    const why = Object.values(r?.ad_review_feedback?.global || {}).map(String).join("; ");
+    return { rejected: r?.effective_status === "DISAPPROVED", ...(why ? { reason: why.slice(0, 200) } : {}) };
   }
 };

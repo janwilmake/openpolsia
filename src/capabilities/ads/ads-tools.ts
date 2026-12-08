@@ -161,10 +161,14 @@ export function adsTools(ctx: ToolContext) {
 
     adBalance: tool({
       description:
-        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the card. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer). verify: the founder's identity check, once before the first campaign (a link for them).`,
+        `The company's ad balance with ${ADS_SELLER.name} (the seller of the ads; apart from the usage wallet, which never pays for ads). status: the balance, what is refundable, the business's numbers. topup: a payment link for the founder (amountUsd, method: ask how they pay; a deposit, VAT is invoiced monthly on use; at most $${AD_BALANCE.capPerFounderUsd} held per founder account). refund: what is unused of top-ups from the last ${AD_BALANCE.refundDays} days, back to the payment it came from. end: ends the company's ads service (every campaign stops; the rest is refunded once they are closed); only with the founder's yes. business: the registration number (KvK and the like) and VAT number (a company without one is treated as a consumer). verify: the founder's identity check, once before the first campaign (a link for them).`,
       inputSchema: z.object({
         action: z.enum(["status", "topup", "refund", "end", "business", "verify"]).optional().describe("Default status"),
         amountUsd: z.number().optional().describe(`topup: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}`),
+        method: z
+          .enum(["ideal", "bank_transfer", "card"])
+          .optional()
+          .describe("topup: ideal (Dutch banks; iDEAL | Wero) or bank_transfer (any SEPA bank, 1 to 2 working days), both in euros with no limit of their own; card (3D Secure, no prepaid cards) only up to the account's card limit (status shows it). Default: ideal in the Netherlands, bank_transfer elsewhere in Europe, else card"),
         confirm: z.boolean().optional().describe("end: true, once the founder said yes"),
         registrationNumber: z.string().optional().describe("business: the business register number, as the founder gives it"),
         vatNumber: z.string().optional().describe("business: the VAT number with its country code, as the founder gives it")
@@ -176,9 +180,10 @@ export function adsTools(ctx: ToolContext) {
         if (!owner) return noEnv;
         const action = a.action || "status";
         if (action === "topup") {
-          const r = await createTopUp(e, { companyId: ctx.companyId, userId: owner.user_id, usd: Number(a.amountUsd), returnOrigin: ctx.mcp?.origin || "https://openpolsia.com" });
+          const r = await createTopUp(e, { companyId: ctx.companyId, userId: owner.user_id, usd: Number(a.amountUsd), returnOrigin: ctx.mcp?.origin || "https://openpolsia.com", ...(a.method ? { method: a.method } : {}) });
           if (!r.ok) return { error: r.error };
-          return { url: r.url, amountUsd: r.amountUsd, next: `Give the founder this payment page (${ADS_SELLER.name}, by card). The balance shows the money once it is paid.` };
+          const how = r.method === "card" ? "by card" : r.method === "ideal" ? `by iDEAL, €${r.chargeEur?.toFixed(2)}` : `by bank transfer, €${r.chargeEur?.toFixed(2)}: the page shows the IBAN and reference; it arrives in 1 to 2 working days`;
+          return { url: r.url, amountUsd: r.amountUsd, method: r.method, ...(r.chargeEur ? { chargeEur: r.chargeEur } : {}), next: `Give the founder this payment page (${ADS_SELLER.name}, ${how}). The balance shows the money once it is paid.` };
         }
         if (action === "refund") {
           try {

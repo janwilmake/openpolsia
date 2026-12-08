@@ -381,5 +381,12 @@ export const microsoftAds: AdNetwork = {
       await new Promise((r) => setTimeout(r, 1500));
     }
     throw new Error("Microsoft Advertising: the report isn't ready yet");
+  },
+  async review(env, _acct, ext) {
+    // GetAdsByIds: EditorialStatus "Disapproved" is rejected
+    if (!ID.test(ext.ad || "") || !ID.test(ext.adGroup || "")) return { rejected: false };
+    const r = await ms(env, CAMPAIGN_API, "POST", "/Ads/QueryByIds", { AdGroupId: ext.adGroup, AdIds: [ext.ad], AdTypes: ["ResponsiveSearch"] });
+    const ad = (r?.Ads || [])[0] || {};
+    return { rejected: ad.EditorialStatus === "Disapproved" };
   }
 };

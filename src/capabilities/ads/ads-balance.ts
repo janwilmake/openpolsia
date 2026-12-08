@@ -17,8 +17,10 @@
 //   the payment it came from; none while frozen (sanctions).
 // No cash-out, no interest, no transfers between companies or owners.
 import type { AdsEnv } from "./ad-network";
-import { AD_BALANCE, ADS_SELLER } from "./ads-const";
+import { AD_BALANCE, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
 import { getIdentity } from "../../platform/company-identity";
+import { bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, placeHold, recordKey } from "./ads-risk";
+import { usdPerUnit } from "./ads-fx";
 
 export type BalanceEnv = AdsEnv & {
   ADS_STRIPE_SECRET_KEY?: string;
@@ -218,36 +220,114 @@ async function customerOf(env: BalanceEnv, company: { id: string; name: string }
   return c.id;
 }
 
+/** How a top-up is paid (research/ads-legal.md "Fraud rules"): iDEAL | Wero
+ *  and SEPA bank transfers can't be charged back, so they come first and have
+ *  no limit of their own; cards (chargebacks for 120 days or more) only up to
+ *  the founder's card limit, with 3D Secure, never prepaid. iDEAL and bank
+ *  transfers are paid in euros (the ECB's rate of the day), credited in dollars. */
+export type TopUpMethod = "ideal" | "bank_transfer" | "card";
+export const TOPUP_METHODS: TopUpMethod[] = ["ideal", "bank_transfer", "card"];
+const EU_SEPA = new Set([...EU, "NO", "IS", "LI", "CH", "GB", "MC", "SM", "AD", "VA"]);
+
+/** A method when none is asked for: iDEAL in the Netherlands, a bank transfer elsewhere in SEPA, else card. */
+export const defaultMethod = (country: string): TopUpMethod => (country === "NL" ? "ideal" : EU_SEPA.has(country) ? "bank_transfer" : "card");
+
+/** A top-up row with what the payment was in (charge_cents in charge_currency; dollars when unset). */
+interface TopUpRow {
+  id: string;
+  company_id: string;
+  user_id: string;
+  amount_cents: number;
+  refunded_cents: number;
+  status: string;
+  payment_intent: string | null;
+  method: string | null;
+  charge_currency: string | null;
+  charge_cents: number | null;
+}
+const inOther = (t: Pick<TopUpRow, "charge_currency" | "charge_cents">) => !!t.charge_currency && t.charge_currency !== "usd" && Number(t.charge_cents) > 0;
+/** An amount of the payment's currency in dollar cents (the rate it was made at). */
+export const usdOfCharge = (t: Pick<TopUpRow, "charge_currency" | "charge_cents" | "amount_cents">, x: number) => (inOther(t) ? Math.round((x * t.amount_cents) / Number(t.charge_cents)) : x);
+/** Dollar cents in the payment's currency (never more than was paid for them). */
+export const chargeOfUsd = (t: Pick<TopUpRow, "charge_currency" | "charge_cents" | "amount_cents">, usd: number) => (inOther(t) ? Math.floor((usd * Number(t.charge_cents)) / t.amount_cents) : usd);
+
 /** A Checkout link to add money to the company's ad balance (the owner's). */
-export async function createTopUp(env: BalanceEnv, o: { companyId: string; userId: string; usd: number; returnOrigin: string }, now = Date.now()): Promise<{ ok: true; url: string; amountUsd: number } | { ok: false; error: string }> {
+export async function createTopUp(
+  env: BalanceEnv,
+  o: { companyId: string; userId: string; usd: number; returnOrigin: string; method?: TopUpMethod },
+  now = Date.now()
+): Promise<{ ok: true; url: string; amountUsd: number; method: TopUpMethod; chargeEur?: number } | { ok: false; error: string }> {
   if (!balanceConfigured(env)) return { ok: false, error: "The ad balance isn't set up yet." };
   const cents = Math.round(Number(o.usd) * 100);
   if (!Number.isFinite(cents) || cents < AD_BALANCE.topUpMinUsd * 100 || cents > AD_BALANCE.topUpMaxUsd * 100) return { ok: false, error: `amountUsd: ${AD_BALANCE.topUpMinUsd} to ${AD_BALANCE.topUpMaxUsd}.` };
+  if (o.method !== undefined && !TOPUP_METHODS.includes(o.method)) return { ok: false, error: `method: ${TOPUP_METHODS.join(", ")}.` };
   const company = await env.DB.prepare(`SELECT c.id, c.name, c.user_id, u.email FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(o.companyId).first<{ id: string; name: string; user_id: string; email: string | null }>();
   if (!company || company.user_id !== o.userId) return { ok: false, error: "Only the company's owner adds money to its ad balance." };
   const p = await adProfile(env.DB, o.companyId);
   if (p?.frozen_at) return { ok: false, error: "The ad balance is frozen while a check runs." };
   // The UK and Switzerland: businesses only
   const i = await getIdentity(env.DB, o.companyId);
-  if (["RU", "BY", "IR", "KP", "SY"].includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria." };
-  if (!p?.registration_number && BUSINESS_ONLY.includes(String(i?.country || "").toUpperCase())) return { ok: false, error: "In the United Kingdom and Switzerland we sell ads to businesses only: add the business's registration number first (adBalance business)." };
+  const country = String(i?.country || "").toUpperCase();
+  if (["RU", "BY", "IR", "KP", "SY"].includes(country)) return { ok: false, error: "We don't run ads for businesses or people in Russia, Belarus, Iran, North Korea or Syria." };
+  if (!p?.registration_number && BUSINESS_ONLY.includes(country)) return { ok: false, error: "In the United Kingdom and Switzerland we sell ads to businesses only: add the business's registration number first (adBalance business)." };
   if (p?.ended_at) return { ok: false, error: "The ads service of this company has ended." };
-  // The cap per founder account (held now, open top-ups, this one): the
-  // top-up is claimed in the statement that checks it, so two at once can't both pass
+  // A banned person, or one held for a review: no money in
+  await recordKey(env, o.userId, "email", company.email, now);
+  const banned = await bannedReason(env.DB, o.userId);
+  if (banned) return { ok: false, error: `Ads aren't possible for this account: ${banned}.` };
+  const hold = await holdOf(env.DB, o.userId);
+  if (hold) return { ok: false, error: "The ads of this account wait for a person's review; top-ups too." };
+  const method = o.method || defaultMethod(country);
+  // Cards: within the founder's card limit (card top-ups of the last 120 days, open ones too)
+  let cardCapCents = 0;
+  if (method === "card") {
+    const st = await founderStanding(env, o.userId, now);
+    cardCapCents = Math.floor(st.cardCapUsd * 100);
+    const used = await cardUsedCents(env.DB, o.userId, now);
+    if (used + cents > cardCapCents)
+      return {
+        ok: false,
+        error: `Card top-ups are limited to €${st.cardCapEur} (about $${st.cardCapUsd}) per ${AD_CARD_WINDOW_DAYS} days for this account (used: $${(used / 100).toFixed(2)}); the limit rises with history. Pay by iDEAL (method ideal) or bank transfer (method bank_transfer) instead: no limit of their own.`
+      };
+  }
+  // Euros for iDEAL and bank transfers, at the ECB's rate of the day (no rate: no top-up)
+  let chargeCents = cents;
+  if (method !== "card") {
+    const rate = await usdPerUnit("EUR").catch(() => 0);
+    if (!(rate > 0)) return { ok: false, error: "The exchange rate isn't available right now; try again in a few minutes." };
+    chargeCents = Math.ceil(cents / rate);
+  }
+  // The cap per founder account (held now, open top-ups, this one), and for a card its
+  // limit: the top-up is claimed in the statement that checks them, so two at once can't both pass
   const claim = `pending:${crypto.randomUUID()}`;
   const ins = await env.DB.prepare(
-    `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at)
-     SELECT ?1, ?2, ?3, ?4, 'usd', 'open', ?5
-      WHERE ${HELD_SQL("?3")} + (SELECT COALESCE(SUM(amount_cents), 0) FROM ad_topup WHERE user_id = ?3 AND status = 'open' AND created_at > ?6) * ${CENT} + ?4 * ${CENT} <= ?7`
+    `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, method, charge_currency, charge_cents)
+     SELECT ?1, ?2, ?3, ?4, 'usd', 'open', ?5, ?9, ?10, ?11
+      WHERE ${HELD_SQL("?3")} + (SELECT COALESCE(SUM(amount_cents), 0) FROM ad_topup WHERE user_id = ?3 AND ((status = 'open' AND created_at > ?6) OR (status = 'awaiting' AND created_at > ?8))) * ${CENT} + ?4 * ${CENT} <= ?7
+        AND (?9 != 'card' OR ${CARD_USED_SQL("?3", "?12", "?6")} + ?4 <= ?13)`
   )
-    .bind(claim, company.id, o.userId, cents, nowIso(now), nowIso(now - DAY_MS), AD_BALANCE.capPerFounderUsd * MICROS)
+    .bind(
+      claim,
+      company.id,
+      o.userId,
+      cents,
+      nowIso(now),
+      nowIso(now - DAY_MS),
+      AD_BALANCE.capPerFounderUsd * MICROS,
+      nowIso(now - AD_BALANCE.refundDays * DAY_MS),
+      method,
+      method === "card" ? "usd" : "eur",
+      chargeCents,
+      nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS),
+      cardCapCents
+    )
     .run();
   const held = await heldFor(env.DB, o.userId);
-  if (!ins.meta?.changes) return { ok: false, error: `At most $${AD_BALANCE.capPerFounderUsd} may be held for ads per founder account (now $${(held / MICROS).toFixed(2)}, open top-ups included).` };
+  if (!ins.meta?.changes) return { ok: false, error: method === "card" ? `Not within the card limit or the $${AD_BALANCE.capPerFounderUsd} held per founder account (now $${(held / MICROS).toFixed(2)}, open top-ups included).` : `At most $${AD_BALANCE.capPerFounderUsd} may be held for ads per founder account (now $${(held / MICROS).toFixed(2)}, open top-ups included).` };
   const drop = () => env.DB.prepare(`DELETE FROM ad_topup WHERE id = ?`).bind(claim).run();
   let s: any;
   try {
-    s = await makeSession(env, company, cents, o, claim);
+    s = await makeSession(env, company, { method, cents, chargeCents }, o, claim);
   } catch (e) {
     await drop();
     throw e;
@@ -257,41 +337,77 @@ export async function createTopUp(env: BalanceEnv, o: { companyId: string; userI
     return { ok: false, error: "Stripe didn't give a payment page; try again." };
   }
   await env.DB.prepare(`UPDATE ad_topup SET id = ? WHERE id = ?`).bind(s.id, claim).run();
-  return { ok: true, url: String(s.url), amountUsd: cents / 100 };
+  return { ok: true, url: String(s.url), amountUsd: cents / 100, method, ...(method !== "card" ? { chargeEur: chargeCents / 100 } : {}) };
 }
 
-async function makeSession(env: BalanceEnv, company: { id: string; name: string; email: string | null }, cents: number, o: { userId: string; returnOrigin: string }, claim: string): Promise<any> {
+async function makeSession(env: BalanceEnv, company: { id: string; name: string; email: string | null }, pay: { method: TopUpMethod; cents: number; chargeCents: number }, o: { userId: string; returnOrigin: string }, claim: string): Promise<any> {
   const customer = await customerOf(env, company, company.email);
+  const eur = pay.method !== "card";
+  const name = `Ad balance deposit: ${company.name}${eur ? ` ($${(pay.cents / 100).toFixed(2)})` : ""}`.slice(0, 200);
   return bvStripe(env, "POST", "/v1/checkout/sessions", {
     mode: "payment",
     customer,
-    payment_method_types: ["card"],
-    line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: cents, product_data: { name: `Ad balance deposit: ${company.name}`.slice(0, 200), description: "Deposit to your ad balance. VAT is invoiced monthly on use." } } }],
-    payment_intent_data: { description: `Ad balance deposit (${ADS_SELLER.name}). VAT is invoiced monthly on use.`, metadata: { ads_topup: "1", company_id: company.id } },
+    ...(pay.method === "card"
+      ? // 3D Secure asked whenever the card supports it (the liability shift)
+        { payment_method_types: ["card"], payment_method_options: { card: { request_three_d_secure: "any" } } }
+      : pay.method === "ideal"
+        ? { payment_method_types: ["ideal"] }
+        : { payment_method_types: ["customer_balance"], payment_method_options: { customer_balance: { funding_type: "bank_transfer", bank_transfer: { type: "eu_bank_transfer", eu_bank_transfer: { country: "NL" } } } } }),
+    line_items: [{ quantity: 1, price_data: { currency: eur ? "eur" : "usd", unit_amount: eur ? pay.chargeCents : pay.cents, product_data: { name, description: "Deposit to your ad balance. VAT is invoiced monthly on use." } } }],
+    payment_intent_data: { description: `Ad balance deposit (${ADS_SELLER.name}). VAT is invoiced monthly on use.`, metadata: { ads_topup: "1", company_id: company.id, user_id: o.userId } },
     // The claim too: a session whose row wasn't renamed is still found
     client_reference_id: claim,
-    metadata: { ads_topup: "1", company_id: company.id, user_id: o.userId, ads_claim: claim },
+    metadata: { ads_topup: "1", company_id: company.id, user_id: o.userId, ads_claim: claim, ads_method: pay.method },
     success_url: `${o.returnOrigin}/?ads_topup=done`,
     cancel_url: `${o.returnOrigin}/?ads_topup=cancelled`
   });
 }
 
-/** A paid Checkout (the verified webhook): credited once. */
-export async function creditTopUp(db: D1Database, session: { id: string; amount_total?: number; payment_intent?: string; payment_status?: string; metadata?: Record<string, string> }, now = Date.now()): Promise<boolean> {
-  if (session.payment_status !== "paid") return false;
+/** A Checkout finished: a bank transfer not paid yet waits (awaiting, still
+ *  counted in the cap); paid, it is credited once. A card payment is read
+ *  back first: a prepaid card is refused (refunded whole, nothing credited),
+ *  its fingerprint is kept (a ban follows it), and a banned person's card is
+ *  refused and holds the account for a review. */
+export async function creditTopUp(env: BalanceEnv, session: { id: string; amount_total?: number; payment_intent?: string; payment_status?: string; metadata?: Record<string, string> }, now = Date.now()): Promise<boolean> {
+  const db = env.DB;
   // Its row by the session, or by the claim it was made under (a rename that was cut off)
   const claim = String(session.metadata?.ads_claim || "");
   if (/^pending:/.test(claim)) await db.prepare(`UPDATE OR IGNORE ad_topup SET id = ? WHERE id = ?`).bind(String(session.id), claim).run();
-  const t = await db.prepare(`SELECT * FROM ad_topup WHERE id = ?`).bind(String(session.id)).first<{ company_id: string; user_id: string; amount_cents: number }>();
+  if (session.payment_status !== "paid") {
+    // A bank transfer: the instructions were shown, the money comes later (async_payment_succeeded)
+    if (session.payment_status === "unpaid") await db.prepare(`UPDATE ad_topup SET status = 'awaiting', payment_intent = COALESCE(payment_intent, ?) WHERE id = ? AND status = 'open'`).bind(session.payment_intent ?? null, String(session.id)).run();
+    return false;
+  }
+  const t = await db.prepare(`SELECT * FROM ad_topup WHERE id = ?`).bind(String(session.id)).first<TopUpRow>();
   // Paid but unknown here: Stripe sends it again (never lost)
   if (!t) throw new Error("a paid top-up without its row");
-  const cents = Math.min(t.amount_cents, Number(session.amount_total) || 0);
+  if (t.status === "refused") return false;
+  const pi = session.payment_intent ?? null;
+  if ((t.method || "card") === "card" && pi && !(await db.prepare(`SELECT 1 AS x FROM ad_balance_ledger WHERE ref = ?`).bind(`topup:${session.id}`).first())) {
+    const intent = await bvStripe(env, "GET", `/v1/payment_intents/${encodeURIComponent(pi)}`, { expand: ["latest_charge"] });
+    const card = intent?.latest_charge?.payment_method_details?.card || null;
+    if (card) {
+      await db.prepare(`UPDATE ad_topup SET card_fingerprint = ?, card_funding = ? WHERE id = ?`).bind(card.fingerprint ?? null, card.funding ?? null, t.id).run();
+      await recordKey(env, t.user_id, "card", card.fingerprint, now);
+    }
+    const banned = card?.fingerprint ? await bannedReason(db, t.user_id) : null;
+    if (card?.funding === "prepaid" || banned) {
+      // Refused: the whole payment back, nothing credited (the refund webhook books nothing for a refused top-up)
+      await db.prepare(`UPDATE ad_topup SET status = 'refused', payment_intent = ? WHERE id = ?`).bind(pi, t.id).run();
+      await bvStripe(env, "POST", "/v1/refunds", { payment_intent: pi, reason: banned ? "fraudulent" : "requested_by_customer", metadata: { company_id: t.company_id, ads_reason: banned ? "banned card" : "prepaid card" } }, `adrefuse-${t.id}`);
+      if (banned) await placeHold(db, t.user_id, `a card of a person banned from ads (${banned})`, now);
+      return false;
+    }
+  }
+  // What was paid, in dollars (a partial bank transfer: its share)
+  const paid = Number(session.amount_total) || 0;
+  const cents = inOther(t) ? (paid >= Number(t.charge_cents) ? t.amount_cents : usdOfCharge(t, paid)) : Math.min(t.amount_cents, paid);
   if (cents <= 0) return false;
   const [ins] = await db.batch([
     db
       .prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'topup', ?, ?, ?, ?, ?)`)
-      .bind(t.company_id, t.user_id, cents * CENT, `topup:${session.id}`, session.payment_intent ?? null, "deposit (Checkout)", nowIso(now)),
-    db.prepare(`UPDATE ad_topup SET status = 'paid', payment_intent = ?, paid_at = COALESCE(paid_at, ?) WHERE id = ?`).bind(session.payment_intent ?? null, nowIso(now), session.id)
+      .bind(t.company_id, t.user_id, cents * CENT, `topup:${session.id}`, pi, `deposit (${t.method || "card"})`, nowIso(now)),
+    db.prepare(`UPDATE ad_topup SET status = 'paid', payment_intent = ?, paid_at = COALESCE(paid_at, ?) WHERE id = ?`).bind(pi, nowIso(now), session.id)
   ]);
   return !!ins?.meta?.changes;
 }
@@ -319,11 +435,16 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
   const { results } = await db
     .prepare(`SELECT * FROM ad_topup WHERE company_id = ? AND user_id = ? AND status = 'paid' AND payment_intent IS NOT NULL ${o.recentOnly ? "AND paid_at > ?" : ""} ORDER BY paid_at DESC`)
     .bind(companyId, userId, ...(o.recentOnly ? [nowIso(now - AD_BALANCE.refundDays * DAY_MS)] : []))
-    .all<{ id: string; amount_cents: number; refunded_cents: number; payment_intent: string }>();
+    .all<TopUpRow & { payment_intent: string }>();
+  // A bank transfer's refund goes to the customer's bank: Stripe asks them for it by email
+  const email = (results ?? []).some((t) => t.method === "bank_transfer") ? (await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>())?.email : null;
   let refunded = 0;
   for (const t of results ?? []) {
     const cents = Math.floor(Math.min(available / CENT, t.amount_cents - t.refunded_cents));
     if (cents < 1) continue;
+    // In the payment's currency (euros for iDEAL and bank transfers, at the rate it was paid at)
+    const charge = chargeOfUsd(t, cents);
+    if (charge < 1) continue;
     const pending = `refund-pending:${crypto.randomUUID()}`;
     const held = await db
       .prepare(
@@ -334,7 +455,13 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
       .run();
     if (!held.meta?.changes) break;
     try {
-      const r = await bvStripe(env, "POST", "/v1/refunds", { payment_intent: t.payment_intent, amount: cents, reason: "requested_by_customer", metadata: { company_id: companyId, ads_reason: o.reason, ads_pending: pending } }, `adrefund-${pending}`);
+      const r = await bvStripe(
+        env,
+        "POST",
+        "/v1/refunds",
+        { payment_intent: t.payment_intent, amount: charge, reason: "requested_by_customer", ...(t.method === "bank_transfer" && email ? { instructions_email: email } : {}), metadata: { company_id: companyId, ads_reason: o.reason, ads_pending: pending } },
+        `adrefund-${pending}`
+      );
       const done = await db.prepare(`UPDATE OR IGNORE ad_balance_ledger SET ref = ?, stripe_id = ? WHERE ref = ?`).bind(`refund:${r.id}`, String(r.id), pending).run();
       // The webhook booked it first: one debit only
       if (!done.meta?.changes) await db.prepare(`DELETE FROM ad_balance_ledger WHERE ref = ?`).bind(pending).run();
@@ -355,8 +482,9 @@ export async function refundTopUps(env: BalanceEnv, companyId: string, userId: s
 /** Refunds Stripe made (ours or from its dashboard), from the verified
  *  webhook: each booked once by its id. The top-up's refunded total follows. */
 export async function bookRefunds(env: BalanceEnv, charge: { id: string; payment_intent?: string }, now = Date.now()): Promise<number> {
-  const t = charge.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(charge.payment_intent).first<{ id: string; company_id: string; user_id: string }>() : null;
-  if (!t) return 0;
+  const t = charge.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(charge.payment_intent).first<TopUpRow>() : null;
+  // A refused top-up (a prepaid card) was refunded whole and never credited: nothing to book
+  if (!t || t.status === "refused") return 0;
   const list = await bvStripe(env, "GET", "/v1/refunds", { charge: charge.id, limit: 100 });
   let n = 0;
   let total = 0;
@@ -370,12 +498,13 @@ export async function bookRefunds(env: BalanceEnv, charge: { id: string; payment
     const pend = String(r?.metadata?.ads_pending || "");
     if (/^refund-pending:/.test(pend)) await env.DB.prepare(`UPDATE OR IGNORE ad_balance_ledger SET ref = ?, stripe_id = ? WHERE ref = ?`).bind(`refund:${r.id}`, String(r.id), pend).run();
     const ins = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'refund', ?, ?, ?, 'refunded at Stripe', ?)`)
-      .bind(t.company_id, t.user_id, -(Number(r.amount) || 0) * CENT, `refund:${r.id}`, String(r.id), nowIso(now))
+      .bind(t.company_id, t.user_id, -usdOfCharge(t, Number(r.amount) || 0) * CENT, `refund:${r.id}`, String(r.id), nowIso(now))
       .run();
     if (ins.meta?.changes) n++;
   }
-  // Stripe's own total (failed refunds left out)
-  await env.DB.prepare(`UPDATE ad_topup SET refunded_cents = ? WHERE id = ?`).bind(total, t.id).run();
+  // Stripe's own total (failed refunds left out), in dollars (rounded up: never refunded twice)
+  const totalUsd = inOther(t) ? Math.ceil((total * t.amount_cents) / Number(t.charge_cents)) : total;
+  await env.DB.prepare(`UPDATE ad_topup SET refunded_cents = ? WHERE id = ?`).bind(Math.min(t.amount_cents, totalUsd), t.id).run();
   return n;
 }
 
@@ -387,7 +516,8 @@ async function creditFailedRefund(env: BalanceEnv, t: { company_id: string; user
     .bind(t.company_id, t.user_id, -Number(booked.amount_micros), `refund_failed:${r.id}`, String(r.id), nowIso(now))
     .run();
   // The top-up can be refunded again (to its card) for that amount
-  if (back.meta?.changes && r.payment_intent) await env.DB.prepare(`UPDATE ad_topup SET refunded_cents = MAX(0, refunded_cents - ?) WHERE payment_intent = ?`).bind(Number(r.amount) || 0, r.payment_intent).run();
+  const row = back.meta?.changes && r.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(r.payment_intent).first<TopUpRow>() : null;
+  if (row) await env.DB.prepare(`UPDATE ad_topup SET refunded_cents = MAX(0, refunded_cents - ?) WHERE id = ?`).bind(usdOfCharge(row, Number(r.amount) || 0), row.id).run();
 }
 
 /** One refund's update (charge.refund.updated): failed, its debit goes back. */
@@ -417,8 +547,8 @@ export async function sweepPendingRefunds(env: BalanceEnv, now = Date.now()): Pr
 }
 
 /** A dispute on a top-up: debited at once (once), the service frozen; won, credited back. */
-export async function bookDispute(env: BalanceEnv, d: { id: string; payment_intent?: string; amount?: number; status?: string }, closed: boolean, now = Date.now()): Promise<{ companyId: string } | null> {
-  const t = d.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(d.payment_intent).first<{ id: string; company_id: string; user_id: string; amount_cents: number }>() : null;
+export async function bookDispute(env: BalanceEnv, d: { id: string; payment_intent?: string; amount?: number; status?: string }, closed: boolean, now = Date.now()): Promise<{ companyId: string; userId: string; isNew: boolean } | null> {
+  const t = d.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(d.payment_intent).first<TopUpRow>() : null;
   if (!t) {
     // An ad top-up's dispute before the top-up was credited: Stripe sends it again. Another charge of the BV's: not ours here
     // (a lookup error throws too: Stripe sends it again)
@@ -426,12 +556,14 @@ export async function bookDispute(env: BalanceEnv, d: { id: string; payment_inte
     if (pi?.metadata?.ads_topup === "1") throw new Error("dispute before its top-up");
     return null;
   }
+  let isNew = false;
   if (!closed) {
     const ins = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'dispute', ?, ?, ?, 'disputed at the bank', ?)`)
-      .bind(t.company_id, t.user_id, -Math.min(Number(d.amount) || 0, t.amount_cents) * CENT, `dispute:${d.id}`, d.id, nowIso(now))
+      .bind(t.company_id, t.user_id, -Math.min(usdOfCharge(t, Number(d.amount) || 0), t.amount_cents) * CENT, `dispute:${d.id}`, d.id, nowIso(now))
       .run();
     // Frozen once, when it is new (a redelivery doesn't freeze again what a person unfroze)
-    if (ins.meta?.changes) await setProfile(env.DB, t.company_id, { frozen_at: nowIso(now), frozen_reason: "dispute" }, now);
+    isNew = !!ins.meta?.changes;
+    if (isNew) await setProfile(env.DB, t.company_id, { frozen_at: nowIso(now), frozen_reason: "dispute" }, now);
   } else if (d.status === "won" || d.status === "warning_closed") {
     await env.DB.prepare(
       `INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at)
@@ -440,7 +572,16 @@ export async function bookDispute(env: BalanceEnv, d: { id: string; payment_inte
       .bind(d.id, nowIso(now))
       .run();
   }
-  return { companyId: t.company_id };
+  return { companyId: t.company_id, userId: t.user_id, isNew };
+}
+
+/** A Stripe early fraud warning on a top-up: the company's ad balance frozen (once). The founder, or null. */
+export async function bookFraudWarning(env: BalanceEnv, w: { id: string; payment_intent?: string }, now = Date.now()): Promise<{ companyId: string; userId: string } | null> {
+  const t = w.payment_intent ? await env.DB.prepare(`SELECT company_id, user_id FROM ad_topup WHERE payment_intent = ?`).bind(w.payment_intent).first<{ company_id: string; user_id: string }>() : null;
+  if (!t) return null;
+  const p = await adProfile(env.DB, t.company_id);
+  if (!p?.frozen_at) await setProfile(env.DB, t.company_id, { frozen_at: nowIso(now), frozen_reason: "fraud warning" }, now);
+  return { companyId: t.company_id, userId: t.user_id };
 }
 
 // ---------- The service ends ----------
@@ -660,9 +801,16 @@ export async function balanceView(env: BalanceEnv, companyId: string, userId: st
     db.prepare(`SELECT kind, amount_micros, note, created_at FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? ORDER BY id DESC LIMIT 15`).bind(companyId, userId).all<{ kind: string; amount_micros: number; note: string | null; created_at: string }>()
   ]);
   const cutoff = nowIso(now - AD_BALANCE.refundDays * DAY_MS);
+  const [st, cardUsed, waiting] = await Promise.all([
+    founderStanding(env, userId, now),
+    cardUsedCents(db, userId, now),
+    db.prepare(`SELECT method, amount_cents, status, created_at FROM ad_topup WHERE company_id = ? AND user_id = ? AND status IN ('awaiting', 'refused') AND created_at > ? ORDER BY created_at DESC LIMIT 5`).bind(companyId, userId, nowIso(now - 30 * DAY_MS)).all<{ method: string | null; amount_cents: number; status: string; created_at: string }>()
+  ]);
   return {
     set_up: balanceConfigured(env),
     seller: ADS_SELLER.name,
+    paying: `iDEAL (method ideal) and bank transfers (bank_transfer, in euros, 1 to 2 working days) first: no limit of their own. Cards (card): at most €${st.cardCapEur} (about $${st.cardCapUsd}) per ${AD_CARD_WINDOW_DAYS} days for this account (used $${(cardUsed / 100).toFixed(2)}), rising with history; no prepaid cards.`,
+    ...((waiting.results ?? []).length ? { topUpsWaiting: (waiting.results ?? []).map((t) => ({ at: t.created_at.slice(0, 10), usd: t.amount_cents / 100, method: t.method || "card", status: t.status === "refused" ? "refused (a prepaid card, or a card we can't take): paid back in full" : "waiting for the bank transfer" })) } : {}),
     balanceUsd: Math.round((bal / MICROS) * 100) / 100,
     heldForFounderUsd: Math.round((held / MICROS) * 100) / 100,
     capPerFounderUsd: AD_BALANCE.capPerFounderUsd,

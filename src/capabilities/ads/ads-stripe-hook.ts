@@ -1,15 +1,34 @@
 // The BV's Stripe webhook (its own account and secret: ADS_STRIPE_WEBHOOK_SECRET),
-// POST /api/webhooks/ads-stripe, the signature checked: top-ups credited,
-// refunds and disputes booked (ads-balance.ts). A dispute freezes the
-// company's ad balance and pauses its campaigns at once (research/ads-legal.md
-// "Fraud rules"); a person decides after.
+// POST /api/webhooks/ads-stripe, the signature checked: top-ups credited
+// (a bank transfer once it arrives; a prepaid card refused), refunds and
+// disputes booked (ads-balance.ts). A dispute or an early fraud warning
+// freezes the company's ad balance and stops every campaign of the founder
+// at once, Tier 0 until a person decides (research/ads-legal.md "Fraud
+// rules"); a lost dispute bans the person from ads.
 import type { Env } from "../../platform/types";
 import { verifyStripeSignature } from "../payments/stripe-connect";
-import { bookDispute, bookRefunds, creditTopUp, refundUpdated, type BalanceEnv } from "./ads-balance";
-import { pauseCampaign, type CampaignRow } from "./ads";
+import { bookDispute, bookFraudWarning, bookRefunds, creditTopUp, refundUpdated, type BalanceEnv } from "./ads-balance";
+import { holdAndStop } from "./ads";
+import { banPerson } from "./ads-risk";
 import { kycEvent } from "./ads-kyc";
 
 export const ADS_STRIPE_HOOK_PATH = "/api/webhooks/ads-stripe";
+
+/** What the BV's webhook endpoint listens to (admin stripe-webhook-events sets them). */
+export const ADS_STRIPE_EVENTS = [
+  "checkout.session.completed",
+  "checkout.session.async_payment_succeeded",
+  "checkout.session.async_payment_failed",
+  "checkout.session.expired",
+  "charge.refunded",
+  "charge.refund.updated",
+  "charge.dispute.created",
+  "charge.dispute.closed",
+  "radar.early_fraud_warning.created",
+  "identity.verification_session.verified",
+  "identity.verification_session.requires_input",
+  "identity.verification_session.canceled"
+];
 
 export async function handleAdsStripeWebhook(request: Request, env: Env): Promise<Response> {
   const e = env as unknown as BalanceEnv;
@@ -27,7 +46,10 @@ export async function handleAdsStripeWebhook(request: Request, env: Env): Promis
     switch (event?.type) {
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded":
-        if (o?.metadata?.ads_topup === "1") await creditTopUp(e.DB, o);
+        if (o?.metadata?.ads_topup === "1") await creditTopUp(e, o);
+        break;
+      case "checkout.session.async_payment_failed":
+        if (o?.metadata?.ads_topup === "1") await e.DB.prepare(`UPDATE ad_topup SET status = 'failed' WHERE id = ? AND status IN ('open', 'awaiting')`).bind(String(o.id)).run();
         break;
       case "checkout.session.expired":
         if (o?.metadata?.ads_topup === "1") await e.DB.prepare(`UPDATE ad_topup SET status = 'expired' WHERE id = ? AND status = 'open'`).bind(String(o.id)).run();
@@ -40,16 +62,22 @@ export async function handleAdsStripeWebhook(request: Request, env: Env): Promis
         break;
       case "charge.dispute.created": {
         const d = await bookDispute(e, o, false);
-        // Everything of the company stops at once
-        if (d) {
-          const { results } = await e.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND status = 'active'`).bind(d.companyId).all<CampaignRow>();
-          for (const row of results ?? []) await pauseCampaign(e, row, "frozen").catch((err) => console.error("ads: dispute pause failed", row.id, String((err as Error)?.message || err).slice(0, 200)));
-        }
+        // Every campaign of the founder stops at once, Tier 0 until a person decides (also on a retry
+        // whose first try booked the dispute but didn't get to the hold; never again once a person cleared it)
+        if (d && (d.isNew || !(await e.DB.prepare(`SELECT 1 AS x FROM ad_hold WHERE user_id = ?`).bind(d.userId).first()))) await holdAndStop(e, d.userId, "dispute", `a top-up of the ad balance is disputed at the bank (${String(o.id)})`);
         break;
       }
-      case "charge.dispute.closed":
-        await bookDispute(e, o, true);
+      case "charge.dispute.closed": {
+        const d = await bookDispute(e, o, true);
+        // Lost: the person is banned from ads (every account that shares their ID, a card or their email)
+        if (d && o?.status === "lost") await banPerson(e.DB, d.userId, `a lost dispute on the ad balance (${String(o.id)})`, "stripe");
         break;
+      }
+      case "radar.early_fraud_warning.created": {
+        const w = await bookFraudWarning(e, o);
+        if (w) await holdAndStop(e, w.userId, "fraud", `Stripe's early fraud warning on a top-up of the ad balance (${String(o.id)})`);
+        break;
+      }
       case "identity.verification_session.verified":
       case "identity.verification_session.requires_input":
       case "identity.verification_session.canceled":
