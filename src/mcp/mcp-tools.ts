@@ -22,6 +22,7 @@ import { linkSite } from "../platform/brand";
 import { MCP_IMAGE } from "../capabilities/hosting/app-browser";
 import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
+import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 
 /** Who calls (from the grant), as the worker passes it. */
@@ -304,7 +305,12 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
   let input: unknown = args ?? {};
   if (schema.validate) {
     const v = await schema.validate(input);
-    if (!v.success) return text({ error: `Invalid arguments: ${String((v.error as Error)?.message || v.error).slice(0, 1000)}` }, true);
+    if (!v.success) {
+      // Which argument, and the tool's own argument names (arg-help.ts)
+      const json = (await schema.jsonSchema) as ArgsSchema;
+      const sent = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+      return text({ error: argsHelp(name, json, sent, validationProblems(String((v.error as Error)?.message || v.error), json, sent)) }, true);
+    }
     input = v.value;
   }
   try {

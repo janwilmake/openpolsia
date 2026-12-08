@@ -184,7 +184,12 @@ function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
     .map((r) => `<tr><td>${esc(r.day)}</td><td>${esc(r.tool)}</td><td>${r.calls}</td><td>${r.errors}</td></tr>`)
     .join("");
   const grants = m.grants.map((g) => `<tr><td>${esc(g.day)}</td><td>${g.made}</td><td>${g.revoked}</td></tr>`).join("");
+  const failures = (m.failures || [])
+    .map((f) => `<tr><td>${esc(f.tool)}</td><td>${esc(f.error || "(no text: before 8 Dec)")}</td><td>${f.n}</td><td>${f.companies}</td><td>${esc(String(f.last).slice(0, 16))}</td></tr>`)
+    .join("");
   return `${head}
+<h3>Failed calls, last 7 days (eval runs left out)</h3>
+<div class="box"><table><thead><tr><th>Tool</th><th>Error</th><th>Calls</th><th>Companies</th><th>Last</th></tr></thead><tbody>${failures || '<tr><td colspan="5">None</td></tr>'}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th><th>Tool</th><th>Calls</th><th>Errors</th></tr></thead><tbody>${calls || '<tr><td colspan="4">No calls yet</td></tr>'}</tbody></table></div>
 <div class="box"><table><thead><tr><th>Day</th><th>Grants made</th><th>Revoked</th></tr></thead><tbody>${grants || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
 }

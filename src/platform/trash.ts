@@ -170,8 +170,10 @@ export function spendDeletes(budget: DeleteBudget | undefined, kind: DeleteKind,
   if (!budget || budget.take(kind, n)) return null;
   return limitMessage(kind, budget.left(kind));
 }
+/** The budget is per MCP connection and UTC day (mcp-tools.ts,
+ *  deleteBudgetId): a new message doesn't renew it, the next day does. */
 function limitMessage(kind: DeleteKind, left: number): string {
-  return `Not deleted: one run (and the tasks it made) may delete at most ${DELETE_LIMITS[kind]} ${KIND_WORDS[kind]}${left < DELETE_LIMITS[kind] ? ` (${left} left in this one)` : ""}. Ask the founder in the chat whether to delete more; once they say so in a new message, delete the rest then.`;
+  return `Not deleted: one connection may delete at most ${DELETE_LIMITS[kind]} ${KIND_WORDS[kind]} a day (UTC)${left < DELETE_LIMITS[kind] ? `; ${left} left today` : ""}. More can go after 00:00 UTC: tell the founder what is still to delete, and don't try again before then.`;
 }
 
 export function trashRow(sql: any, id: string): TrashRow | undefined {

@@ -1,0 +1,86 @@
+# Checks on every pull request and every push to main: the typecheck and
+# the check sets of scripts/check.mjs (the real Workers code in Node, with
+# D1 and the Durable Objects on node:sqlite and every provider faked), plus
+# the page checks (scripts/check-dashboard.mjs). No secrets.
+# Left out here (they need prod credentials or the network):
+# - check:domains (scripts/domain-flow-test.ts): real DNS lookups.
+# - the skill evals (scripts/evals/run.mjs): Claude Code on the live platform.
+# - the AI recommendation tracker's live run (ai-recommend.yml, API keys);
+#   its fixtures check (ai-recommend) runs here.
+# Sets that are part of a bigger one run once: social, social-team (in
+# mcp), seo (in app-edge), outreach (in app-mail).
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Page checks
+        run: node scripts/check-dashboard.mjs
+      - name: Every check set runs here (or is left out above)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tests = fs.readFileSync("scripts/check.mjs", "utf8").match(/const TESTS = \{([\s\S]*?)\n\};/)[1];
+            const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
+            const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
+            const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
+            const out = ["domains", "social", "social-team", "seo", "outreach"];
+            const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
+            if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
+          '
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: mcp
+            sets: mcp
+          - group: apps
+            sets: app-edge app-host app-platform app-crons app-logs app-scripts app-auth app-mail files repos sites trash
+          - group: payments
+            sets: stripe wallet ads usage reconcile funnel domain-sales mail-domain plan-wake phone
+          - group: recipes
+            sets: booking client-work meetings meet support brand-kit books shop customers waitlist survey short-links newsletter
+          - group: account
+            sets: admin ai-recommend analytics business-fit move members account trial trust notices connect-welcome weekly-review
+    name: checks (${{ matrix.group }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Check sets
+        run: |
+          failed=""
+          for s in ${{ matrix.sets }}; do
+            echo "::group::$s"
+            node scripts/check.mjs "$s" || failed="$failed $s"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::Failed:$failed"; exit 1; fi

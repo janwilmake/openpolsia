@@ -47,6 +47,7 @@ import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TT
 import { b64url, sha256Hex } from "../platform/encode";
 import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isEvalGrant, issuerOf, liveGrant, listUserGrants, resourceOf, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
+import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
@@ -429,8 +430,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const planHint = (others: string, chatgpt: string) => (state.chatgpt ? chatgpt.replace("<pricing>", pricingUrl(state.origin)) : others.replace("<billing>", billingUrl(state.origin)));
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
-  const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
-  if (extra.length) return fail(`Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`);
+  const argSchema = ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(argSchema.properties || {}, k))) return fail(argsHelp(name, argSchema, a));
   // An eval run's grant stays on its eval company: a company made here
   // wouldn't be an eval company (its mail would really go out), and a
   // company named in the call must be its own
@@ -520,8 +521,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const method = a.method;
       const text = typeof a.text === "string" ? a.text.trim() : "";
       const link = typeof a.link === "string" ? a.link.trim() : "";
-      if (method !== "idea" && method !== "existing" && method !== "surprise") return fail('method: "idea", "existing" or "surprise"');
-      if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs the argument text (the founder's words), e.g. {"method": "${method}", "text": "..."}.`);
+      if (method !== "idea" && method !== "existing" && method !== "surprise") return fail('method must be "idea", "existing" or "surprise", e.g. createCompany {"method": "idea", "text": "<the founder\'s idea in their words>"}.');
+      if ((method === "idea" || method === "existing") && !text) return fail(`method "${method}" needs the argument text (the founder's words), e.g. createCompany {"method": "${method}", "text": "<${method === "idea" ? "the idea" : "the business and its website"} in their words>"}.`);
       if (text.length > 2000 || link.length > 500) return fail("text: at most 2,000 characters; link: at most 500.");
       if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
       const user = await founder(env, userId);

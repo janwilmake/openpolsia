@@ -807,6 +807,10 @@ interface AppRow {
   auth_epoch_preview?: number;
   auth_epoch_production?: number;
 }
+/** An app name that isn't one of the company's: where to find the names. */
+function noApp(name: unknown): string {
+  return `No app named ${JSON.stringify(String(name ?? "").slice(0, 40))}. listApps shows the company's apps (the website is "site").`;
+}
 /** Why a turned-off app refuses: who turned it off, in one line. */
 function offLine(a: Pick<AppRow, "name" | "disabled_by" | "disabled_reason">): string {
   return a.disabled_by === "founder"
@@ -1369,7 +1373,7 @@ export class CompanyApps {
   /** appEmailLog: the emails of one app environment, newest first. */
   async emailLog(input: { app: string; env?: AppEnv; limit?: number; id?: string }): Promise<Record<string, unknown>> {
     const a = this.app(String(input.app || ""));
-    if (!a) return { error: `No app named "${input.app}".` };
+    if (!a) return { error: noApp(input.app) };
     const out = await this.mail.log({ ...input, app: a.name });
     const env = input.env === "preview" ? "preview" : "production";
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
@@ -1825,7 +1829,7 @@ export class CompanyApps {
    *  made stops working; the new sandbox has the new key at once. */
   signOutUsers(name: string, env: AppEnv): Record<string, unknown> {
     const a = this.app(name);
-    if (!a) return { error: `No app named "${name}".` };
+    if (!a) return { error: noApp(name) };
     const col = env === "preview" ? "auth_epoch_preview" : "auth_epoch_production";
     this.sql.exec(`UPDATE app SET ${col} = ${col} + 1 WHERE name = ?`, name);
     this.changed();
@@ -1957,7 +1961,7 @@ export class CompanyApps {
   logs(input: { app: string; env?: AppEnv; since?: string; level?: "all" | "error"; limit?: number; search?: string }): Record<string, unknown> {
     const env: AppEnv = input.env === "preview" ? "preview" : "production";
     const a = this.app(String(input.app || ""));
-    if (!a) return { error: `No app named "${input.app}".` };
+    if (!a) return { error: noApp(input.app) };
     const since = parseSince(input.since);
     if (since && typeof since === "object") return since;
     this.flushLogs();
@@ -2367,7 +2371,7 @@ export class CompanyApps {
       const missing = appSecrets.filter((n) => !have.includes(n));
       if (missing.length) {
         return {
-          error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with requestSecret (never ask for a key in chat), then deploy again. Existing secrets: ${have.join(", ") || "none"}.`
+          error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again. Existing secrets: ${have.join(", ") || "none"}.`
         };
       }
     }
@@ -2642,7 +2646,7 @@ export class CompanyApps {
    *  live before). The AI (rollbackApp) and the founder (dashboard) use it. */
   rollback(name: string, slug: string): Record<string, unknown> {
     const a = this.app(name);
-    if (!a) return { error: `No app named "${name}".` };
+    if (!a) return { error: noApp(name) };
     const cur = this.version(a.production_version);
     if (!cur) return { error: "This app isn't live, so there is nothing to roll back." };
     const prev = [...this.sql.exec(
@@ -2675,7 +2679,7 @@ export class CompanyApps {
     const a = this.app(name);
     if (!a) {
       const t = validAppName(name) ? inTrash(this.sql, "app", name) : undefined;
-      return { error: t ? `${name} is already in the trash (id ${t.id}).` : `No app named "${name}".` };
+      return { error: t ? `${name} is already in the trash (id ${t.id}).` : noApp(name) };
     }
     // What stops with it (asked before it goes; a failed check doesn't stop the delete)
     const warnings = await this.deleteWarnings(a).catch(() => [] as string[]);
@@ -2917,7 +2921,7 @@ export class CompanyApps {
   /** Admin kill switch: a turned-off app answers 503 on both addresses. */
   setDisabled(name: string, disabled: boolean, reason?: string, by: "openpolsia" | "founder" = "openpolsia"): Record<string, unknown> {
     const a = this.app(name);
-    if (!a) return { error: `No app named "${name}".` };
+    if (!a) return { error: noApp(name) };
     // The founder turns off and on only their own: an app OpenPolsia turned
     // off stays off until OpenPolsia turns it on (the admin kill switch)
     if (by === "founder") {
@@ -3992,10 +3996,17 @@ export class CompanyApps {
     const bad = readOnlyQueryError(input.sql);
     if (bad) return { error: bad };
     const a = this.app(String(input.name || ""));
-    if (!a) return { error: `No app named "${input.name}".` };
+    if (!a) return { error: noApp(input.name) };
     if (a.disabled_at) return { error: `${offLine(a)}.` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    if (!v) return { error: env === "production" ? `${a.name} isn't live, so it has no live database yet.` : `${a.name} has no preview.` };
+    if (!v) {
+      return {
+        error:
+          env === "production"
+            ? `${a.name} isn't live, so it has no live database yet. ${a.preview_version ? `Read its preview database with env "preview", or put it live first (promoteApp).` : `deployApp {"name": "${a.name}"}, then promoteApp.`}`
+            : `${a.name} has no preview. deployApp {"name": "${a.name}"} first${a.production_version ? `, or read the live database with env "production"` : ""}.`
+      };
+    }
     // A site served from files: the sign-ups OpenPolsia saved for it
     // (static-signups.ts), whatever the SQL; no database of its own
     const free = (await this.tier()) !== "paid";
@@ -4080,7 +4091,7 @@ export class CompanyApps {
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = this.app(String(input.app || ""));
-    if (!a) return { error: `No app named "${input.app}".` };
+    if (!a) return { error: noApp(input.app) };
     if (a.disabled_at) return { error: `${offLine(a)}.` };
     if ((await this.usageStatus()).reached) return { error: "The company's monthly budget for apps is reached: scripts wait until next month." };
     const p = scriptPath(input.script, a.folder);
@@ -4374,7 +4385,7 @@ export class CompanyApps {
   /** appScriptRuns: the last runs of an app (newest first). */
   scriptRuns(app: string, limit = 20): Record<string, unknown> {
     const a = this.app(String(app || ""));
-    if (!a) return { error: `No app named "${app}".` };
+    if (!a) return { error: noApp(app) };
     const rows = [...this.sql.exec("SELECT * FROM app_script_run WHERE app = ? ORDER BY started_at DESC LIMIT ?", a.name, Math.min(Math.max(Number(limit) || 20, 1), 50))] as ScriptRunRow[];
     return {
       app: a.name,
@@ -4428,7 +4439,7 @@ export class CompanyApps {
    *  back to the restore point of one production run. */
   requestRestore(input: { app: string; run: string }, slug: string): Record<string, unknown> {
     const a = this.app(String(input.app || ""));
-    if (!a) return { error: `No app named "${input.app}".` };
+    if (!a) return { error: noApp(input.app) };
     const run = this.restorableRun(a.name, input.run);
     if ("refused" in run) return { error: run.refused };
     const waiting = ([...this.sql.exec("SELECT payload FROM card WHERE status = 'pending' AND kind = 'decision'")] as any[]).some((c) => {
@@ -4821,7 +4832,7 @@ export class CompanyApps {
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = this.app(String(input.app || ""));
-    if (!a) return { error: `No app named "${input.app}".` };
+    if (!a) return { error: noApp(input.app) };
     if (a.disabled_at) return { error: `${offLine(a)}.` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live, so it has no live crons.` : `${a.name} has no preview. Deploy it first (deployApp).` };
@@ -5250,7 +5261,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         before: z.string().optional().describe("Delete every sign-up from before this time (ISO, e.g. 2026-12-01T00:00:00Z)")
       }),
       execute: async ({ app, env, emails, before }) => {
-        if (!apps.hasApp(app)) return { error: `No app named "${app}".` };
+        if (!apps.hasApp(app)) return { error: noApp(app) };
         const at = before ? Date.parse(before) : NaN;
         if (!emails?.length && !before) return { error: "Give emails, or before (a time)." };
         if (before && !Number.isFinite(at)) return { error: "before must be a time, e.g. 2026-12-01T00:00:00Z." };

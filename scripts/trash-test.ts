@@ -497,16 +497,16 @@ await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 file
       assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
     }
     const tools = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
-    assert.match(tools.deleteApp.description, /At most 3 per run/);
+    assert.match(tools.deleteApp.description, /At most 3 a day \(UTC\) per connection/);
     for (const n of ["a1", "a2", "a3"]) assert.equal((await tools.deleteApp.execute({ name: n }, {})).error, undefined);
     const fourth = await tools.deleteApp.execute({ name: "a4" }, {});
-    assert.match(fourth.error, /at most 3 apps.*Ask the founder in the chat/);
+    assert.match(fourth.error, /at most 3 apps a day \(UTC\).*after 00:00 UTC/);
     assert.ok(c.apps.hasApp("a4"), "not deleted");
     // A failed delete doesn't use the budget
     const fresh = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
     for (let i = 0; i < 4; i++) assert.match((await fresh.deleteApp.execute({ name: "nope" }, {})).error, /No app/);
     assert.equal((await fresh.deleteApp.execute({ name: "a4" }, {})).error, undefined, "a new budget");
-    assert.match(fresh.deleteRepo.description, /At most 1 per run/);
+    assert.match(fresh.deleteRepo.description, /At most 1 a day \(UTC\) per connection/);
   } finally {
     c.cleanup();
   }
@@ -518,7 +518,7 @@ await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 file
   assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /101 documents.*at most 100/);
   assert.equal(titles(sql).length, 101, "nothing deleted");
   assert.equal((await tools.deleteDocuments.execute({ ids: ["x0", "x1"] })).deleted.length, 2);
-  assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left in this one/);
+  assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left today/);
   // Files: 20 per budget, through the files API
   const r2 = new FakeR2();
   const fb = newDeleteBudget();

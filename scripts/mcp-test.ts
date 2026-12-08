@@ -148,7 +148,7 @@ import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
 import { brandText, DEFAULT_BRAND } from "../src/platform/brand";
 import { skillUseSection } from "../src/platform/pages/admin-metrics";
-import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
+import { argsSummary, errorSummary, redactError, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp/mcp";
 import { issueEvalToken, revokeEvalGrants, listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP, REFRESH_TTL_MS, REFRESH_GRACE_MS } from "../src/mcp/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS, TRIAL_LINK_CHECKOUTS_PER_DAY } from "../src/mcp/mcp-account";
 import { syncActiveCompanies } from "../src/platform/plan";
@@ -262,6 +262,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 // migration's backfill INSERT reads revenue_event, not made here)
 for (const st of readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) main.exec(st);
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0091_mcp_call_error.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0075_mcp_refresh_grace.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
 // The same public client registered again (mcp-oauth.ts sameClient), and
@@ -779,6 +780,19 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   assert.equal(missing.isError, true, "a tool's { error } is isError");
   const badArgs = await client.callTool({ name: "readFile", arguments: { id: 5 } });
   assert.equal(badArgs.isError, true, "bad arguments are isError");
+  assert.match((badArgs.content as any)[0].text, /Invalid arguments for readFile: id: .*readFile takes: /, "says which argument and lists the tool's");
+  // A wrong argument name: which one is missing, which isn't one, the right names
+  const wrongName = await client.callTool({ name: "deployApp", arguments: { app: "site" } });
+  assert.equal(wrongName.isError, true);
+  const wrongText = JSON.parse((wrongName.content as any)[0].text).error;
+  assert.match(wrongText, /^Invalid arguments for deployApp: "name" is missing; "app" is not one of its arguments\. deployApp takes: name \(required\): App name/, wrongText);
+  assert.match(wrongText, /folder: .*goLive: .*Call deployApp again with those names\.$/, wrongText);
+  // queryAppDb takes app, not name (the other way round)
+  const wrongDb = await client.callTool({ name: "queryAppDb", arguments: { name: "site", sql: "SELECT 1" } });
+  assert.match(JSON.parse((wrongDb.content as any)[0].text).error, /"app" is missing; "name" is not one of its arguments/);
+  // An account tool (mcp-account.ts): the same help
+  const wrongAccount = await client.callTool({ name: "createCompany", arguments: { method: "idea", description: "x" } });
+  assert.match(JSON.parse((wrongAccount.content as any)[0].text).error, /"description" is not one of its arguments\. createCompany takes: method \(required\): one of "idea", "existing", "surprise"; text: /);
   assert.ok(doCalls.every((c) => c.company === "c1" && c.caller.client === "Claude Code (check)"), "every call went to c1's DO");
   assert.equal(q(`SELECT COUNT(*) AS n FROM user_billing`)[0].n, 0, "no credits touched");
 });
@@ -799,6 +813,24 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
   assert.ok(rows.every((r) => r.company_id === "c1" && r.client_name === "Claude Code (check)"));
   assert.ok(rows.some((r) => r.tool === "whoami" && r.ok === 1));
   assert.ok(rows.some((r) => r.tool === "createTask" && r.ok === 0), "refused calls too");
+  // A failed call keeps its error text (redacted, short); a call that worked none
+  assert.ok(rows.filter((r) => r.ok === 1).every((r) => r.error === null), "no error text on a call that worked");
+  assert.ok(rows.filter((r) => r.ok === 0).every((r) => typeof r.error === "string" && r.error.length > 0 && r.error.length <= 301), "every failed call has its text");
+  assert.equal(rows.find((r) => r.tool === "createTask")?.error, "Unknown tool");
+  assert.ok(rows.some((r) => r.tool === "deployApp" && r.ok === 0 && /^Invalid arguments for deployApp: "name" is missing/.test(r.error)), "the error line itself, not the JSON");
+  assert.equal(
+    redactError("No subscriber jane.doe@x.com at +31 6 1234 5678; open https://x.example/confirm/9f8e7d6c5b4a39281706f5e4d3c2b1a0?token=abc and key sk_live_51Abc, Bearer eyJhbGciOi.x.y, id in_1UkAfeFwX7qkZ7bUpLr3X9GR on 2026-12-08"),
+    "No subscriber <email> at <phone>; open https://x.example/confirm/…?… and key ***, Bearer ***, id … on 2026-12-08"
+  );
+  assert.equal(redactError("x".repeat(400)).length, 301, "at most 300 characters and an ellipsis");
+  assert.equal(redactError("Unrecognized request URL (GET: /v1/customers?email=a&name=Jane+Doe)."), "Unrecognized request URL (GET: /v1/customers?…).", "a bare path's query");
+  const started = Date.now();
+  redactError("a".repeat(200_000) + "@");
+  assert.ok(Date.now() - started < 200, "long text stays fast");
+  assert.equal(redactError(`Stripe isn't set up for this company's "Jane" live mode`, true), `Stripe isn't set up for this company's "…" live mode`, "an apostrophe opens no quote");
+  assert.equal(errorSummary({ content: [{ type: "text", text: JSON.stringify({ error: 'No app named "shop".' }) }], isError: true }, "deployApp"), 'No app named "shop".');
+  assert.equal(errorSummary({ content: [{ type: "text", text: JSON.stringify({ error: 'Twilio: "Jane Doe, Main St 1" is not valid' }) }], isError: true }, "phoneCompliance"), 'Twilio: "…" is not valid', "a masked tool's quoted values masked");
+  assert.equal(errorSummary({ content: [{ type: "text", text: "{}" }], isError: true }, "x", "D1_ERROR: boom"), "{} (thrown: D1_ERROR: boom)");
   assert.equal(argsSummary({ name: "K", value: "v4lue" }, "setSecret"), '{"name":"K","value":"***"}');
   assert.equal(
     argsSummary({ mode: "live", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRead"),
@@ -2992,7 +3024,7 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   const g = await rawConnect(four, stepClient);
   const s = (await initSession(g.access_token)).sid;
   for (const [args, re] of [
-    [{ method: "idea" }, /needs the argument text \(the founder's words\), e\.g\. \{"method": "idea", "text": "\.\.\."\}/],
+    [{ method: "idea" }, /needs the argument text \(the founder's words\), e\.g\. createCompany \{"method": "idea", "text": "<the idea in their words>"\}/],
     [{ method: "existing", text: " " }, /needs the argument text/],
     [{ method: "surprise", link: "javascript:alert(1)" }, /http\(s\) address/],
     [{ method: "magic", text: "x" }, /method/],
@@ -5086,7 +5118,7 @@ await test("decideCard: a post edited (its links follow), then marked as posted;
   assert.match(e.text, /Post on X: https:\/\/twitter\.com\/intent\/tweet\?text=We%20launched%20today!/);
   assert.equal((await tool("decideCard", { id: p.id, decision: "edit" })).text, JSON.stringify({ error: 'decision "edit" needs text: the new text.' }));
   assert.match((await tool("decideCard", { id: p.id, decision: "maybe" })).text, /decision must be approve, reject, edit/);
-  assert.match((await tool("decideCard", { id: p.id, decision: "approve", force: "yes" })).text, /unknown `force`/);
+  assert.match((await tool("decideCard", { id: p.id, decision: "approve", force: "yes" })).text, /\\"force\\" is not one of its arguments/);
   assert.match((await tool("decideCard", { id: p.id, decision: "approve", answer: "ok" })).text, /answer is for decision and other cards/);
   const done = await tool("decideCard", { id: p.id, decision: "approve" });
   assert.equal(done.isError, false, done.text);
@@ -6519,7 +6551,7 @@ await test("company argument: another founder's company, an unknown one or a bad
   }
   const acct = await sessionTool(pick.access_token, s, "listCompanies", { company: "alpha" });
   assert.equal(acct.isError, true);
-  assert.match(acct.json.error, /unknown `company`/);
+  assert.match(acct.json.error, /"company" is not one of its arguments\. listCompanies takes: none/);
 });
 
 await test("tool lists: the company DO's tools/list is the worker's fixed list (no company yet, the company argument) and the mcp scope", async () => {
