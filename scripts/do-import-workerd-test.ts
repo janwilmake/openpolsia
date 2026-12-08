@@ -200,6 +200,10 @@ export default { async fetch(request, env) { const o = new URL(request.url).sear
       // Served first (its seed is the app's then): fresh is refused by the instance
       await get("served");
       assert.match((await begin("served", { fresh: true })).error, /has data that wasn't imported/);
+      // A new instance (nothing in memory): the object's own served mark refuses fresh
+      await get("served2");
+      await get("served2", "&abort=1");
+      assert.match((await begin("served2", { fresh: true })).error, /has data that wasn't imported/);
     });
 
     await test("workerd, the wrapper (B): writes in the constructor, also in its blockConcurrencyWhile after an await, don't mark an imported object written; a request's write does", async () => {

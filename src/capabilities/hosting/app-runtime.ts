@@ -37,6 +37,10 @@ export const DB_BYTES_HEADER = "x-openpolsia-db-bytes";
  *  the app (its requests or a script) changed rows since (then a new import
  *  asks for replace). */
 export const IMPORT_MARK_TABLE = "_openpolsia_import";
+/** An object's lasting mark that the app was served from it (a request,
+ *  RPC call, alarm or socket; not a move): an import's fresh never holds
+ *  then, also when the platform's record of the object is missing */
+export const SERVED_MARK_TABLE = "_openpolsia_served";
 /** Response header of an object's answer: what it used since its last
  *  answer, "rowsRead,rowsWritten,wsMessages,wsMs" (usage.ts). Set by the
  *  wrapper only; never reaches a visitor. */
@@ -762,7 +766,7 @@ async function __moveOp(ctx, op, request, info) {
         // record there), this instance has served nothing but the move and
         // no import was ever here: what it holds, its constructor made on
         // start for this import's own first request, and it goes unasked
-        const fresh = body.fresh === true && !(info && info.served) && !__exists(sql, "${IMPORT_MARK_TABLE}");
+        const fresh = body.fresh === true && !(info && info.served) && !__exists(sql, "${IMPORT_MARK_TABLE}") && !__exists(sql, "${SERVED_MARK_TABLE}");
         let had = false;
         if (body.guard) {
           had = !fresh && ((await ctx.storage.list({ limit: 1 })).size > 0 || __userObjects(sql).some((o) => o.type === "table" && sql.exec("SELECT 1 FROM " + __q(o.name) + " LIMIT 1").toArray().length > 0));
@@ -1356,6 +1360,18 @@ function __ctorBlocks(ctx, self) {
   };
   try { Object.defineProperty(ctx, "blockConcurrencyWhile", { value: f, configurable: true, writable: true }); } catch (e) {}
 }
+/** The first event of the app on this instance: served, also in the
+ *  object itself (SERVED_MARK_TABLE, written once, unguarded) */
+function __servedMark(self) {
+  if (!self || self.served) return;
+  self.served = true;
+  try {
+    const sql = self.ctx.storage.sql;
+    if (__hasObject(sql, "${SERVED_MARK_TABLE}")) return;
+    __rawExec(sql, "CREATE TABLE IF NOT EXISTS ${SERVED_MARK_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER)");
+    __rawExec(sql, "INSERT OR IGNORE INTO ${SERVED_MARK_TABLE} (id, at) VALUES (1, ?)", Date.now());
+  } catch (e) {}
+}
 function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
   return class extends Base {
@@ -1398,7 +1414,7 @@ function __wrapObject(Base, cls) {
       let size = __sizeOf(this.ctx);
       const op = request.headers.get("${OP_HEADER}");
       const moving = op === "${MOVE_EXPORT_OP}" || op === "${MOVE_IMPORT_OP}" || op === "${MOVE_COUNTS_OP}";
-      if (self && !moving) self.served = true;
+      if (!moving) __servedMark(self);
       // A request that reached the object passed the budget (the edge and
       // the AppHost stop the others); OpenPolsia's own operations say nothing
       if (self && !op) self.budget = null;
@@ -1454,7 +1470,7 @@ function __wrapObject(Base, cls) {
     }
     async __openpolsiaCallOf(method, args, name, mode) {
       this.__openpolsiaIdentify(name);
-      if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; this.__openpolsia.served = true; }
+      if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; __servedMark(this.__openpolsia); }
       const size = __sizeOf(this.ctx);
       if (typeof method !== "string" || method.startsWith("_") || __RESERVED.includes(method) || typeof this[method] !== "function") {
         return { error: "This object has no method " + JSON.stringify(String(method)).slice(0, 80) + " to call.", logs: __takeLogs(), bytes: size };
@@ -1480,7 +1496,7 @@ function __wrapObject(Base, cls) {
     }
     async __openpolsiaAlarmOf(info, name, mode) {
       this.__openpolsiaIdentify(name);
-      if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; this.__openpolsia.served = true; }
+      if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; __servedMark(this.__openpolsia); }
       if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {
@@ -1496,7 +1512,7 @@ function __wrapObject(Base, cls) {
     // WebSocket handlers (Hibernation API)
     async webSocketMessage(ws, message) {
       const self = this.__openpolsia;
-      if (self) self.served = true;
+      __servedMark(self);
       // The company's monthly budget is reached: the socket closes (the
       // visitor's page can try again later)
       if (self && self.budget) {
@@ -1513,11 +1529,11 @@ function __wrapObject(Base, cls) {
       }
     }
     async webSocketClose(ws, code, reason, wasClean) {
-      if (this.__openpolsia) this.__openpolsia.served = true;
+      __servedMark(this.__openpolsia);
       if (typeof super.webSocketClose === "function") return super.webSocketClose(ws, code, reason, wasClean);
     }
     async webSocketError(ws, error) {
-      if (this.__openpolsia) this.__openpolsia.served = true;
+      __servedMark(this.__openpolsia);
       if (typeof super.webSocketError === "function") return super.webSocketError(ws, error);
     }
   };

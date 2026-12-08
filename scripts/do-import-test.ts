@@ -1109,5 +1109,26 @@ await test("review3 hardening: at most 200 indexes, views and triggers; the rows
   }
 });
 
+await test("review4 T3: an object the app served keeps a mark of it: without its platform record and after a restart, an import without replace is refused", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    // Served: the app's own key
+    await t.room("name=lobby&put=1");
+    // The platform's record gone, every instance restarted (nothing in memory)
+    (t.c.apps as any).sql.exec("DELETE FROM app_object WHERE name = 'lobby'");
+    for (const name of [...t.c.facets.running.keys()]) t.c.facets.facets.abort(name);
+    const r: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.match(r.failed?.[0]?.error || r.error || "", /has data that wasn't imported/, JSON.stringify(r));
+    assert.equal(r.wiped, undefined);
+    assert.equal((await t.room("name=lobby")).kv.own, 1, "the app's data is kept");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

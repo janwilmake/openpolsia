@@ -111,6 +111,8 @@ const KIT = `// firmkit-move.js: a TEMPORARY file for moving this Cloudflare Wor
 //    its id unless the runtime knows its name (ctx.id.name) or you pass how
 //    to find it: firmkitObject(this.ctx, this.env, request, async () => await this.ctx.storage.get("slug")).
 // 4. npx wrangler deploy. Then importAppData {"from": "durable-object", ...}.
+//    Don't open or test the new app on Firmkit before its first import:
+//    what its constructor stores then makes the import need "replace": true.
 // 5. The last changes: deploy with --var FIRMKIT_FREEZE:1 (POST, PUT, PATCH
 //    and DELETE get 503; "all": every request), skip crons while it is set
 //    (if (env.FIRMKIT_FREEZE) return;), importAppData again with
