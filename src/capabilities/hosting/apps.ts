@@ -1374,8 +1374,9 @@ export class CompanyApps {
   /** App log lines waiting to be written (see app-logs.ts) */
   private logBuffer = new AppLogBuffer();
   private logTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Cron runs in progress: app:env:name -> run id (one at a time) */
-  private cronBusy = new Map<string, string>();
+  /** Cron runs in progress: app:env:name -> their run ids (at most
+   *  CRON_LIMITS.overlap at once) */
+  private cronBusy = new Map<string, Set<string>>();
   /** The look at the due crons in progress (one at a time) */
   private dueTick: Promise<CronTick> | null = null;
 
@@ -2622,6 +2623,14 @@ export class CompanyApps {
         // The static check can miss a handler (a framework's): the wrangler
         // config's crons stay, with a note (a run without one says so)
         if (!hasScheduledHandler(serverCode)) configNotes.push(`${cfg.file} has cron triggers, but no scheduled handler was found in the code: export default { fetch, async scheduled(event, env, ctx) { ... } }. Test one with runAppCron.`);
+      }
+      // The company's live crons with this app's (Cloudflare: 1,000 per
+      // account): this app's own live ones are replaced on promote
+      if (appCrons.length) {
+        const others = this.cronCountBesides(name);
+        if (others + appCrons.length > CRON_LIMITS.perCompany) {
+          return { error: `${prefix}the company's live apps have ${others} crons; with this app's ${appCrons.length} that is over ${CRON_LIMITS.perCompany} (the most a company can have, as on Cloudflare). Combine schedules: one cron can do several jobs.` };
+        }
       }
       if (appCrons.length && !appCrons[0].cron && !hasScheduledHandler(serverCode)) {
         return {
@@ -4888,7 +4897,18 @@ export class CompanyApps {
       this.sql.exec("DELETE FROM app_cron WHERE app = ? AND name = ?", name, n);
       changed = true;
     }
+    // At most CRON_LIMITS.perCompany live crons for the company (deploy
+    // checks it; another app promoted meanwhile can still fill it up)
+    let room = CRON_LIMITS.perCompany - this.cronCountBesides(name);
+    const left: string[] = [];
     for (const c of want) {
+      if (room <= 0) {
+        if (have.has(c.name)) this.sql.exec("DELETE FROM app_cron WHERE app = ? AND name = ?", name, c.name);
+        left.push(c.name);
+        changed = true;
+        continue;
+      }
+      room--;
       if (have.get(c.name) === c.schedule && !opts.restart) continue;
       const next = nextRunOf(c.schedule, now);
       if (next === null) {
@@ -4904,10 +4924,19 @@ export class CompanyApps {
       );
       changed = true;
     }
+    if (left.length) {
+      void this.recordLogs(name, "production", [{ at: now, level: "warn", text: `crons ${left.slice(0, 5).join(", ")}${left.length > 5 ? ` and ${left.length - 5} more` : ""}: not scheduled, the company has ${CRON_LIMITS.perCompany} live crons (the most)` }]);
+    }
     if (!changed) return;
     // A changed schedule is worth another look at the plan
     this.resumeCrons(now);
     this.o.onCronsChanged?.();
+  }
+
+  /** Live crons of the company's other apps (app_cron). */
+  private cronCountBesides(app: string): number {
+    const r = [...this.sql.exec("SELECT COUNT(*) AS n FROM app_cron WHERE app != ?", app)][0] as { n: number } | undefined;
+    return Number(r?.n) || 0;
   }
 
   /** Why the company's crons are paused now (app_cron_state), or null. A
@@ -5035,28 +5064,32 @@ export class CompanyApps {
       for (const c of claimed) await this.recordLogs(c.app, "production", [{ at: now, level: "warn", text: `cron ${c.name}: skipped, the company's monthly budget for apps is reached`, status: null }]);
       return "ok";
     }
-    await Promise.all(
-      claimed.map(async (c) => {
+    // At most CRON_LIMITS.parallel at once; the rest start as these end
+    const queue = claimed.slice();
+    const worker = async () => {
+      for (let c = queue.shift(); c; c = queue.shift()) {
         const a = this.app(c.app);
         const v = a && this.version(a.production_version);
-        if (!a || !v || a.disabled_at) return;
-        const spec = this.cronsOf(v).find((x) => x.name === c.name);
-        if (!spec) return;
+        if (!a || !v || a.disabled_at) continue;
+        const spec = this.cronsOf(v).find((x) => x.name === c!.name);
+        if (!spec) continue;
         try {
           await this.runCron(a, "production", v, spec, Number(c.next_at), false);
         } catch (e) {
           console.error("apps: cron run failed", String(e).slice(0, 200));
         }
-      })
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CRON_LIMITS.parallel, queue.length) }, worker));
     return "ok";
   }
 
   /**
    * One cron run: the app's scheduled handler through its wrapper (the
    * internal SCHEDULED_OP), in its own sandbox or database facet with its
-   * normal env and limits. One run per cron and environment at a time (a
-   * run that is still going makes the next one skip), at most
+   * normal env and limits. A run still going doesn't stop the next (as on
+   * Cloudflare), up to CRON_LIMITS.overlap per cron and environment (past
+   * that the new one is skipped, logged: they never pile up), at most
    * CRON_LIMITS.perDay a day for the company, given up after cronTimeoutMs
    * (a database facet is aborted, like a script's; a sandbox without one
    * can't be, so its cron stays busy until the run ends). Recorded in
@@ -5074,18 +5107,19 @@ export class CompanyApps {
     const tag = `cron ${spec.name}: `;
     const key = `${a.name}:${env}:${spec.name}`;
     const logs: CapturedLog[] = [];
-    if (this.cronBusy.has(key)) {
-      await this.recordLogs(a.name, env, [{ at: Date.now(), level: "warn", text: `${tag}skipped: the previous run is still running` }]);
-      return { ok: false, skipped: true, error: `The previous run of ${spec.name} is still running; this one was skipped.`, logs };
+    const busy = this.cronBusy.get(key);
+    if (busy && busy.size >= CRON_LIMITS.overlap) {
+      await this.recordLogs(a.name, env, [{ at: Date.now(), level: "warn", text: `${tag}skipped: ${busy.size} earlier runs are still running` }]);
+      return { ok: false, skipped: true, error: `${busy.size} earlier runs of ${spec.name} are still running (at most ${CRON_LIMITS.overlap} at once); this one was skipped.`, logs };
     }
     if (!reserveDailyCount(this.sql, "app_cron", CRON_LIMITS.perDay)) {
       // No alarm for crons until the next UTC day (nextCronAt)
       this.pauseCrons("limit");
-      await this.recordLogs(a.name, env, [{ at: Date.now(), level: "warn", text: `${tag}skipped: ${CRON_LIMITS.perDay} cron runs today for all apps (the daily limit)` }]);
-      return { ok: false, skipped: true, error: `The company's ${CRON_LIMITS.perDay} cron runs for today are used up; crons run again tomorrow (UTC).`, logs };
+      await this.recordLogs(a.name, env, [{ at: Date.now(), level: "warn", text: `${tag}skipped: ${CRON_LIMITS.perDay.toLocaleString("en-US")} cron runs today for all apps (the daily limit)` }]);
+      return { ok: false, skipped: true, error: `The company's ${CRON_LIMITS.perDay.toLocaleString("en-US")} cron runs for today are used up; crons run again tomorrow (UTC).`, logs };
     }
     const id = crypto.randomUUID();
-    this.cronBusy.set(key, id);
+    this.cronBusy.set(key, (busy || new Set<string>()).add(id));
     const started = Date.now();
     let holdUntil: Promise<unknown> | null = null;
     try {
@@ -5152,7 +5186,10 @@ export class CompanyApps {
       return { ok, ...(error ? { error } : {}), ms, run: id, logs };
     } finally {
       const release = () => {
-        if (this.cronBusy.get(key) === id) this.cronBusy.delete(key);
+        const set = this.cronBusy.get(key);
+        if (!set) return;
+        set.delete(id);
+        if (!set.size) this.cronBusy.delete(key);
       };
       if (holdUntil) holdUntil.then(release, release);
       else release();
@@ -5466,7 +5503,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript with types stripped, npm packages listed in package.json, installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES) and [triggers] crons work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1, queues and service bindings don't exist here (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES) and [triggers] crons (down to every minute, as on Cloudflare) work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1, queues and service bindings don't exist here (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +

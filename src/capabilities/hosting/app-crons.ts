@@ -9,20 +9,30 @@
 // names (JAN-DEC, SUN-SAT), *, lists, ranges and steps; day of week 0 or 7 is
 // Sunday (Cloudflare's own cron triggers count 1 = Sunday; this is the
 // classic Vixie cron). When both day fields are restricted, a day matches
-// either (Vixie). deployApp checks the list (parseCrons): unique names, at
-// most CRON_LIMITS.perApp, never more often than every
-// CRON_LIMITS.minIntervalMinutes, and a scheduled handler in the code
-// (hasScheduledHandler, a static check; the wrapper also answers clearly
-// when there is none).
+// either (Vixie).
+// Like Cloudflare, a cron can run every minute ("* * * * *"), and
+// a company has at most CRON_LIMITS.perCompany (Cloudflare's paid limit per
+// account; there is none per Worker). deployApp checks the list
+// (parseCrons): unique names, at most that many, a scheduled handler in
+// the code (hasScheduledHandler, a static check; the wrapper also answers
+// clearly when there is none), and the company's total (deploy and
+// syncCrons).
 //
 // Only the live (production) version is scheduled: CompanyApps.syncCrons
 // keeps the app_cron table in step with it (promote, rollback, delete,
 // turning off), and the company DO wakes for the earliest next_at through
-// its one alarm, together with tasks (alarmWithCrons). A run goes through the
+// its one alarm, together with tasks (alarmWithCrons): a minute's tick
+// touches only that company and only its due crons (app_cron by next_at),
+// never a scan of all companies. A run goes through the
 // app's wrapper as an internal operation (SCHEDULED_OP in app-runtime.ts),
 // inside the app's own sandbox or database facet, with its normal env,
 // secrets, FILES and limits. Catch-up: a cron that is due runs once and its
-// next time is computed from now, so missed runs never pile up. Gating
+// next time is computed from now, so missed runs never pile up. A run
+// still going when the cron comes due again doesn't stop the next one (as
+// on Cloudflare), up to CRON_LIMITS.overlap runs of one cron at once; past
+// that a run is skipped (logged). Runs are metered as the app's usage
+// (requests and CPU for a stateless app, its object's for class App), at
+// cost + 10% like all of it. Gating
 // (an active trial or subscription, an active company) and the daily cap
 // pause the crons (app_cron_state, CronPause): no alarm for them while
 // paused. Preview crons never run on schedule: runAppCron runs one by hand
@@ -31,17 +41,28 @@
 // This file has no imports, so the tests can run it in Node.
 
 export const CRON_LIMITS = {
-  /** Crons per app */
-  perApp: 5,
-  /** A schedule may fire at most this often */
-  minIntervalMinutes: 15,
-  /** Wall time of one run; a database facet is aborted after it */
+  /** Live crons of a company, all apps together (Cloudflare Workers Paid:
+   *  1,000 cron triggers per account; none per Worker); one app's list too */
+  perCompany: 1000,
+  /** Wall time of one run; a database facet is aborted after it
+   *  (Cloudflare's default CPU limit of a cron under an hour) */
   timeoutMs: 30_000,
+  /** Runs of one cron (app, environment, name) going at once: a run still
+   *  going when the next comes due doesn't stop it (as on Cloudflare);
+   *  past this many the new one is skipped, so they never pile up */
+  overlap: 3,
+  /** Runs the company DO starts at once in one tick (the rest follow as
+   *  these end, within the same tick) */
+  parallel: 50,
   /** Runs recorded per app (the newest) */
   keepRuns: 50,
-  /** Runs per company per UTC day, scheduled and manual together (worker
-   *  apps are paid-only, so this is the paid number) */
-  perDay: 300,
+  /** Runs per company per UTC day, scheduled and manual together: only a
+   *  guard against a runaway (1,000 crons every minute are 1,440,000); the
+   *  monthly budget and the wallet are the real limit */
+  perDay: 1_500_000,
+  /** A positive plan check is trusted this long (the company DO asks D1
+   *  at most this often, not on every minute's tick) */
+  allowedCacheMs: 5 * 60_000,
   /** The plan check failed (D1): the due runs wait this long and try again */
   retryMs: 5 * 60_000,
   /** Length of a cron name */
@@ -75,8 +96,8 @@ function cloudflareWeekdays(field: string): string {
 /** [triggers] crons of a wrangler config (a list of schedules): the ones
  *  that run here as crons named cron-1, cron-2, ... (event.cron is the
  *  wrangler text), and a note for each that can't (a schedule this cron
- *  doesn't know, more often than every CRON_LIMITS.minIntervalMinutes,
- *  past CRON_LIMITS.perApp). Never an error: the app deploys without it. */
+ *  doesn't know, past CRON_LIMITS.perCompany). Never an error: the app
+ *  deploys without it. */
 export function wranglerCrons(raw: unknown, file: string): { crons: CronSpec[]; notes: string[] } {
   const crons: CronSpec[] = [];
   const notes: string[] = [];
@@ -87,15 +108,15 @@ export function wranglerCrons(raw: unknown, file: string): { crons: CronSpec[]; 
       notes.push(`${file}: the cron trigger ${JSON.stringify(x)} isn't a schedule; left out.`);
       continue;
     }
-    if (crons.length >= CRON_LIMITS.perApp) {
-      notes.push(`${file}: the cron "${text}" is left out: at most ${CRON_LIMITS.perApp} crons per app.`);
+    if (crons.length >= CRON_LIMITS.perCompany) {
+      notes.push(`${file}: the cron "${text}" is left out: at most ${CRON_LIMITS.perCompany} crons per company.`);
       continue;
     }
     const parts = text.split(" ");
     const schedule = parts.length === 5 ? [...parts.slice(0, 4), cloudflareWeekdays(parts[4])].join(" ") : text;
     const one = parseCrons([{ name: `cron-${i + 1}`, schedule }], file);
     if ("error" in one) {
-      notes.push(`${one.error.replace(/\.$/, "")}; this cron doesn't run here (in openpolsia.json "crons" a slower one can).`);
+      notes.push(`${one.error.replace(/\.$/, "")}; this cron doesn't run here.`);
       continue;
     }
     crons.push({ ...one[0], cron: text });
@@ -111,6 +132,7 @@ export const APP_CRON_SQL = `
     next_at INTEGER NOT NULL,
     PRIMARY KEY (app, name)
   );
+  CREATE INDEX IF NOT EXISTS app_cron_next ON app_cron (next_at);
   CREATE TABLE IF NOT EXISTS app_cron_run (
     id TEXT PRIMARY KEY,
     app TEXT NOT NULL,
@@ -294,26 +316,12 @@ export function nextCronTime(c: ParsedCron, after: number): number | null {
   return null;
 }
 
-/** The shortest gap between two runs, in minutes (Infinity when no two runs
- *  fall in the same or adjacent hours). Exact within an hour and across hours; across midnight
- *  it assumes consecutive days can both match (so it may refuse a rare
- *  schedule that never actually does). */
-export function cronMinGapMinutes(c: ParsedCron): number {
-  const m = c.minutes;
-  let gap = Infinity;
-  for (let i = 1; i < m.length; i++) gap = Math.min(gap, m[i] - m[i - 1]);
-  const h = new Set(c.hours);
-  const consecutiveHours = c.hours.some((x) => h.has((x + 1) % 24));
-  if (consecutiveHours) gap = Math.min(gap, 60 - m[m.length - 1] + m[0]);
-  return gap;
-}
-
 /** "crons" of openpolsia.json, checked: a list of {name, schedule}. */
 export function parseCrons(raw: unknown, file = "openpolsia.json"): CronSpec[] | { error: string } {
   const example = `"crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]`;
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) return { error: `"crons" in ${file} must be a list, like ${example}.` };
-  if (raw.length > CRON_LIMITS.perApp) return { error: `${file} lists ${raw.length} crons; at most ${CRON_LIMITS.perApp} per app.` };
+  if (raw.length > CRON_LIMITS.perCompany) return { error: `${file} lists ${raw.length} crons; at most ${CRON_LIMITS.perCompany} per company.` };
   const out: CronSpec[] = [];
   const seen = new Set<string>();
   for (const x of raw) {
@@ -330,10 +338,6 @@ export function parseCrons(raw: unknown, file = "openpolsia.json"): CronSpec[] |
     const schedule = (x as any).schedule.trim().replace(/\s+/g, " ");
     const c = parseCron(schedule);
     if ("error" in c) return { error: `${file}: the cron "${name}": ${c.error}.` };
-    const gap = cronMinGapMinutes(c);
-    if (gap < CRON_LIMITS.minIntervalMinutes) {
-      return { error: `${file}: the cron "${name}" ("${schedule}") would run ${gap} minute${gap === 1 ? "" : "s"} apart; crons run at most every ${CRON_LIMITS.minIntervalMinutes} minutes (e.g. "*/15 * * * *" or "0 * * * *").` };
-    }
     if (nextCronTime(c, Date.now()) === null) return { error: `${file}: the cron "${name}" ("${schedule}") never runs (no such date).` };
     out.push({ name, schedule });
   }
@@ -342,13 +346,13 @@ export function parseCrons(raw: unknown, file = "openpolsia.json"): CronSpec[] |
 
 /** "crons" of a deployed version's openpolsia.json, read leniently at run
  *  time: every entry that is valid on its own is kept (the first
- *  CRON_LIMITS.perApp, unique names), the rest is left out; never an error
+ *  CRON_LIMITS.perCompany, unique names), the rest is left out; never an error
  *  (deployApp is the strict check). */
 export function lenientCrons(raw: unknown): CronSpec[] {
   if (!Array.isArray(raw)) return [];
   const out: CronSpec[] = [];
   for (const x of raw) {
-    if (out.length >= CRON_LIMITS.perApp) break;
+    if (out.length >= CRON_LIMITS.perCompany) break;
     // A wrangler cron stored with the version keeps its text (event.cron)
     const cron = x && typeof x === "object" && typeof (x as any).cron === "string" ? String((x as any).cron).slice(0, 100) : null;
     const one = parseCrons([cron ? { name: (x as any).name, schedule: (x as any).schedule } : x]);

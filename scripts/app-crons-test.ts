@@ -14,7 +14,6 @@ import assert from "node:assert/strict";
 import {
   parseCron,
   nextCronTime,
-  cronMinGapMinutes,
   parseCrons,
   hasScheduledHandler,
   earlierAlarm,
@@ -123,18 +122,6 @@ await test("nextCronTime: no daylight saving time (UTC): hourly stays 60 minutes
   }
 });
 
-await test("minimum interval: within an hour, across hours, across midnight", () => {
-  assert.equal(cronMinGapMinutes(P("*/15 * * * *")), 15);
-  assert.equal(cronMinGapMinutes(P("*/10 * * * *")), 10);
-  assert.equal(cronMinGapMinutes(P("0,50 * * * *")), 10, "x:50 then x+1:00");
-  assert.equal(cronMinGapMinutes(P("5,55 9 * * *")), 50, "one hour: no wrap");
-  assert.equal(cronMinGapMinutes(P("55 9,10 * * *")), 60);
-  assert.equal(cronMinGapMinutes(P("50 23,0 * * *")), 60);
-  assert.equal(cronMinGapMinutes(P("0,55 23,0 * * *")), 5, "23:55 then 00:00");
-  assert.equal(cronMinGapMinutes(P("0 9 * * 1")), Infinity);
-  assert.equal(cronMinGapMinutes(P("* * * * *")), 1);
-});
-
 // ---------- openpolsia.json ----------
 
 await test("parseCrons: valid lists, and clear errors for everything else", () => {
@@ -146,14 +133,16 @@ await test("parseCrons: valid lists, and clear errors for everything else", () =
     return (r as { error: string }).error;
   };
   assert.match(err({ name: "x" }), /must be a list/);
-  assert.match(err(Array.from({ length: 6 }, (_, i) => ({ name: "c" + i, schedule: "0 * * * *" }))), /6 crons; at most 5 per app/);
+  assert.match(err(Array.from({ length: 1001 }, (_, i) => ({ name: "c" + i, schedule: "0 * * * *" }))), /1001 crons; at most 1000 per company/);
+  assert.equal(parseCrons(Array.from({ length: 1000 }, (_, i) => ({ name: "c" + i, schedule: "0 * * * *" }))).length, 1000, "Cloudflare Paid's 1,000");
   assert.match(err([{ name: "a", schedule: "0 * * * *" }, { name: "a", schedule: "30 * * * *" }]), /two crons are named "a"/);
   assert.match(err([{ name: "News Letter", schedule: "0 * * * *" }]), /cron name "News Letter" isn't valid: lowercase letters, digits and -/);
   assert.match(err([{ name: "x".repeat(41), schedule: "0 * * * *" }]), /at most 40 characters/);
   assert.match(err([{ name: "a", schedule: "0 * * * *", tz: "Europe/Amsterdam" }]), /unknown keys \(tz\)/);
   assert.match(err([{ name: "a" }]), /needs a schedule/);
   assert.match(err(["0 * * * *"]), /is an object with a name and a schedule/);
-  assert.match(err([{ name: "a", schedule: "*/5 * * * *" }]), /the cron "a" \("\*\/5 \* \* \* \*"\) would run 5 minutes apart; crons run at most every 15 minutes/);
+  // Every minute, as on Cloudflare
+  assert.deepEqual(parseCrons([{ name: "tick", schedule: "* * * * *" }, { name: "five", schedule: "*/5 * * * *" }]), [{ name: "tick", schedule: "* * * * *" }, { name: "five", schedule: "*/5 * * * *" }]);
   assert.match(err([{ name: "a", schedule: "0 0 30 2 *" }]), /never runs/);
   assert.match(err([{ name: "a", schedule: "0 9 * *" }]), /the cron "a": "0 9 \* \*" has 4 fields/);
 });
@@ -236,8 +225,6 @@ await test("deployApp: crons need a worker app and a scheduled handler (static c
     c.write("apps/db/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("x"); } }');
     c.write("apps/db/openpolsia.json", settings([{ name: "a", schedule: "0 * * * *" }]));
     assert.match(String((await c.apps.deploy({ name: "db" }, "acme")).error), /Add a method `async scheduled\(event\) \{ \.\.\. \}` to class App/);
-    c.write("apps/plain/openpolsia.json", settings([{ name: "a", schedule: "*/5 * * * *" }]));
-    assert.match(String((await c.apps.deploy({ name: "plain" }, "acme")).error), /^apps\/plain\/openpolsia\.json: the cron "a" .* every 15 minutes/);
     // A handler in another module of the app counts
     c.write("apps/plain/jobs.js", "export async function scheduled(event) {}");
     c.write("apps/plain/index.js", "import { scheduled } from './jobs.js';\nexport default { async fetch() { return new Response('x'); }, scheduled };");
@@ -246,6 +233,71 @@ await test("deployApp: crons need a worker app and a scheduled handler (static c
     assert.ok(!ok.error, String(ok.error));
     assert.deepEqual(ok.crons, [{ name: "a", schedule: "0 * * * *" }]);
     assert.match(String(ok.cronsNote), /live version only.*runAppCron/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("every minute: \"* * * * *\" runs on each minute's tick, the next time always the next whole minute (no backlog after a gap)", async () => {
+  const c = await setup({ crons: [{ name: "tick", schedule: "* * * * *" }] });
+  try {
+    const t0 = c.cronRow("tick").next_at;
+    assert.equal(t0 % 60_000, 0);
+    for (let i = 0; i < 3; i++) await c.apps.runDueCrons(async () => true, t0 + i * 60_000 + 500);
+    assert.equal(c.runs().length, 3, "three minutes, three runs");
+    assert.equal(c.cronRow("tick").next_at, t0 + 3 * 60_000);
+    // The DO was down ten minutes: one run, then on from now
+    await c.apps.runDueCrons(async () => true, t0 + 13 * 60_000 + 500);
+    assert.equal(c.runs().length, 4);
+    assert.equal(c.cronRow("tick").next_at, t0 + 14 * 60_000);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("many due at once: every one runs, at most CRON_LIMITS.parallel started together", async () => {
+  const crons = Array.from({ length: 60 }, (_, i) => ({ name: "c" + i, schedule: "* * * * *" }));
+  const c = await setup({ crons, index: `export default { async fetch() { return new Response("x"); }, async scheduled() { await new Promise((r) => setTimeout(r, 20)); } };` });
+  try {
+    let going = 0;
+    let most = 0;
+    const real = (c.apps as any).runCron.bind(c.apps);
+    (c.apps as any).runCron = async (...args: unknown[]) => {
+      most = Math.max(most, ++going);
+      try {
+        return await real(...args);
+      } finally {
+        going--;
+      }
+    };
+    const due = c.cronRow("c0").next_at;
+    await c.apps.runDueCrons(async () => true, due + 500);
+    assert.equal(c.runs().length, 50, "the newest 50 run records are kept");
+    assert.equal(most, CRON_LIMITS.parallel);
+    assert.equal(c.sql.exec("SELECT COUNT(*) AS n FROM app_cron WHERE next_at = ?", due + 60_000).toArray()[0].n, 60, "all 60 moved on");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a company has at most 1,000 live crons (Cloudflare Paid's per account): deploy refuses past it; a promote that would pass it schedules only what fits (logged)", async () => {
+  const c = await setup();
+  try {
+    // Another app's 999 live crons (as promote leaves them)
+    for (let i = 0; i < 999; i++) c.sql.exec("INSERT INTO app_cron (app, name, schedule, next_at) VALUES ('other', ?, '0 9 * * 1', ?)", "c" + i, Date.now() + 86400_000);
+    c.write("apps/two/index.js", PLAIN);
+    c.write("apps/two/openpolsia.json", settings([{ name: "a", schedule: "0 * * * *" }, { name: "b", schedule: "0 * * * *" }]));
+    assert.match(String((await c.apps.deploy({ name: "two" }, "acme")).error), /the company's live apps have 1000 crons; with this app's 2 that is over 1000/);
+    // news's own live cron is replaced, not added
+    c.write("apps/news/openpolsia.json", settings([{ name: "newsletter", schedule: "0 9 * * 1" }]));
+    assert.ok(!(await c.apps.deploy({ name: "news" }, "acme")).error);
+    // Filled up meanwhile: the promote schedules what fits
+    c.sql.exec("DELETE FROM app_cron WHERE app = 'news'");
+    c.sql.exec("INSERT INTO app_cron (app, name, schedule, next_at) VALUES ('other', 'c999', '0 9 * * 1', ?)", Date.now() + 86400_000);
+    c.apps.syncCrons("news");
+    assert.equal(c.cronRow(), undefined);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(c.logs().some((l) => /crons newsletter: not scheduled, the company has 1000 live crons/.test(l)));
   } finally {
     c.cleanup();
   }
@@ -512,10 +564,10 @@ await test("openpolsia.json is read leniently at run time: an entry that no long
     const src = (c.sql.exec("SELECT source_version FROM app_version WHERE id = ?", v).toArray()[0] as any).source_version;
     c.sql.exec(
       "UPDATE app_file SET content = ? WHERE version_id = ? AND path = 'openpolsia.json'",
-      JSON.stringify({ secrets: ["MAIL_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }, { name: "often", schedule: "*/5 * * * *" }, { name: "BAD" }] }),
+      JSON.stringify({ secrets: ["MAIL_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }, { name: "often", schedule: "0 9 * * 1 *" }, { name: "BAD" }] }),
       src
     );
-    assert.equal("error" in parseAppSettings(JSON.stringify({ crons: [{ name: "often", schedule: "*/5 * * * *" }] })), true, "deploy stays strict");
+    assert.equal("error" in parseAppSettings(JSON.stringify({ crons: [{ name: "often", schedule: "0 9 * * 1 *" }] })), true, "deploy stays strict");
     const out = await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
     assert.equal(out.ok, true);
     assert.ok(c.logs().some((l) => l.includes('"key":"string"')), "env.MAIL_KEY still there");
@@ -596,17 +648,19 @@ await test("a scheduled handler only in a comment passes the static check; the r
   }
 });
 
-await test("one run per cron at a time: a run while the last is still going is skipped (logged)", async () => {
+await test("overlap as on Cloudflare: a run still going doesn't stop the next one, up to 3 at once; past that it is skipped (logged), so they never pile up", async () => {
   const c = await setup({ crons: [{ name: "slow", schedule: "0 9 * * 1" }] });
   try {
-    const first = c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
+    const going = [0, 1, 2].map(() => c.apps.runCronNow({ app: "news", name: "slow", env: "production" }));
     await new Promise((r) => setTimeout(r, 20));
-    const second = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
-    assert.equal(second.skipped, true);
-    assert.match(String(second.error), /still running/);
-    assert.equal((await first).ok, true);
-    assert.equal(c.runs().length, 1);
-    assert.ok(c.logs().some((l) => l === "warn cron slow: skipped: the previous run is still running"));
+    const fourth = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
+    assert.equal(fourth.skipped, true);
+    assert.match(String(fourth.error), /3 earlier runs of slow are still running \(at most 3 at once\)/);
+    for (const r of await Promise.all(going)) assert.equal(r.ok, true);
+    assert.equal(c.runs().length, 3);
+    assert.ok(c.logs().some((l) => l === "warn cron slow: skipped: 3 earlier runs are still running"));
+    // Free again once they ended
+    assert.equal((await c.apps.runCronNow({ app: "news", name: "slow", env: "production" })).ok, true);
     // Preview and production are separate
     const p = await c.apps.runCronNow({ app: "news", name: "slow", env: "preview" });
     assert.equal(p.ok, true);
@@ -643,8 +697,11 @@ await test("time limit without a database: the run fails, and the cron stays bus
     assert.equal(out.ok, false);
     assert.match(String(out.error), /No answer within 0\.03 seconds/);
     assert.equal(c.facets.aborted.length, abortedBefore, "no facet to abort");
+    // The held run counts as one going: two more may start (as on
+    // Cloudflare), a fourth waits for one to end
+    for (let i = 0; i < 2; i++) assert.equal((await c.apps.runCronNow({ app: "news", name: "slow", env: "production" })).skipped, undefined);
     const again = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
-    assert.equal(again.skipped, true, "still running in its sandbox");
+    assert.equal(again.skipped, true, "three still running in their sandboxes");
     await new Promise((r) => setTimeout(r, 250));
     c.apps.cronTimeoutMs = 30_000;
     assert.equal((await c.apps.runCronNow({ app: "news", name: "slow", env: "production" })).ok, true, "free once it ended");
@@ -659,9 +716,9 @@ await test("daily cap: past the company's cron runs for today, runs are skipped"
     c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_cron', ?)", new Date().toISOString().slice(0, 10), CRON_LIMITS.perDay);
     const out = await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
     assert.equal(out.skipped, true);
-    assert.match(String(out.error), /300 cron runs for today are used up/);
+    assert.match(String(out.error), /1,500,000 cron runs for today are used up/);
     assert.equal(c.runs().length, 0);
-    assert.ok(c.logs().some((l) => l.includes("cron newsletter: skipped: 300 cron runs today")));
+    assert.ok(c.logs().some((l) => l.includes("cron newsletter: skipped: 1,500,000 cron runs today")));
     // No alarm for crons until the next UTC day, then from that midnight
     const today = new Date().toISOString().slice(0, 10);
     const midnight = Date.parse(today + "T00:00:00Z") + 86400_000;

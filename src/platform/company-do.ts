@@ -25,7 +25,7 @@ import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
-import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
+import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
 /** Emails about scheduled posts that didn't go out, per company and UTC day */
@@ -1721,6 +1721,16 @@ export class CompanyDO extends DurableObject<Env> {
   /** Crons of worker apps run like routines: only while the company has an
    *  active trial or subscription and is active. */
   private async cronsAllowed(): Promise<boolean> {
+    // A yes is trusted a few minutes: a cron every minute doesn't ask D1
+    // every minute (a no pauses the crons, so it is never cached)
+    if (Date.now() - this.cronsAllowedAt < CRON_LIMITS.allowedCacheMs) return true;
+    const ok = await this.cronsAllowedNow();
+    this.cronsAllowedAt = ok ? Date.now() : 0;
+    return ok;
+  }
+  private cronsAllowedAt = 0;
+
+  private async cronsAllowedNow(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
     // Pricing v3: no plan slots; the same gate as worker apps

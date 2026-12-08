@@ -131,12 +131,12 @@ crons = ["0 9 * * 2-6", "*/30 * * * *", "* * * * *", "0 0 L * *"]
   assert.deepEqual(c.config.r2, { MEDIA: "media-prod" });
   assert.deepEqual(c.config.crons, [
     { name: "cron-1", schedule: "0 9 * * 1-5", cron: "0 9 * * 2-6" },
-    { name: "cron-2", schedule: "*/30 * * * *", cron: "*/30 * * * *" }
+    { name: "cron-2", schedule: "*/30 * * * *", cron: "*/30 * * * *" },
+    { name: "cron-3", schedule: "* * * * *", cron: "* * * * *" }
   ]);
   const notes = c.notes.join(" ");
   assert.match(notes, /D1 database DB, queue JOBS, service AUTH/);
   assert.doesNotMatch(notes, /KV namespace|R2 bucket/);
-  assert.match(notes, /"\* \* \* \* \*".*1 minute.*doesn't run here/);
   assert.match(notes, /L, W, #/);
   // openpolsia.json's own crons replace the wrangler config's
   assert.equal((appConfigOf(have, { crons: [{ name: "a", schedule: "0 1 * * *" }] }, { worker: true }) as any).config.crons, undefined);
@@ -146,7 +146,7 @@ crons = ["0 9 * * 2-6", "*/30 * * * *", "* * * * *", "0 0 L * *"]
   assert.match(err('[[r2_buckets]]\nbinding = "B"\nbucket_name = "Bad_Name"'), /isn't a bucket name/);
 });
 
-await test("wranglerCrons: Cloudflare's day of week (1 = Sunday) in classic cron; names, * and steps of * stay; at most 5", () => {
+await test("wranglerCrons: Cloudflare's day of week (1 = Sunday) in classic cron; names, * and steps of * stay; every minute; at most 1,000", () => {
   const s = (x: string) => wranglerCrons([x], "wrangler.toml").crons[0]?.schedule;
   assert.equal(s("0 17 * * 1"), "0 17 * * 0", "Sunday");
   assert.equal(s("0 17 * * 7"), "0 17 * * 6", "Saturday");
@@ -154,9 +154,10 @@ await test("wranglerCrons: Cloudflare's day of week (1 = Sunday) in classic cron
   assert.equal(s("0 17 * * SUN"), "0 17 * * SUN");
   assert.equal(s("0 17 * * */2"), "0 17 * * */2");
   assert.equal(s("0 17 * * 2-6/2"), "0 17 * * 1-5/2");
-  const many = wranglerCrons(["0 1 * * *", "0 2 * * *", "0 3 * * *", "0 4 * * *", "0 5 * * *", "0 6 * * *"], "wrangler.toml");
-  assert.equal(many.crons.length, 5);
-  assert.match(many.notes[0], /at most 5 crons/);
+  assert.equal(s("* * * * *"), "* * * * *", "every minute, as on Cloudflare");
+  const many = wranglerCrons(Array.from({ length: 1001 }, (_, i) => `${i % 60} ${Math.floor(i / 60) % 24} * * *`), "wrangler.toml");
+  assert.equal(many.crons.length, 1000);
+  assert.match(many.notes[0], /at most 1000 crons per company/);
 });
 
 // ---------- KV ----------
@@ -432,16 +433,18 @@ await test("wrangler crons: scheduled on promote as the app's crons (Cloudflare'
 [[kv_namespaces]]
 binding = "CACHE"
 [triggers]
-crons = ["0 9 * * 2", "*/5 * * * *"]
+crons = ["0 9 * * 2", "* * * * *", "0 9 * * 1 *"]
 `;
   const t = await deployed({ "wrangler.toml": toml, "index.js": worker });
   try {
     assert.equal(t.out.error, undefined, t.out.error);
-    assert.deepEqual(t.out.crons, [{ name: "cron-1", schedule: "0 9 * * 2" }]);
-    assert.match(t.out.config.notes.join(" "), /"\*\/5 \* \* \* \*".*5 minutes apart/);
+    assert.deepEqual(t.out.crons, [{ name: "cron-1", schedule: "0 9 * * 2" }, { name: "cron-2", schedule: "* * * * *" }], "every minute, as on Cloudflare");
+    assert.match(t.out.config.notes.join(" "), /"0 9 \* \* 1 \*" has 6 fields.*this cron doesn't run here/);
     const p = t.c.apps.promote("demo", "acme") as any;
     assert.equal(p.crons[0].name, "cron-1");
-    const row = [...t.c.sql.exec("SELECT schedule, next_at FROM app_cron WHERE app = 'demo'")][0] as any;
+    const every = [...t.c.sql.exec("SELECT next_at FROM app_cron WHERE app = 'demo' AND name = 'cron-2'")][0] as any;
+    assert.ok(every.next_at - Date.now() <= 60_000 && every.next_at % 60_000 === 0, "the next whole minute");
+    const row = [...t.c.sql.exec("SELECT schedule, next_at FROM app_cron WHERE app = 'demo' AND name = 'cron-1'")][0] as any;
     assert.equal(row.schedule, "0 9 * * 1");
     assert.equal(new Date(row.next_at).getUTCDay(), 1, "Monday: Cloudflare's 2");
     const run = (await t.c.apps.runCronNow({ app: "demo", name: "cron-1", env: "preview" })) as any;
