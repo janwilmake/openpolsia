@@ -214,7 +214,7 @@ await test("the founder: one reminder 48 hours on, in the company's brand", asyn
   assert.match(m.body.html, /<a href="https:\/\/firmkit\.cc\/api\/company\/c1\/stripe\/onboard">Finish setting up payments<\/a>/);
   assert.match(m.body.headers["List-Unsubscribe"], /^<https:\/\/firmkit\.cc\/payments-reminder\/stop\/acct_c1\./);
   assert.equal(m.body.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
-  assert.equal(m.key, "stripe-onboarding-reminder-acct_c1-1");
+  assert.equal(m.key, "stripe-onboarding-reminder-acct_c1-1-2026-12-09");
   assert.equal(reminderRow("acct_c1").sent, 1);
 });
 
@@ -327,21 +327,39 @@ await test("the client: a new setup link to them, the one before revoked", async
   assert.equal(to("bo@example.com").length, 0, "not to the maker");
 });
 
+await test("the client's second: 7 days from the same start, the same date in the text, only their older links revoked", async () => {
+  // Meanwhile the owner sent a link to someone else at this company: it stays
+  const otherHash = await linkHash("opps_other");
+  main.prepare(`INSERT INTO stripe_setup_link (token_hash, company_id, email, created_at, expires_at) VALUES (?, 'c9', 'other@example.com', ?, ?)`).run(otherHash, iso(T0 + 2 * DAY), T0 + 32 * DAY);
+  resend = [];
+  await cronOn(T0 + 5 * DAY); // 6 days after the start
+  assert.equal(to("dee@example.com").length, 0);
+  await cronOn(T0 + 6 * DAY + 2 * HOUR); // 7 days after the start (8 Dec), 5 after the first
+  const [m] = to("dee@example.com");
+  assert.ok(m, "the second at 7 days, not 7 days after the first");
+  assert.match(m.body.text, /asked you on 8 December/);
+  assert.match(m.body.text, /Reminder 2 of 2\./);
+  assert.equal(reminderRow("acct_c9").started_at, iso(T0 - DAY));
+  assert.equal(q(`SELECT revoked_at FROM stripe_setup_link WHERE token_hash = ?`, otherHash)[0].revoked_at, null, "another address's link isn't touched");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_setup_link WHERE company_id = 'c9' AND email = 'dee@example.com' AND revoked_at IS NULL`)[0].n, 1);
+});
+
 await test("an account made for a client whose setup was dropped: nobody to send to", async () => {
   addCompany("c10", "u3", "Dropped Co");
   addAccount("c10", "acct_c10", T0 - 3 * DAY, { createdFor: "eve@example.com" });
   stripe.acct_c10 = unfinished();
   resend = [];
   stripeReads = [];
-  const r = await cronOn(T0);
+  await cronOn(T0);
   assert.equal(resend.length, 0);
-  assert.equal(r.skipped.no_recipient, 2, "this one and the agent-trial founder");
+  // Left out by the query (never taking a place of the batch): not read at Stripe
   assert.ok(!stripeReads.includes("acct_c10"));
+  assert.ok(!stripeReads.includes("acct_c8"), "nor the agent-trial founder's");
 });
 
 // ---------- Failures give the claim back ----------
 
-await test("a failed send or the cap: the claim given back, the client's new link dropped", async () => {
+await test("a failed send or the cap: the claim given back, both links still work", async () => {
   addCompany("c11", "u2", "Fay Co");
   addAccount("c11", "acct_c11", T0 - 3 * DAY, { createdFor: "fay@example.com", sentTo: "fay@example.com", invitedBy: "u2" });
   stripe.acct_c11 = unfinished();
@@ -352,7 +370,8 @@ await test("a failed send or the cap: the claim given back, the client's new lin
   await cronOn(T0);
   resendFails = false;
   assert.equal(reminderRow("acct_c11").sent, 0);
-  assert.deepEqual(q(`SELECT token_hash, revoked_at FROM stripe_setup_link WHERE company_id = 'c11'`), [{ token_hash: h, revoked_at: null }]);
+  // Resend may have delivered it all the same: neither link is revoked
+  assert.deepEqual(q(`SELECT revoked_at FROM stripe_setup_link WHERE company_id = 'c11'`).map((l) => l.revoked_at), [null, null]);
   // The platform cap reached: nothing goes out, nothing counted
   main.exec("DELETE FROM daily_cap");
   main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'payment_onboarding_email', ?)`).run(new Date().toISOString().slice(0, 10), DAILY_CAPS.payment_onboarding_email);

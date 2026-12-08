@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS stripe_onboarding_reminder (
   account_id TEXT PRIMARY KEY,           -- acct_...
   company_id TEXT,
   sent INTEGER NOT NULL DEFAULT 0,       -- reminders that went out
+  started_at TEXT,                       -- the start the first reminder counted from (kept for the second)
   last_sent_at TEXT,
   stopped_at TEXT                        -- the stop link (or one-click unsubscribe)
 );

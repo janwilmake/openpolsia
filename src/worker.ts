@@ -668,7 +668,7 @@ const worker = {
     if (onboardMatch && (request.method === "POST" || request.method === "GET")) {
       const session = await auth.api.getSession({ headers: request.headers });
       // Signed out on a GET (the onboarding reminder's link): sign in, then back here
-      if (!session && request.method === "GET") return (await googleSignInRedirect(auth, request, url.pathname)) || Response.redirect(url.origin, 302);
+      if (!session && request.method === "GET") return (await googleSignInRedirect(auth, request, url.pathname).catch(() => null)) || Response.redirect(url.origin, 302);
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(onboardMatch[1], session.user.id).first<{ id: string }>();
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });

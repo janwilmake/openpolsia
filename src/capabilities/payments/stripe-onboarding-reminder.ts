@@ -14,8 +14,9 @@
 //   account was made; for a client, the latest link we emailed them), the
 //   second REMIND_AFTER_MS[1] (7 days) after, at least SECOND_GAP_MS after
 //   the first. At most REMINDERS_MAX per account, recorded in
-//   stripe_onboarding_reminder (migration 0091): claimed before sending (two
-//   runs at once send one), given back when nothing goes out.
+//   stripe_onboarding_reminder (migration 0091, with the start the first
+//   one counted from, so the second counts from the same): claimed before
+//   sending (two runs at once send one), given back when nothing goes out.
 // - Stripe is read live first (the row can be behind): submitted details or
 //   charges on stop it for good; an account Stripe rejected or can't find
 //   is skipped. The fresh status is saved.
@@ -23,13 +24,15 @@
 //   use, minutes): the founder gets /api/company/<id>/stripe/onboard (sign
 //   in, then a fresh Stripe link: worker.ts); the client a new
 //   /payments-setup/<token> (30 days, a fresh Stripe link on each click),
-//   the one before revoked once the email went out.
+//   the ones before to that address revoked once the email went out (a
+//   failed send leaves both working: Resend may have taken it anyway).
 // - In the company's brand (company.brand), plain short text, what Stripe
 //   still needs in one line of plain words (requirements.currently_due),
 //   one stop link (signed, per account; also List-Unsubscribe one-click).
 // - Within the platform's daily cap (caps.ts payment_onboarding_email).
 // - The admin's dry run (admin.ts POST /admin/api/stripe/onboarding-reminders):
-//   who would get one now, nothing claimed, minted or sent; with preview, a
+//   who would get one now, nothing claimed, minted or sent (Stripe's fresh
+//   status is saved, as any refresh does); with preview, a
 //   sample of both texts to the admin's own address only.
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
@@ -233,6 +236,7 @@ interface Candidate {
   inviter_name: string | null;
   sent: number | null;
   last_sent_at: string | null;
+  started_at: string | null;
 }
 
 export interface WouldSend {
@@ -277,7 +281,7 @@ export async function sendOnboardingReminders(
         `SELECT a.company_id, a.account_id, a.created_at, a.created_for_email, a.onboarding_for_email, a.onboarding_for_name, a.onboarding_invited_by,
                 (SELECT MAX(l.created_at) FROM stripe_setup_link l WHERE l.company_id = a.company_id AND lower(l.email) = lower(a.onboarding_for_email)) AS link_at,
                 c.name AS company_name, c.brand, u.email AS owner_email, u.name AS owner_name, iu.email AS inviter_email, iu.name AS inviter_name,
-                r.sent, r.last_sent_at
+                r.sent, r.last_sent_at, r.started_at
          FROM stripe_account a
          JOIN "company" c ON c.id = a.company_id
          JOIN "user" u ON u.id = c.user_id
@@ -288,10 +292,16 @@ export async function sendOnboardingReminders(
            AND (c.active IS NULL OR c.active = 1)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
            AND COALESCE(r.sent, 0) < ?3 AND r.stopped_at IS NULL
+           -- Nothing to do for a while: the second not yet due
+           AND (COALESCE(r.sent, 0) = 0 OR (r.last_sent_at <= ?5 AND COALESCE(r.started_at, a.created_at) <= ?6))
+           -- Never: rejected at Stripe, made for a client whose setup was dropped, an agent trial's founder
+           AND COALESCE(a.disabled_reason, '') NOT LIKE 'rejected%'
+           AND (a.created_for_email IS NULL OR lower(a.created_for_email) = lower(a.onboarding_for_email))
+           AND (a.created_for_email IS NOT NULL OR u.email NOT LIKE '%@trial.invalid')
          ORDER BY a.created_at
          LIMIT ?4`
       )
-        .bind(iso(now - REMIND_AFTER_MS[0]), iso(now - REMIND_WITHIN_DAYS * DAY), REMINDERS_MAX, BATCH)
+        .bind(iso(now - REMIND_AFTER_MS[0]), iso(now - REMIND_WITHIN_DAYS * DAY), REMINDERS_MAX, BATCH, iso(now - SECOND_GAP_MS), iso(now - REMIND_AFTER_MS[1]))
         .all<Candidate>()
     ).results ?? []) as Candidate[];
 
@@ -325,7 +335,9 @@ async function remindOne(
   const to = client ? clientEmail! : (r.owner_email || "").trim();
   if (!to || (!client && /@trial\.invalid$/i.test(to))) return "no_recipient";
 
-  const startedAt = Math.max(Date.parse(r.created_at) || 0, client ? Date.parse(r.link_at || "") || 0 : 0);
+  // The start: the first reminder's (links it sent don't move it), else
+  // the account made or, for a client, the latest link the owner sent
+  const startedAt = (r.started_at && Date.parse(r.started_at)) || Math.max(Date.parse(r.created_at) || 0, client ? Date.parse(r.link_at || "") || 0 : 0);
   const sent = Number(r.sent) || 0;
   const n = reminderDue({ startedAt, sent, lastSentAt: r.last_sent_at ? Date.parse(r.last_sent_at) : null }, now);
   if (!n) return "not_due";
@@ -351,12 +363,12 @@ async function remindOne(
   // Claim it (one statement: two runs at once send one); given back when nothing goes out
   const at = iso(now);
   const claimed = await env.DB.prepare(
-    `INSERT INTO stripe_onboarding_reminder (account_id, company_id, sent, last_sent_at) VALUES (?1, ?2, 1, ?3)
-     ON CONFLICT(account_id) DO UPDATE SET sent = sent + 1, last_sent_at = ?3
+    `INSERT INTO stripe_onboarding_reminder (account_id, company_id, sent, last_sent_at, started_at) VALUES (?1, ?2, 1, ?3, ?6)
+     ON CONFLICT(account_id) DO UPDATE SET sent = sent + 1, last_sent_at = ?3, started_at = COALESCE(started_at, ?6)
        WHERE stripe_onboarding_reminder.sent = ?4 AND stripe_onboarding_reminder.stopped_at IS NULL AND stripe_onboarding_reminder.sent < ?5
      RETURNING sent AS n`
   )
-    .bind(r.account_id, r.company_id, at, sent, REMINDERS_MAX)
+    .bind(r.account_id, r.company_id, at, sent, REMINDERS_MAX, iso(startedAt))
     .first<{ n: number }>();
   if (!claimed) return "claimed_elsewhere";
   let ok = false;
@@ -396,11 +408,15 @@ async function remindOne(
       env.RESEND_API_KEY,
       // Already in the brand: sent as is (the company's name is never rewritten)
       { to, subject: mail.subject, text: mail.text, html: mail.html, brand, textIsData: true, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } },
-      `stripe-onboarding-reminder-${r.account_id}-${Number(claimed.n) || n}`
+      // A retry on another day is another email (its new link)
+      `stripe-onboarding-reminder-${r.account_id}-${Number(claimed.n) || n}-${at.slice(0, 10)}`
     );
     if (!ok) return "send_failed";
     if (tokenHash) {
-      await env.DB.prepare(`UPDATE stripe_setup_link SET revoked_at = ? WHERE company_id = ? AND revoked_at IS NULL AND token_hash != ?`).bind(now, r.company_id, tokenHash).run();
+      // Only that client's older links: never one the owner sent someone meanwhile
+      await env.DB.prepare(`UPDATE stripe_setup_link SET revoked_at = ? WHERE company_id = ? AND email = ? AND created_at < ? AND revoked_at IS NULL AND token_hash != ?`)
+        .bind(now, r.company_id, to, at, tokenHash)
+        .run();
     }
     out.sent++;
     out.recipients.push(recipient);
@@ -411,7 +427,7 @@ async function remindOne(
         .bind(r.last_sent_at, r.account_id, at)
         .run()
         .catch(() => {});
-      if (tokenHash) await env.DB.prepare(`DELETE FROM stripe_setup_link WHERE token_hash = ?`).bind(tokenHash).run().catch(() => {});
+      // The new link stays: Resend may have delivered it all the same
     }
   }
 }
