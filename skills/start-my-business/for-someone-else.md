@@ -35,10 +35,10 @@ The new owner opens openpolsia.com, clicks Add to Claude, and asks their AI to s
 
 Fill it in and show the maker; they send it themselves:
 
-> Hi [name], here is the page for [the idea]: [live address]. It already collects sign-ups. When you want it, I'll hand it over: you'll get an email from OpenPolsia, sign in with Google and accept. Then it's yours. Payments and the domain are (or will be) in your own name.
+> Hi [name], here is the page for [the idea]: [live address]. It already collects sign-ups. When you want it, I'll hand it over: you'll get an email from OpenPolsia, sign in (with Google, or a link by email) and accept. Then it's yours. Payments and the domain are (or will be) in your own name.
 
 ## Limits
 
-- The handover waits while live payments are set up or a domain was bought here in the maker's name; then only support can disconnect or move them. In the other person's name they move, but only to the Google account of exactly that email.
-- Each step needs the other person's own Google account of that email.
+- The handover waits while live payments are set up or a domain was bought here in the maker's name; then only support can disconnect or move them. In the other person's name they move, but only to an account of exactly that email.
+- Each step needs the other person signed in as that email: with Google, or a sign-in link the invite page emails to it.
 - What the company's apps used until the handover is paid from the maker's wallet; from the next month, the new owner's.

@@ -1,4 +1,5 @@
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { magicLink } from "better-auth/plugins/magic-link";
 import { D1Dialect } from "kysely-d1";
 import type { Env } from "./types";
 import { recordSignupSource } from "./signup-source";
@@ -23,8 +24,13 @@ export function authBaseURL(env: Pick<Env, "BETTER_AUTH_URL">, url?: URL | null)
  *  (user.brand, migration 0047): their new companies get that brand's
  *  addresses (companies.ts). */
 export function createAuth(env: Env, url?: URL | null) {
+  return betterAuth(authOptions(env, url));
+}
+
+/** Better Auth's options (createAuth; emailLinkAuth adds one plugin). */
+function authOptions(env: Env, url?: URL | null) {
   const { baseURL, brand } = authBaseURL(env, url);
-  return betterAuth({
+  return {
     database: {
       dialect: new D1Dialect({ database: env.DB }),
       type: "sqlite"
@@ -92,10 +98,48 @@ export function createAuth(env: Env, url?: URL | null) {
         }
       }
     }
-  });
+  } satisfies BetterAuthOptions;
 }
 
 export type Auth = ReturnType<typeof createAuth>;
+
+/** How long an emailed sign-in link works (emailLinkAuth) */
+export const EMAIL_LINK_MINUTES = 15;
+/** An emailed sign-in link's token (Better Auth's: 32 letters) */
+export const EMAIL_LINK_TOKEN = /^[A-Za-z]{32}$/;
+
+/** Better Auth with sign-in by an emailed link (its magic-link plugin), for
+ *  the server's own calls only: never behind /api/auth (worker.ts serves
+ *  createAuth there, without this plugin), so nobody asks for a link to an
+ *  address they typed. The caller picks the address (an invite's,
+ *  mcp-members.ts) and sends the email itself: signInMagicLink hands it
+ *  the token (onToken). The token is stored hashed (SHA-256), works
+ *  EMAIL_LINK_MINUTES and is consumed atomically by the first
+ *  magicLinkVerify. That finds the user by email (the same account as a
+ *  Google sign-in of that address), else creates one with the address
+ *  verified (the databaseHooks above run as for Google), and starts a
+ *  session (its cookies in the returned headers). A later Google sign-in
+ *  of that address links to that user: both verified the address. */
+export function emailLinkAuth(env: Env, url: URL | null | undefined, onToken: (token: string) => void) {
+  return betterAuth({
+    ...authOptions(env, url),
+    plugins: [
+      magicLink({
+        storeToken: "hashed",
+        expiresIn: EMAIL_LINK_MINUTES * 60,
+        sendMagicLink: async ({ token }) => onToken(token)
+      })
+    ]
+  });
+}
+
+/** Verification rows a day past their end (emailed sign-in links nobody
+ *  used, sign-in states): deleted (the daily cron). */
+export async function pruneVerifications(db: D1Database, now = Date.now()): Promise<number> {
+  const cut = new Date(now - 86400_000).toISOString();
+  const r = await db.prepare(`DELETE FROM "verification" WHERE "expiresAt" < ?`).bind(cut).run();
+  return Number(r.meta?.changes ?? 0);
+}
 
 /** A redirect to Google's sign-in that comes back to `callbackURL`, for pages
  *  that start the sign-in on the server. Better Auth checks the OAuth state

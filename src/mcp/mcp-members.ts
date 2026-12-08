@@ -9,8 +9,9 @@
 // owner). Every write is noted in the company's log with who did it.
 //
 // /invite/<token>: an invite's link, emailed to the person (the answer has
-// it too: only the Google account of that email can use it). Signed out:
-// Google sign-in, then back. Join (a same-origin POST, worker.ts) makes
+// it too: only an account of that email can use it). Signed out: Google
+// sign-in, or a sign-in link emailed to that address (no Google account
+// needed; handleInviteLink), then back. Join (a same-origin POST, worker.ts) makes
 // them a member, while the inviter is still owner or admin and a seat is
 // free. Their own agent then sees the company in listCompanies.
 //
@@ -57,7 +58,8 @@
 // - The company's own emails (weekly review, alerts) go to the new owner.
 import { PAID_THINGS, autoChargeOf, pricingV3On, usesPaidThings } from "../platform/pricing";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
-import { googleSignInRedirect, switchGoogleAccount, type Auth } from "../platform/auth";
+import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAuth, googleSignInRedirect, switchGoogleAccount, type Auth } from "../platform/auth";
+import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
 import { companyBrand, linkSite } from "../platform/brand";
@@ -118,7 +120,7 @@ export const MEMBERS_TOOL: McpToolDef = {
   name: "members",
   description:
     `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). Seats are free, up to ${MEMBERS_MAX} people besides the owner. ` +
-    `action "list": people, open invites, a transfer waiting. "activity": who changed what, newest first (each change through an agent, a link or a page, a year; the owner and admins see everyone's, a member their own; email: one person's; did: one tool or event; done: only what went through; before: the next page's cursor). "invite" (email, role: member, admin or owner; admins invite members, the owner admins too): we email them a link, the answer has it too; only their own Google account of that email can join with it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. ` +
+    `action "list": people, open invites, a transfer waiting. "activity": who changed what, newest first (each change through an agent, a link or a page, a year; the owner and admins see everyone's, a member their own; email: one person's; did: one tool or event; done: only what went through; before: the next page's cursor). "invite" (email, role: member, admin or owner; admins invite members, the owner admins too): we email them a link, the answer has it too; only that email can join with it, signed in with Google or a sign-in link we email to it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. ` +
     `role "owner" (the owner only): the handover in one step, e.g. a company built for a client: they accept on the link and own it, the founder stays as an admin. Someone in the team already: the same as transfer. One handover open at a time. "revoke" (email): withdraws an open invite (also an owner invite, or a transfer to them). "remove" (email): takes someone out (your own email: leave); their social accounts are disconnected. "role" (email, role: member or admin): the owner makes someone admin or member. ` +
     `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer (of an owner invite too) says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block. "cancelTransfer": withdraws the open handover. Only on the founder's word: invites email people and a handover gives the company away. company: slug or id (default: this session's).`,
   inputSchema: {
@@ -308,7 +310,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const days = INVITE_TTL_MS / 86400_000;
 
   /** The handover email: what moves, the link, who may use it. */
-  const handoverMail = (to: string, url: string, plan: HandoverPlan, carries: HandoverCarries) => ({
+  const handoverMail = (to: string, url: string, plan: HandoverPlan, carries: HandoverCarries, invite = false) => ({
     to,
     subject: `Take over ${c.name}?`,
     text: [
@@ -321,7 +323,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       "",
       `Review and accept: ${url}`,
       "",
-      `Sign in with Google as ${to}. The link works ${TRANSFER_TTL_MS / 86400_000} days. Nothing changes until you accept.`,
+      `${invite ? `Sign in as ${to} with Google, or get a sign-in link by email on the page.` : `Sign in with Google as ${to}.`} The link works ${TRANSFER_TTL_MS / 86400_000} days. Nothing changes until you accept.`,
       "",
       "Don't know them? Ignore this email.",
       "",
@@ -387,7 +389,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
     const url = state.origin + INVITE_PATH + token;
     const plan = await transferPlan(db, c.id, known?.id ?? null, pricingV3On(env));
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, plan, carries), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, plan, carries, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
     return answer({
       invited: email,
@@ -396,7 +398,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
       emailed,
       moves: movesForOwner(plan, carries, state.origin),
-      note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only their Google account of ${email} can accept it; then they own "${c.name}" and you are an admin, at once. Nothing changes until then. revoke (their email) withdraws it.`
+      note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can accept it (signed in with Google or a sign-in link we email them); then they own "${c.name}" and you are an admin, at once. Nothing changes until then. revoke (their email) withdraws it.`
     });
   };
 
@@ -432,7 +434,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
             "",
             `Join: ${url}`,
             "",
-            `Sign in with Google as ${email}. The link works ${days} days. Then connect your AI (Claude, ChatGPT) to ${linkSite(state.origin).host}/mcp and ask it to switch to ${c.name}.`,
+            `Sign in as ${email} with Google, or get a sign-in link by email on the page. The link works ${days} days. Then connect your AI (Claude, ChatGPT) to ${linkSite(state.origin).host}/mcp and ask it to switch to ${c.name}.`,
             "",
             "Don't know them? Ignore this email.",
             "",
@@ -449,7 +451,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         url,
         expiresAt: new Date(Date.now() + INVITE_TTL_MS).toISOString(),
         emailed,
-        note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only their Google account of ${email} can join with it. Their own agent then works on "${c.name}" (listCompanies, switchCompany), as ${article(r)}.`
+        note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can join with it (signed in with Google or a sign-in link we email them). Their own agent then works on "${c.name}" (listCompanies, switchCompany), as ${article(r)}.`
       });
     }
 
@@ -539,86 +541,206 @@ async function signedIn(request: Request, url: URL, auth: Auth): Promise<{ id: s
   return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
 }
 
-/** GET and POST /invite/<token> (the POST: same-origin only, worker.ts). */
+/** Sign-in links one invite may email a day (the invite page's "Email me a
+ *  sign-in link"): all to the invited address only */
+export const EMAIL_LINKS_PER_INVITE_DAY = 5;
+
+/** GET and POST /invite/<token> (the POST: same-origin only, worker.ts).
+ *  Signed out, two ways to sign in as the invited address: Google, or a
+ *  sign-in link we email to that address (intent=email-link; nobody types
+ *  an address: for people without a Google account). The emailed link
+ *  (?link=<token>) only shows a button; its POST (intent=email-signin)
+ *  uses the link up, signs in (emailLinkAuth: the account of that email,
+ *  or a new one) and joins. So a mail scanner that opens the link changes
+ *  nothing. */
 export async function handleInviteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(INVITE_PATH.length);
   if (!INVITE_TOKEN.test(token)) return pageOf("Unknown link", "This invite doesn't exist.", 404);
-  const user = await signedIn(request, url, auth);
-  if (user instanceof Response) return user;
   const hash = await hashOf("invite", token);
-  type Row = { company_id: string; email: string; role: string; invited_by: string; expires_at: number; accepted_at: number | null; accepted_by: string | null; revoked_at: number | null; name: string; inviter: string | null };
+  type Row = { id: string; company_id: string; email: string; role: string; invited_by: string; expires_at: number; accepted_at: number | null; accepted_by: string | null; revoked_at: number | null; name: string; inviter: string | null };
   const read = () =>
     withMembers(
       () =>
         env.DB.prepare(
-          `SELECT i.company_id, i.email, i.role, i.invited_by, i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, c.name, u.email AS inviter
+          `SELECT i.id, i.company_id, i.email, i.role, i.invited_by, i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, c.name, u.email AS inviter
              FROM company_invite i JOIN "company" c ON c.id = i.company_id LEFT JOIN "user" u ON u.id = i.invited_by WHERE i.token_hash = ?`
         )
           .bind(hash)
           .first<Row>(),
       () => null
     );
+  const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
+  const intent = String(form?.get("intent") || "");
   const row = await read();
   if (!row) return pageOf("Unknown link", "This invite doesn't exist, or its company is gone.", 404);
-  const mine = await roleOf(env.DB, row.company_id, user.id);
   const site = linkSite(url.origin);
   const connect = `In Claude or ChatGPT, connect ${site.host}/mcp, then ask it to switch to ${row.name}.`;
-  if (row.accepted_at) return row.accepted_by === user.id && mine ? pageOf(`You're in ${row.name}`, connect) : pageOf("Link used", "This invite was used already.", 410);
-  if (row.revoked_at) return pageOf("Invite withdrawn", "It works no more. Ask for a new one.", 410);
-  if (row.expires_at <= Date.now()) return pageOf("Invite expired", `Invites work ${INVITE_TTL_MS / 86400_000} days. Ask for a new one.`, 410);
-  // Signed in as someone else: the "Sign in as" button (a same-origin POST,
-  // intent=switch, never the Join button) signs out and opens Google's
-  // account chooser for the invited address, back to here
-  const intent = request.method === "POST" ? String((await request.formData().catch(() => null))?.get("intent") || "") : "";
-  const switchPage = (title: string, line: string) =>
-    intent === "switch"
-      ? switchGoogleAccount(auth, request, url.pathname, row.email).then((r) => r || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
-      : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(row.email)}`, action: url.pathname, intent: "switch" } });
-  if (row.email.toLowerCase() !== user.email.toLowerCase()) {
-    return switchPage("Another account", `This invite is for ${mask(row.email)}. You're signed in as ${user.email}.`);
+  const shut = () =>
+    row.accepted_at
+      ? pageOf("Link used", "This invite was used already.", 410)
+      : row.revoked_at
+        ? pageOf("Invite withdrawn", "It works no more. Ask for a new one.", 410)
+        : row.expires_at <= Date.now()
+          ? pageOf("Invite expired", `Invites work ${INVITE_TTL_MS / 86400_000} days. Ask for a new one.`, 410)
+          : null;
+  const owner = row.role === "owner";
+  const what = owner ? `take over ${row.name}` : `join ${row.name}`;
+  const google = { label: "Sign in with Google", action: url.pathname, intent: "google" };
+  const emailMe = { label: "Email me a sign-in link", intent: "email-link" };
+
+  // --- The emailed sign-in link: send it, show it, use it ---
+  const link = request.method === "GET" ? url.searchParams.get("link") : intent === "email-signin" ? String(form?.get("link") || "") : null;
+  if (intent === "email-link" || link !== null) {
+    const closed = shut();
+    if (closed) return closed;
+    if (intent === "email-link") return emailSignInLink(env, url, token, row);
+    const again = { box: `Sign-in links work ${EMAIL_LINK_MINUTES} minutes, once.`, button: { label: "Email me a new link", action: url.pathname, intent: "email-link" } };
+    if (!link || !EMAIL_LINK_TOKEN.test(link)) return pageOf("Link expired", "This sign-in link doesn't work.", 410, again);
+    // The link as opened from the email: a button, nothing used yet
+    if (request.method === "GET") {
+      return pageOf(`${owner ? "Take over" : "Join"} ${row.name}?`, `Sign in as ${mask(row.email)} to ${what}.`, 200, {
+        button: { label: owner ? "Sign in" : `Sign in and join ${row.name}`, action: url.pathname, intent: "email-signin", fields: { link } }
+      });
+    }
+    const signed = await signInWithEmailLink(env, url, request, link);
+    if (!signed) return pageOf("Link expired", "This sign-in link was used or is too old.", 410, again);
+    // Whoever was signed in here before is signed out (that session ends)
+    if (request.headers.has("cookie")) await auth.api.signOut({ headers: request.headers }).catch(() => null);
+    ctx.waitUntil(recordCountry(env.DB, signed.user.id, request));
+    // An owner invite: on to its page (what moves, then Take over);
+    // else join now (the button said so)
+    const res = owner ? new Response(null, { status: 303, headers: { Location: url.pathname, "Cache-Control": "no-store" } }) : await proceed(signed.user, true, "email-link");
+    for (const c of signed.cookies) res.headers.append("Set-Cookie", c);
+    return res;
   }
-  // Google says the address is theirs (Better Auth's emailVerified)
-  const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => "error" as const);
-  if (verified === "error") return pageOf("Try again", "Something went wrong on our side. Try again in a minute.", 503);
-  if (!verified?.v) return switchPage("Email not verified", `Your sign-in doesn't prove ${user.email} is yours.`);
-  // An owner invite: the handover, only while its inviter is still the owner
-  if (row.role === "owner") {
-    if (mine === "owner") return pageOf(`${row.name} is yours`, connect);
-    if ((await roleOf(env.DB, row.company_id, row.invited_by)) !== "owner") return pageOf("Invite withdrawn", "Whoever invited you no longer owns this company. Ask for a new invite.", 410);
-    return handoverPage(request, env, ctx, url, {
-      companyId: row.company_id,
-      name: row.name,
-      from: row.inviter || "the owner",
-      user,
-      complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now(), pricingV3On(env)),
-      detail: { invite: true }
+
+  // --- Signed out: Google or an emailed link, both for the invited address ---
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST" && intent !== "google") return pageOf("Signed out", "Sign in, then open the link again.", 401);
+    if (row.accepted_at || intent === "google") return (await googleSignInRedirect(auth, request, url.pathname, { loginHint: row.email })) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    const closed = shut();
+    if (closed) return closed;
+    return pageOf(`${owner ? "Take over" : "Join"} ${row.name}?`, `${row.inviter || "Its owner"} invited ${mask(row.email)}. Sign in as that address to ${what}.`, 200, {
+      button: { ...google, also: emailMe }
     });
   }
-  if (mine) return pageOf(`You're in ${row.name}`, `As ${article(mine)}. ${connect}`);
-  const inviterRole = await roleOf(env.DB, row.company_id, row.invited_by);
-  // An admin invite stays valid only while its inviter is the owner
-  if (!atLeast(inviterRole, "admin") || (row.role === "admin" && inviterRole !== "owner")) return pageOf("Invite withdrawn", "Whoever invited you no longer manages this company. Ask for a new invite.", 410);
-  const role = isMemberRole(row.role) ? row.role : "member";
-  if (request.method === "GET") {
-    return pageOf(`Join ${row.name}?`, `${row.inviter || "Its owner"} invited you, ${user.email}, as ${article(role)}.`, 200, {
-      points: [
-        "You and your own AI see and change its documents, apps, email and data.",
-        role === "admin" ? "As an admin also its settings, domains, social accounts and members." : "Settings, members and money stay with its admins and owner.",
-        "Its owner pays for it. Joining is free."
-      ],
-      button: { label: `Join ${row.name}`, action: url.pathname }
-    });
+  return proceed({ id: session.user.id, email: String(session.user.email || ""), name: session.user.name ?? null }, request.method === "POST" && intent === "", "google");
+
+  /** Signed in: the invite's own page for this user. act: the Join button
+   *  (a POST without an intent), or the emailed link's button. */
+  async function proceed(user: { id: string; email: string; name: string | null }, act: boolean, signIn: "google" | "email-link"): Promise<Response> {
+    const r = row!;
+    const mine = await roleOf(env.DB, r.company_id, user.id);
+    if (r.accepted_at) return r.accepted_by === user.id && mine ? pageOf(`You're in ${r.name}`, connect) : pageOf("Link used", "This invite was used already.", 410);
+    const closed = shut();
+    if (closed) return closed;
+    // Signed in as someone else: the "Sign in as" button (a same-origin POST,
+    // intent=switch, never the Join button) signs out and opens Google's
+    // account chooser for the invited address, back to here; or a sign-in
+    // link emailed to the invited address
+    const switchPage = (title: string, line: string) =>
+      intent === "switch"
+        ? switchGoogleAccount(auth, request, url.pathname, r.email).then((x) => x || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
+        : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(r.email)}`, action: url.pathname, intent: "switch", also: emailMe } });
+    if (r.email.toLowerCase() !== user.email.toLowerCase()) {
+      return switchPage("Another account", `This invite is for ${mask(r.email)}. You're signed in as ${user.email}.`);
+    }
+    // Google (or the emailed link) says the address is theirs (Better Auth's emailVerified)
+    const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => "error" as const);
+    if (verified === "error") return pageOf("Try again", "Something went wrong on our side. Try again in a minute.", 503);
+    if (!verified?.v) return switchPage("Email not verified", `Your sign-in doesn't prove ${user.email} is yours.`);
+    // An owner invite: the handover, only while its inviter is still the owner
+    if (r.role === "owner") {
+      if (mine === "owner") return pageOf(`${r.name} is yours`, connect);
+      if ((await roleOf(env.DB, r.company_id, r.invited_by)) !== "owner") return pageOf("Invite withdrawn", "Whoever invited you no longer owns this company. Ask for a new invite.", 410);
+      return handoverPage(request, env, ctx, url, {
+        companyId: r.company_id,
+        name: r.name,
+        from: r.inviter || "the owner",
+        user,
+        complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now(), pricingV3On(env)),
+        detail: { invite: true }
+      });
+    }
+    if (mine) return pageOf(`You're in ${r.name}`, `As ${article(mine)}. ${connect}`);
+    const inviterRole = await roleOf(env.DB, r.company_id, r.invited_by);
+    // An admin invite stays valid only while its inviter is the owner
+    if (!atLeast(inviterRole, "admin") || (r.role === "admin" && inviterRole !== "owner")) return pageOf("Invite withdrawn", "Whoever invited you no longer manages this company. Ask for a new invite.", 410);
+    const role = isMemberRole(r.role) ? r.role : "member";
+    if (!act) {
+      return pageOf(`Join ${r.name}?`, `${r.inviter || "Its owner"} invited you, ${user.email}, as ${article(role)}.`, 200, {
+        points: [
+          "You and your own AI see and change its documents, apps, email and data.",
+          role === "admin" ? "As an admin also its settings, domains, social accounts and members." : "Settings, members and money stay with its admins and owner.",
+          "Its owner pays for it. Joining is free."
+        ],
+        button: { label: `Join ${r.name}`, action: url.pathname }
+      });
+    }
+    if (!(await acceptInvite(env.DB, hash, user))) {
+      const again = await read();
+      if (again?.accepted_by === user.id) return pageOf(`You're in ${r.name}`, connect);
+      return pageOf("Can't join", `${r.name} is full (${MEMBERS_MAX} people besides the owner), or the invite changed. Ask for a new one.`, 409);
+    }
+    ctx.waitUntil(teamNote(env, r.company_id, `${user.email} joined as ${article(role)} (invited by ${r.inviter || "the owner"}).`));
+    ctx.waitUntil(
+      recordAudit(env.DB, { companyId: r.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role, invitedBy: r.inviter || null, signIn }) })
+    );
+    // Signed in by the emailed link: connecting their AI signs in again, so in this browser
+    return pageOf(`You're in ${r.name}`, signIn === "email-link" ? `${connect} Do it in this browser: you're signed in here.` : connect);
   }
-  if (!(await acceptInvite(env.DB, hash, user))) {
-    const again = await read();
-    if (again?.accepted_by === user.id) return pageOf(`You're in ${row.name}`, connect);
-    return pageOf("Can't join", `${row.name} is full (${MEMBERS_MAX} people besides the owner), or the invite changed. Ask for a new one.`, 409);
-  }
-  ctx.waitUntil(teamNote(env, row.company_id, `${user.email} joined as ${article(role)} (invited by ${row.inviter || "the owner"}).`));
-  ctx.waitUntil(recordAudit(env.DB, { companyId: row.company_id, kind: "user", actorId: user.id, label: user.email, via: "link", action: "invite.accept", detail: JSON.stringify({ role, invitedBy: row.inviter || null }) }));
-  return pageOf(`You're in ${row.name}`, connect);
 }
+
+/** "Email me a sign-in link" on an open invite's page: a sign-in link to
+ *  the invited address, never another (EMAIL_LINKS_PER_INVITE_DAY). The
+ *  page says the same whether that address has an account or not. */
+async function emailSignInLink(env: Env, url: URL, token: string, row: { id: string; company_id: string; email: string; role: string; name: string }): Promise<Response> {
+  const to = mask(row.email);
+  const google = { label: "Sign in with Google", action: url.pathname, intent: "google" };
+  if (!(await reserveDailyLimit(env.DB, `invite_email_link:${row.id}`, EMAIL_LINKS_PER_INVITE_DAY))) {
+    return pageOf("Check your email", `We sent ${to} sign-in links today already: use the newest one, or try again tomorrow.`, 429, { button: google });
+  }
+  let minted = "";
+  await emailLinkAuth(env, url, (t) => (minted = t))
+    .api.signInMagicLink({ body: { email: row.email }, headers: new Headers() })
+    .catch((e) => console.log("invite email link not made", String((e as Error)?.message || e).slice(0, 120)));
+  // The link on the brand's own site (authBaseURL: a fixed host, never the request's)
+  const link = minted ? `${authBaseURL(env, url).baseURL}${INVITE_PATH}${token}?link=${minted}` : "";
+  const sent =
+    !!link &&
+    (await sendMail(env.RESEND_API_KEY, {
+      to: row.email,
+      subject: `Your sign-in link for ${row.name}`,
+      text: [
+        "Hi,",
+        "",
+        `Sign in as ${row.email} to ${row.role === "owner" ? "take over" : "join"} ${row.name} on OpenPolsia:`,
+        link,
+        "",
+        `The link works ${EMAIL_LINK_MINUTES} minutes, once. Didn't ask for it? Ignore this email.`,
+        "",
+        "OpenPolsia"
+      ].join("\n"),
+      brand: await companyBrand(env.DB, row.company_id)
+    }).catch(() => false));
+  if (!sent) return pageOf("Not sent", "The email didn't go out. Try again in a minute, or sign in with Google.", 503, { button: google });
+  return pageOf("Check your email", `We sent a sign-in link to ${to}. It works ${EMAIL_LINK_MINUTES} minutes, once.`);
+}
+
+/** An emailed sign-in link, used up: the user it signed in (that email's
+ *  account, or a new one) and the session's cookies. Null: unknown, used
+ *  or expired. */
+async function signInWithEmailLink(env: Env, url: URL, request: Request, link: string): Promise<{ user: { id: string; email: string; name: string | null }; cookies: string[] } | null> {
+  const r = await emailLinkAuth(env, url, () => {})
+    .api.magicLinkVerify({ query: { token: link }, headers: request.headers, returnHeaders: true })
+    .catch(() => null);
+  const u = r?.response && "user" in r.response ? r.response.user : null;
+  if (!u?.id || !u.email) return null;
+  return { user: { id: u.id, email: String(u.email), name: u.name || null }, cookies: r!.headers.getSetCookie() };
+}
+
 
 /** GET and POST /transfer/<token> (the POST: same-origin only, worker.ts). */
 export async function handleTransferLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {

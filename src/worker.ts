@@ -2,7 +2,7 @@ import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, googleSignInRedirect, pruneSessions, signOutResponse, type Auth } from "./platform/auth";
+import { createAuth, googleSignInRedirect, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
@@ -297,6 +297,8 @@ const worker = {
       ctx.waitUntil(pruneAccountLinks(env).catch((e) => console.log("account link prune failed", String(e).slice(0, 120))));
       // Sign-in sessions a week past their end (auth.ts)
       ctx.waitUntil(pruneSessions(env.DB).catch((e) => console.log("session prune failed", String(e).slice(0, 120))));
+      // ... and emailed sign-in links and sign-in states a day past theirs
+      ctx.waitUntil(pruneVerifications(env.DB).catch((e) => console.log("verification prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
       // ... and email domains (mail-domain.ts), and old inbound webhook ids
