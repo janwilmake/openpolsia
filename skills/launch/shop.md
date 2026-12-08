@@ -126,7 +126,7 @@ export async function sendEmail(env, mail, key) {
     body: JSON.stringify({ from: config.from, ...mail })
   });
   if (!res.ok) console.error("email failed", key, res.status, (await res.text()).slice(0, 200));
-  return res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429); // a refused address won't change
+  return res.ok || res.status === 422; // 422: the address is refused for good (suppressed, invalid)
 }
 
 // The visitor: a salted hash of the address (an IPv6 address by its /64)

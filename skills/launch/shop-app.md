@@ -5,11 +5,8 @@ The shop's main file (shop.md has the steps and the other three). Copy it exactl
 ## apps/shop/index.js
 
 ```js
-// The shop: the catalogue (/), POST /checkout
-// (quantities only; prices from config.js; stock held),
-// Stripe Checkout, the webhook and /thanks
-// (the order, the buyer's and the founder's email, once), and /admin for
-// config.admins (mark shipped with a tracking link, cancel).
+// The shop: the catalogue, checkout (prices from config.js, stock held),
+// the webhook and /thanks (the order and its emails, once), and /admin.
 import { DurableObject } from "cloudflare:workers";
 import { serveFiles, handleAuth, getUser } from "./__openpolsia.js";
 import config from "./config.js";
@@ -90,7 +87,7 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
     const id = hex(crypto.getRandomValues(new Uint8Array(12)));
     const now = Date.now();
     const open = this.sql.exec("SELECT COUNT(DISTINCT cart.id) AS n FROM cart JOIN reserved ON reserved.cart = cart.id WHERE cart.visitor = ? AND reserved.until > ?", visitor, now).toArray()[0].n;
-    if (open >= OPEN_PER_VISITOR) return page(config.shop, '<p>You have checkouts open. Finish one, or go back from it to the shop, then order again.</p><p><a href="/">Back</a></p>', 429);
+    if (open >= OPEN_PER_VISITOR) return page(config.shop, '<p>You have checkouts open. Finish one, go back from it to the shop, or wait 40 minutes.</p><p><a href="/">Back</a></p>', 429);
     const subtotal = items.reduce((s, i) => s + i.amount * i.qty, 0);
     // Hold the stock in one transaction, so two buyers never get the last piece
     const short = this.ctx.storage.transactionSync(() => {
@@ -141,7 +138,7 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 
   async release(cartId) {
     const cart = /^[0-9a-f]{24}$/.test(cartId) && this.sql.exec("SELECT session_id FROM cart WHERE id = ? AND session_id IS NOT NULL", cartId).toArray()[0];
-    if (!cart || !this.sql.exec("SELECT 1 FROM reserved WHERE cart = ? AND until IS NOT NULL", cartId).toArray().length) return;
+    if (!cart || !this.sql.exec("SELECT 1 FROM reserved WHERE cart = ? AND until > ?", cartId, Date.now()).toArray().length) return;
     const s = await stripe(this.env, "POST", `/v1/checkout/sessions/${cart.session_id}/expire`, {});
     if (s.status === "expired") this.sql.exec("DELETE FROM reserved WHERE cart = ? AND until IS NOT NULL", cartId);
   }
@@ -212,6 +209,7 @@ CREATE TABLE IF NOT EXISTS shop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
       if (paid) this.sql.exec("UPDATE orders SET status = 'paid', paid_at = ? WHERE cart = ? AND status = 'awaiting'", now, cart.id);
       return true;
     });
+    if (!go && paid) console.error("paid after it was cancelled: refund it", cart.id);
     return go && paid ? this.emails(order()) : true;
   }
 
