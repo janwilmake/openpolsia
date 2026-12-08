@@ -16,6 +16,7 @@ const TESTS = {
   "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   "app-auth": ["app-auth-test"], // Sign in with Google for apps: the broker, Google mocked, the token at the gateway, the helper end to end, email links
+  "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],

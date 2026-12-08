@@ -17,6 +17,7 @@
     "check:app-edge": "node scripts/check.mjs app-edge",
     "check:app-host": "node scripts/check.mjs app-host",
     "check:app-scripts": "node scripts/check.mjs app-scripts",
+    "check:app-build": "node scripts/check.mjs app-build",
     "check:app-platform": "node scripts/check.mjs app-platform",
     "check:admin": "node scripts/check.mjs admin",
     "check:app-auth": "node scripts/check.mjs app-auth",
@@ -62,6 +63,7 @@
     "kysely": "^0.28.14",
     "kysely-d1": "^0.4.0",
     "stripe": "^20.4.1",
+    "sucrase": "3.35.1",
     "tldts": "7.5.4",
     "wrangler": "^4.163.0"
   },

@@ -1,8 +1,9 @@
 // Apps from any folder. The AI writes files under apps/<name>/ (documents),
 // deploys them as a preview, tests the preview and puts it live (promote).
 // The founder doesn't have to approve: the AI asks first for big changes.
-// An app is either static (index.html and friends) or a worker (index.js, a
-// plain ES module run in its own sandbox through the Worker Loader; trial
+// An app is either static (index.html and friends) or a worker (index.js or
+// index.ts, ES modules, TypeScript and npm packages built at deploy by
+// app-build.ts, run in its own sandbox through the Worker Loader; trial
 // and paid companies only). A worker's exported Durable Object classes run
 // as real Durable Objects, each on its own AppHost (app-host.ts): class App
 // "main" gets the app's requests, env.OBJECTS.<Class>.get(name) reaches the
@@ -223,6 +224,7 @@ import {
   readOnlyQueryError,
   isServerModule,
   APP_SETTINGS_FILE,
+  isPrivateFile,
   syncHash
 } from "./app-runtime";
 import {
@@ -271,6 +273,7 @@ import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
+import { ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport } from "./app-build";
 import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -842,24 +845,6 @@ function mb(n: number): string {
   return n >= 1024 * 1024 * 1024 ? `${Math.round((n / 1024 / 1024 / 1024) * 10) / 10} GB` : `${Math.round(n / 1024 / 1024)} MB`;
 }
 
-/** The module specifiers a JavaScript file imports (static, export ... from,
- *  and, with `dynamic`, import("...") with a string). */
-function importSpecifiers(src: string, dynamic = true): string[] {
-  const out: string[] = [];
-  const re = /(?:^|[;\s}])import\s*(?:[\w*{}\s,$]+\s*from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\bexport\s*(?:\*|\{[^}]*\})\s*from\s*["']([^"']+)["']/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) {
-    const spec = m[1] || (dynamic ? m[2] : undefined) || m[3];
-    if (spec) out.push(spec);
-  }
-  return out;
-}
-
-/** A specifier that points at a file of the app itself: relative ("./x.js",
- *  "../x.js") or from the app folder's root ("/node/buffer.mjs", the way
- *  esm.sh bundles import their helpers). */
-const isAppFileImport = (spec: string) => /^\.\.?\//.test(spec) || /^\/[^/]/.test(spec);
-
 /** Imports a worker app may use: files of its own folder and cloudflare:* modules. */
 export function badImports(src: string): string[] {
   return importSpecifiers(src).filter((spec) => !isAppFileImport(spec) && !spec.startsWith("cloudflare:"));
@@ -1036,6 +1021,19 @@ function mapStrings(v: unknown, f: (s: string) => string): unknown {
   if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [f(k), mapStrings(x, f)]));
   return v;
+}
+
+/** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
+ *  the npm packages at their exact versions. */
+function buildNote(entry: string, b: Extract<Awaited<ReturnType<typeof buildApp>>, { built: true }>): Record<string, unknown> {
+  return {
+    entry,
+    ...(b.typescript ? { typescript: `${b.typescript} file${b.typescript === 1 ? "" : "s"}, types stripped (no type check)` } : {}),
+    ...(b.packages.length
+      ? { npm: b.packages.map((p) => `${p.name}@${p.version}`), npmSize: `${b.npmModules} modules, ${Math.max(1, Math.round(b.npmBytes / 1024))} KB (esm.sh builds, stored with this version)` }
+      : {}),
+    ...(b.notes.length ? { warnings: b.notes } : {})
+  };
 }
 
 /** index.js exports class App (requests then go to that Durable Object). */
@@ -2317,10 +2315,15 @@ export class CompanyApps {
       return { error: `The app is ${Math.round(bytes / 1024)} KB; the limit is ${maxBytes / 1024 / 1024} MB. Largest files: ${big.join(", ")}.` };
     }
 
-    const kind: "static" | "worker" | null = byPath.has("index.js") ? "worker" : byPath.has("index.html") ? "static" : null;
+    // The entry of a worker app: index.js, index.ts, wrangler's or
+    // package.json's "main" (app-build.ts)
+    const found = findEntry(byPath);
+    if (found && "error" in found) return { error: `${prefix}${found.error}` };
+    const entry = found?.entry || null;
+    const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") ? "static" : null;
     if (!kind) {
       return {
-        error: `${prefix} has no index.js (worker app) or index.html (static app). Files found: ${files.slice(0, 10).map((f) => f.path).join(", ")}.`
+        error: `${prefix} has no index.js or index.ts (worker app; or "main" in wrangler.toml) or index.html (static app). Files found: ${files.slice(0, 10).map((f) => f.path).join(", ")}.`
       };
     }
     // The settings file: which secrets the app gets (they must exist), and
@@ -2376,59 +2379,72 @@ export class CompanyApps {
       }
     }
     let hasAppClass = false;
+    // TypeScript and npm packages: modules stored with the version
+    let build: Awaited<ReturnType<typeof buildApp>> | null = null;
     if (kind === "worker") {
       if (tier !== "paid") {
         // Which paywall (paywall.ts): what the app needs the plan for
-        const code = byPath.get("index.js") || "";
+        const code = byPath.get(entry!) || "";
         const feature = appStripe ? "payments" : /\bclass\s+App\b/.test(code) ? "database" : appCrons.length ? "crons" : "server_code";
         return paywallError(
           feature,
           "On the free plan, make it a static app (index.html, without index.js): a form that posts to /signup still saves sign-ups (the signup-form recipe)."
         );
       }
-      const ts = files.filter((f) => /\.(ts|tsx|jsx|cjs)$/i.test(f.path)).map((f) => f.path);
-      if (ts.length) return { error: `Only plain JavaScript ES modules (.js) run, without a build step. Rewrite or remove: ${ts.join(", ")}.` };
-      for (const f of files) {
-        if (!/\.m?js$/i.test(f.path)) continue;
-        const bad = badImports(f.content);
-        if (bad.length) {
+      const cjs = files.filter((f) => /\.cjs$/i.test(f.path)).map((f) => f.path);
+      if (cjs.length) return { error: `CommonJS files (.cjs) don't run: apps are ES modules (import/export). Rewrite or remove: ${cjs.join(", ")}.` };
+      build = await buildApp(files, entry!);
+      if ("error" in build) return { error: build.error };
+      if (!build.built) {
+        // Plain index.js: the checks as before the build step
+        for (const f of files) {
+          if (!/\.m?js$/i.test(f.path)) continue;
+          const bad = badImports(f.content);
+          if (bad.length) {
+            return {
+              error: `${f.path} imports ${bad.map((b) => `"${b}"`).join(", ")}. Import files of the app folder ("./other.js", "/lib/x.js"), "./${RUNTIME_MODULE}", "cloudflare:workers", or an npm package listed in package.json ("dependencies").`
+            };
+          }
+        }
+        const missing = missingImports(files);
+        if (missing.length) {
+          const list = missing.slice(0, 5).map((x) => `${x.file} imports "${x.spec}" (${prefix}${x.path})`);
           return {
-            error: `${f.path} imports ${bad.map((b) => `"${b}"`).join(", ")}. Apps can't install npm packages: import only files of the app folder ("./other.js", "/lib/x.js"), "./${RUNTIME_MODULE}" or "cloudflare:workers". For a library, save its esm.sh bundle (an exact version) in the app folder and import that file.`
+            error: `Missing files: ${list.join("; ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}. Save each at that path (an esm.sh helper such as "/node/buffer.mjs": curl -sS https://esm.sh/node/buffer.mjs -o /docs/${prefix}node/buffer.mjs), then deploy again.`
           };
         }
       }
-      const missing = missingImports(files);
-      if (missing.length) {
-        const list = missing.slice(0, 5).map((x) => `${x.file} imports "${x.spec}" (${prefix}${x.path})`);
-        return {
-          error: `Missing files: ${list.join("; ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}. Save each at that path (an esm.sh helper such as "/node/buffer.mjs": curl -sS https://esm.sh/node/buffer.mjs -o /docs/${prefix}node/buffer.mjs), then deploy again.`
-        };
-      }
       for (const f of files) {
-        if (!/\.json$/i.test(f.path)) continue;
+        if (!/\.json$/i.test(f.path) || f.path === "package-lock.json" || /^(tsconfig|jsconfig|wrangler)\.jsonc?$/.test(f.path)) continue;
         try {
           JSON.parse(f.content);
         } catch {
           return { error: `${f.path} is not valid JSON.` };
         }
       }
-      const mainModule = byPath.get("index.js") || "";
+      const mainModule = build.built ? build.entrySource : byPath.get("index.js") || "";
       hasAppClass = exportsAppClass(mainModule);
       if (!hasAppClass && !/\bexport\s+default\b/.test(mainModule)) {
         return {
-          error: "index.js must have `export default { async fetch(request) { ... } }`, or `export class App extends DurableObject { ... }` (import { DurableObject } from \"cloudflare:workers\") for an app with a database."
+          error: `${entry} must have \`export default { async fetch(request) { ... } }\` (a Hono app: \`export default app\`), or \`export class App extends DurableObject { ... }\` (import { DurableObject } from "cloudflare:workers") for an app with a database.`
         };
       }
       // Crons need a handler (a static check of the code; a run without one
       // also fails with a clear error)
-      if (appCrons.length && !hasScheduledHandler(files.filter((f) => isServerModule(f.path, f.content)))) {
+      const serverCode = build.built ? [...files.filter((f) => isServerModule(f.path, f.content)), ...build.appModules] : files.filter((f) => isServerModule(f.path, f.content));
+      if (appCrons.length && !hasScheduledHandler(serverCode)) {
         return {
           error: `${prefix}${APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
         };
       }
     }
+    // The built modules are stored with the version's files (their paths
+    // start with __openpolsia/, which no app file can); they count toward
+    // its hash, not toward its files and size
+    const built = build && build.built ? build : null;
+    const stored = built ? [...files, ...built.modules] : files;
 
-    const hash = await hashFiles(files);
+    const hash = await hashFiles(stored);
     const current = existing ? this.version(existing.preview_version) : undefined;
     const token = existing?.preview_token || newPreviewToken();
     const previewUrl = this.address(name, slug, "preview", token);
@@ -2471,7 +2487,7 @@ export class CompanyApps {
       JSON.stringify(sizes),
       now
     );
-    for (const f of files) this.sql.exec("INSERT INTO app_file (version_id, path, content) VALUES (?, ?, ?)", id, f.path, f.content);
+    for (const f of stored) this.sql.exec("INSERT INTO app_file (version_id, path, content) VALUES (?, ?, ?)", id, f.path, f.content);
     // Re-read the app row: another deploy may have created it meanwhile
     if (this.app(name)) {
       this.sql.exec(
@@ -2517,6 +2533,7 @@ export class CompanyApps {
       name,
       kind,
       database: hasAppClass,
+      ...(built ? { build: buildNote(entry!, built) } : {}),
       ...scriptsNote(scripts),
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
@@ -3020,18 +3037,22 @@ export class CompanyApps {
 
   /** Per version (versions never change): its file paths, server modules
    *  and exported classes. Keyed by where the files are (filesId). */
-  private versionMeta = new Map<string, { files: string[]; serverModules: string[]; classes: string[] }>();
+  private versionMeta = new Map<string, { files: string[]; serverModules: string[]; classes: string[]; entry: string }>();
 
-  private metaOf(v: VersionRow): { files: string[]; serverModules: string[]; classes: string[] } {
+  private metaOf(v: VersionRow): { files: string[]; serverModules: string[]; classes: string[]; entry: string } {
     const filesId = v.source_version || v.id;
     let m = this.versionMeta.get(filesId);
     if (!m) {
+      // The modules of npm packages (app-build.ts) aren't read here
       const rows = [...this.sql.exec(
-        "SELECT path, CASE WHEN path LIKE '%.js' OR path LIKE '%.mjs' THEN content END AS content FROM app_file WHERE version_id = ? ORDER BY path",
+        "SELECT path, CASE WHEN (path LIKE '%.js' OR path LIKE '%.mjs') AND substr(path, 1, 17) != '__openpolsia/npm/' THEN content END AS content FROM app_file WHERE version_id = ? ORDER BY path",
         filesId
       )] as { path: string; content: string | null }[];
-      const index = rows.find((r) => r.path === "index.js")?.content || "";
+      // The entry: index.js, or the built one (TypeScript, npm imports)
+      const entry = rows.some((r) => r.path === ENTRY_MODULE) ? ENTRY_MODULE : "index.js";
+      const index = rows.find((r) => r.path === entry)?.content || "";
       m = {
+        entry,
         files: rows.map((r) => r.path),
         serverModules: rows.filter((r) => r.content !== null && isServerModule(r.path, r.content)).map((r) => r.path),
         // A worker's exported classes: its Durable Object classes (App
@@ -3047,7 +3068,7 @@ export class CompanyApps {
   /** The content of one file of a version (by where its files are). The
    *  settings file is never handed out. */
   private fileContent(filesId: string, path: string): string | null {
-    if (path === APP_SETTINGS_FILE) return null;
+    if (isPrivateFile(path)) return null;
     const row = [...this.sql.exec("SELECT content FROM app_file WHERE version_id = ? AND path = ?", filesId, path)][0] as { content: string } | undefined;
     return row ? row.content : null;
   }
@@ -3081,8 +3102,16 @@ export class CompanyApps {
     const modules: AppWorkerCode["modules"] = {};
     for (const f of files) {
       if (/\.m?js$/i.test(f.path)) modules[f.path] = { js: f.content };
-      else if (/\.json$/i.test(f.path)) modules[f.path] = { json: JSON.parse(f.content) };
-      else modules[f.path] = { text: f.content };
+      // TypeScript sources run as their built modules (app-build.ts); a
+      // JSON file that doesn't parse (tsconfig.json with comments) isn't one
+      else if (/\.(m?ts|tsx|jsx)$/i.test(f.path)) continue;
+      else if (/\.json$/i.test(f.path)) {
+        try {
+          modules[f.path] = { json: JSON.parse(f.content) };
+        } catch {
+          modules[f.path] = { text: f.content };
+        }
+      } else modules[f.path] = { text: f.content };
     }
     // The helper module (serveFiles, handleSignup), only when imported
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
@@ -3092,7 +3121,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: this.metaOf(v).classes, appClass: !!v.has_app_class, scriptPath: script?.path }) };
+    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: this.metaOf(v).classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: this.metaOf(v).entry }) };
     if (script) modules[script.path] = { js: script.source };
     const wanted = this.secretsOf(v);
     const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
@@ -5028,7 +5057,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     deployApp: tool({
       description:
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
-        "index.js makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; plain ES module, no npm, no TypeScript; export default {fetch} or, for a database, export class App extends DurableObject), " +
+        "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript with types stripped, npm packages listed in package.json, installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
