@@ -507,7 +507,11 @@ export function whoamiTool(ctx: ToolContext) {
         stage,
         ...(client ? { livePaymentsInNameOf: client.verified ? `${client.email} (verified with Stripe through our link)` : `${client.email} (Stripe's link sent, not done yet: stripeStatus)` } : {}),
         ...(needCard.length
-          ? { domainRenewals: `No card is saved for the renewal of ${needCard.join(", ")} (came with the company or moved in): add one on the domains page (checkDomain with the name says by when), or auto-renew turns off then.` }
+          ? {
+              domainRenewals: v3
+                ? `${needCard.join(", ")} (came with the company or moved in) renew from the owner's usage wallet 35 days before they end, no card per domain: the wallet needs the money then (credit, or a card with auto-recharge); checkDomain with the name says the date.`
+                : `No card is saved for the renewal of ${needCard.join(", ")} (came with the company or moved in): add one on the domains page (checkDomain with the name says by when), or auto-renew turns off then.`
+            }
           : {}),
         nextSkill: nextSkill(stage),
         ...(weekly
