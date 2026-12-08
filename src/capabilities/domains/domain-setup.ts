@@ -500,10 +500,13 @@ export async function switchMoves(env: Env, companyId: string, names: string[]):
     }
   }
   if (pending.length) console.log("domain move: not active yet after the switch", pending.length);
+  // One live email for the moved addresses (emailLive)
+  const moved: DomainRow[] = [];
   for (const n of names) {
     const row = await getRow(env.DB, n);
-    if (row && row.company_id === companyId) await maybeEmailLive(env, row);
+    if (row && row.company_id === companyId) moved.push(row);
   }
+  await emailLive(env, moved).catch((e) => console.log("live email failed", String(e).slice(0, 120)));
 }
 
 /** Remove a bare domain at Cloudflare and in D1 (force: even when Cloudflare fails). */
@@ -1039,25 +1042,27 @@ async function emailOnce(
   if (!claimed) return false;
   let sent = false;
   try {
-    const f = await founderOf(env.DB, row.company_id);
-    if (!f?.email) console.log("domain email skipped: no address");
-    // (an address nothing reaches, e.g. an eval account's: no slot of the daily cap)
-    else if (undeliverable(f.email)) console.log("domain email skipped: undeliverable address");
-    else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
-    else {
-      const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
-      sent = await sendPlatformEmail(
-        env.RESEND_API_KEY,
-        { to: f.email, subject, text: body(first, f.company_name), brand: await companyBrand(env.DB, row.company_id) },
-        `domain-${column}-${row.hostname}-${row.created_at}`
-      );
-    }
+    sent = await emailFounder(env, row.company_id, subject, body, `domain-${column}-${row.hostname}-${row.created_at}`);
   } finally {
     if (!sent) {
       await env.DB.prepare(`UPDATE custom_domain SET ${column} = NULL WHERE hostname = ? AND ${column} = ?`).bind(row.hostname, at).run();
     }
   }
   return sent;
+}
+
+/** One platform email to the company's founder (counts against the daily cap). */
+async function emailFounder(env: Env, companyId: string, subject: string, body: (name: string, company: string) => string, key: string): Promise<boolean> {
+  const f = await founderOf(env.DB, companyId);
+  if (!f?.email) console.log("domain email skipped: no address");
+  // (an address nothing reaches, e.g. an eval account's: no slot of the daily cap)
+  else if (undeliverable(f.email)) console.log("domain email skipped: undeliverable address");
+  else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
+  else {
+    const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+    return !!(await sendPlatformEmail(env.RESEND_API_KEY, { to: f.email, subject, text: body(first, f.company_name), brand: await companyBrand(env.DB, companyId) }, key));
+  }
+  return false;
 }
 
 /** The domain page of the row's app (steps, live checks, Connect with Cloudflare). */
@@ -1078,50 +1083,199 @@ export async function underOwnLiveWildcard(db: D1Database, row: Pick<DomainRow, 
   return (await companyWildcards(db, row.company_id)).some((w) => wildcardLive(w) && host.endsWith("." + w.zone) && host !== "www." + w.zone);
 }
 
-/** "Your domain is live" (once, for domains that went live recently; none
- *  under the company's live "*": underOwnLiveWildcard). */
-export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
-  if (!isLive(row) || !row.active_at || row.live_emailed_at) return;
-  if (Date.now() - Date.parse(row.active_at) > LIVE_EMAIL_WINDOW_MS) return;
-  // Bought here less than a day ago: it would go to Spam (NEW_DOMAIN_QUIET_MS);
-  // the cron (justLive, within LIVE_EMAIL_WINDOW_MS) sends it later
+/** A www address that went live before its bare domain (same company, still
+ *  pending) waits this long at most for the bare domain's email, which then
+ *  names both; after that the cron's last passes inside LIVE_EMAIL_WINDOW_MS
+ *  send it alone. */
+const WWW_WAITS_MS = LIVE_EMAIL_WINDOW_MS - 3600_000;
+
+/** Could get its "is live" email now: live, not told yet, live for less than
+ *  LIVE_EMAIL_WINDOW_MS, and not bought here less than a day ago (it would go
+ *  to Spam: NEW_DOMAIN_QUIET_MS; the cron, justLive, sends it later). */
+async function liveEmailDue(env: Env, row: DomainRow): Promise<boolean> {
+  if (!isLive(row) || !row.active_at || row.live_emailed_at) return false;
+  if (Date.now() - Date.parse(row.active_at) > LIVE_EMAIL_WINDOW_MS) return false;
   if (row.zone) {
     const fresh = await env.DB.prepare(`SELECT 1 AS x FROM custom_domain d WHERE d.hostname = ?2 AND ${FRESHLY_BOUGHT_SQL}`)
       .bind(new Date(Date.now() - NEW_DOMAIN_QUIET_MS).toISOString(), row.hostname)
       .first()
       .catch(() => null);
-    if (fresh) return;
+    if (fresh) return false;
   }
-  const preview = envOf(row) === "preview";
-  // The live app's pages, offered to search engines on this domain now
-  // (promote didn't while the domain wasn't live: apps.ts ownDomainLive)
-  if (!preview && env.COMPANY_DO) {
-    try {
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.company_id)) as unknown as { appDomainLive(app: string): Promise<number> };
-      await stub.appDomainLive(row.app_name || MAIN_APP);
-    } catch (e) {
-      console.log("indexnow on live domain failed", String(e).slice(0, 120));
+  return true;
+}
+
+/** Told without an email of its own (no live email is tried again for it). */
+async function markLiveEmailed(db: D1Database, hostname: string): Promise<void> {
+  await db.prepare(`UPDATE custom_domain SET live_emailed_at = ? WHERE hostname = ? AND live_emailed_at IS NULL`).bind(new Date().toISOString(), hostname).run();
+}
+
+/** The live app's pages, offered to search engines on this domain now
+ *  (promote didn't while the domain wasn't live: apps.ts ownDomainLive). */
+async function offerToSearchEngines(env: Env, row: DomainRow): Promise<void> {
+  if (envOf(row) === "preview" || !env.COMPANY_DO) return;
+  try {
+    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.company_id)) as unknown as { appDomainLive(app: string): Promise<number> };
+    await stub.appDomainLive(row.app_name || MAIN_APP);
+  } catch (e) {
+    console.log("indexnow on live domain failed", String(e).slice(0, 120));
+  }
+}
+
+/** The addresses one due row is told under, the main one first: a domain
+ *  with its live www.<domain> of the same company (any app), or
+ *  www.<domain> with its bare domain once that is due too. null: nothing to
+ *  send now (www.<domain> waits for its pending bare domain, or is marked
+ *  because the bare domain's email went already). */
+async function liveEntry(env: Env, row: DomainRow): Promise<DomainRow[] | null> {
+  const host = row.hostname.toLowerCase();
+  if (host.startsWith("www.")) {
+    const bare = await getRow(env.DB, host.slice(4));
+    if (bare && bare.company_id === row.company_id) {
+      if (bare.live_emailed_at) {
+        await offerToSearchEngines(env, row);
+        await markLiveEmailed(env.DB, row.hostname);
+        return null;
+      }
+      if (isLive(bare)) {
+        if (await liveEmailDue(env, bare)) return [bare, row];
+      } else if (Date.now() - Date.parse(row.active_at!) < WWW_WAITS_MS) return null;
+    }
+    return [row];
+  }
+  const www = await getRow(env.DB, "www." + host);
+  return www && www.company_id === row.company_id && isLive(www) ? [row, www] : [row];
+}
+
+/** How an address is named in an email that lists several. */
+function appLabel(row: DomainRow): string {
+  const app = row.app_name || MAIN_APP;
+  const name = app === MAIN_APP ? "the website" : `the ${app} app`;
+  return envOf(row) === "preview" ? `${name}'s preview` : name;
+}
+
+/** The "is live" email for a company's entries (each: liveEntry's addresses). */
+function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: string, company: string) => string } {
+  if (entries.length === 1) {
+    const [main, ...more] = entries[0];
+    const preview = envOf(main) === "preview";
+    return {
+      subject: `${main.hostname} is live`,
+      body: (name, company) =>
+        [
+          `Hi ${name},`,
+          "",
+          preview ? `Your preview address for ${company} works now:` : `Good news: ${company} is now live on your own domain:`,
+          ...entries[0].map((r) => `https://${r.hostname}`),
+          "",
+          preview
+            ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.app now opens this address too."
+            : `${more.length ? "Both work. Share either one" : "Share that address"} from now on. Your openpolsia.app address now sends visitors there, so old links keep working.`,
+          "",
+          "OpenPolsia",
+        ].join("\n"),
+    };
+  }
+  const rows = entries.flat();
+  const production = rows.some((r) => envOf(r) !== "preview");
+  const preview = rows.some((r) => envOf(r) === "preview");
+  return {
+    subject: `${entries.length} domains are live`,
+    body: (name, company) =>
+      [
+        `Hi ${name},`,
+        "",
+        `Good news: these addresses for ${company} work now:`,
+        "",
+        ...rows.map((r) => `https://${r.hostname}: ${appLabel(r)}`),
+        "",
+        ...(production ? ["Share them from now on. Your openpolsia.app addresses now send visitors there, so old links keep working."] : []),
+        ...(preview ? ["A preview address always shows the latest preview version, before you put it live."] : []),
+        "",
+        "OpenPolsia",
+      ].join("\n"),
+  };
+}
+
+/** "Your domain is live" (once, for domains that went live recently; none
+ *  under the company's live "*": underOwnLiveWildcard). A domain and its
+ *  www go in one email (liveEntry); a company's rows given together (the
+ *  cron's pass, a move) go in one email that lists them all. */
+export async function emailLive(env: Env, rows: DomainRow[]): Promise<void> {
+  const entries = new Map<string, DomainRow[]>();
+  const seen = (h: string) => [...entries.values()].some((e) => e.some((r) => r.hostname === h));
+  for (const row of rows) {
+    if (seen(row.hostname) || !(await liveEmailDue(env, row))) continue;
+    const entry = await liveEntry(env, row);
+    if (entry && !seen(entry[0].hostname)) entries.set(entry[0].hostname, entry);
+  }
+  const byCompany = new Map<string, DomainRow[][]>();
+  for (const entry of entries.values()) {
+    const kept: DomainRow[] = [];
+    for (const r of entry) {
+      if (r.live_emailed_at) {
+        kept.push(r); // its own email went already: named again with its domain
+        continue;
+      }
+      await offerToSearchEngines(env, r);
+      // Under the company's live "*": no email, but marked, so the cron doesn't try again
+      if (await underOwnLiveWildcard(env.DB, r).catch(() => false)) await markLiveEmailed(env.DB, r.hostname);
+      else kept.push(r);
+    }
+    if (!kept.some((r) => !r.live_emailed_at)) continue;
+    const company = kept[0].company_id;
+    byCompany.set(company, [...(byCompany.get(company) || []), kept]);
+  }
+  for (const [company, list] of byCompany) {
+    await emailLiveOnce(env, company, list).catch((e) => console.log("live email failed", String(e).slice(0, 120)));
+  }
+}
+
+/** One live email (liveEmail) for a company's entries. Each address is
+ *  claimed first (live_emailed_at, as emailOnce does): an entry whose first
+ *  new address another check claimed is left out, so nothing is sent twice;
+ *  all claims go back when the email isn't sent, and the cron tries again. */
+async function emailLiveOnce(env: Env, companyId: string, entries: DomainRow[][]): Promise<boolean> {
+  const at = new Date().toISOString();
+  const claim = async (r: DomainRow) =>
+    !!(await env.DB.prepare(`UPDATE custom_domain SET live_emailed_at = ? WHERE hostname = ? AND live_emailed_at IS NULL RETURNING hostname`).bind(at, r.hostname).first());
+  const claimed: string[] = [];
+  const kept: DomainRow[][] = [];
+  let sent = false;
+  try {
+    for (const entry of entries) {
+      const fresh = entry.filter((r) => !r.live_emailed_at);
+      if (!(await claim(fresh[0]))) continue;
+      claimed.push(fresh[0].hostname);
+      for (const r of fresh.slice(1)) if (await claim(r)) claimed.push(r.hostname);
+      kept.push(entry);
+    }
+    if (!kept.length) return false;
+    const { subject, body } = liveEmail(kept);
+    // One entry: the key it always had (a retry of the same email is one email)
+    const first = kept[0][0];
+    const key =
+      kept.length === 1
+        ? `domain-live_emailed_at-${first.hostname}-${first.created_at}`
+        : `domain-live-${companyId}-${await shortHash(kept.flat().map((r) => r.hostname).sort().join(","))}`;
+    sent = await emailFounder(env, companyId, subject, body, key);
+  } finally {
+    if (!sent) {
+      for (const h of claimed) await env.DB.prepare(`UPDATE custom_domain SET live_emailed_at = NULL WHERE hostname = ? AND live_emailed_at = ?`).bind(h, at).run();
     }
   }
-  // Under the company's live "*": no email, but marked, so the cron doesn't try again
-  if (await underOwnLiveWildcard(env.DB, row).catch(() => false)) {
-    await env.DB.prepare(`UPDATE custom_domain SET live_emailed_at = ? WHERE hostname = ? AND live_emailed_at IS NULL`).bind(new Date().toISOString(), row.hostname).run();
-    return;
-  }
-  await emailOnce(env, row, "live_emailed_at", `${row.hostname} is live`, (name, company) =>
-    [
-      `Hi ${name},`,
-      "",
-      preview ? `Your preview address for ${company} works now:` : `Good news: ${company} is now live on your own domain:`,
-      `https://${row.hostname}`,
-      "",
-      preview
-        ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.app now opens this address too."
-        : "Share that address from now on. Your openpolsia.app address now sends visitors there, so old links keep working.",
-      "",
-      "OpenPolsia",
-    ].join("\n")
-  ).catch((e) => console.log("live email failed", String(e).slice(0, 120)));
+  return sent;
+}
+
+async function shortHash(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The live email for one row (a founder's own check, the dashboard): sent
+ *  at once, its www folded in (emailLive). */
+export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
+  await emailLive(env, [row]).catch((e) => console.log("live email failed", String(e).slice(0, 120)));
 }
 
 async function shareUrl(env: Env, row: DomainRow): Promise<string> {
@@ -1159,16 +1313,21 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   ).all<AliasRow>();
   for (const a of orphans) await releaseAlias(env, a, true).catch((e) => console.log("orphan bare domain release failed", String(e).slice(0, 120)));
 
-  // Just went live (noticed by someone else's refresh): the email
-  // (not those still waiting for their domain to be a day old)
+  // Just went live (noticed by someone else's refresh, or below): the email,
+  // one per company for this pass (emailLive). Not those still waiting for
+  // their domain to be a day old, nor a www waiting for its bare domain.
   const { results: justLive } = await env.DB.prepare(
-    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND NOT ${FRESHLY_BOUGHT_SQL} ORDER BY active_at LIMIT 20`
+    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND NOT ${FRESHLY_BOUGHT_SQL}
+     AND NOT (d.hostname LIKE 'www.%' AND d.active_at > ?3 AND EXISTS (SELECT 1 FROM custom_domain b WHERE b.hostname = substr(d.hostname, 5)
+       AND b.company_id = d.company_id AND b.live_emailed_at IS NULL AND NOT (b.status = 'active' AND b.ssl_status = 'active')))
+     ORDER BY active_at LIMIT 100`
   )
-    .bind(new Date(now - NEW_DOMAIN_QUIET_MS).toISOString(), new Date(now - LIVE_EMAIL_WINDOW_MS).toISOString())
+    .bind(new Date(now - NEW_DOMAIN_QUIET_MS).toISOString(), new Date(now - LIVE_EMAIL_WINDOW_MS).toISOString(), new Date(now - WWW_WAITS_MS).toISOString())
     .all<DomainRow>();
-  for (const r of justLive) await maybeEmailLive(env, r);
+  const live: DomainRow[] = [...justLive];
+  const emailTheLive = () => emailLive(env, live).catch((e) => console.log("live emails failed", String(e).slice(0, 120)));
 
-  if (!cfConfigured(env)) return;
+  if (!cfConfigured(env)) return emailTheLive();
 
   // Never live yet. An inactive company's domain can't be finished, so it
   // only gets the warning and, later, the release.
@@ -1183,11 +1342,13 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   for (const row of results) {
     try {
       const { company_active, ...domain } = row;
-      await checkOne(env, domain, now, company_active === 1);
+      const went = await checkOne(env, domain, now, company_active === 1);
+      if (went) live.push(went);
     } catch (e) {
       console.log("domain check failed", String(e).slice(0, 120));
     }
   }
+  await emailTheLive();
 
   // "*" not working yet: checked again (and dropped after 14 days)
   await checkPendingWildcards(env, now).catch((e) => console.log("wildcard checks failed", String(e).slice(0, 120)));
@@ -1328,11 +1489,13 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
     });
 }
 
-async function checkOne(env: Env, row: DomainRow, now: number, companyActive: boolean) {
+/** One pending domain moved forward; the row when it went live (its email:
+ *  the pass's emailLive). */
+async function checkOne(env: Env, row: DomainRow, now: number, companyActive: boolean): Promise<DomainRow | undefined> {
   // An inactive company's domain isn't moved forward at Cloudflare (as on the dashboard)
   const fresh = companyActive ? ((await refreshDomain(env, row, true)) as DomainRow | null) : row;
   if (!fresh) return;
-  if (isLive(fresh)) return maybeEmailLive(env, fresh);
+  if (isLive(fresh)) return fresh;
   const alias = await getAlias(env.DB, fresh.hostname);
   const { row: r0, diagnosis } = await diagnoseRow(env.DB, fresh, alias, true);
   let r = r0;
@@ -1340,7 +1503,7 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
   if (companyActive && (r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
     const moved = await advanceMove(env, r, { reaches: r.move === MOVE_WAITING ? diagnosis.recordOk : undefined, seen: diagnosis.moveSeen });
     r = { ...r, ...moved, diagnosis: r.diagnosis, dns_checked_at: r.dns_checked_at } as DomainRow;
-    if (isLive(r)) return maybeEmailLive(env, r);
+    if (isLive(r)) return r;
   }
   const age = now - Date.parse(r.created_at);
   const why = diagnosisText(diagnosis);
