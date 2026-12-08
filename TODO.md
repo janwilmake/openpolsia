@@ -11,12 +11,12 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 | Network | Have | Open |
 |---|---|---|
 | Google | MCC 634-655-5786, client 615-454-2647 with billing, adapter; paused live test passed 8 Dec (again after #307) | Basic access (in review); client account per company after that |
-| Meta | the BV's portfolio "Wilmake B.V.", app "Firmkit Ads BV", system user token, ad account act_1943156289737653 (USD), Page "Firmkit", set on prod; paused live test 8 Dec: campaign and ad set made, the ad refused ("app in development mode") | switch the app "Firmkit Ads BV" to Live (Jan), then Claude reruns the paused test with the ad; Business Verification with the KvK extract and the card's verification, if not done (Jan); 2-tier + credit line later |
+| Meta | the BV's portfolio "Wilmake B.V.", app "Firmkit Ads BV", system user token, ad account act_1943156289737653 (USD), Page "Firmkit", set on prod; app Live; paused live test passed 8 Dec (campaign, ad set, ad with the Page; deleted after) | Business Verification with the KvK extract and the card's verification, if not done (Jan); 2-tier + credit line later |
 | Snapchat | org with a card, OAuth app and consent, adapter; an ad account per company; paused live test passed 8 Dec, twice (campaign and ad squad) | Public Profile allowlist (Ads Manager chat) |
 | Microsoft | account 189418403 (on hold), developer token, Entra app, adapter; API user karsens@outlook.com (Super Admin); paused live test passed 8 Dec, twice (campaign, ad group, ad) | advertiser identity verification (Jan); Aggregator role later |
 | TikTok | Business Center | developer review (waiting); then the Marketing API app and adapter (Claude) |
 
-- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay); the Meta app to Live (Jan); the BV's VAT number (Jan). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
+- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay); the BV's VAT number (Jan). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
 - [ ] **By 20 Dec**: approve [ads-terms-draft.md](research/ads-terms-draft.md) and the 30-day notice (Jan); Jan's "Before the first real euro" list in [ads-legal.md](research/ads-legal.md) (KvK activity, W–BV agreement, Stripe Tax on the BV, Snap's written OK to resell); `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
 - [ ] **By 31 Dec**: `ADS` open to every paid company, low caps for new companies; TikTok as soon as access comes.
 
