@@ -1775,6 +1775,13 @@ await test("the landing page: its text kept at approval, read hourly while it ru
   // Text hidden from visitors isn't counted (nested too); the word "hidden" in a value is just text
   assert.equal(landingText(`<p>shown</p><div style="display:none">padding <div>words</div> more</div><span hidden>more</span><p aria-hidden="true">x</p><img alt="a hidden gem"><p title="the hidden truth">kept</p>`), "shown kept");
   assert.equal(landingText(`<p>a<br hidden>b</p><script>never closed`), "a b");
+  // Turkish capitals before a script, ">" in a quoted value, a doctype, an empty comment, a paragraph a new one closes,
+  // a non-void "self-closing" tag, an escaped entity
+  assert.equal(landingText(`${"İ".repeat(12)}<SCRIPT>x()</Script>KEEP<b>bold</b>`), `${"İ".repeat(12)} KEEP bold`);
+  assert.equal(landingText(`<!DOCTYPE html><a title="x>y">link</a><div data-x="a>b" hidden>SECRET</div>`), "link");
+  assert.equal(landingText(`<p>a</p><!--><p>b</p>`), "a b");
+  assert.equal(landingText(`<p hidden>a<p>b</p><div hidden/>c</div>d`), "b d");
+  assert.equal(landingText(`&amp;lt; &lt; &#65;`), "&lt; < A");
   // In one pass: a megabyte of hidden void tags or unclosed tags reads fast
   for (const junk of ["<br hidden>", "<img aria-hidden=\"true\">", "<script>", "<a<a<a", "<!--"]) {
     const t0 = performance.now();
@@ -1962,6 +1969,11 @@ await test("notices, the edges: stale reminded ones don't hold a confirmed one b
   const e4 = { ...e, ADS: "acme,acme2" };
   const r4 = await approved(e4, { ...googleDraft, name: "Fourth", landingUrl: "https://acme2.openpolsia.app/x" }, { company: { id: "c1", slug: "acme2" } });
   assert.match(((await approveCampaign(e4, "c1", r4.id, r4.spec_hash)) as any).result, /report about its landing page/);
+  await stopCampaign(e4, (await getCampaign(e.DB, "c1", r4.id))!, "founder");
+  // Its domain moved to another app since: the reported host itself still holds it
+  d.db.exec(`UPDATE custom_domain SET app_name = 'shop' WHERE hostname = 'www.acme.example'`);
+  const r5 = await approved(e4, { ...googleDraft, name: "Fifth", landingUrl: "https://www.acme.example/x" }, { company: { id: "c1", slug: "acme2" } });
+  assert.match(((await approveCampaign(e4, "c1", r5.id, r5.spec_hash)) as any).result, /report about its landing page/);
 });
 
 await test("reports per network: lifetime and per month (the month's end less the month before's), network cost apart from our fee, clicks, impressions, the account id; the monthly email once per company", async () => {
@@ -2001,9 +2013,11 @@ await test("reports per network: lifetime and per month (the month's end less th
   assert.deepEqual((await adsReport(e, "c1", undefined, "2026-11")).byNetwork.find((x) => x.network === "google")!.networkCostUsd, 10);
   // A campaign that ran in November, its month-end numbers not read yet: the email waits (until day 10, then names it)
   mk("g3", "google", 5_000_000, 5_500_000, 100, 5);
-  d.db.exec(`UPDATE ad_campaign SET live = 1 WHERE id = 'g3'`);
-  // One that never ran (a start date ahead, never synced): counts as nothing, doesn't hold the email
+  d.db.exec(`UPDATE ad_campaign SET live = 1, synced_at = '2026-11-28T10:00:00Z' WHERE id = 'g3'`);
+  // One that never ran (a start date ahead, never synced), and one first read in December: count as nothing, don't hold the email
   mk("g4", "google", 0, 0, 0, 0);
+  mk("g5", "google", 0, 0, 0, 0);
+  d.db.exec(`UPDATE ad_campaign SET live = 1, synced_at = '2026-12-01T10:00:00Z' WHERE id = 'g5'`);
   emails.length = 0;
   assert.equal(await reportMonth(e, Date.parse("2026-12-03T08:00:00Z")), 0, "waits for g3's numbers");
   // The monthly email, once

@@ -44,6 +44,7 @@ export interface NoticeRow {
   brand: string | null;
   confirmed_at: string | null;
   reminded_at: string | null;
+  tried_at: string | null;
   stop_pending: number;
   created_at: string;
   paused_at: string | null;
@@ -57,7 +58,9 @@ export function noticeHosts(urls: string[]): string[] {
   const out = new Set<string>();
   for (const u of urls) {
     try {
-      out.add(new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).hostname.toLowerCase().replace(/^www\./, ""));
+      const h = new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+      // A host has a dot: a word of the explanation pasted in isn't one
+      if (h.includes(".")) out.add(h);
     } catch {}
   }
   return [...out];
@@ -114,28 +117,52 @@ export async function siteKeysOf(db: D1Database, hosts: string[], cache: SiteKey
   return [...new Set(await Promise.all(hosts.map((h) => siteKeyOf(db, h, cache))))];
 }
 
-/** The campaigns, not closed, whose landing page is on one of these sites (any of its addresses). One query for the
- *  candidates (the companies named, or a landing address containing a host), then each candidate's address resolved. */
-export async function campaignsForKeys(db: D1Database, keys: string[], cache: SiteKeyCache = new Map()): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
+/** A page's host as notices keep it (lower case, no www.), or null. */
+export function noticeHostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
+/** The campaigns, not closed, whose landing page is on one of these sites (any of its addresses), or on one of the
+ *  hosts named (so a site whose domain moved to another app or company since still matches its old address). One query
+ *  for the candidates (the companies named, or a landing address on a host), then each candidate checked exactly. */
+export async function campaignsForKeys(db: D1Database, keys: string[], cache: SiteKeyCache = new Map(), named: string[] = []): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
   const companies = [...new Set(keys.filter((k) => !k.startsWith("host:")).map((k) => k.slice(0, k.indexOf(":"))))];
-  const hosts = keys.filter((k) => k.startsWith("host:")).map((k) => k.slice(5));
+  const hosts = [...new Set([...keys.filter((k) => k.startsWith("host:")).map((k) => k.slice(5)), ...named])].filter((h) => h.includes("."));
   const where = [
     ...(companies.length ? [`company_id IN (${companies.map(() => "?").join(", ")})`] : []),
-    ...hosts.map(() => `instr(lower(json_extract(spec, '$.landingUrl')), ?) > 0`)
+    // "//host" or ".host" (www. and other subdomains): narrowed exactly below
+    ...hosts.map(() => `(instr(lower(json_extract(spec, '$.landingUrl')), '//' || ?) > 0 OR instr(lower(json_extract(spec, '$.landingUrl')), '.' || ?) > 0)`)
   ];
   if (!where.length) return [];
   const { results } = await db
-    .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused') AND (${where.join(" OR ")}) LIMIT 1000`)
-    .bind(...companies, ...hosts)
+    .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused') AND (${where.join(" OR ")}) LIMIT 5000`)
+    .bind(...companies, ...hosts.flatMap((h) => [h, h]))
     .all<{ id: string; company_id: string; status: string; pause_reason: string | null; url: string | null }>();
   const want = new Set(keys);
+  const wantHosts = new Set(named);
   const out: { id: string; company_id: string; status: string; pause_reason: string | null }[] = [];
   for (const r of results ?? []) {
-    const k = await siteKeyOfUrl(db, String(r.url || ""), cache);
-    if (k && want.has(k)) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
+    const url = String(r.url || "");
+    const host = noticeHostOf(url);
+    const k = host && wantHosts.has(host) ? null : await siteKeyOfUrl(db, url, cache);
+    if ((host && wantHosts.has(host)) || (k && want.has(k))) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
   }
   return out;
 }
+
+/** The hosts a notice named. */
+export const noticeHostsOf = (n: { hosts?: string | null }): string[] => {
+  try {
+    const h = JSON.parse(n.hosts || "[]");
+    return Array.isArray(h) ? h.map(String) : [];
+  } catch {
+    return [];
+  }
+};
 
 /** The keys a notice was made with ([] for none). */
 export const noticeKeys = (n: { site_keys?: string | null }): string[] => {
@@ -242,7 +269,7 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
     .bind(kind, JSON.stringify(urls), why, name || null, email || null, csam ? 1 : 0, JSON.stringify(hosts), JSON.stringify(keys), ipHash, brand.id ?? null, token ? await sha256Hex(`dsa-notice:${token}`) : null, nowIso(now))
     .first<{ id: number }>();
   const id = Number(r?.id);
-  const matched = await campaignsForKeys(env.DB, keys, cache);
+  const matched = await campaignsForKeys(env.DB, keys, cache, hosts);
   if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
     await sendOwnerEmail(
       env,

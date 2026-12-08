@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS dsa_notice (
   confirm_hash TEXT,                 -- the notifier's email confirmation link (only a confirmed notice pauses by itself)
   confirmed_at TEXT,
   reminded_at TEXT,                  -- unconfirmed and undecided after 24 hours: the admins reminded
+  tried_at TEXT,                     -- confirmed: the last time a pause of its campaigns failed (the queue takes the others first)
   stop_pending INTEGER NOT NULL DEFAULT 0  -- upheld, and a campaign it concerns not stopped yet (the tick tries again)
 );
 CREATE INDEX IF NOT EXISTS dsa_notice_status ON dsa_notice (status, created_at);

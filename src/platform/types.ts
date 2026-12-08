@@ -173,7 +173,7 @@ export interface Env {
   GOOGLE_ADS_PER_COMPANY?: string;
   GOOGLE_ADS_API_VERSION?: string;
   /** Meta ads: a system user's token (secret) with ads_management; our ad
-   *  account (default act_377489783302502); the Facebook Page ads run
+   *  account (default act_1943156289737653, the BV's); the Facebook Page ads run
    *  from (unset: campaigns wait for their ad); the app secret, only when
    *  the app requires appsecret_proof. */
   META_ADS_SYSTEM_TOKEN?: string;

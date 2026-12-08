@@ -59,7 +59,6 @@ function hiddenAttrs(attrs: string): boolean {
 /** A page's visible text: tags, scripts, styles, comments and hidden elements out, entities decoded, spaces collapsed.
  *  One pass over the page (linear: no pattern that rescans the rest of it per tag). */
 export function landingText(html: string): string {
-  const lower = html.toLowerCase();
   const out: string[] = [];
   const startsTag = /\/?[a-zA-Z]/y;
   const nameAt = /(\/?)([a-zA-Z][a-zA-Z0-9-]*)/y;
@@ -81,8 +80,16 @@ export function landingText(html: string): string {
     }
     text(html.slice(i, lt));
     if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
+      // <!--> and <!---> are empty comments too
+      const end = html.indexOf("-->", lt + 2);
       i = end < 0 ? html.length : end + 3;
+      out.push(" ");
+      continue;
+    }
+    // <!DOCTYPE ...>, <?xml ...?>: not text
+    if (html[lt + 1] === "!" || html[lt + 1] === "?") {
+      const end = html.indexOf(">", lt + 2);
+      i = end < 0 ? html.length : end + 1;
       out.push(" ");
       continue;
     }
@@ -92,10 +99,10 @@ export function landingText(html: string): string {
       i = lt + 1;
       continue;
     }
-    const gt = html.indexOf(">", lt + 1);
-    if (gt < 0) break;
     nameAt.lastIndex = lt + 1;
     const m = nameAt.exec(html)!;
+    const gt = tagEnd(html, nameAt.lastIndex);
+    if (gt < 0) break;
     const closing = m[1] === "/";
     const name = m[2].toLowerCase();
     const attrs = html.slice(nameAt.lastIndex, gt);
@@ -106,32 +113,53 @@ export function landingText(html: string): string {
       continue;
     }
     if (RAW.has(name)) {
-      // To its closing tag (none: the rest of the page)
-      const end = lower.indexOf(`</${name}`, i);
-      const close = end < 0 ? -1 : html.indexOf(">", end);
-      i = close < 0 ? html.length : close + 1;
+      // To its closing tag, any case (none: the rest of the page)
+      const close = new RegExp(`</${name}`, "ig");
+      close.lastIndex = i;
+      const end = close.exec(html);
+      const stop = end ? html.indexOf(">", end.index) : -1;
+      i = stop < 0 ? html.length : stop + 1;
       continue;
     }
-    if (VOID.has(name) || attrs.endsWith("/")) continue;
+    if (VOID.has(name)) continue;
     if (hidden) {
-      if (name === hidden) depth++;
-    } else if (hiddenAttrs(attrs)) {
+      // <p hidden>a<p>b: the second <p> closes the first (as a browser does)
+      if (name === hidden && IMPLIED_CLOSE.has(name)) {
+        if (--depth === 0) hidden = null;
+      } else if (name === hidden) depth++;
+    }
+    if (!hidden && hiddenAttrs(attrs)) {
       hidden = name;
       depth = 1;
     }
   }
   return out
     .join("")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n) % 0x110000))
+    // In one pass: "&amp;lt;" is "&lt;", not "<"
+    .replace(/&(nbsp|amp|lt|gt|quot|apos|#39|#\d{1,7});/g, (_, e: string) => (e[0] === "#" && e !== "#39" ? String.fromCodePoint(Number(e.slice(1)) % 0x110000) : ENTITY[e]))
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, LANDING.maxText);
+}
+
+const ENTITY: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+/** Elements a new one of the same name closes */
+const IMPLIED_CLOSE = new Set(["p", "li", "dt", "dd", "option", "tr", "td", "th"]);
+
+/** Where a tag ends: the first ">" outside quoted values (an unclosed quote: the first ">" after it). Linear over the
+ *  page: a quote is looked for to its end only when none follows (then never again for that quote). */
+function tagEnd(html: string, from: number): number {
+  let j = from;
+  for (;;) {
+    const gt = html.indexOf(">", j);
+    if (gt < 0) return -1;
+    let k = j;
+    while (k < gt && html[k] !== '"' && html[k] !== "'") k++;
+    if (k === gt) return gt;
+    const q = html.indexOf(html[k], k + 1);
+    if (q < 0) return gt;
+    j = q + 1;
+  }
 }
 
 /** How alike two texts are: the words they share over all their words (1: the same). */
