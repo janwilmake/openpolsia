@@ -28,6 +28,7 @@ import { appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
 import { saveSecret } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { CRON_RUNNER } from "../src/capabilities/hosting/app-cron-runner";
+import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
 import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
@@ -198,8 +199,13 @@ export class App extends DurableObject {
 `;
 const settings = (crons: { name: string; schedule: string }[], secrets: string[] = []) => JSON.stringify({ secrets, crons });
 
-async function setup(opts: { index?: string; crons?: { name: string; schedule: string }[]; live?: boolean; secrets?: string[] } = {}) {
-  const c = fakeCompany();
+/** The time limits hold on every runtime an app may be on: r18 ignores
+ *  the deadline the runner sends (the runner stops the run itself), r19 on
+ *  stop it inside the wrapper too. */
+const CRON_TEST_RUNTIMES = ["r18", RUNTIMES.current];
+
+async function setup(opts: { index?: string; crons?: { name: string; schedule: string }[]; live?: boolean; secrets?: string[]; runtime?: string } = {}) {
+  const c = fakeCompany(opts.runtime ? { runtimes: { ...RUNTIMES, current: opts.runtime } } : {});
   let cronChanges = 0;
   (c.apps as any).o.onCronsChanged = () => cronChanges++;
   if (opts.secrets) for (const n of opts.secrets) await saveSecret(c.sql, "test-auth-secret", "c1", { name: n, value: "secret-value-" + n.toLowerCase() + "-123456" });
@@ -674,8 +680,9 @@ await test("overlap as on Cloudflare: a run still going doesn't stop the next on
   }
 });
 
-await test("time limit: a run that hangs is stopped and its database facet aborted", async () => {
-  const c = await setup({ index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }] });
+for (const rt of CRON_TEST_RUNTIMES)
+  await test(`time limit: a run that hangs is stopped and its database facet aborted (runtime ${rt})`, async () => {
+  const c = await setup({ runtime: rt,  index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }] });
   try {
     c.apps.cronTimeoutMs = 100;
     const out = await c.apps.runCronNow({ app: "news", name: "hang", env: "production" });
@@ -713,8 +720,9 @@ const LONG = `export default {
 };
 `;
 
-await test("time limit without a database: the run is stopped at its deadline (its waitUntil work too), it is recorded failed, and its slot is free at once", async () => {
-  const c = await setup({ index: LONG, crons: [{ name: "slow", schedule: "0 9 * * 1" }, { name: "wait", schedule: "0 9 * * 1" }] });
+for (const rt of CRON_TEST_RUNTIMES)
+  await test(`time limit without a database: the run is stopped at its deadline (its waitUntil work too), it is recorded failed, and its slot is free at once (runtime ${rt})`, async () => {
+  const c = await setup({ runtime: rt,  index: LONG, crons: [{ name: "slow", schedule: "0 9 * * 1" }, { name: "wait", schedule: "0 9 * * 1" }] });
   try {
     c.apps.cronTimeoutMs = 50;
     const abortedBefore = c.facets.aborted.length;
@@ -722,6 +730,8 @@ await test("time limit without a database: the run is stopped at its deadline (i
     assert.equal(out.ok, false);
     assert.match(String(out.error), /Stopped after 0\.05 seconds \(the limit of one cron run\)/);
     assert.equal(c.facets.aborted.length, abortedBefore, "no facet to abort");
+    // On r18 the wrapper ignores the deadline: the runner aborted the call
+    if (rt === "r18") assert.ok(c.loaderAborted.length >= 1, "the sandbox call was aborted");
     assert.equal(c.runs()[0].ok, 0);
     assert.match(c.lastError().last_error, /cron slow: Stopped after 0\.05 seconds/);
     // Nothing holds the cron: three more start (and are stopped) at once
@@ -818,8 +828,9 @@ await test("overlap on the schedule: a cron every minute whose runs take longer 
   }
 });
 
-await test("a runner restarting midway (an update, a crash): its next alarm records the run failed, its late answer changes nothing; runAppCron answers after cronAnswerMs that the run goes on, and where its result shows", async () => {
-  const c = await setup({ index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }] });
+for (const rt of CRON_TEST_RUNTIMES)
+  await test(`a runner restarting midway (an update, a crash): its next alarm records the run failed, its late answer changes nothing; runAppCron answers after cronAnswerMs that the run goes on, and where its result shows (runtime ${rt})`, async () => {
+  const c = await setup({ runtime: rt,  index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }] });
   try {
     c.apps.cronTimeoutMs = 1500;
     c.apps.cronAnswerMs = 100;
@@ -1003,8 +1014,9 @@ await test("a cron that keeps failing is the app's error when it starts failing,
   }
 });
 
-await test("a database app's run past its time isn't aborted while another run uses the same object", async () => {
-  const c = await setup({ index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }, { name: "newsletter", schedule: "0 9 * * 1" }] });
+for (const rt of CRON_TEST_RUNTIMES)
+  await test(`a database app's run past its time isn't aborted while another run uses the same object (runtime ${rt})`, async () => {
+  const c = await setup({ runtime: rt,  index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }, { name: "newsletter", schedule: "0 9 * * 1" }] });
   try {
     c.apps.cronTimeoutMs = 100;
     const before = c.facets.aborted.length;
