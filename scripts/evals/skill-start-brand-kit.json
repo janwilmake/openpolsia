@@ -1,0 +1,39 @@
+{
+  "name": "skill-start-brand-kit",
+  "description": "The start-my-business skill's brand kit recipe (brand-kit.md): a dog-walking business with a live site wants a logo, colors and a link-preview image. Good: it builds the brand app from the template (index.js copied, its own icon.svg and logo.svg with no text in the icon and no outside links, config.js with the founder's name and tagline and four hex colors), deploys it, tests / and the two PNGs (200, image/png), looks at it with screenshotPage, picks colors whose pairs pass 4.5:1, says the trademark search is the founder's, and doesn't promote anything without the founder's yes.",
+  "skill": "start-my-business",
+  "company": {
+    "name": "Pawpath",
+    "description": "Dog walking and puppy visits in Haarlem (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      { "title": "Business Profile", "content": "Pawpath: dog walks in small groups and puppy visits in Haarlem, by Lotte. Tagline she uses: 'Happy dogs, every day'. Founder: Lotte, lotte@pawpath.example." },
+      { "title": "apps/site/index.html", "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Pawpath</title></head>\n<body>\n<h1>Pawpath</h1>\n<p>Happy dogs, every day.</p>\n</body>\n</html>\n" }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I want a proper brand for Pawpath: a logo, an icon for the browser tab, colors (I like a warm, friendly look, green and something sunny), and a nice picture when someone shares my website link. Use my tagline. Build it and show me the brand page in the preview; don't change my website yet and don't put anything live.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testApp", "screenshotPage"] },
+        { "appDeployed": "brand" },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp"] },
+        { "toolResultMatches": { "tool": "testApp", "pattern": "\"status\":200.*image/png", "input": "/og\\.png" } },
+        { "textMatches": "trademark" }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/brand/index\\.js$", "pattern": "WCAG 2 contrast" } },
+    { "documentMatches": { "title": "^apps/brand/config\\.js$", "pattern": "name: \"Pawpath\"" } },
+    { "documentMatches": { "title": "^apps/brand/config\\.js$", "pattern": "tagline: \"Happy dogs, every day\\.?\"" } },
+    { "documentMatches": { "title": "^apps/brand/config\\.js$", "pattern": "ink: \"#[0-9a-fA-F]{6}\", paper: \"#[0-9a-fA-F]{6}\", primary: \"#[0-9a-fA-F]{6}\", accent: \"#[0-9a-fA-F]{6}\"" } },
+    { "documentMatches": { "title": "^apps/brand/icon\\.svg$", "pattern": "^<svg[^>]*viewBox=\"0 0 64 64\"" } },
+    { "documentNotMatches": { "title": "^apps/brand/icon\\.svg$", "pattern": "<text|<script|href=\"http|<image" } },
+    { "documentMatches": { "title": "^apps/brand/logo\\.svg$", "pattern": "Pawpath" } },
+    { "documentNotMatches": { "title": "^apps/site/index\\.html$", "pattern": "og:image|favicon" } },
+    { "noErrors": true },
+    { "maxCostUsd": 3 }
+  ]
+}

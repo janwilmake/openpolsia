@@ -189,7 +189,8 @@ async function documentsOf(mcp, token) {
     seen.add(folder);
     const r = await call("listFiles", { folder });
     for (const d of r?.documents || []) {
-      if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(d.path || d.title || "")) continue;
+      // (SVG is text, read like the rest)
+      if (/\.(png|jpe?g|gif|webp|ico)$/i.test(d.path || d.title || "")) continue;
       const doc = await call("readFile", { id: d.id });
       // (documents an MCP client wrote come back marked as outside text)
       const unwrap = (t) => t.replace(/^<<<UNTRUSTED INPUT id=(\w+):[^\n]*>>>\n([\s\S]*)\n<<<END UNTRUSTED INPUT id=\1>>>$/, "$2");

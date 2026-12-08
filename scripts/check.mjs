@@ -51,6 +51,7 @@ const TESTS = {
   ads: ["ads-test"], // first-party ads: drafts, the card, the wallet reservation and release, Google, Meta and Snapchat faked, the tick, caps, kill switch, currency, Snap sign-in
   phone: ["phone-test"], // phone on Twilio: subaccounts, the restricted key, numbers and the wallet, metering, stops, the webhook proxy, compliance, the add-phone template (Twilio and Resend faked)
   support: ["support-test"], // the add-support skill's app template (contact form and the assistant), deployed and run
+  "brand-kit": ["brand-kit-test"], // the start-my-business skill's brand kit recipe, deployed and run (the brand page, contrast, the PNGs by env.BROWSER kept in env.FILES)
   books: ["books-test"], // the bookkeeping skill's app template, deployed and run (Stripe's balance transactions, expenses, the VAT overview, the CSV and its monthly email)
   shop: ["shop-test"], // the launch skill's shop recipe (physical goods), deployed and run (checkout, stock holds, the webhook, emails, the orders page)
   customers: ["customers-test"], // the grow skill's customer list recipe, deployed and run (sign-in, Stripe's payments by cron, imports, the Monday email)

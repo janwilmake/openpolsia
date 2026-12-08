@@ -1,6 +1,6 @@
 ---
 name: start-my-business
-description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the business profile, the company's email address, the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over."
+description: "Start the founder's business on OpenPolsia, fast: from one sentence (an idea, the business they already run, or \"surprise me\") to a company with a live landing page that collects sign-ups within minutes, then the business profile, the company's email address, a brand kit (logo, icon, colors, favicon, link-preview image), the first customers and payments. Use when the founder has no company yet, has no live website, or wants to start a business, also one for someone else (a client, a friend) to hand over; or asks for a logo, a favicon, brand colors or a link-preview image."
 ---
 
 # Start my business
@@ -88,6 +88,10 @@ The grow skill runs the weekly experiments from here.
 ## 7. Payments
 
 Once there are sign-ups or clear interest, make a concrete pre-order offer: what the buyer gets, when, for how much. The launch skill builds it (a payment link or a checkout, test mode first). A first sale is the strongest proof that the idea works.
+
+## A brand kit
+
+When the founder wants a logo, an icon, brand colors, a favicon or a picture for link previews (or the site's `testApp` seo list misses og:image): brand-kit.md (in this skill). You draw the icon and logo as SVG; the app "brand" makes the PNGs and a brand page with the colors' contrast checked. Not before the first landing page is live.
 
 ## Apps that need AI, PDFs or screenshots
 
