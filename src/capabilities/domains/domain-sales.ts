@@ -106,8 +106,10 @@ export const DOMAIN_SALES = {
    *  per year, for everyone */
   marginBps: 1000,
   /** The margin of domains bought before 2026-12-08 (margin_bps NULL):
-   *  Cloudflare's + $3 a year, as agreed then */
+   *  Cloudflare's + $3 a year, as agreed then, until legacyUntil; from then
+   *  on + marginBps like every domain (the terms of 2027-02-01, §8) */
   legacyMarginCents: 300,
+  legacyUntil: "2027-02-01T00:00:00Z",
   maxYears: 10,
   /** We charge the founder this many days before expiry (Cloudflare: about 30) */
   renewDays: 35,
@@ -208,9 +210,18 @@ export function priceFor(regCents: number, renewCents: number, years: number) {
 }
 
 /** What a domain's yearly renewal costs the founder: Cloudflare's renewal
- *  price + the margin it was bought (or imported) with. */
-export function renewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "margin_bps">): number {
-  return r.margin_bps === null || r.margin_bps === undefined ? r.renewal_cost_cents + DOMAIN_SALES.legacyMarginCents : withMargin(r.renewal_cost_cents, r.margin_bps);
+ *  price + the margin it was bought (or imported) with; one bought before
+ *  2026-12-08 + $3 until DOMAIN_SALES.legacyUntil, + 10% from then. */
+export function renewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "margin_bps">, nowMs = Date.now()): number {
+  if (r.margin_bps !== null && r.margin_bps !== undefined) return withMargin(r.renewal_cost_cents, r.margin_bps);
+  return nowMs < Date.parse(DOMAIN_SALES.legacyUntil) ? r.renewal_cost_cents + DOMAIN_SALES.legacyMarginCents : withMargin(r.renewal_cost_cents);
+}
+
+/** The next renewal's price, for the pages and the AI: at the time it is
+ *  charged (renewDays before the end), or now if that has passed. */
+export function nextRenewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "margin_bps" | "expires_at">, nowMs = Date.now()): number {
+  const end = r.expires_at ? Date.parse(r.expires_at) : NaN;
+  return renewalPriceCents(r, Number.isFinite(end) ? Math.max(nowMs, end - DOMAIN_SALES.renewDays * 86400_000) : nowMs);
 }
 
 /** The margin in words, for the AI and the pages. */
@@ -436,7 +447,7 @@ export function regView(r: RegRow, now = Date.now(), v3 = false, billing = false
     sandbox: r.sandbox === 1 || undefined,
     years: r.years,
     ...(r.imported_at ? { imported: day(r.imported_at) } : { paidUsd: r.price_cents / 100 }),
-    renewalPerYearUsd: renewalPriceCents(r) / 100,
+    renewalPerYearUsd: nextRenewalPriceCents(r) / 100,
     // The client as registrant (bought for them): who the domain belongs to
     ...(r.registrant_email ? { registrant: `${r.registrant_email} (the business's owner)` } : {}),
     ...(r.handed_over_at ? { handedOver: day(r.handed_over_at) } : {}),
@@ -453,8 +464,8 @@ export function regView(r: RegRow, now = Date.now(), v3 = false, billing = false
             ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
             : r.auto_renew === 1
               ? noCard
-                ? `no card saved: add one on the domains page before ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}, when ${usd(renewalPriceCents(r))} is charged; without one auto-renew turns off then`
-                : `${usd(renewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
+                ? `no card saved: add one on the domains page before ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}, when ${usd(nextRenewalPriceCents(r))} is charged; without one auto-renew turns off then`
+                : `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
               : "off",
     ...(noCard && r.auto_renew === 1 && !renewalPaid && !renewalFailed ? { needsCard: true } : {}),
     // Auto-renew off and no card: one first, then auto-renew can go on
@@ -1608,7 +1619,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
     const w = await walletRenewal(env, row, { now, founderId: o.userId });
     if (w.ok) return { ok: true, url: `${page}?done=renewed` };
   }
-  const cents = renewalPriceCents(row);
+  const cents = renewalPriceCents(row, now);
   const metadata = { op_kind: RENEWAL_KIND, registration_id: row.id, for_expiry: row.expires_at, domain: row.domain, company_id: row.company_id, user_id: o.userId };
   try {
     const customer = row.stripe_customer_id || (await domainStripe.customer(env, o.userId, o.userEmail));
@@ -1699,7 +1710,7 @@ export async function emailDomainHandover(env: Env, regs: RegRow[], companyName:
   const lines = regs.map((r) => {
     const charge = r.expires_at ? day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays)) : null;
     const paid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
-    return `- ${r.domain}: ends ${day(r.expires_at) || "?"}; ${paid ? "this year's renewal is paid already" : `${usd(renewalPriceCents(r))} charged on ${charge || "?"}`}`;
+    return `- ${r.domain}: ends ${day(r.expires_at) || "?"}; ${paid ? "this year's renewal is paid already" : `${usd(nextRenewalPriceCents(r))} charged on ${charge || "?"}`}`;
   });
   const first = regs
     .filter((r) => r.expires_at && r.renewal_paid_for !== r.expires_at)
@@ -1959,7 +1970,7 @@ export async function walletRenewal(env: Env, row: RegRow, o: { now?: number; fo
   const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
   if (!owner) return { ok: false, why: "gone", text: "the company was deleted" };
   if (o.founderId !== undefined && o.founderId !== owner.user_id) return { ok: false, why: "short", text: "only the company's owner pays from their wallet" };
-  const cents = renewalPriceCents(row);
+  const cents = renewalPriceCents(row, now);
   const ref = `domain:renew:${row.id}:${row.expires_at}`;
   const what = `renewal of ${row.domain} (1 year)`;
   let spend: string | null = null;
@@ -2036,7 +2047,7 @@ async function walletRenewalNotice(env: Env, row: RegRow, why: "short" | "limit"
     .run()
     .catch(() => null);
   if (!claimed?.meta?.changes) return;
-  const cents = renewalPriceCents(row);
+  const cents = renewalPriceCents(row, now);
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
   const by = day(plusDays(row.expires_at, -DOMAIN_SALES.autoRenewOffDays));
   const pay = `${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`;
@@ -2126,7 +2137,7 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       } else await walletRenewalNotice(env, row, w.why, now);
       continue;
     }
-    const cents = renewalPriceCents(row);
+    const cents = renewalPriceCents(row, now);
     if (!row.payment_method_id || !row.stripe_customer_id || !env.STRIPE_SECRET_KEY) {
       // Handed over (the old owner's card cleared): the new owner may still
       // add theirs until AUTO_RENEW_OFF_DAYS; never anyone else's card

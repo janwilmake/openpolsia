@@ -46,6 +46,7 @@ import { walletRenewal,
   settleRenewal,
   regView,
   renewalPriceCents,
+  nextRenewalPriceCents,
   domainsHandedOver,
   emailDomainHandover,
   type RegRow,
@@ -412,12 +413,22 @@ await test("names: the registrable domain itself, plain letters; brands, ours, s
   assert.equal(brandTerm("my-apple-shop"), "apple");
 });
 
-await test("price: Cloudflare's (the higher of first year and renewal, every year) + 10% rounded up to the cent, one price a year; a domain bought before keeps + $3", () => {
+await test("price: Cloudflare's (the higher of first year and renewal, every year) + 10% rounded up to the cent, one price a year; a domain bought before keeps + $3 until 1 Feb 2027, + 10% from then", () => {
   assert.deepEqual(priceFor(1000, 1000, 1), { costCents: 1000, priceCents: 1100, renewalPriceCents: 1100 });
   assert.deepEqual(priceFor(857, 1001, 2), { costCents: 2002, priceCents: 2204, renewalPriceCents: 1102 });
   assert.equal(DOMAIN_SALES.marginBps, 1000);
   assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: 1000 }), 1149, "10.44 + 1.044, rounded up");
-  assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null }), 1344, "bought before: + $3");
+  const before = Date.parse("2027-01-31T23:59:59Z");
+  const from = Date.parse("2027-02-01T00:00:00Z");
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null }, before), 1344, "bought before: + $3");
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null }, from), 1149, "bought before, from 1 Feb 2027: + 10% (the terms of 2027-02-01)");
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 5000, margin_bps: null }, from), 5500);
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: 1000 }, before), 1149, "a margin of its own never changes");
+  // Shown now: the price on the day it is charged (35 days before the end)
+  const dec = Date.parse("2026-12-10T00:00:00Z");
+  assert.equal(nextRenewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null, expires_at: "2027-12-05T00:00:00.000Z" }, dec), 1149, "charged in October 2027: + 10%");
+  assert.equal(nextRenewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null, expires_at: "2027-02-20T00:00:00.000Z" }, dec), 1344, "charged 16 Jan 2027: + $3");
+  assert.equal(nextRenewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null, expires_at: null }, dec), 1344, "no end date: now");
 });
 
 await test("contact: name, email, E.164 phone, full address, two-letter country", () => {

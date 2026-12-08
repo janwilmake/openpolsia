@@ -15,7 +15,8 @@
 //   included amount and every answer says why ("paused").
 // - Credit only for OpenPolsia's own services, not transferable to anyone
 //   else, no cash-out, refunded when the account closes (support, admin
-//   adjustment), valid 24 months (expireCredits): research/company-credits.md.
+//   adjustment), valid 12 months (expireCredits; credit from before 1 Feb
+//   2027 counts as added then: Jan, 8 Dec 2026): research/company-credits.md.
 //
 // How spending stays within the balance, with many companies on one wallet
 // at once: a company never spends the balance itself. Its company DO draws
@@ -62,8 +63,12 @@ export const WALLET = {
   lowWater: 1,
   /** A month stays open (booked again) this many days after it ends */
   closeDays: 3,
-  /** Credit is valid this many months after it was bought */
-  validMonths: 24,
+  /** Credit is valid this many months after it was added (the terms of
+   *  2027-02-01; Jan, 8 Dec 2026: was 24) ... */
+  validMonths: 12,
+  /** ... counted from this time for credit added before it (nobody loses
+   *  credit before 1 Feb 2028) */
+  validFrom: "2027-02-01T00:00:00.000Z",
   /** The wallet-low email (auto-recharge off): available below this (USD) */
   lowAlert: 5,
   /** The company DO reads D1's view again at most this often, and draws
@@ -462,8 +467,9 @@ export async function adjustWallet(db: D1Database, o: { userId: string; usd: num
 }
 
 /**
- * Credit is valid WALLET.validMonths after it was bought: what is left of
- * credit older than that is booked as expiry. Spending uses the oldest
+ * Credit is valid WALLET.validMonths after it was added (credit added
+ * before WALLET.validFrom counts as added then): what is left of credit
+ * older than that is booked as expiry. Spending uses the oldest
  * credit first, and so do the holds companies have now (they are spending
  * that will be booked), so neither is counted against newer credit. Daily
  * (worker.ts cron); once a day per user (its ref has the day); only users
@@ -478,22 +484,22 @@ export async function expireCredits(db: D1Database, now = Date.now()): Promise<n
       `SELECT user_id, expirable FROM (
          SELECT user_id,
                 MIN(SUM(amount_micros) - ${RESERVED("l.user_id")},
-                    COALESCE(SUM(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 AND created_at < ?1 THEN amount_micros END), 0)
+                    COALESCE(SUM(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 AND MAX(created_at, ?2) < ?1 THEN amount_micros END), 0)
                     - COALESCE(-SUM(CASE WHEN amount_micros < 0 AND kind != 'expiry' THEN amount_micros END), 0)
                     - COALESCE(-SUM(CASE WHEN kind = 'expiry' THEN amount_micros END), 0)
                     - ${RESERVED("l.user_id")}) AS expirable
            FROM wallet_ledger l
-          WHERE user_id IN (SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN (${kinds}) AND amount_micros > 0 AND created_at < ?1)
+          WHERE user_id IN (SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN (${kinds}) AND amount_micros > 0 AND MAX(created_at, ?2) < ?1)
           GROUP BY user_id)
         WHERE expirable > 0 LIMIT 500`
     )
-    .bind(cutoff)
+    .bind(cutoff, WALLET.validFrom)
     .all<{ user_id: string; expirable: number }>();
   let n = 0;
   for (const { user_id, expirable } of results ?? []) {
     const out = await db
       .prepare(`INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, note, created_at) VALUES (?, 'expiry', ?, ?, ?, ?)`)
-      .bind(user_id, -Math.floor(Number(expirable)), `expiry:${user_id}:${dayOf(now)}`, `credit bought before ${cutoff.slice(0, 10)} (valid ${WALLET.validMonths} months)`, nowIso(now))
+      .bind(user_id, -Math.floor(Number(expirable)), `expiry:${user_id}:${dayOf(now)}`, `credit added before ${cutoff.slice(0, 10)} (valid ${WALLET.validMonths} months)`, nowIso(now))
       .run();
     if (out.meta?.changes) n++;
   }

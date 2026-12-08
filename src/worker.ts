@@ -9,7 +9,7 @@ import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capab
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
 import { handleAdmin } from "./platform/admin";
-import { acceptTerms, pendingTerms } from "./platform/terms-versions";
+import { acceptTerms, legalPageAt, pendingTerms, renderLegalPage, versionPage } from "./platform/terms-versions";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
@@ -98,8 +98,6 @@ const DOMAIN_CHECK_CRON = "*/15 * * * *";
 /** /call on the brand sites: book a call with Jan (the Firmkit company's booking app) */
 const CALL_URL = "https://book--firmkit.openpolsia.app/";
 import mcpPageHTML from "../public/mcp.html";
-import termsPageHTML from "../public/terms.html";
-import privacyPageHTML from "../public/privacy.html";
 import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
 import pricingPageHTML from "../public/pricing.html";
@@ -321,7 +319,7 @@ const worker = {
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
-      // The usage wallet: old confirm links, and credit past its 24 months (wallet.ts)
+      // The usage wallet: old confirm links, and credit past its 12 months (wallet.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
@@ -781,12 +779,22 @@ const worker = {
     // The star count for the GitHub pill in the menu (github-stars.ts)
     if (url.pathname === GITHUB_STARS_PATH && request.method === "GET") return githubStarsResponse(url, (p) => ctx.waitUntil(p));
 
+    // A terms version written before it takes effect: /terms/<id> and
+    // /privacy/<id> (terms-versions.ts), in the host's brand
+    const version = request.method === "GET" || request.method === "HEAD" ? versionPage(url.pathname) : null;
+    if (version) {
+      return new Response(brandText(await renderLegalPage(version.page, version.html, env), brandOfHost(hostname)), {
+        headers: { "Content-Type": "text/html;charset=utf-8" }
+      });
+    }
+
     // --- Static pages ("/" is the page that says how to add OpenPolsia to
     // Claude, also at /mcp for browsers: mcp.ts) ---
     const staticPages: Record<string, string> = {
       "/": LANDING_HTML,
-      "/terms": termsPageHTML,
-      "/privacy": privacyPageHTML,
+      // From a scheduled version's date, its text (terms-versions.ts)
+      "/terms": legalPageAt("terms"),
+      "/privacy": legalPageAt("privacy"),
       // Where data lives, backups, access, sub-processors; the DPA (GDPR art. 28)
       "/security": securityPageHTML,
       "/dpa": dpaPageHTML,

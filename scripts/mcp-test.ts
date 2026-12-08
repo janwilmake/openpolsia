@@ -7021,6 +7021,22 @@ await test("Glama: /.well-known/glama.json on firmkit.cc and openpolsia.com (con
   }
 });
 
+await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 on both brands, each in its own name; /terms itself stays the current text until the date", async () => {
+  for (const [site, name] of [[FK, "Firmkit"], [ORIGIN, "Open Polsia"]] as const) {
+    for (const page of ["terms", "privacy"]) {
+      const res = await call(`${site}/${page}/2027-02-01`);
+      assert.equal(res.status, 200, `${site} ${page}`);
+      const html = await res.text();
+      assert.match(html, /Version 2027-02-01, in force from 1 February 2027/);
+      assert.match(html, /&#79;penPolsia and Firmkit are made and run by Wilmake B\.V\./);
+      assert.ok(html.includes(`</svg>${name}</h1>`), `${site}: the brand's name`);
+      assert.doesNotMatch(html, /\{\{|<!--\/?if:/);
+    }
+    assert.match(await (await call(`${site}/terms`)).text(), /made and run by W, a sole proprietorship/, "until 1 Feb 2027");
+    assert.equal((await call(`${site}/terms/2026-12-08`)).status, 404);
+  }
+});
+
 await test("OpenAI's domain challenge: the OPENAI_APPS_CHALLENGE secret as plain text at /.well-known/openai-apps-challenge, 404 while unset", async () => {
   const path = "/.well-known/openai-apps-challenge";
   delete env.OPENAI_APPS_CHALLENGE;

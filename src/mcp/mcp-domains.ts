@@ -8,7 +8,7 @@ import { reserveDailyLimit } from "../platform/caps";
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpState } from "./mcp-account";
-import { addRecord, dnsOf, removeRecord, renewalPriceCents, requestTransferOut, updateRecord, DOMAIN_SALES } from "../capabilities/domains/domain-sales";
+import { addRecord, dnsOf, nextRenewalPriceCents, removeRecord, requestTransferOut, updateRecord, DOMAIN_SALES } from "../capabilities/domains/domain-sales";
 import { domainsPageUrl, listOwnerDomains, moveDomain, ownedReg, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
 import { registrarConfigured } from "../capabilities/domains/registrar";
 import { wrapUntrusted } from "../platform/cards";
@@ -105,7 +105,7 @@ export async function runDomainsTool(env: Env, state: McpState, a: Record<string
     case "autoRenew": {
       if (typeof a.on !== "boolean") return fail("on: true (renew every year) or false (cancel: it ends on its date)");
       const r = await setDomainAutoRenew(env, row, a.on, state.origin);
-      return result(r.ok ? { ...r, renewalPerYearUsd: renewalPriceCents(row) / 100 } : { ...r, page: r.page ?? page });
+      return result(r.ok ? { ...r, renewalPerYearUsd: nextRenewalPriceCents(row) / 100 } : { ...r, page: r.page ?? page });
     }
     case "move": {
       if (typeof a.company !== "string" || !a.company) return fail("company: the company it goes to (slug or id; listCompanies)");

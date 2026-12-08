@@ -25,9 +25,13 @@
 // The template (markdown) has placeholders and blocks:
 //   {{first_name}} {{brand}} {{site}} {{apps_domain}} {{companies}}
 //   {{plan_companies}} {{plan_monthly_old}} {{plan_companies_new}} {{plan_monthly_new}}
+//   {{credit_usd}} (pricing v3's credit when the plan ends: only for paid)
 //   {{#if paid_one}} ... {{/if}}  {{#unless free}} ... {{/unless}}
-//   flags: free, paid, paid_one, paid_many, firmkit, openpolsia
-// A variant is the brand and the plan (free, paid_one, paid_many). The
+//   flags: free, paid, paid_one, paid_many, unpaid, firmkit, openpolsia
+// A variant is the brand and the plan: free; paid_one or paid_many (an
+// active subscription: it paid for its period, so it gets pricing v3's
+// credit, v3-subscribers.ts); unpaid (a live subscription whose period
+// isn't paid: trialing, past due, unpaid, incomplete, paused: no credit). The
 // values are put in after the markdown is turned into text and HTML, so a
 // name can't add a link; a first name that isn't one plain word is
 // "there". Text left in [brackets] (an unfilled "[move date]") stops the
@@ -92,10 +96,10 @@ export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, compla
 const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
 
 export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new", "credit_usd"] as const;
-export const FLAGS = ["free", "paid", "paid_one", "paid_many", "firmkit", "openpolsia"] as const;
+export const FLAGS = ["free", "paid", "paid_one", "paid_many", "unpaid", "firmkit", "openpolsia"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 type Flag = (typeof FLAGS)[number];
-export type PlanGroup = "free" | "paid_one" | "paid_many";
+export type PlanGroup = "free" | "paid_one" | "paid_many" | "unpaid";
 
 export interface Recipient {
   userId: string;
@@ -161,9 +165,10 @@ export function valuesFor(r: Recipient): { values: Record<Placeholder, string>; 
   };
   const flags: Record<Flag, boolean> = {
     free: r.plan === "free",
-    paid: r.plan !== "free",
+    paid: r.plan === "paid_one" || r.plan === "paid_many",
     paid_one: r.plan === "paid_one",
     paid_many: r.plan === "paid_many",
+    unpaid: r.plan === "unpaid",
     firmkit: r.brand.id === "firmkit",
     openpolsia: r.brand.id === "openpolsia"
   };
@@ -209,7 +214,12 @@ export function markdownToMail(md: string): { text: string; html: string } {
   const html = blocks
     .map((b) => {
       const lines = b.split("\n");
-      if (lines.every((l) => /^\s*- /.test(l))) return `<ul>${lines.map((l) => `<li>${inlineHtml(l.replace(/^\s*- /, ""))}</li>`).join("")}</ul>`;
+      const isItem = (l: string) => /^\s*- /.test(l);
+      const list = (items: string[]) => `<ul>${items.map((l) => `<li>${inlineHtml(l.replace(/^\s*- /, ""))}</li>`).join("")}</ul>`;
+      if (lines.every(isItem)) return list(lines);
+      // A lead-in line or two, then the list ("From 1 February 2027:\n- ...")
+      const first = lines.findIndex(isItem);
+      if (first > 0 && lines.slice(first).every(isItem)) return `<p>${lines.slice(0, first).map(inlineHtml).join("<br>")}</p>${list(lines.slice(first))}`;
       if (lines.length === 1 && /^#{1,3} /.test(lines[0])) return `<p><strong>${inlineHtml(lines[0].replace(/^#{1,3} /, ""))}</strong></p>`;
       return `<p>${lines.map(inlineHtml).join("<br>")}</p>`;
     })
@@ -313,17 +323,19 @@ export async function noticeRecipients(
       excluded.invalid++;
       continue;
     }
-    // A live subscription (stripe.ts LIVE_SUBSCRIPTION_STATES): past due
-    // and unpaid ones still pay, so they get the paid text
-    const active = LIVE_STATES.includes(String(u.subscription_status || ""));
-    const n = active ? Math.max(1, Number(u.subscribed_company_count) || 0) : 0;
+    // A live subscription (stripe.ts LIVE_SUBSCRIPTION_STATES). Only an
+    // active one paid for its period: pricing v3 credits only those
+    // (v3-subscribers.ts), so the others are "unpaid" (no credit text)
+    const status = String(u.subscription_status || "");
+    const live = LIVE_STATES.includes(status);
+    const n = live ? Math.max(1, Number(u.subscribed_company_count) || 0) : 0;
     const r: Recipient = {
       userId: String(u.id),
       email,
       name: String(u.name || ""),
       brand: brandOf(u.brand),
       companies: Number(u.companies) || 0,
-      plan: !active ? "free" : n >= 2 ? "paid_many" : "paid_one",
+      plan: !live ? "free" : status !== "active" ? "unpaid" : n >= 2 ? "paid_many" : "paid_one",
       planCompanies: n,
       planUnitCents: u.plan_unit_cents === null || u.plan_unit_cents === undefined ? null : Number(u.plan_unit_cents)
     };
