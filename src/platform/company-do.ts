@@ -20,6 +20,7 @@ import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecide
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import { accountLimitFactor } from "./limit-override";
 import { includedForPrice, usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
@@ -621,9 +622,14 @@ export class CompanyDO extends DurableObject<Env> {
     return mcpToolList(mcpContext(await this.mcpDeps(), caller));
   }
 
+  /** The caller with their account's daily-limit override (limit-override.ts) */
+  private async withLimits(caller: McpCaller): Promise<McpCaller> {
+    return { ...caller, limitFactor: caller?.trial ? 1 : await accountLimitFactor(this.env.DB, caller?.userId) };
+  }
+
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
-    const ctx = mcpContext(await this.mcpDeps(), caller);
+    const ctx = mcpContext(await this.mcpDeps(), await this.withLimits(caller));
     // The cards this call makes name the caller as their proposer (cards.ts):
     // someone in the team by their email, the owner by the one the DO keeps
     const who = typeof caller?.who === "string" ? caller.who : caller?.role === "owner" ? ((await this.ctx.storage.get("userEmail")) as string) || null : null;
@@ -943,14 +949,14 @@ export class CompanyDO extends DurableObject<Env> {
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
-    return receiveUpload(await this.mcpDeps(), caller, u, body);
+    return receiveUpload(await this.mcpDeps(), await this.withLimits(caller), u, body);
   }
 
   /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the
    *  worker checked its token and grant: the folder's documents to the
    *  trash, once, before its first file. */
   async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
-    return beginDropZone(await this.mcpDeps(), caller, String(folder));
+    return beginDropZone(await this.mcpDeps(), await this.withLimits(caller), String(folder));
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker

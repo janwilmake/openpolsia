@@ -77,7 +77,7 @@ export function documentTools(ctx: ToolContext) {
         const olderCopies = (keep: string) => {
           const ids = ([...sql.exec("SELECT id FROM document WHERE title = ? AND id != ?", title, keep)] as { id: string }[]).map((r) => String(r.id));
           if (!ids.length) return {};
-          const budget = newDeleteBudget(sql, ctx.deleteBudgetId);
+          const budget = newDeleteBudget(sql, ctx.deleteBudgetId, ctx.limitFactor);
           const out = trashDocuments(sql, { ids }, ctx.mcp ? "mcp" : "ai", { name: `${ids.length} older ${ids.length === 1 ? "copy" : "copies"} of ${title}`, max: budget.left("documents") });
           if ("error" in out) return { olderCopies: { ids, note: `Other documents have this path too (${ids.join(", ")}); a deploy uses the newest. deleteFile them by id when they're not needed.` } };
           budget.take("documents", out.count);

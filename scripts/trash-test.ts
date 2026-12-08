@@ -519,6 +519,13 @@ await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 file
   assert.equal(titles(sql).length, 101, "nothing deleted");
   assert.equal((await tools.deleteDocuments.execute({ ids: ["x0", "x1"] })).deleted.length, 2);
   assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left today/);
+  // An account's limit override (limit-override.ts): the budget times it, or lifted; the default unchanged
+  const raised = newDeleteBudget(doSql(), "mcp:g1:x20", 20);
+  assert.equal(raised.left("apps"), 60);
+  for (let i = 0; i < 60; i++) assert.equal(spendDeletes(raised, "apps"), null);
+  assert.match(spendDeletes(raised, "apps") || "", /at most 60 apps a day/);
+  assert.ok(newDeleteBudget(undefined, undefined, Infinity).left("repos") > 1e12, "unlimited");
+  assert.equal(newDeleteBudget(doSql(), "mcp:g2").left("apps"), 3, "no override: 3");
   // Files: 20 per budget, through the files API
   const r2 = new FakeR2();
   const fb = newDeleteBudget();

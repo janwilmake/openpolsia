@@ -39,6 +39,7 @@ import { recordGrantAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "../platform/caps";
+import { scaledLimit } from "../platform/limit-override";
 import { b64url, sha256Hex } from "../platform/encode";
 import { brandOfHost } from "../platform/brand";
 import { companyWithRole, type Role } from "../platform/members";
@@ -128,11 +129,12 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
             : `The company has ${MAX_SECRETS} secrets, the most there can be. Delete one first (deleteSecret).`
         };
       }
+      const linksPerDay = scaledLimit(SECRET_LINKS_PER_DAY, ctx.limitFactor);
       const links: { name: string; url: string; replaces: boolean; curl: string }[] = [];
       let expiresAt = "";
       for (const w of wanted) {
-        if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, SECRET_LINKS_PER_DAY))) {
-          if (!links.length) return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.` };
+        if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, linksPerDay))) {
+          if (!links.length) return { error: `This connection made ${linksPerDay} secret links today, the most a day (UTC). Try again tomorrow.` };
           break;
         }
         const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists });
@@ -154,7 +156,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       return {
         links: links.map(({ name, url, replaces }) => ({ name, url, replaces })),
         expiresAt,
-        ...(missing.length ? { notMade: missing, why: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC).` } : {}),
+        ...(missing.length ? { notMade: missing, why: `This connection made ${linksPerDay} secret links today, the most a day (UTC).` } : {}),
         handoff: {
           kit: MOVE_KIT_INSTALL,
           // This company's token (its id in it): the kit sends that id with each value and links of another company refuse them.

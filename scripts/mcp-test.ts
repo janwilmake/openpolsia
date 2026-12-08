@@ -157,6 +157,7 @@ import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_E
 import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/platform/caps";
+import { setAccountLimitFactor } from "../src/platform/limit-override";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/platform/doc-store";
 import { decideCard } from "../src/platform/cards";
 import { recordContact } from "../src/capabilities/email/outreach";
@@ -3201,6 +3202,22 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   const limited = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "One more" });
   assert.equal(limited.isError, true);
   assert.match(limited.json.error, /10 new companies a day/);
+  // An admin's override (limit-override.ts) raises it for that account
+  // only: u4 times 20 makes an 11th; u3 at its 10 still can't
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_new_company:u3', 10)`).run(new Date().toISOString().slice(0, 10));
+  await setAccountLimitFactor(DB, "u4", 20, "test");
+  try {
+    const raised = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "Bulk move" });
+    assert.equal(raised.isError, false, JSON.stringify(raised.json));
+    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(raised.json.company.id);
+    const other = await sessionTool(g3.access_token, (await initSession(g3.access_token)).sid, "createCompany", { method: "idea", text: "Not raised" });
+    assert.equal(other.isError, true);
+    assert.match(other.json.error, /10 new companies a day/, "another account keeps today's limit");
+  } finally {
+    await setAccountLimitFactor(DB, "u4", 1, "test");
+  }
+  const back = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "Back to 10" });
+  assert.match(back.json.error, /10 new companies a day/, "factor 1: today's limit again");
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_new_company:%'`).run();
   for (const id of [sur.json.company.id, ex.json.company.id]) main.prepare(`DELETE FROM "company" WHERE id = ?`).run(id);
   await revokeGrant(DB, g3.grant);

@@ -51,6 +51,9 @@ export interface McpCaller {
   /** The caller's email when they aren't the owner (the owner's: the DO's
    *  own): the proposer of the cards the call makes (cards.ts withProposer) */
   who?: string;
+  /** The account's daily-limit override (limit-override.ts; the company DO
+   *  sets it): the connection's deletes and secret links a day, times this */
+  limitFactor?: number;
 }
 
 export interface McpToolDef {
@@ -106,6 +109,10 @@ export interface McpDeps {
 /** A tool result longer than this is cut (the agent's context is the limit). */
 const RESULT_MAX = 200_000;
 
+/** The grant's delete budget for today (trash.ts); with a limit override
+ *  (limit-override.ts) one of its own, made with the raised limits */
+export const mcpDeleteBudgetId = (c: McpCaller) => `mcp:${c.grantId}:${new Date().toISOString().slice(0, 10)}${(c.limitFactor ?? 1) > 1 ? `:x${c.limitFactor}` : ""}`;
+
 /** The tools' context for one MCP call. */
 export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
   return {
@@ -127,7 +134,8 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     mailDryRun: d.mailDryRun,
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
-    deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
+    deleteBudgetId: mcpDeleteBudgetId(caller),
+    limitFactor: caller.limitFactor,
     mcp: {
       grantId: caller.grantId,
       userId: caller.userId,

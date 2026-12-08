@@ -53,6 +53,7 @@ import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Car
 import { addTrash, inTrash, trashData, trashDocuments, trashReplaced, spendDeletes, MAX_TRASH_DOCUMENTS, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
 import { reserveDailyCap } from "../../platform/caps";
+import { companyLimitFactor, scaledLimit } from "../../platform/limit-override";
 import { b64url, fromB64url } from "../../platform/encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
@@ -269,7 +270,7 @@ function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 /** Take one place of today's per-company and platform-wide budget. */
 async function reserveToday(ctx: RepoCtx, kind: "repo_commit" | "repo_link"): Promise<Err | null> {
-  const perCompany = kind === "repo_commit" ? COMMITS_PER_DAY : LINKS_PER_DAY;
+  const perCompany = scaledLimit(kind === "repo_commit" ? COMMITS_PER_DAY : LINKS_PER_DAY, ctx.db ? await companyLimitFactor(ctx.db, ctx.companyId) : 1);
   const what = kind === "repo_commit" ? "commits" : "clone links";
   if (!reserveDailyCount(ctx.sql, kind, perCompany)) return fail(`This company reached today's limit of ${perCompany} ${what}. Try again tomorrow.`);
   if (ctx.db && !(await reserveDailyCap(ctx.db, kind))) {
