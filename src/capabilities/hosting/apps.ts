@@ -1069,6 +1069,8 @@ function configEnvError(
     ...(c.assets?.binding ? [[c.assets.binding, "the assets binding"] as [string, string]] : [])
   ];
   for (const [n, what] of named) {
+    // An R2 bucket named FILES is env.FILES (the R2 API on the app's files)
+    if (n === "FILES" && what === "an R2 bucket") continue;
     if (n.startsWith("__") || own.has(n)) return `env.${n} (${what}) is a name OpenPolsia sets itself here; rename it.`;
     if (secrets.includes(n)) return `env.${n} is both ${what} and a secret in ${APP_SETTINGS_FILE}: keep one (a key belongs in secrets: uploadSecretLink).`;
     const before = seen.get(n);
@@ -1096,7 +1098,7 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
   const env = [
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
     ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
-    ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object, billed as its requests, rows and storage)`),
+    ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object: about 1,000 calls a second, every read current, billed as its requests, rows and storage)`),
     ...Object.entries(c.r2 || {}).map(([n, b]) => `${n}: R2 bucket ${b} on env.FILES (folder r2/${b}/; get, head, put, delete, list; only contentType is kept of httpMetadata, no customMetadata; keys follow file names: letters, digits, spaces and . _ - ( ) + , = @ ~ and /; env.FILES' limits)`),
     ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
   ];
@@ -2615,10 +2617,15 @@ export class CompanyApps {
       // also fails with a clear error)
       const serverCode = build.built ? [...files.filter((f) => isServerModule(f.path, f.content)), ...build.appModules] : files.filter((f) => isServerModule(f.path, f.content));
       // openpolsia.json's crons, else the wrangler config's (app-config.ts)
-      if (!appCrons.length && config.crons?.length) appCrons = config.crons;
-      if (appCrons.length && !hasScheduledHandler(serverCode)) {
+      if (!appCrons.length && config.crons?.length) {
+        appCrons = config.crons;
+        // The static check can miss a handler (a framework's): the wrangler
+        // config's crons stay, with a note (a run without one says so)
+        if (!hasScheduledHandler(serverCode)) configNotes.push(`${cfg.file} has cron triggers, but no scheduled handler was found in the code: export default { fetch, async scheduled(event, env, ctx) { ... } }. Test one with runAppCron.`);
+      }
+      if (appCrons.length && !appCrons[0].cron && !hasScheduledHandler(serverCode)) {
         return {
-          error: `${prefix}${appCrons[0].cron ? cfg.file : APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.cron || c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
+          error: `${prefix}${APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
         };
       }
     }

@@ -240,7 +240,7 @@ export function parseVars(raw: unknown, file: string): { value: Record<string, u
 }
 
 /** A binding name that is also an object name (no $): KV namespaces. */
-const BINDING_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const BINDING_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /** KV namespaces: wrangler's [{binding, id}] or openpolsia.json's ["CACHE"]. */
 export function parseKv(raw: unknown, file: string, wrangler: boolean): { value: string[] } | { error: string } {
@@ -249,7 +249,7 @@ export function parseKv(raw: unknown, file: string, wrangler: boolean): { value:
   const out: string[] = [];
   for (const b of raw) {
     const name = wrangler ? (isPlainObject(b) ? b.binding : undefined) : b;
-    if (typeof name !== "string" || !BINDING_NAME.test(name)) return { error: `A KV namespace in ${file} needs a binding name for env (letters, digits and _), like ${example}.` };
+    if (typeof name !== "string" || !BINDING_NAME.test(name)) return { error: `A KV namespace in ${file} needs a binding name for env (a letter, then letters, digits and _), like ${example}.` };
     if (!out.includes(name)) out.push(name);
   }
   if (out.length > MAX_KV_NAMESPACES) return { error: `${file} binds ${out.length} KV namespaces; at most ${MAX_KV_NAMESPACES} per app.` };

@@ -667,7 +667,8 @@ function __envForObject(env) {
 }
 /** The wrangler config's R2 buckets, on the (counted) env.FILES */
 function __withBuckets(e) {
-  for (const name of Object.keys(__R2_MAP)) e[name] = __r2Of(e.FILES, __R2_MAP[name]);
+  const files = e.FILES;
+  for (const name of Object.keys(__R2_MAP)) e[name] = __r2Of(files, __R2_MAP[name]);
   return e;
 }
 function __takeUsage() {
@@ -1146,6 +1147,15 @@ function __bytes(v) {
 /** A BLOB for SQL: an ArrayBuffer of exactly these bytes. */
 function __blob(u) { return u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer; }
 class __KVStore extends __DO {
+  /** The tables, or null for a read before the first write (a read never
+   *  writes: it works while the object is read-only or full). */
+  __has() {
+    const sql = this.ctx.storage.sql;
+    if (this.__ready) return sql;
+    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv'").toArray().length) return null;
+    this.__ready = true;
+    return sql;
+  }
   __init() {
     const sql = this.ctx.storage.sql;
     if (this.__ready) return sql;
@@ -1157,12 +1167,14 @@ class __KVStore extends __DO {
   }
   /** [value, metadata] per key (null: none or expired), the value as text or bytes. */
   read(keys, text) {
-    const sql = this.__init();
+    const sql = this.__has();
+    if (!sql) return (Array.isArray(keys) ? keys : []).slice(0, __KVL.bulkKeys).map(() => null);
     const now = Math.floor(Date.now() / 1000);
     return (Array.isArray(keys) ? keys : []).slice(0, __KVL.bulkKeys).map((key) => {
       const row = sql.exec("SELECT value, metadata, chunks FROM kv WHERE key = ? AND (expiration IS NULL OR expiration > ?)", String(key), now).toArray()[0];
       if (!row) return null;
-      let value = row.value;
+      // An empty value (stored as "": an empty BLOB may come back as NULL)
+      let value = row.value === null || row.value === undefined ? "" : row.value;
       if (Number(row.chunks) > 0) {
         const parts = sql.exec("SELECT data FROM kv_chunk WHERE key = ? ORDER BY n", String(key)).toArray().map((r) => __bytes(r.data));
         const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
@@ -1194,7 +1206,7 @@ class __KVStore extends __DO {
     this.__sweep(sql);
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM kv_chunk WHERE key = ?", key);
-      let stored = text ? value : __blob(bytes);
+      let stored = text ? value : bytes.byteLength ? __blob(bytes) : "";
       let chunks = 0;
       if (size > __KVL.chunk) {
         const b = bytes || __te.encode(value);
@@ -1212,16 +1224,19 @@ class __KVStore extends __DO {
   }
   /** Keys in order after \`after\` with this prefix ({name, expiration?, metadata?}), and whether more follow. */
   keys(prefix, limit, after) {
-    const sql = this.__init();
+    const sql = this.__has();
+    if (!sql) return { keys: [], more: false };
     prefix = String(prefix || "");
     limit = Math.max(1, Math.min(Number(limit) || __KVL.listKeys, __KVL.listKeys));
     let q = "SELECT key, expiration, metadata FROM kv WHERE (expiration IS NULL OR expiration > ?)";
     const args = [Math.floor(Date.now() / 1000)];
     if (after !== null && after !== undefined) { q += " AND key > ?"; args.push(String(after)); }
     if (prefix) {
-      q += " AND key >= ? AND substr(key, 1, ?) = ?";
-      args.push(prefix, prefix.length, prefix);
-      // An upper end, so the index stops at the prefix's last key
+      q += " AND key >= ? AND substr(key, 1, length(?)) = ?";
+      args.push(prefix, prefix, prefix);
+      // An upper end, so the index stops after the prefix's keys: its last
+      // character one higher (a character outside the BMP: none, the
+      // substr check alone)
       const last = prefix.charCodeAt(prefix.length - 1);
       if (last < 0xd7ff) { q += " AND key < ?"; args.push(prefix.slice(0, -1) + String.fromCharCode(last + 1)); }
     }
@@ -1249,9 +1264,14 @@ class __KVStore extends __DO {
     const now = Date.now();
     if (this.__swept && now - this.__swept < 3600000) return;
     this.__swept = now;
-    const s = Math.floor(now / 1000);
-    sql.exec("DELETE FROM kv_chunk WHERE key IN (SELECT key FROM kv WHERE expiration <= ? AND chunks > 0 LIMIT 500)", s);
-    sql.exec("DELETE FROM kv WHERE key IN (SELECT key FROM kv WHERE expiration <= ? LIMIT 500)", s);
+    const gone = sql.exec("SELECT key, chunks FROM kv WHERE expiration <= ? LIMIT 500", Math.floor(now / 1000)).toArray();
+    if (!gone.length) return;
+    this.ctx.storage.transactionSync(() => {
+      for (const r of gone) {
+        if (Number(r.chunks) > 0) sql.exec("DELETE FROM kv_chunk WHERE key = ?", r.key);
+        sql.exec("DELETE FROM kv WHERE key = ?", r.key);
+      }
+    });
   }
 }
 `;
@@ -1394,6 +1414,8 @@ function __kvOf(binding, name) {
  * content type is kept; customMetadata, onlyIf, checksums and multipart
  * uploads aren't there.
  */
+/** env.FILES' largest file (files.ts MAX_FILE_BYTES) */
+const MAX_STREAM_BYTES = 100 * 1024 * 1024;
 const R2_JS = `function __r2Of(files, bucket) {
   const pre = "r2/" + bucket + "/";
   const meta = (f, key) => ({
@@ -1422,9 +1444,25 @@ const R2_JS = `function __r2Of(files, bucket) {
       return f ? withBody(f, String(key)) : null;
     },
     async put(key, value, o) {
+      if (o && o.onlyIf) throw new Error("R2 put: onlyIf (conditional writes) isn't supported here.");
       let body = value === null || value === undefined ? "" : value;
-      // A stream of unknown length is read first (env.FILES needs the size)
-      if (body && typeof body.getReader === "function") body = await new Response(body).arrayBuffer();
+      // A stream of unknown length is read first (env.FILES needs the size),
+      // up to a file's limit
+      if (body && typeof body.getReader === "function") {
+        const reader = body.getReader();
+        const parts = [];
+        let n = 0;
+        for (;;) {
+          const r = await reader.read();
+          if (r.done) break;
+          n += r.value.byteLength;
+          if (n > ${MAX_STREAM_BYTES}) { try { reader.cancel(); } catch (e) {} throw new Error("R2 put: a file can be at most ${MAX_STREAM_BYTES / 1048576} MB."); }
+          parts.push(r.value);
+        }
+        body = new Uint8Array(n);
+        let at = 0;
+        for (const p of parts) { body.set(p, at); at += p.byteLength; }
+      }
       const f = await files.put(pre + String(key), body, { contentType: typeOf(o) });
       return meta(f, String(key));
     },
@@ -1432,8 +1470,8 @@ const R2_JS = `function __r2Of(files, bucket) {
     async list(o) {
       o = o || {};
       const prefix = o.prefix ? String(o.prefix) : "";
-      const folder = prefix.slice(0, prefix.lastIndexOf("/") + 1);
-      const r = await files.list({ prefix: pre + folder, cursor: o.cursor || undefined, limit: o.limit || 1000, folders: o.delimiter === "/" });
+      if (o.delimiter !== undefined && o.delimiter !== "/") throw new Error('R2 list: only the delimiter "/" is supported here.');
+      const r = await files.list({ prefix: pre + prefix, cursor: o.cursor || undefined, limit: o.limit || 1000, folders: o.delimiter === "/" });
       const rel = (p) => String(p).slice(pre.length);
       const out = {
         objects: (r.files || []).filter((f) => rel(f.path).startsWith(prefix)).map((f) => meta(f, rel(f.path))),
@@ -1525,7 +1563,8 @@ export function wrapperSource(o: {
   // KV namespaces (their class is OpenPolsia's) and R2 buckets (app-config.ts)
   const kv = classes.includes(KV_CLASS) ? (o.kv || []).filter((n) => envName(n) && !(n in aliases)) : [];
   const r2: Record<string, string> = {};
-  for (const [name, bucket] of Object.entries(o.r2 || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && /^[a-z0-9-]{3,63}$/.test(bucket)) r2[name] = bucket;
+  // (an R2 binding named FILES replaces env.FILES, as on Cloudflare)
+  for (const [name, bucket] of Object.entries(o.r2 || {})) if ((envName(name) || name === "FILES") && !(name in aliases) && !kv.includes(name) && /^[a-z0-9-]{3,63}$/.test(bucket)) r2[name] = bucket;
   const own = (c: string) => (c === KV_CLASS ? "__KVStore" : `user.${c}`);
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}

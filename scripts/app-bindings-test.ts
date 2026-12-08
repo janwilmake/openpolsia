@@ -175,6 +175,7 @@ const KV_WORKER = `export default {
         case "/bytes": { const b = await env.CACHE.get(q.key, "arrayBuffer"); return json(b === null ? null : [b.constructor.name, b.byteLength, [...new Uint8Array(b).slice(0, 4)]]); }
         case "/stream": { const s = await env.CACHE.get(q.key, { type: "stream" }); return new Response(s); }
         case "/putbytes": { await env.CACHE.put(q.key, new Uint8Array([1, 2, 3, 255])); return json("ok"); }
+        case "/putempty": { await env.CACHE.put(q.key, q.bytes ? new Uint8Array(0) : ""); return json("ok"); }
         case "/putstream": { await env.CACHE.put(q.key, new Response("streamed " + q.value).body); return json("ok"); }
         case "/big": { const n = Number(q.n); const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = i % 251; await env.CACHE.put(q.key, b); const back = new Uint8Array(await env.CACHE.get(q.key, "arrayBuffer")); let same = back.byteLength === n; for (let i = 0; same && i < n; i += 997) same = back[i] === i % 251; return json({ n: back.byteLength, same }); }
         case "/bulk": { const m = await env.CACHE.get(q.keys.split(","), q.type || "text"); return json([...m.entries()]); }
@@ -267,6 +268,9 @@ await test("KV: expiration and expirationTtl (at least 60 s, as on Cloudflare); 
 await test("KV: list in key order with prefix, limit and cursor (list_complete), metadata and expiration in the keys; bulk get of up to 100", async () => {
   const t = await deployed({ "wrangler.toml": KV_TOML, "src/index.js": KV_WORKER });
   try {
+    for (const k of ["e\u{1F600}1", "e\u{1F600}2", "e\u{1F601}"]) await t.req(`/put?key=${encodeURIComponent(k)}&value=v`);
+    assert.deepEqual((await t.req("/list?prefix=" + encodeURIComponent("e\u{1F600}"))).json.keys.map((k: any) => k.name), ["e\u{1F600}1", "e\u{1F600}2"], "a prefix outside the BMP");
+    for (const k of ["e\u{1F600}1", "e\u{1F600}2", "e\u{1F601}"]) await t.req(`/del?key=${encodeURIComponent(k)}`);
     for (const k of ["user:2", "user:1", "user:10", "post:1", "usex", "user;"]) await t.req(`/put?key=${encodeURIComponent(k)}&value=${encodeURIComponent("v-" + k)}`);
     await t.req("/put?key=user%3A3&value=x&meta=" + encodeURIComponent('{"a":1}'));
     const all = (await t.req("/list")).json;
@@ -290,6 +294,21 @@ await test("KV: list in key order with prefix, limit and cursor (list_complete),
     assert.deepEqual((await t.req("/bulkmeta?keys=user:3")).json, [["user:3", { value: "x", metadata: { a: 1 } }]]);
     assert.match((await t.req("/bulk?keys=a&type=arrayBuffer")).json.error, /bulk get/);
     assert.match((await t.req("/bulk?keys=" + Array.from({ length: 101 }, (_, i) => "k" + i).join(","))).json.error, /maximum of 100 keys/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("KV: an empty value reads back empty (text and bytes); a namespace never written reads as empty", async () => {
+  const t = await deployed({ "wrangler.toml": KV_TOML, "src/index.js": KV_WORKER });
+  try {
+    assert.equal((await t.req("/other?key=x")).json, null);
+    assert.deepEqual((await t.req("/list")).json.keys, []);
+    await t.req("/putempty?key=t");
+    await t.req("/putempty?key=b&bytes=1");
+    assert.equal((await t.req("/get?key=t")).json, "");
+    assert.equal((await t.req("/get?key=b")).json, "");
+    assert.deepEqual((await t.req("/bytes?key=b")).json, ["ArrayBuffer", 0, []]);
   } finally {
     t.cleanup();
   }
@@ -352,6 +371,7 @@ await test("R2: put (text, bytes, a stream; content type), get (body, text, json
         case "/head": { const o = await env.MEDIA.head(q.key); return Response.json(o && { key: o.key, size: o.size, type: o.httpMetadata.contentType, uploaded: o.uploaded instanceof Date }); }
         case "/list": { const r = await env.MEDIA.list({ ...(q.prefix ? { prefix: q.prefix } : {}), ...(q.delimiter ? { delimiter: q.delimiter } : {}) }); return Response.json({ keys: r.objects.map((o) => o.key), truncated: r.truncated, prefixes: r.delimitedPrefixes }); }
         case "/del": await env.MEDIA.delete(q.keys.includes(",") ? q.keys.split(",") : q.keys); return new Response("ok");
+        case "/putif": { await env.MEDIA.put(q.key, "x", { onlyIf: { etagDoesNotMatch: "*" } }); return new Response("ok"); }
       }
     } catch (e) { return Response.json({ error: String(e && e.message || e) }, { status: 500 }); }
     return new Response("?", { status: 404 });
@@ -379,10 +399,23 @@ await test("R2: put (text, bytes, a stream; content type), get (body, text, json
     assert.equal((await t.req("/get?key=nope")).status, 404);
     assert.deepEqual((await t.req("/list?prefix=docs/")).json, { keys: ["docs/a.json", "docs/b.txt"], truncated: false, prefixes: [] });
     assert.deepEqual((await t.req("/list?prefix=docs/a")).json.keys, ["docs/a.json"], "a prefix that isn't a folder");
+    assert.match((await t.req("/putif?key=lock")).json.error, /onlyIf/);
     assert.deepEqual((await t.req("/list?delimiter=/")).json, { keys: ["top.txt"], truncated: false, prefixes: ["bin/", "docs/", "img/"] });
     await t.req("/del?keys=docs/a.json,docs/b.txt");
     await t.req("/del?keys=top.txt");
     assert.deepEqual((await t.req("/list")).json.keys, ["bin/s", "bin/x", "img/c.txt"]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("R2: a bucket bound as FILES (common in wrangler configs) deploys and is the R2 API on the app's files", async () => {
+  const worker = `export default { async fetch(r, env) { await env.FILES.put("a.txt", "hi"); const o = await env.FILES.get("a.txt"); return new Response(await o.text()); } };`;
+  const t = await deployed({ "wrangler.toml": 'main = "index.js"\n[[r2_buckets]]\nbinding = "FILES"\nbucket_name = "uploads"', "index.js": worker }, "demo", { files: true });
+  try {
+    assert.equal(t.out.error, undefined, t.out.error);
+    assert.equal((await t.req("/")).text, "hi");
+    assert.ok([...(t.c.workerEnv.FILES as any).objects.keys()].includes("c1/apps/demo/preview/r2/uploads/a.txt"));
   } finally {
     t.cleanup();
   }
@@ -425,7 +458,10 @@ crons = ["0 9 * * 2", "*/5 * * * *"]
   }
   const none = await deployed({ "wrangler.toml": toml, "index.js": "export default { fetch() { return new Response('x'); } };" });
   try {
-    assert.match(none.out.error, /wrangler\.toml lists crons \(0 9 \* \* 2\), but the code has no scheduled handler/);
+    // A handler the static check can't see (a framework's) mustn't block a
+    // repo that deploys on Cloudflare: the crons stay, with a note
+    assert.equal(none.out.error, undefined);
+    assert.ok(none.out.config.notes.some((n: string) => /wrangler\.toml has cron triggers, but no scheduled handler was found/.test(n)), JSON.stringify(none.out.config));
   } finally {
     none.cleanup();
   }
