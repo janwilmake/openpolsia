@@ -2298,10 +2298,10 @@ await test("uploadSecretLink: a link only for a name the dashboard takes; 15 min
     assert.match(r.result.content[0].text, why);
   }
   assert.equal((await callTool(build.access_token, "uploadSecretLink", {})).result.isError, true, "a name is required");
-  // At most 20 secrets: no link for a new name, one for an existing name
-  fillSecrets(20);
+  // At most 1000 secrets: no link for a new name, one for an existing name
+  fillSecrets(1000);
   const full = await callTool(build.access_token, "uploadSecretLink", { name: "NEW_KEY" });
-  assert.match(full.result.content[0].text, /20 secrets, the most there can be/);
+  assert.match(full.result.content[0].text, /1000 secrets, the most there can be/);
   assert.equal(toolJson(await callTool(build.access_token, "uploadSecretLink", { name: "FILL_3" })).replaces, true);
   unfillSecrets();
   assert.equal(linkRows().length, rows + 1);
@@ -2499,13 +2499,13 @@ await test("refused: an expired link, an unknown one, a cross-site post, other m
   assert.equal(lost.status, 403);
   for (const name of ["LATE_KEY", "SITE_KEY", "REVOKED_KEY", "LOST_KEY"]) assert.equal(await c1Secret(name), undefined, `${name} not stored`);
 
-  // The company reached 20 secrets after the link was made: not saved, the
+  // The company reached 1000 secrets after the link was made: not saved, the
   // link can be used again once one is deleted
   const room = await secretLink(build.access_token, "ROOM_KEY");
-  fillSecrets(18);
+  fillSecrets(998);
   const fullPut = await putValue(room.url, SECRET_VALUE);
   assert.equal(fullPut.status, 400);
-  assert.match(((await fullPut.json()) as any).error, /At most 20 secrets/);
+  assert.match(((await fullPut.json()) as any).error, /At most 1000 secrets/);
   unfillSecrets();
   assert.equal((await putValue(room.url, SECRET_VALUE)).status, 200);
   assert.equal(await c1Secret("ROOM_KEY"), SECRET_VALUE);

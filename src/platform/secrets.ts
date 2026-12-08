@@ -39,7 +39,9 @@ CREATE TABLE IF NOT EXISTS company_secret_retired (
   retired_at TEXT NOT NULL
 )`;
 
-export const MAX_SECRETS = 20;
+/** Not a plan limit: a bound so one company's secret table stays small
+ *  (each value at most MAX_SECRET_VALUE). */
+export const MAX_SECRETS = 1000;
 export const MAX_SECRET_VALUE = 4096;
 /** Hosts remembered per secret (the newest). */
 export const MAX_SECRET_USES = 5;
