@@ -1884,4 +1884,15 @@ async function staleUnderV3() {
   ok(!!rowOf("www.free.example"), "v3 sweep: its domain stays too");
   await sweepDomains(env);
   ok(!wild("free.example"), "before v3: * of a company without a plan goes (as before)");
+
+  console.log("\n# pricing v3: a founder nothing reaches (an eval account) uses no slot of the daily cap");
+  sqlite.exec(`INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u6', 'Eval', 'eval@evals.example.invalid', 1, '${now()}', '${now()}')`);
+  sqlite.exec(`INSERT OR IGNORE INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c6', 'u6', 'Eval Co', 'evalco', 'idea', '${now()}', 0)`);
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at)
+    VALUES ('www.eval.example', 'c6', 'site', 'production', 't', '${ago(3 * DAY)}', 'ch_eval', 'pending', 'pending_validation', '${ago(3 * DAY)}', '${ago(DAY)}')`);
+  hostnames.set("ch_eval", { hostname: "www.eval.example", status: "pending", ssl: "pending_validation" });
+  const cap = () => (sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'domain_email'`).get() as any)?.n || 0;
+  const capBefore = cap();
+  await checkPendingDomains(v3Env);
+  ok(cap() === capBefore && !rowOf("www.eval.example").stuck_emailed_at, "stuck for 48 h: no email, no cap slot taken");
 }

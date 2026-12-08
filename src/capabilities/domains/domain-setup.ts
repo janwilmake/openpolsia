@@ -62,7 +62,7 @@ import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameFie
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "../../platform/caps";
 import { pricingV3On } from "../../platform/pricing";
-import { sendPlatformEmail } from "../email/mail";
+import { sendPlatformEmail, undeliverable } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
@@ -1041,6 +1041,8 @@ async function emailOnce(
   try {
     const f = await founderOf(env.DB, row.company_id);
     if (!f?.email) console.log("domain email skipped: no address");
+    // (an address nothing reaches, e.g. an eval account's: no slot of the daily cap)
+    else if (undeliverable(f.email)) console.log("domain email skipped: undeliverable address");
     else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
     else {
       const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
