@@ -8,7 +8,7 @@
 // event comes first, replays too), refunds and disputes debiting (below
 // zero freezes spending); auto-recharge (one in flight, the monthly
 // maximum, a failed charge turns it off with one email); the tools'
-// answers and limits; the confirm link for raises; expiry after 24 months;
+// answers and limits; the confirm link for raises; expiry after 12 months (from 1 Feb 2027);
 // the admin's overview and adjustment.
 // Stripe is faked (no network: walletStripe replaced; webhook signatures
 // made with the real stripe package); Node's SQLite stands in for D1 (with
@@ -758,7 +758,7 @@ await test("topUpLink: $10 to $1,000, a Checkout link with the founder's custome
   assert.equal(r.isError, false, JSON.stringify(r.json));
   assert.equal(r.json.url, "https://checkout.stripe.com/c/pay/cs_test_1");
   assert.equal(r.json.amountUsd, 25.5);
-  assert.match(r.json.note, /Not transferable, no cash-out; unused credit is refunded when you close your account; valid 24 months/);
+  assert.match(r.json.note, /Not transferable, no cash-out; unused credit you paid for is refunded when you close your account; valid 12 months \(credit added before 1 February 2027: until 1 February 2028\)/);
   assert.deepEqual({ customer: made[0].customer, cents: made[0].cents, userId: made[0].userId, saveCard: made[0].saveCard }, { customer: "cus_ada", cents: 2550, userId: "u1", saveCard: true });
   assert.equal(made[0].brand.name, "OpenPolsia");
   const fk = await runWalletTool(env, { ...caller(d1), origin: "https://firmkit.cc" }, "topUpLink", { amount: 10 });
@@ -989,11 +989,11 @@ await test("review nits: a dispute after a refund debits only what is left; an i
   assert.equal(await balance(d1), 0, "$30 - $10 refunded - $20 disputed");
   await webhook(env, "charge.dispute.closed", { id: "dp_n1", payment_intent: "pi_n1", amount: 3000, status: "warning_closed" });
   assert.equal(await balance(d1), 20);
-  // Expiry: $30 bought 25 months ago, $20 lately, $25 held now (to be booked
+  // Expiry: $30 added 15 months ago, $20 lately, $25 held now (to be booked
   // from the oldest credit): $5 of the old credit expires
   const { db: db2, d1: e1 } = freshDb();
-  const now = Date.now();
-  const old = new Date(now - 25 * 31 * 86400_000).toISOString();
+  const now = Date.parse("2028-06-15T08:00:00Z");
+  const old = "2027-03-01T00:00:00.000Z";
   db2.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:o', ?)").run(30 * M, old);
   db2.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:n', ?)").run(20 * M, new Date(now - 86400_000).toISOString());
   db2.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u2', 'topup', ?, 'pi:u2', ?)").run(5 * M, new Date(now - 86400_000).toISOString());
@@ -1011,18 +1011,25 @@ await test("review nits: a dispute after a refund debits only what is left; an i
 
 // ---------- Expiry and the admin ----------
 
-await test("expiry: credit older than 24 months that wasn't spent goes (oldest first), once; newer credit stays", async () => {
+await test("expiry: credit older than 12 months that wasn't spent goes (oldest first), once; newer credit stays; credit from before 1 Feb 2027 counts as added then", async () => {
   const { db, d1 } = freshDb();
-  const now = Date.parse("2028-12-15T08:00:00Z");
   const old = "2026-11-01T00:00:00.000Z";
   db.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:old', ?)").run(30 * M, old);
   db.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'spend', ?, 'spend:x', ?)").run(-10 * M, "2027-01-01T00:00:00.000Z");
-  db.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:new', ?)").run(15 * M, "2028-06-01T00:00:00.000Z");
+  db.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', ?, 'pi:new', ?)").run(15 * M, "2027-08-01T00:00:00.000Z");
+  // Added November 2026: counts as added 1 Feb 2027, so it stays up to 1 Feb 2028
+  assert.equal(await expireCredits(d1, Date.parse("2027-12-15T08:00:00Z")), 0, "older than 12 months, but counted from 1 Feb 2027");
+  assert.equal(await expireCredits(d1, Date.parse("2028-01-31T23:00:00Z")), 0, "the last day");
+  const now = Date.parse("2028-02-02T08:00:00Z");
   assert.equal(await expireCredits(d1, now), 1);
   assert.equal(await expireCredits(d1, now), 0, "once");
   assert.equal(await expireCredits(d1, now + 86400_000), 0, "nothing left of the old credit");
   assert.equal(await balance(d1), 15);
   assert.equal(q(db, "SELECT amount_micros FROM wallet_ledger WHERE kind = 'expiry'")[0].amount_micros, -20 * M);
+  // Credit added after 1 Feb 2027: 12 months from when it was added
+  assert.equal(await expireCredits(d1, Date.parse("2028-07-30T08:00:00Z")), 0, "August 2027's credit still valid in July 2028");
+  assert.equal(await expireCredits(d1, Date.parse("2028-08-02T08:00:00Z")), 1);
+  assert.equal(await balance(d1), 0);
 });
 
 await test("admin: an adjustment is booked with its reason and the admin; the overview and one wallet's view read the ledger", async () => {

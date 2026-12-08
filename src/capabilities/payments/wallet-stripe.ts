@@ -191,7 +191,7 @@ async function paymentOf(env: WalletEnv, o: any, chargeId: unknown): Promise<str
 
 /** The terms of credit, on the Checkout page and in topUpLink's answer. */
 export const CREDIT_TERMS = (brand: Brand) =>
-  `Usage credit for ${brand.name}'s own services. Not transferable, no cash-out; unused credit is refunded when you close your account; valid ${WALLET.validMonths} months.`;
+  `Usage credit for ${brand.name}'s own services. Not transferable, no cash-out; unused credit you paid for is refunded when you close your account; valid ${WALLET.validMonths} months (credit added before 1 February 2027: until 1 February 2028).`;
 
 // ---------- Emails and the companies ----------
 

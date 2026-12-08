@@ -319,7 +319,7 @@ const worker = {
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
-      // The usage wallet: old confirm links, and credit past its 24 months (wallet.ts)
+      // The usage wallet: old confirm links, and credit past its 12 months (wallet.ts)
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));

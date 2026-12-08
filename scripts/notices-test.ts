@@ -34,6 +34,7 @@ import { EARLY_BUILDER_MONTHS, FREE_ALLOWANCE_USD } from "../src/platform/pricin
 import { bracketMonths, monthName } from "../src/capabilities/payments/fee-tiers";
 import { renewalPriceCents } from "../src/capabilities/domains/domain-sales";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_BALANCE } from "../src/capabilities/ads/ads-const";
+import { WALLET } from "../src/capabilities/payments/wallet";
 import { movedPageHTML, termsLine } from "../src/platform/pages/moved";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -200,7 +201,7 @@ await test("the approved notice: Jan's text word for word per variant; the credi
 Your companies on Firmkit are now free, as many as you like.
 
 From 1 February 2027:
-- What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free.
+- What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free. Credit you add stays valid for 12 months.
 - Our fee on your sales is 10% of each payment, at least €0.30, Stripe's fees included.
 - Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
 - Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Nothing else changes for you.
@@ -291,6 +292,13 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.match(flat, new RegExp(`A Company plan subscription that runs on 1 February 2027 ends at the end of that period; nothing more is charged after it\\. If you paid for that period, we add ${EARLY_BUILDER_MONTHS} months of what you paid a month to your wallet as credit\\.`));
   assert.match(flat, /Until 31 January 2027 the service was run by W, a sole proprietorship in Groningen \(KvK 64843769\)\. From 1 February 2027 Wilmake B\.V\. runs it instead/);
   assert.match(flat, /When you close your account, we refund unused credit you paid for/, "the notice: cancel and we refund your unused credit");
+  // The notice: "Credit you add stays valid for 12 months" (wallet.ts expireCredits)
+  assert.equal(WALLET.validMonths, 12);
+  assert.equal(Date.parse(WALLET.validFrom), at);
+  assert.match(flat, new RegExp(`Credit stays valid for ${WALLET.validMonths} months after it was added, and the oldest credit is used first; credit already in your wallet before 1 February 2027 counts as added on 1 February 2027`));
+  assert.match(flat, /Credit we give you \(the free allowance, bonuses, the credit for an earlier subscription\) is never paid out/);
+  assert.match(flat, /You can also choose a monthly top-up: a fixed amount added to your wallet from your card each month, which you can change or pause at any time/);
+  assert.match(APPROVED.body, /The first \$2 a month is free\. Credit you add stays valid for 12 months\.\n/);
   assert.match(flat, /If you keep using the service after that, you accept the new terms/);
   assert.match(flat, /Usage credit doesn't pay for ads/);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
