@@ -213,6 +213,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ usage_records: [{ category: "totalprice", price: String(d.total), price_unit: "usd" }, { category: "phonenumbers", price: String(d.numbers), price_unit: "usd" }, { category: "calls", price: String(d.total - d.numbers), price_unit: "usd" }] });
     }
     if (rest === "/Usage/Records/Today.json") return Response.json({ usage_records: [{ category: "totalprice", price: String(tw.today), price_unit: "usd" }] });
+    // As Twilio live (8 Dec 2026): no NL local numbers in the API, mobile ones there
+    if (rest === "/AvailablePhoneNumbers/NL/Local.json") return bad(404, `The requested resource /2010-04-01/Accounts/${SUB}${rest} was not found`, 20404);
+    if (rest === "/AvailablePhoneNumbers/NL.json") return Response.json({ country_code: "NL", subresource_uris: { mobile: "/m.json", toll_free: "/t.json" } });
+    if (rest.startsWith("/AvailablePhoneNumbers/NL/Mobile.json")) return Response.json({ available_phone_numbers: [{ phone_number: "+3197010259755", iso_country: "NL", address_requirements: "any", capabilities: { voice: true, SMS: true } }] });
+    if (rest.startsWith("/AvailablePhoneNumbers/US/Local.json") && form.get("AreaCode") === "999") return Response.json({ available_phone_numbers: [] });
     if (rest.startsWith("/AvailablePhoneNumbers/US/Local.json")) {
       return Response.json({ available_phone_numbers: [{ phone_number: "+14155550100", locality: "San Francisco", region: "CA", iso_country: "US", address_requirements: "none", capabilities: { voice: true, SMS: true } }] });
     }
@@ -268,7 +273,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     tw.keyPolicy = JSON.parse(form.get("Policy") || "{}").allow;
     return Response.json({ sid: "SK" + "c".repeat(32), secret: "restricted-key-secret-xyz" });
   }
-  if (url.hostname === "pricing.twilio.com") return Response.json({ price_unit: "USD", phone_number_prices: [{ number_type: "local", base_price: "1.15", current_price: "1.15" }, { number_type: "toll free", base_price: "2.15", current_price: "2.15" }] });
+  if (url.hostname === "pricing.twilio.com") return Response.json({ price_unit: "USD", phone_number_prices: [{ number_type: "local", base_price: "1.15", current_price: "1.15" }, { number_type: "mobile", base_price: "7.70", current_price: "7.70" }, { number_type: "toll free", base_price: "2.15", current_price: "2.15" }] });
   if (url.hostname === "lookups.twilio.com") return Response.json({ country_code: "US" });
   if (url.hostname === "numbers.twilio.com") {
     if (p === "/v2/RegulatoryCompliance/Regulations") return Response.json({ results: [{ friendly_name: "NL local business", requirements: { end_user: [{ type: "business", fields: ["business_name"] }], supporting_document: [[{ name: "Business registration", type: "document", accepted_documents: [{ type: "business_registration" }], fields: ["business_name"] }]] } }] });
@@ -958,6 +963,25 @@ await test("phone on again after a close: a new subaccount from the start (the w
   const again = await enablePhone(env, "c1");
   assert.ok(!again.ok && /stopped by OpenPolsia support/.test(again.error), JSON.stringify(again));
   assert.equal((await phoneAccount(d1, "c1"))!.status, "closed");
+});
+
+await test("number search answers: a type Twilio doesn't offer names the ones it has; none free says what to change; outside the US the paperwork first", async () => {
+  resetTwilio();
+  const { d1 } = freshDb(50);
+  const env = envOf(d1);
+  assert.ok((await enablePhone(env, "c1")).ok);
+  const nl = (await searchNumbers(env, "c1", { country: "NL", type: "local" })) as any;
+  assert.equal(nl.error, "Twilio offers no local numbers in NL to buy through the API. It has: mobile, tollfree; search with that type.");
+  const mob = (await searchNumbers(env, "c1", { country: "NL", type: "mobile" })) as any;
+  assert.equal(mob.numbers.length, 1);
+  assert.equal(mob.monthly, "$8.47");
+  assert.match(mob.note, /phoneCompliance requirements \(country NL, type mobile\)/);
+  const none = (await searchNumbers(env, "c1", { country: "US", type: "local", areaCode: "999" })) as any;
+  assert.deepEqual(none.numbers, []);
+  assert.match(none.note, /^None free right now: try without areaCode or contains/);
+  const us = (await searchNumbers(env, "c1", { country: "US", type: "local" })) as any;
+  assert.equal(us.numbers.length, 1);
+  assert.match(us.note, /^US local numbers for calls need no paperwork/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
