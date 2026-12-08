@@ -6,8 +6,10 @@
 // from Stripe's webhook (never taken for the Company plan), the first
 // charge 3 days after the bonus or when it is used up, the invoice
 // credited once, the card gate, the wallet tool's monthlyTopUp (the agent
-// can't start or raise it), the founder's own start on /billing, the
-// expiry email, and /pricing's three options.
+// can't start or raise it), the link (/billing?monthly=N: straight to
+// Checkout with the trial, never a subscription from a GET), the founder's
+// own start on /billing (no trial), the expiry email, and /pricing's three
+// options.
 // Stripe and Resend are faked; Node's SQLite stands in for D1.
 // Run: node scripts/check.mjs wallet
 import assert from "node:assert/strict";
@@ -15,7 +17,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { addMonths, creditLots, expiringSoon, expiryRule, refundableOf, type LedgerLine } from "../src/capabilities/payments/credit-lots";
-import { MONTHLY, MONTHLY_KIND, changeMonthly, firstChargeAt, grantCardBonus, invoiceOf, monthlyCheckoutParams, monthlyStripe, setMonthlyByFounder, subOf, type MonthlySub } from "../src/capabilities/payments/monthly-topup";
+import { MONTHLY, MONTHLY_KIND, MONTHLY_LINK_CHECKOUTS_PER_DAY, changeMonthly, firstChargeAt, grantCardBonus, invoiceOf, monthlyCheckoutParams, monthlyLinkCheckout, monthlyStripe, setMonthlyByFounder, subOf, type MonthlySub } from "../src/capabilities/payments/monthly-topup";
+import { handleBillingPage } from "../src/mcp/mcp-account";
 import { expireCredits, walletNumbers } from "../src/capabilities/payments/wallet";
 import { TOPUP_KIND, handleWalletEvent, settlePayment, walletCheck, walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { runWalletTool, type WalletCaller } from "../src/capabilities/payments/wallet-tools";
@@ -473,14 +476,20 @@ const tool = async (env: any, a: Record<string, unknown>) => {
   return { ...JSON.parse(r.content[0].text), isError: r.isError };
 };
 
-await test("the wallet tool: propose is only a link to the founder's billing page; the agent can't start or raise it", async () => {
+await test("the wallet tool: propose is only a link (Stripe's checkout, confirmed there); the agent can't start or raise it", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   calls.length = 0;
   const p = await tool(env, { monthlyTopUp: "propose", amount: 50 });
   assert.equal(p.url, "https://openpolsia.com/billing?monthly=50");
-  assert.match(p.note, /Nothing changes until they click/);
+  assert.match(p.note, /straight to Stripe's checkout for \$50\.00 a month/);
+  assert.match(p.note, /nothing starts until they confirm there\. First charge after 3 days, or when the \$5 bonus/);
   assert.equal(calls.length, 0, "no Stripe call");
+  assert.equal((await tool(env, { monthlyTopUp: "propose", amount: 49.6 })).url, "https://openpolsia.com/billing?monthly=50", "whole dollars");
+  // A saved card whose bonus came long ago: no trial left, said so
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
+  db.prepare(`INSERT INTO card_bonus (user_id, fingerprint, cents, created_at) VALUES ('u1', 'fp_s', 500, '2026-01-01T00:00:00Z')`).run();
+  assert.match((await tool(env, { monthlyTopUp: "propose", amount: 50 })).note, /First charge at checkout\./);
   assert.equal(q(db, `SELECT COUNT(*) AS n FROM monthly_topup`)[0].n, 0);
   assert.equal((await tool(env, { monthlyTopUp: "lower", amount: 20 })).isError, true, "nothing to lower");
   assert.equal((await tool(env, { monthlyTopUp: "propose", amount: 5 })).isError, true, `at least $${MONTHLY.min}`);
@@ -496,6 +505,7 @@ await test("the wallet tool on a running top-up: lower and pause at once, raise 
   calls.length = 0;
   const up = await tool(env, { monthlyTopUp: "propose", amount: 80 });
   assert.equal(up.url, "https://openpolsia.com/billing?monthly=80");
+  assert.match(up.note, /their billing page with \$80\.00 a month filled in/, "a live one: the page, not Checkout");
   assert.ok(!calls.some((c) => c.op === "update"), "a raise waits for the click");
   const down = await tool(env, { monthlyTopUp: "propose", amount: 30 });
   assert.match(down.note, /Lowered to \$30\.00/, "lower than now: at once");
@@ -512,32 +522,39 @@ await test("the wallet tool on a running top-up: lower and pause at once, raise 
   assert.equal(await ownerGate(d1, "u1"), false, "stopped, auto-recharge off: no gate");
 });
 
-await test("the founder's click on /billing: on the saved card (first charge 3 days after the bonus), else Stripe's Checkout; a running one changes and resumes", async () => {
+await test("the founder's click on /billing (a POST): the first charge now, no trial: on the saved card, else Stripe's Checkout; a running one changes and resumes", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   const now = Date.parse("2026-12-08T12:00:00Z");
   const o = { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada", now };
-  // No card: Checkout with a 3-day trial (the first card brings the bonus)
+  // No card: Checkout without a trial (the first card still brings the bonus: credit)
   calls.length = 0;
   const first = await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 5000, o);
   assert.equal(first.ok && first.redirect, "https://checkout.stripe.com/c/pay/cs_test_monthly");
   const params = calls.find((c) => c.op === "checkout")!.params;
   assert.equal(params.mode, "subscription");
-  assert.equal(params.subscription_data.trial_end, Math.floor((now + 3 * DAY) / 1000));
+  assert.equal(params.subscription_data.trial_end, undefined, "no trial from the page");
   assert.equal(params.subscription_data.metadata.op_kind, MONTHLY_KIND);
   assert.equal(params.line_items[0].price_data.unit_amount, 5000);
-  // A saved card and a bonus a day ago: on the card, the trial to the bonus + 3 days
+  // A saved card and a bonus a day ago: on the card, the first invoice now
   db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
   db.prepare(`INSERT INTO card_bonus (user_id, fingerprint, cents, created_at) VALUES ('u1', 'fp_s', 500, ?)`).run(new Date(now - DAY).toISOString());
-  assert.equal(await firstChargeAt(d1, "u1", now), now + 2 * DAY);
+  assert.equal(await firstChargeAt(d1, "u1", now), now + 2 * DAY, "the link would still have a trial");
   calls.length = 0;
   const onCard = await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 2000, o);
   assert.ok(onCard.ok && !onCard.redirect);
+  assert.match(onCard.ok ? onCard.text : "", /the first now/);
   const created = calls.find((c) => c.op === "create")!;
   assert.equal(created.params.default_payment_method, "pm_saved");
-  assert.equal(created.params.trial_end, Math.floor((now + 2 * DAY) / 1000));
+  assert.equal(created.params.trial_end, undefined, "no trial from the page");
   assert.equal(created.params.off_session, true);
-  assert.equal(q(db, `SELECT amount_cents, status FROM monthly_topup`)[0].amount_cents, 2000);
+  assert.equal(created.params.payment_behavior, "error_if_incomplete");
+  assert.deepEqual(q(db, `SELECT amount_cents, status FROM monthly_topup`)[0], { amount_cents: 2000, status: "active" });
+  // Started from the page (active, no trial): walletCheck ends no trial, the bonus used up or not
+  calls.length = 0;
+  ledger(db, "u1", "spend", -4.5, new Date().toISOString());
+  await walletCheck(env, "u1");
+  assert.ok(!calls.some((c) => c.op === "update"), "nothing to end");
   // Raised and resumed by the founder's click
   await changeMonthly(env, "u1", "pause");
   calls.length = 0;
@@ -548,6 +565,117 @@ await test("the founder's click on /billing: on the saved card (first charge 3 d
   assert.equal(upd.items[0].price_data.unit_amount, 6000);
   assert.equal(upd.proration_behavior, "none");
   assert.equal((await setMonthlyByFounder(env, { id: "u1", email: "ada@acme.example" }, 50, o)).ok, false, "below the minimum");
+});
+
+await test("the link (monthlyLinkCheckout): Stripe's Checkout with the trial, never a subscription made; a live one, an amount out of bounds or the day's cap: none (the page)", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const now = Date.parse("2026-12-08T12:00:00Z");
+  const o = { origin: "https://openpolsia.com", brand: DEFAULT_BRAND, customer: async () => "cus_ada", now };
+  calls.length = 0;
+  // No card yet: the trial 3 days from now (the first card brings the bonus)
+  assert.equal(await monthlyLinkCheckout(env, { id: "u1" }, 5000, o), "https://checkout.stripe.com/c/pay/cs_test_monthly");
+  let params = calls.find((c) => c.op === "checkout")!.params;
+  assert.equal(params.mode, "subscription");
+  assert.equal(params.subscription_data.trial_end, Math.floor((now + 3 * DAY) / 1000));
+  assert.equal(params.line_items[0].price_data.unit_amount, 5000);
+  assert.equal(params.success_url, "https://openpolsia.com/billing?monthly=started");
+  // A saved card and a bonus 12 hours ago: still Checkout (the founder confirms there), the trial to the bonus + 3 days
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
+  db.prepare(`INSERT INTO card_bonus (user_id, fingerprint, cents, created_at) VALUES ('u1', 'fp_s', 500, ?)`).run(new Date(now - DAY / 2).toISOString());
+  calls.length = 0;
+  assert.ok(await monthlyLinkCheckout(env, { id: "u1" }, 2000, o));
+  params = calls.find((c) => c.op === "checkout")!.params;
+  assert.equal(params.subscription_data.trial_end, Math.floor((now + 2.5 * DAY) / 1000));
+  // A day later: under Checkout's 48 hours left, so no trial (charged at checkout)
+  calls.length = 0;
+  assert.ok(await monthlyLinkCheckout(env, { id: "u1" }, 2000, { ...o, now: now + DAY }));
+  assert.equal(calls.find((c) => c.op === "checkout")!.params.subscription_data.trial_end, undefined);
+  assert.ok(!calls.some((c) => c.op === "create" || c.op === "update"), "a GET never makes or changes a subscription");
+  // Out of bounds: none, no Stripe call
+  calls.length = 0;
+  for (const cents of [MONTHLY.min * 100 - 100, MONTHLY.max * 100 + 100, 5050.5, NaN]) assert.equal(await monthlyLinkCheckout(env, { id: "u1" }, cents, o), null, String(cents));
+  assert.equal(calls.length, 0);
+  // The day's cap: none once used up
+  db.prepare(`UPDATE daily_cap SET n = ? WHERE kind = 'billing_monthly_link:u1'`).run(MONTHLY_LINK_CHECKOUTS_PER_DAY);
+  assert.equal(await monthlyLinkCheckout(env, { id: "u1" }, 5000, o), null);
+  assert.equal(calls.length, 0, "over the cap: no Checkout");
+  db.prepare(`DELETE FROM daily_cap`).run();
+  // A live one (trialing, active, paused, past_due): none, the page
+  for (const status of ["trialing", "active", "paused", "past_due"]) {
+    db.prepare(`INSERT OR REPLACE INTO monthly_topup (user_id, subscription_id, amount_cents, status, created_at, updated_at) VALUES ('u1', 'sub_live', 3000, ?, 'x', 'x')`).run(status);
+    assert.equal(await monthlyLinkCheckout(env, { id: "u1" }, 5000, o), null, status);
+  }
+  assert.equal(calls.length, 0);
+  // Stopped: the link works again
+  db.prepare(`UPDATE monthly_topup SET status = 'canceled'`).run();
+  assert.ok(await monthlyLinkCheckout(env, { id: "u1" }, 5000, o));
+});
+
+await test("GET /billing?monthly=N: signed in, no live top-up: a 303 to Checkout with the trial; a live one: the page with the amount, no Checkout; signed out: Google, the amount kept; the POST: no trial", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const realCustomer = walletStripe.customer;
+  walletStripe.customer = async () => "cus_ada";
+  let callback = "";
+  const auth = (signedIn: boolean) =>
+    ({
+      api: {
+        getSession: async () => (signedIn ? { user: { id: "u1", email: "ada@acme.example" } } : null),
+        signInSocial: async (o: any) => {
+          callback = o.body.callbackURL;
+          return { headers: new Headers(), response: { url: "https://accounts.google.com/o/oauth2/auth?x=1" } };
+        }
+      }
+    }) as any;
+  const open = (path: string, signedIn = true, init?: RequestInit) => handleBillingPage(new Request("https://openpolsia.com" + path, init), env, new URL("https://openpolsia.com" + path), auth(signedIn));
+  try {
+    // Signed out: Google, and back to the same link
+    const out = await open("/billing?monthly=50", false);
+    assert.equal(out.status, 302);
+    assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
+    assert.equal(callback, "/billing?monthly=50");
+    // Signed in, none running: straight to Stripe's Checkout, with the trial
+    calls.length = 0;
+    const go = await open("/billing?monthly=50");
+    assert.equal(go.status, 303);
+    assert.equal(go.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_monthly");
+    assert.equal(go.headers.get("cache-control"), "no-store");
+    const params = calls.find((c) => c.op === "checkout")!.params;
+    assert.ok(params.subscription_data.trial_end > Date.now() / 1000 + 2 * 86400, "the 3-day trial");
+    // A saved card: still Checkout, never a subscription made on it from a GET
+    db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, payment_method_id, card_label) VALUES ('u1', 'x', 'x', 'pm_saved', 'visa 1111')`).run();
+    calls.length = 0;
+    assert.equal((await open("/billing?monthly=50")).status, 303);
+    assert.deepEqual(calls.map((c) => c.op), ["checkout"]);
+    // Not a link (Stripe's return, junk): the page, no Stripe call
+    calls.length = 0;
+    for (const p of ["/billing?monthly=started", "/billing?monthly=cancelled", "/billing?monthly=-5", "/billing?monthly=5", "/billing"]) assert.equal((await open(p)).status, 200, p);
+    assert.equal(calls.length, 0);
+    // A live one: the page with the amount filled in, no Checkout
+    db.prepare(`INSERT INTO monthly_topup (user_id, subscription_id, amount_cents, status, created_at, updated_at) VALUES ('u1', 'sub_live', 3000, 'active', 'x', 'x')`).run();
+    calls.length = 0;
+    const page = await open("/billing?monthly=80");
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /name="amount" type="number" min="10" max="1000" step="1" value="80"/);
+    assert.equal(calls.length, 0, "no Checkout for a live one");
+    db.prepare(`DELETE FROM monthly_topup`).run();
+    // The day's cap: the page with its button
+    db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'billing_monthly_link:u1', ?)`).run(new Date().toISOString().slice(0, 10), MONTHLY_LINK_CHECKOUTS_PER_DAY);
+    const capped = await open("/billing?monthly=50");
+    assert.equal(capped.status, 200);
+    assert.match(await capped.text(), /Start \$50 a month<\/button>[\s\S]*First charge now, on your saved card\./);
+    assert.equal(calls.length, 0);
+    // The page's button (a POST): on the saved card, the first charge now
+    const form = new URLSearchParams({ op: "monthly", act: "set", amount: "50" });
+    const post = await open("/billing", true, { method: "POST", body: form, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    assert.equal(post.status, 200);
+    const created = calls.find((c) => c.op === "create")!;
+    assert.equal(created.params.trial_end, undefined, "no trial from the page");
+    assert.equal(created.params.default_payment_method, "pm_saved");
+  } finally {
+    walletStripe.customer = realCustomer;
+  }
 });
 
 await test("Checkout's params: no trial shorter than Stripe's 48 hours; VAT on top with STRIPE_TAX", () => {

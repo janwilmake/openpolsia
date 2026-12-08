@@ -60,7 +60,7 @@ import { nextSkill } from "./mcp-stage";
 import { NO_SLOTS, activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
 import { CARD_HOW, autoChargeOf, pricingV3On } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
-import { changeMonthly, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
+import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
 import { MONTHLY } from "../platform/pricing";
 import { setWalletCapV3 } from "../capabilities/payments/wallet-tools";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
@@ -988,6 +988,17 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   const db = env.DB;
   const brand = brandOfHost(url.hostname);
   let done: string | undefined;
+  // The monthly top-up's link (the agent's propose, /pricing's Start):
+  // straight on to Stripe's Checkout with the trial, never a subscription
+  // made here (monthlyLinkCheckout); a live one, or a few a day: the page
+  const link = url.searchParams.get("monthly");
+  if (request.method === "GET" && link && /^\d+(\.\d+)?$/.test(link)) {
+    const go = await monthlyLinkCheckout(env, user, Math.round(Number(link)) * 100, { origin: url.origin, brand, customer: () => walletStripe.customer(env, user.id, user.email) }).catch((e) => {
+      console.error("billing v3: monthly link failed", String((e as Error)?.message || e).slice(0, 200));
+      return null;
+    });
+    if (go) return toStripe(go);
+  }
   if (request.method === "POST") {
     const f = await request.formData().catch(() => null);
     const op = String(f?.get("op") || "");

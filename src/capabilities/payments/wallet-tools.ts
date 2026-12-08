@@ -28,7 +28,7 @@ import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
 import { pricingV3On } from "../../platform/pricing";
-import { changeMonthly, monthlyOf, monthlyView } from "./monthly-topup";
+import { changeMonthly, firstChargeAt, monthlyOf, monthlyView } from "./monthly-topup";
 import { MONTHLY } from "../../platform/pricing";
 import { expiryRule } from "./credit-lots";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
@@ -45,7 +45,7 @@ const hashOf = (token: string) => sha256Hex("wallet-link:" + token);
 export const WALLET_TOOLS: McpToolDef[] = [
   {
     name: "wallet",
-    description: `The founder's usage wallet: prepaid credit (USD, one for all their companies) for usage above the free allowance. Shows the balance, this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger. monthlyTopUp: "propose" (amount: a link to the founder's billing page, their click starts or raises it), "lower" (amount), "pause", "stop" (at once).`,
+    description: `The founder's usage wallet: prepaid credit (USD, one for all their companies) for usage above the free allowance. Shows the balance, this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger. monthlyTopUp: "propose" (amount: a link; the founder confirms on Stripe's checkout to start it, or on their billing page to raise or resume it), "lower" (amount), "pause", "stop" (at once).`,
     inputSchema: {
       type: "object",
       properties: {
@@ -274,9 +274,11 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
 }
 
 
-/** wallet monthlyTopUp (monthly-topup.ts): propose gives the founder's
- *  billing page with the amount filled in (starting or raising it is their
- *  click there); lower, pause and stop run at once. */
+/** wallet monthlyTopUp (monthly-topup.ts): propose gives the link
+ *  (/billing?monthly=N): straight to Stripe's checkout to start it (the
+ *  trial), or the billing page with the amount filled in for a live one
+ *  (raising or resuming is their click there); lower, pause and stop run
+ *  at once. */
 async function monthlyTool(env: Env, c: WalletCaller, a: Record<string, any>): Promise<McpCallAnswer> {
   const op = a.monthlyTopUp;
   if (!["propose", "lower", "pause", "stop"].includes(op)) return fail('monthlyTopUp: "propose", "lower", "pause" or "stop".');
@@ -287,11 +289,18 @@ async function monthlyTool(env: Env, c: WalletCaller, a: Record<string, any>): P
     const live = !!had && ["trialing", "active", "paused", "past_due"].includes(had.status);
     // Lower than now: at once (no click needed)
     if (live && had!.status !== "paused" && cents! < had!.amount_cents) return monthlyTool(env, c, { monthlyTopUp: "lower", amount: a.amount });
-    const url = `${c.origin}/billing?monthly=${cents! / 100}`;
+    // Whole dollars (the link and the billing page take those)
+    const usd = Math.max(MONTHLY.min, Math.min(MONTHLY.max, Math.round(cents! / 100)));
+    const url = `${c.origin}/billing?monthly=${usd}`;
+    // The link's trial (monthlyLinkCheckout): Checkout needs 48 hours
+    const firstAt = live ? null : await firstChargeAt(env.DB, c.userId);
+    const trial = !!firstAt && firstAt > Date.now() + 49 * 3600_000;
     return answer({
       url,
-      amountUsd: cents! / 100,
-      note: `Give the founder this link: their billing page with ${money(cents! / 100)} a month filled in. Nothing changes until they click there (signed in). ${live ? "It changes their monthly top-up from the next charge." : `It saves their card if needed (a $${MONTHLY.bonusUsd} bonus on their first card); the first charge comes ${MONTHLY.trialDays} days after the bonus, or when the bonus is used up.`} Credit stays valid ${expiryRule(env).validMonths} months; they can lower, pause or stop it any time.`
+      amountUsd: usd,
+      note: live
+        ? `Give the founder this link: their billing page with ${money(usd)} a month filled in; their click there changes it from the next charge.`
+        : `Give the founder this link: straight to Stripe's checkout for ${money(usd)} a month (signed in); nothing starts until they confirm there. ${trial ? `First charge after ${MONTHLY.trialDays} days, or when the $${MONTHLY.bonusUsd} bonus (on their first card) is used up.` : "First charge at checkout."} Credit stays valid ${expiryRule(env).validMonths} months; they can lower, pause or stop it any time.`
     });
   }
   const out = await changeMonthly(env, c.userId, op === "lower" ? { lower: cents! } : op);
