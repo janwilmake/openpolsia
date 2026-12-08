@@ -50,7 +50,7 @@ import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { actingAs, companyAccess } from "./mcp-account";
 import { trialGrantUsable } from "./mcp-trial";
-import { argsSummary } from "./mcp";
+import { argsSummary, logMcpCall, redactError } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
 import { MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES } from "../capabilities/hosting/apps";
@@ -310,20 +310,19 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
     out.body.link = NOT_USED;
   }
   // In the call log like a tool call ("upload")
+  const uploadError = out.status < 400 ? null : redactError(typeof out.body.error === "string" ? out.body.error : `HTTP ${out.status}`);
   ctx.waitUntil(
-    env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(
-        new Date(started).toISOString(),
-        owned.id,
-        grant.id,
-        grant.client_name,
-        "upload",
-        argsSummary({ folder: u.folder, path: u.path ?? undefined, replace: u.replace, saved, notSaved }),
-        out.status < 400 ? 1 : 0,
-        Date.now() - started
-      )
-      .run()
-      .catch((e) => console.error("mcp upload log failed", String(e).slice(0, 200)))
+    logMcpCall(env.DB, {
+      at: new Date(started).toISOString(),
+      companyId: owned.id,
+      grantId: grant.id,
+      client: grant.client_name,
+      tool: "upload",
+      args: argsSummary({ folder: u.folder, path: u.path ?? undefined, replace: u.replace, saved, notSaved }),
+      ok: out.status < 400,
+      ms: Date.now() - started,
+      error: uploadError
+    })
   );
   // The company's activity (audit.ts): who uploaded what
   if (saved || trashed) {

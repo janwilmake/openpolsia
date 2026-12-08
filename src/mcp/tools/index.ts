@@ -248,7 +248,7 @@ function limitDeletes<T extends Record<string, any>>(tools: T, budget: DeleteBud
     if (!t?.execute) return;
     (tools as any)[name] = {
       ...t,
-      description: `${t.description} At most ${DELETE_LIMITS[kind]} per run.`,
+      description: `${t.description} At most ${DELETE_LIMITS[kind]} a day (UTC) per connection.`,
       execute: async (input: unknown, opts: unknown) => {
         if (budget.left(kind) <= 0) return { error: spendDeletes(budget, kind) };
         const out = await t.execute(input, opts);

@@ -63,6 +63,7 @@ import {
 import { MORE_SETTING_KEYS, YOUTUBE_PRIVACY, moreHold, moreNote, moreRows, moreShort, postsFromAccount } from "../capabilities/social/post-settings";
 import { mediaLink } from "../capabilities/social/social-meta";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
+import { argsHelp, type ArgsSchema } from "./arg-help";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
 import { analyticsSummary } from "../capabilities/analytics/analytics";
@@ -895,7 +896,10 @@ const MARKER = /<<<\s*(END\s+)?UNTRUSTED\s+INPUT/i;
 const fail = (text: string): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify({ error: text }) }], isError: true });
 
 function checkArgs(name: string, a: Record<string, unknown>): string | null {
-  return checkProps((TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, a, "");
+  const schema = TOOLS.find((t) => t.name === name)!.inputSchema as ArgsSchema;
+  // A name that isn't an argument: the tool's arguments with it (arg-help.ts)
+  if (Object.keys(a).some((k) => !Object.prototype.hasOwnProperty.call(schema.properties || {}, k))) return argsHelp(name, schema, a);
+  return checkProps(schema.properties as Record<string, any>, a, "");
 }
 /** Strings, booleans and objects of them (decideCard's tiktok), as the schema says. */
 function checkProps(props: Record<string, any>, a: Record<string, unknown>, at: string): string | null {

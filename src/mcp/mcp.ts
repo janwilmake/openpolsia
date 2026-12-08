@@ -44,7 +44,7 @@
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
-import { grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { EVAL_CLIENT_ID, grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -254,6 +254,61 @@ export function argsSummary(args: unknown, tool = ""): string {
   }
   const s = JSON.stringify(walk(args ?? {}, 0)) ?? "";
   return s.length > 300 ? s.slice(0, 300) + "…" : s;
+}
+
+/** A failed call's answer in short for the log (mcp_call.error): the error
+ *  line itself, with emails, phone numbers, links' queries and anything
+ *  that looks like a token or key masked, at most ERROR_MAX characters. The
+ *  tools whose arguments are masked (MASKED_ARGS) get their quoted values
+ *  masked too (an echoed value may be a secret or a person's details).
+ *  `thrown`: our own exception, when the call threw. */
+const ERROR_MAX = 300;
+export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string): string {
+  let msg = "";
+  if ("unknownTool" in answer) msg = "Unknown tool";
+  else {
+    const raw = answer.content.map((c) => (c.type === "text" ? c.text : "")).join(" ");
+    msg = raw;
+    try {
+      const v = JSON.parse(raw);
+      const e = v && typeof v === "object" ? (v as Record<string, any>).error : undefined;
+      if (typeof e === "string") msg = e;
+      else if (e && typeof e === "object" && typeof e.message === "string") msg = e.message;
+    } catch {}
+  }
+  if (thrown) msg += ` (thrown: ${thrown})`;
+  return redactError(msg, Object.prototype.hasOwnProperty.call(MASKED_ARGS, tool));
+}
+
+/** An error text without secrets or personal details (errorSummary). */
+export function redactError(s: string, maskQuoted = false): string {
+  // A run of 24+ letters, digits, _ and - with at least one digit: a token,
+  // a key, a long id
+  const TOKENISH = /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])/g;
+  // Only the start is kept anyway: the patterns below never see long text
+  let out = String(s || "").slice(0, 2000);
+  try {
+    out = out
+      // Keys by their prefix, also short ones
+      .replace(/\b(?:sk|rk|pk|whsec|ghp|gho|github_pat|xox[abpr])_[A-Za-z0-9_]{4,}/g, "***")
+      .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer ***")
+      // Links: no query or fragment, token-like path parts masked
+      .replace(/https?:\/\/[^\s"'<>)\]]+/gi, (u) => {
+        const cut = u.split(/[?#]/)[0];
+        return cut.replace(TOKENISH, "…") + (cut.length < u.length ? "?…" : "");
+      })
+      // A bare path's query (a Stripe path's can hold customer details)
+      .replace(/(\/[\w\-./]*)\?[^\s"'<>)\]]*/g, "$1?…")
+      .replace(/[\w.%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g, "<email>")
+      .replace(/\+\d[\d ()-]{6,20}\d/g, "<phone>")
+      .replace(TOKENISH, "…");
+    // Quoted values; an apostrophe inside a word (isn't) opens none
+    if (maskQuoted) out = out.replace(/"[^"]*"|(?<![A-Za-z])'[^'\s][^']*'|`[^`]*`/g, '"…"');
+  } catch {
+    return "(error text not kept)";
+  }
+  out = out.replace(/\s+/g, " ").trim();
+  return out.length > ERROR_MAX ? out.slice(0, ERROR_MAX) + "…" : out;
 }
 
 /** 401: the metadata URL carries the request's ref (/mcp?ref=mcp-so), so
@@ -513,6 +568,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       }
       const started = Date.now();
       let answer: McpCallAnswer;
+      // Our own exception, for the log's error text (never in the answer)
+      let thrown: string | undefined;
       // A tool taken out (REMOVED_TOOLS): a short error, no call
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // Not for ChatGPT (mcp-chatgpt.ts): a short error, no call
@@ -589,7 +646,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
           if (name === "whoami" && trialInfo) answer = withTrial(answer, trialInfo);
         } else answer = companyTool ? noCompanyAnswer() : { unknownTool: true };
       } catch (e) {
-        console.error("mcp call failed", name, String((e as Error)?.message || e).slice(0, 200));
+        thrown = String((e as Error)?.message || e).slice(0, 200);
+        console.error("mcp call failed", name, thrown);
         answer = { content: [{ type: "text", text: JSON.stringify({ error: "Something went wrong on our side. Try again in a minute." }) }], isError: true };
       }
       const companyId = (named ?? state.company)?.id ?? "";
@@ -614,17 +672,20 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         ctx.waitUntil(recordFunnel(env.DB, worked?.owner_id || grant.user_id, "site_live", { feature: typeof app === "string" ? app : "", companyId }));
       }
       ctx.waitUntil(
+        logMcpCall(env.DB, {
+          at: new Date(started).toISOString(),
+          companyId,
+          grantId: grant.id,
+          client: grant.client_name,
+          tool: asked.slice(0, 64),
+          args: argsSummary(askedArgs, asked),
+          ok,
+          ms: Date.now() - started,
+          error: ok ? null : errorSummary(answer, asked, thrown)
+        })
+      );
+      ctx.waitUntil(
         env.DB.batch([
-          env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(
-            new Date(started).toISOString(),
-            companyId,
-            grant.id,
-            grant.client_name,
-            asked.slice(0, 64),
-            argsSummary(askedArgs, asked),
-            ok ? 1 : 0,
-            Date.now() - started
-          ),
           env.DB.prepare(`UPDATE mcp_grant SET last_used_at = ? WHERE id = ?`).bind(new Date().toISOString(), grant.id),
           // The founder works on this company (a new session starts on the latest used)
           ...(companyId && ok && !ACCOUNT_TOOL_NAMES.includes(name) ? [companyUsedStatement(env.DB, companyId, 60_000)] : [])
@@ -708,6 +769,29 @@ async function stageOf(companyId: string, stub: McpStub, caller: McpCaller): Pro
   return next;
 }
 
+/** One tools/call in mcp_call; a failed one with its error text (the
+ *  column of migration 0091: without it, the row without the text). */
+export async function logMcpCall(
+  db: D1Database,
+  c: { at: string; companyId: string; grantId: string; client: string; tool: string; args: string; ok: boolean; ms: number; error?: string | null }
+): Promise<void> {
+  const base = [c.at, c.companyId, c.grantId, c.client, c.tool, c.args, c.ok ? 1 : 0, c.ms];
+  const plain = () => db.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(...base).run();
+  try {
+    if (!c.error) await plain();
+    else {
+      try {
+        await db.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...base, c.error).run();
+      } catch (e) {
+        if (!/no (such )?column|has no column/i.test(String(e))) throw e;
+        await plain();
+      }
+    }
+  } catch (e) {
+    console.error("mcp call log failed", String(e).slice(0, 200));
+  }
+}
+
 /** The daily cron: calls older than 30 days go. */
 export async function pruneMcpCalls(db: D1Database): Promise<void> {
   await db.prepare(`DELETE FROM mcp_call WHERE at < ?`).bind(new Date(Date.now() - 30 * 86400_000).toISOString()).run();
@@ -730,6 +814,27 @@ export async function mcpMetrics(db: D1Database) {
   for (const r of revoked.results ?? []) days.set(r.day, { made: days.get(r.day)?.made ?? 0, revoked: Number(r.n) });
   return {
     calls: calls.results ?? [],
-    grants: [...days.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([day, v]) => ({ day, ...v }))
+    grants: [...days.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([day, v]) => ({ day, ...v })),
+    failures: await mcpFailures(db)
   };
+}
+
+/** /admin/metrics: the failed calls of the last 7 days by tool and error
+ *  text, eval runs left out, most frequent first; [] before migration 0091. */
+export async function mcpFailures(db: D1Database, days = 7) {
+  const since = new Date(Date.now() - days * 86400_000).toISOString();
+  try {
+    const r = await db
+      .prepare(
+        `SELECT m.tool AS tool, COALESCE(m.error, '') AS error, COUNT(*) AS n, COUNT(DISTINCT m.company_id) AS companies, MAX(m.at) AS last
+         FROM mcp_call m LEFT JOIN mcp_grant g ON g.id = m.grant_id
+         WHERE m.at >= ? AND m.ok = 0 AND COALESCE(g.client_id, '') != ?
+         GROUP BY m.tool, COALESCE(m.error, '') ORDER BY n DESC, last DESC LIMIT 50`
+      )
+      .bind(since, EVAL_CLIENT_ID)
+      .all<{ tool: string; error: string; n: number; companies: number; last: string }>();
+    return r.results ?? [];
+  } catch {
+    return [];
+  }
 }

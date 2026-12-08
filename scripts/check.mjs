@@ -44,8 +44,7 @@ const TESTS = {
   sites: ["sites-domain-test"],
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1
   social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
-  stripe: ["stripe-test", "stripe-onboarding-reminder-test"], // also the reminder to finish live onboarding
-  "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
+  stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"],
   wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links

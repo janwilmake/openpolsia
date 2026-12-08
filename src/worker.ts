@@ -12,7 +12,6 @@ import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
 import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
-import { handleOnboardingReminderStop, REMINDER_STOP_PATH, sendOnboardingReminders } from "./capabilities/payments/stripe-onboarding-reminder";
 import { checkMailDomains, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import {
@@ -353,8 +352,6 @@ const worker = {
       if (phoneConfigured(env)) ctx.waitUntil(meterPhoneUsage(env).then((r) => { if (r.micros) console.log("phone usage charged", r.companies, r.micros); }).catch((e) => console.log("phone metering failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
       ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
-      // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)
-      ctx.waitUntil(sendOnboardingReminders(env).then((r) => r.sent && console.log("stripe onboarding reminders sent", r.sent)).catch((e) => console.log("stripe onboarding reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
@@ -515,8 +512,6 @@ const worker = {
     // The weekly review reminders' stop link (signed; GET from the email,
     // POST from a mail client's one-click unsubscribe: weekly-review.ts)
     if (url.pathname.startsWith(WEEKLY_REVIEW_STOP_PATH)) return handleWeeklyReviewStop(request, env, url);
-    // ... and the live Stripe onboarding reminders' (stripe-onboarding-reminder.ts)
-    if (url.pathname.startsWith(REMINDER_STOP_PATH)) return handleOnboardingReminderStop(request, env, url);
 
     // Sign-in on the brand's own host: firmkit.cc's session cookie is
     // firmkit.cc's (auth.ts)
@@ -667,8 +662,6 @@ const worker = {
     const onboardMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/onboard$/);
     if (onboardMatch && (request.method === "POST" || request.method === "GET")) {
       const session = await auth.api.getSession({ headers: request.headers });
-      // Signed out on a GET (the onboarding reminder's link): sign in, then back here
-      if (!session && request.method === "GET") return (await googleSignInRedirect(auth, request, url.pathname).catch(() => null)) || Response.redirect(url.origin, 302);
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(onboardMatch[1], session.user.id).first<{ id: string }>();
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });

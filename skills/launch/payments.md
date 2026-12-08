@@ -12,6 +12,8 @@ Amounts are in the currency's smallest unit (cents): 4900 is 49.00.
 
 Test card: 4242 4242 4242 4242, any future date, any CVC.
 
+Test data without a browser (mode "test" only): a payment: POST /v1/payment_intents {amount, currency, payment_method: "pm_card_visa", confirm: true, automatic_payment_methods: {enabled: true, allow_redirects: "never"}}; an open invoice paid: POST /v1/invoices/<in id>/pay {paid_out_of_band: true} (a send_invoice invoice has no card to charge). For an app's checkout: `stripeTestEvent`.
+
 ## A checkout in a worker app
 
 Put "stripe": true in apps/<app>/openpolsia.json. The app gets env.STRIPE_KEY and env.STRIPE_API_HOST (test mode in the preview, live in the live app once payments are ready):

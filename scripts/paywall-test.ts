@@ -524,7 +524,7 @@ await test("a free company's static site: testAppWrite on /signup saves the sign
     assert.equal(q.paywall, undefined);
     assert.match(q.rows[0].email, /UNTRUSTED/);
     assert.match(q.rows[0].email, /test@example\.com/);
-    assert.equal(textOf(await mcpRunTool(ctx, "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" })).error, "site isn't live, so it has no live database yet.");
+    assert.equal(textOf(await mcpRunTool(ctx, "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" })).error, "site isn't live, so it has no live database yet. Read its preview database with env \"preview\", or put it live first (promoteApp).");
     assert.equal(textOf(await mcpRunTool(ctx, "promoteApp", { name: "site" })).error, undefined);
     const who = textOf(await mcpRunTool(ctx, "whoami", {}));
     assert.equal(who.stage.signUps, 0, "the preview's test sign-up isn't a real one");
