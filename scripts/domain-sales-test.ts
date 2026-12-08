@@ -2506,6 +2506,64 @@ await test("domains tool: move to another company of the founder's: only once no
   assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "side" }, "u1", env)).error);
 });
 
+await test("the owner's off is kept: Cloudflare still on (the change didn't stick) is sent off again by the daily refresh and never charged; on again clears it", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 34);
+  // Cloudflare refuses the change: still kept off here
+  cf.patchFails = true;
+  assert.equal((await tool({ action: "autoRenew", domain: "mybakery.com", on: false }, "u1", env)).error, false);
+  cf.patchFails = false;
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, true);
+  assert.ok(reg(db, "mybakery.com")!.auto_renew_off_at);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  await refreshRegistrations(env);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 0, "Cloudflare's on doesn't undo the owner's off");
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, false, "sent again");
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+  // On again (more than 33 days left): the cancel is over
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 40 * DAY).toISOString());
+  assert.equal((await tool({ action: "autoRenew", domain: "mybakery.com", on: true }, "u1", env)).error, false);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew_off_at, null);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 1);
+});
+
+await test("review fixes: a premium or end-date-less import is refused; a moved-in name priced from its ending says so; off without a card shows the card button; another account's claim never locks the owner's records; a list without auto_renew alerts", async () => {
+  resetCf();
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("gold.com", 200);
+  cf.prices.set("gold.com", { registrable: true, reg: "900.00", ren: "900.00", tier: "premium" } as any);
+  const prem = await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1" });
+  assert.equal(prem.status, 400);
+  assert.match(prem.body.error, /premium/);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1", renewalCostUsd: "900" })).status, 200);
+  cf.registrations.set("noend.com", { status: "active", auto_renew: true, created_at: "2019-01-01T00:00:00.000Z" } as any);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "noend.com", company: "c1" })).status, 409);
+  movedIn("plain.com", 200, false);
+  const plain = await admin(env, "POST", "/admin/api/domains/import", { domain: "plain.com", company: "c1" });
+  assert.ok(plain.body.warnings.some((w: string) => /the ending's standard price \(US\$10\.44\)/.test(w)));
+  // Imported with auto-renew off, no card: the page offers the card first
+  const page = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(page, /action="\/api\/company\/c1\/registrations\/plain\.com\/card"/);
+  // A "*" claim by another account's company doesn't mark plain.com's records
+  const row = reg(db, "plain.com")!;
+  db.exec(`INSERT INTO domain_wildcard (zone, company_id, token, proof, created_at, updated_at) VALUES ('plain.com', 'c2', 't', 'new', '2026-01-01', '2026-01-01')`);
+  cf.dns.get(row.zone_id!)!.push({ id: "w1", type: "CNAME", name: "*.plain.com", content: "fallback.openpolsia.com" } as any);
+  const dns = await tool({ action: "dns", domain: "plain.com" }, "u1", env);
+  assert.doesNotMatch(dns.body.records, /needed/);
+  assert.equal((await tool({ action: "deleteRecord", domain: "plain.com", id: "w1" }, "u1", env)).error, false);
+  // Cloudflare's list without auto_renew or an end date: alerted, not only counted
+  cf.registrations.set("vague.com", { status: "active", created_at: "2019-01-01T00:00:00.000Z" } as any);
+  const rec = (await reconcileRegistrations(env))!;
+  assert.ok(rec.orphans.some((o) => o.startsWith("vague.com")), JSON.stringify(rec));
+});
+
 await test("domains tool: in the tool list once, owner-only role, writes audited; its texts name the same days as DOMAIN_SALES", () => {
   assert.equal(ACCOUNT_TOOL_NAMES.filter((n) => n === "domains").length, 1);
   assert.equal(TOOL_ROLES.domains, "self");

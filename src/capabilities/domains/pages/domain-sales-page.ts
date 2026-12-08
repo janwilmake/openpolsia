@@ -181,7 +181,7 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
       ? `<form method="POST" action="${base}/transfer-out"><button class="small" type="submit">Request transfer out</button></form>`
       : "";
   // No card for its renewals (it came with the company): add one, nothing charged now
-  const card = v.needsCard ? `<form method="POST" action="${base}/card"><button type="submit">Add a card for renewals</button></form>` : "";
+  const card = v.needsCard || v.cardFirst ? `<form method="POST" action="${base}/card"><button type="submit">Add a card for renewals</button></form>` : "";
   // The auto-renew switch: off = the domain ends on its date (Cloudflare can't delete a registration)
   const sw =
     v.state === "registered" && v.autoRenew !== null && !v.transferOut

@@ -64,18 +64,22 @@ type Out = { ok: true; [k: string]: unknown } | { ok: false; error: string; stat
 /** Cloudflare's renewal price of a domain (USD cents): the domain's own
  *  check, else a check of a random free name with the same ending (one
  *  price per ending for standard names). null when neither says. */
-export async function renewalCostOf(env: Env, sandbox: boolean, domain: string): Promise<number | null> {
+export async function renewalCostOf(env: Env, sandbox: boolean, domain: string): Promise<{ cents: number; from: "own" | "ending" } | { premium: true } | null> {
   const usdRenewal = (d: { pricing?: { currency: string; renewal_cost: string }; tier?: string } | undefined) =>
     d?.pricing?.currency === "USD" && (!d.tier || d.tier === "standard") ? toCents(d.pricing.renewal_cost) : null;
   const own = await checkDomains(env, sandbox, [domain]);
-  const mine = own.ok ? usdRenewal((own.result?.domains || []).find((x) => x.name.toLowerCase() === domain)) : null;
-  if (mine) return mine;
+  const it = own.ok ? (own.result?.domains || []).find((x) => x.name.toLowerCase() === domain) : undefined;
+  // A premium name renews at its own price: never the ending's
+  if (it && ((it.tier && it.tier !== "standard") || it.reason === "domain_premium")) return { premium: true };
+  const mine = usdRenewal(it);
+  if (mine) return { cents: mine, from: "own" };
   const suffix = parse(domain).publicSuffix;
   if (!suffix) return null;
   const probe = `op${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}.${suffix}`;
   const r = await checkDomains(env, sandbox, [probe]);
   const d = r.ok ? (r.result?.domains || []).find((x) => x.name.toLowerCase() === probe) : undefined;
-  return d?.registrable ? usdRenewal(d) : null;
+  const cents = d?.registrable ? usdRenewal(d) : null;
+  return cents ? { cents, from: "ending" } : null;
 }
 
 /** A registration in the registrar account attached to a company (see the top). */
@@ -95,11 +99,21 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
   if (!g.ok || !g.result) return { ok: false, error: g.status === 404 ? `${domain} isn't in the registrar account${sandbox ? " (sandbox)" : ""}: accept the move first` : `Cloudflare: ${g.error?.message || g.status}`, status: g.status === 404 ? 404 : 502 };
   const reg = g.result;
   if (reg.status && !["active", "transfer_pending"].includes(reg.status)) return { ok: false, error: `Cloudflare says ${domain} is ${reg.status}: not imported`, status: 409 };
+  // No end date: the renewal cron couldn't charge it while Cloudflare renews on our card
+  if (!isoOf(reg.expires_at)) return { ok: false, error: `Cloudflare gives no end date for ${domain}: not imported (try again later)`, status: 409 };
   let renewalCents: number | null = null;
+  let priceFrom: "given" | "own" | "ending" = "given";
   if (b.renewalCostUsd !== undefined) {
     renewalCents = toCents(b.renewalCostUsd);
     if (!renewalCents) return { ok: false, error: "renewalCostUsd: Cloudflare's renewal price a year, e.g. 10.44" };
-  } else renewalCents = await renewalCostOf(env, sandbox, domain);
+  } else {
+    const c = await renewalCostOf(env, sandbox, domain);
+    if (c && "premium" in c) return { ok: false, error: `${domain} is a premium name: give renewalCostUsd (its renewal price in Domain Registration)` };
+    if (c) {
+      renewalCents = c.cents;
+      priceFrom = c.from;
+    }
+  }
   if (!renewalCents) return { ok: false, error: `Cloudflare's renewal price for ${domain} isn't known: give renewalCostUsd (Domain Registration shows it)` };
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string | null }>();
   const identity = await completeIdentity(env.DB, company.id);
@@ -152,6 +166,7 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
   const left = row.expires_at ? (Date.parse(row.expires_at) - now) / DAY : null;
   const warnings = [
     ...(zoneError ? [`no DNS zone: ${zoneError}`] : []),
+    ...(priceFrom === "ending" ? [`renewal price: the ending's standard price (US$${(row.renewal_cost_cents / 100).toFixed(2)}); check it in Domain Registration`] : []),
     ...(left !== null && left <= DOMAIN_SALES.renewDays ? [`ends in ${Math.floor(left)} days: the renewal charge is due now; without a card saved by ${DOMAIN_SALES.autoRenewOffDays} days before the end, auto-renew goes off`] : []),
     ...(!sandbox ? [`no card for renewals yet: the owner adds one on the domains page (one card covers all of the company's domains without one)`] : [])
   ];

@@ -99,7 +99,10 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
     if (exp && Date.parse(exp) <= now) return { ok: false, error: `${row.domain} ended on ${day(exp)}: reply to one of our emails to get it back.` };
     if (!row.sandbox) {
       if (exp && row.renewal_failed_for === exp && !paid) return { ok: false, error: `This year's renewal charge failed: pay it on the domains page (it turns auto-renew on again).`, payUrl: `${page}?renew=${encodeURIComponent(row.domain)}` };
-      if (!row.payment_method_id || row.card_gone_at) {
+      // The card on the row must be the owner's (an old payer's card never
+      // starts charging again for someone else's company)
+      const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
+      if (!row.payment_method_id || row.card_gone_at || owner?.user_id !== row.user_id) {
         return {
           ok: false,
           error: `No card is saved for the renewals of ${row.domain}. The founder adds one on the domains page ("Add a card for renewals": nothing is charged then), then auto-renew can go on.`,
@@ -113,10 +116,14 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
       }
     }
   }
-  if ((row.auto_renew === 1) === on) return { ok: true, domain: row.domain, autoRenew: on, unchanged: true };
+  // The owner's choice is kept (auto_renew_off_at): the daily refresh sends
+  // an off again if it didn't stick at Cloudflare, and the renewal cron
+  // never charges it
+  const offAt = on ? null : row.auto_renew_off_at || nowIso(now);
+  if ((row.auto_renew === 1) === on && (row.auto_renew_off_at || null) === offAt) return { ok: true, domain: row.domain, autoRenew: on, unchanged: true };
   const r = await setAutoRenew(env, row.sandbox === 1, row.domain, on);
-  if (!r.ok) return { ok: false, error: `Cloudflare didn't change it (${r.error?.message || r.status}). Try again in a minute.` };
-  await env.DB.prepare(`UPDATE domain_registration SET auto_renew = ?, updated_at = ? WHERE id = ?`).bind(on ? 1 : 0, nowIso(now), row.id).run();
+  if (!r.ok && on) return { ok: false, error: `Cloudflare didn't change it (${r.error?.message || r.status}). Try again in a minute.` };
+  await env.DB.prepare(`UPDATE domain_registration SET auto_renew = ?, auto_renew_off_at = ?, updated_at = ? WHERE id = ?`).bind(on ? 1 : 0, offAt, nowIso(now), row.id).run();
   const fresh = (await getReg(env.DB, row.id)) || row;
   const v = regView(fresh, now);
   return {

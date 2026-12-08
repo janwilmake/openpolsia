@@ -302,6 +302,8 @@ export interface RegRow {
   handed_over_at?: string | null;
   /** Moved into the registrar account and attached by the admin (migration 0093) */
   imported_at?: string | null;
+  /** The owner turned auto-renew off (domains tool or page): kept off, never charged, until they turn it on */
+  auto_renew_off_at?: string | null;
   /** Our margin in basis points; null: bought before 2026-12-08 (+$3 a year) */
   margin_bps?: number | null;
   created_at: string;
@@ -437,6 +439,8 @@ export function regView(r: RegRow, now = Date.now()) {
                 : `${usd(renewalPriceCents(r))} charged on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
               : "off",
     ...(noCard && r.auto_renew === 1 && !renewalPaid && !renewalFailed ? { needsCard: true } : {}),
+    // Auto-renew off and no card: one first, then auto-renew can go on
+    ...(r.state === "registered" && !r.sandbox && (!r.payment_method_id || r.card_gone_at) && r.auto_renew !== 1 && !renewalPaid && !r.transfer_state && !!r.expires_at && Date.parse(r.expires_at) > now ? { cardFirst: true } : {}),
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
     transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
     connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
@@ -1749,7 +1753,7 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
     .run();
   if (paid.auto_renew !== 1) {
     const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
-    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1 WHERE id = ?`).bind(paid.id).run();
+    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1, auto_renew_off_at = NULL WHERE id = ?`).bind(paid.id).run();
     await alertOwner(
       env,
       `domain_renew_manual:${paid.id}:${forExpiry}`,
@@ -1819,7 +1823,7 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
   )
     .bind(until)
     .all<RegRow & { company_alive: string | null }>();
@@ -1946,8 +1950,11 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
       await env.DB.prepare(
         `UPDATE domain_registration SET expires_at = COALESCE(?1, expires_at), auto_renew = COALESCE(?2, auto_renew), cf_status = ?3, state = ?4, missing_since = NULL, checked_at = ?5, updated_at = ?5 WHERE id = ?6`
       )
-        .bind(isoOf(r.expires_at), typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id)
+        .bind(isoOf(r.expires_at), row.auto_renew_off_at ? 0 : typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id)
         .run();
+      // The founder turned auto-renew off, Cloudflare still says on (the
+      // change didn't stick): again, until it does; never charged meanwhile
+      if (row.auto_renew_off_at && r.auto_renew !== false && state === "registered") await setAutoRenew(env, row.sandbox === 1, row.domain, false);
       n++;
     } else if (g.status === 404) {
       if (!(await confirmedGone(env, row, now))) {
@@ -2013,7 +2020,8 @@ export async function reconcileRegistrations(env: Env, now = Date.now()): Promis
       const d = r.domain_name.toLowerCase();
       if (ours.has(d)) continue;
       const fresh = !!r.created_at && now - Date.parse(r.created_at) < 7 * DAY;
-      const renewsSoon = r.auto_renew === true && !!r.expires_at && Date.parse(r.expires_at) - now < DOMAIN_SALES.renewDays * DAY;
+      // A field Cloudflare left out counts against us: alerted, not just counted
+      const renewsSoon = r.auto_renew !== false && (!r.expires_at || !(Date.parse(r.expires_at) - now >= DOMAIN_SALES.renewDays * DAY));
       if (fresh || renewsSoon) orphans.push(d + tag + (renewsSoon && !fresh ? ` (auto-renew on, ends ${day(isoOf(r.expires_at))})` : ""));
       else unclaimed++;
     }
@@ -2157,16 +2165,20 @@ export const txtText = (v: string) => {
 /** What of a domain the platform itself uses: the addresses on apps (any
  *  company's custom hostnames, bare domains and "*" under it) and the
  *  email records of its email domain (Resend's DKIM, SPF and MX). */
-async function platformUse(env: Env, domain: string): Promise<{ hosts: Set<string>; mail: MailRecord[] }> {
+async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">): Promise<{ hosts: Set<string>; mail: MailRecord[] }> {
+  const domain = row.domain;
   const like = "%." + domain;
-  const rows = async (sql: string) => ((await env.DB.prepare(sql).bind(domain, like).all<{ h: string }>().catch(() => null))?.results || []).map((r) => String(r.h).toLowerCase());
+  // Only the companies of the domain's owner: another account's claim (an
+  // unproven "*", say) never locks the owner's records
+  const mine = `company_id IN (SELECT id FROM "company" WHERE user_id = (SELECT user_id FROM "company" WHERE id = ?3))`;
+  const rows = async (sql: string) => ((await env.DB.prepare(sql).bind(domain, like, row.company_id).all<{ h: string }>().catch(() => null))?.results || []).map((r) => String(r.h).toLowerCase());
   const hosts = new Set([
-    ...(await rows(`SELECT hostname AS h FROM custom_domain WHERE hostname = ?1 OR hostname LIKE ?2`)),
-    ...(await rows(`SELECT hostname AS h FROM domain_alias WHERE hostname = ?1 OR hostname LIKE ?2`)),
-    ...(await rows(`SELECT '*.' || zone AS h FROM domain_wildcard WHERE zone = ?1 OR zone LIKE ?2`))
+    ...(await rows(`SELECT hostname AS h FROM custom_domain WHERE (hostname = ?1 OR hostname LIKE ?2) AND ${mine}`)),
+    ...(await rows(`SELECT hostname AS h FROM domain_alias WHERE (hostname = ?1 OR hostname LIKE ?2) AND ${mine}`)),
+    ...(await rows(`SELECT '*.' || zone AS h FROM domain_wildcard WHERE (zone = ?1 OR zone LIKE ?2) AND ${mine}`))
   ]);
-  const { results } = await env.DB.prepare(`SELECT records FROM mail_domain WHERE domain = ? AND status != 'failed'`)
-    .bind(domain)
+  const { results } = await env.DB.prepare(`SELECT records FROM mail_domain WHERE domain = ? AND status != 'failed' AND ${mine.replace("?3", "?2")}`)
+    .bind(domain, row.company_id)
     .all<{ records: string | null }>()
     .catch(() => ({ results: [] as { records: string | null }[] }));
   return { hosts, mail: (results || []).flatMap((r) => storedRecords(r)) };
@@ -2190,7 +2202,7 @@ export async function dnsOf(env: Env, row: RegRow): Promise<{ records: ShownReco
   if (!row.zone_id) return { error: row.sandbox ? "Sandbox domains have no DNS." : "Its DNS zone isn't made yet." };
   const r = await listDns(env, row.zone_id);
   if (!r.ok) return { error: "Cloudflare didn't list the records. Try again in a minute." };
-  const use = await platformUse(env, row.domain);
+  const use = await platformUse(env, row);
   return {
     records: (r.result || []).map((x) => {
       const why = neededFor(x, use);
