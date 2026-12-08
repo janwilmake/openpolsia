@@ -22,7 +22,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
-import {
+import { walletRenewal,
   DOMAIN_SALES,
   DRA_URL,
   REGISTRANT_RIGHTS_URL,
@@ -1349,7 +1349,7 @@ await test("pricing v3: the renewal is taken from the owner's wallet 35 days bef
   chargeMode = "succeeded";
   const { db, d1 } = freshDb();
   const env = envOf(d1);
-  const v3 = envOf(d1, { PRICING_V3_FROM: "2020-01-01T00:00:00Z" });
+  const v3 = envOf(d1, { PRICING_V3_FROM: "2020-01-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
   const row = await registered(db, env, "mybakery.com", 34);
   const short = await registered(db, env, "short.com", 34);
   const limit = await registered(db, env, "limit.com", 34);
@@ -1399,6 +1399,36 @@ await test("pricing v3: the renewal is taken from the owner's wallet 35 days bef
   const v = regView(reg(db, "limit.com")!, Date.now(), true);
   assert.ok(!("needsCard" in v) && !("cardFirst" in v));
   assert.ok("needsCard" in regView({ ...reg(db, "limit.com")!, auto_renew: 1, renewal_failed_for: null }, Date.now(), false), "before v3: the card prompt as before");
+});
+
+await test("pricing v3 before the notice's date: a domain with its own card is charged on it as before; one without (handed over) from the owner's wallet; two runs at once take it once", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const v3 = envOf(d1, { PRICING_V3_FROM: "2020-01-01T00:00:00Z" });
+  const carded = await registered(db, env, "mybakery.com", 34);
+  const bare = await registered(db, env, "handed.com", 34);
+  db.prepare(`UPDATE domain_registration SET payment_method_id = NULL, handed_over_at = ? WHERE id = ?`).run(new Date().toISOString(), bare.id);
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, auto_on, payment_method_id, card_label) VALUES ('u1', ?, ?, 0, 'pm_w', 'visa 4242')`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:t1', ?)`).run(at);
+  // Two runs at once: one debit counts, nothing given back twice
+  const [a, b] = await Promise.all([walletRenewal(v3, reg(db, "handed.com")!), walletRenewal(v3, reg(db, "handed.com")!, { founderId: "u1" })]);
+  assert.ok(a.ok || b.ok);
+  const net = q(db, `SELECT COALESCE(SUM(amount_micros), 0) AS s FROM wallet_ledger WHERE kind = 'domain'`)[0].s;
+  assert.equal(net, -1210 * 10_000, "taken once");
+  assert.match(reg(db, "handed.com")!.renewal_paid_pi!, /^wallet:/);
+  const r = await runDomainRenewals(v3);
+  assert.deepEqual(r, { charged: 1, failed: 0 }, "the card domain on its card");
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 1);
+  assert.ok(!reg(db, carded.domain)!.renewal_paid_pi!.startsWith("wallet:"));
+  assert.ok("needsCard" in regView({ ...reg(db, "handed.com")!, renewal_paid_for: null }, Date.now(), false));
+  db.prepare(`UPDATE domain_registration SET renewal_paid_for = NULL WHERE id IN (?, ?)`).run(carded.id, bare.id);
+  assert.doesNotMatch(String(regView(reg(db, "mybakery.com")!, Date.now(), true, false).renewal), /wallet/, "its card until the notice's date");
+  assert.match(String(regView(reg(db, "handed.com")!, Date.now(), true, false).renewal), /owner's wallet/);
 });
 
 await test("renewal by hand only when due or failed; none while a transfer out is requested", async () => {

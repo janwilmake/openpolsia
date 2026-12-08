@@ -46,11 +46,10 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 - [ ] **Combined notice by 22 Dec** ([notice-mailer.md](research/notice-mailer.md), the draft at the end: pricing + ads terms + the move to the BV): approve the combined notice text, then Claude sends it (dry-run first). Before that: the bracketed dates, and where the new terms text can be read (`[new terms link]`, published as version `2027-02-01`).
 - [ ] **Move W to the BV** by 1 Feb 2027 ([move-to-bv.md](research/move-to-bv.md)): this week, say whether W has other activity, book a tax adviser, send Stripe the entity-change question (Claude drafts); voorovereenkomst signed before 31 Dec.
-- [ ] **Pricing switch (v3)** ([pricing-v3.md](research/pricing-v3.md); free companies, usage at cost + 10%, a card with auto-recharge as the gate; inert until these steps; #221's $20 plan switch is superseded by it), in order:
+- [ ] **Pricing switch (v3)** ([pricing-v3.md](research/pricing-v3.md)). Live for everyone since 8 Dec (`PRICING_V3_FROM`): free unlimited companies, the card gate (apps running then grandfathered), up to 50 apps a company, wallet renewals for domains without a card. On the notice's date, in order:
   - [ ] Approve the combined notice text and dates; Claude sends it (part of the combined notice above).
   - [ ] On or after the notice's day: Stripe Connect → Platform pricing: 10%, min €0.30 (live and test); deploy with `FEE_FLAT_FROM` = that minute.
-  - [ ] Apply `migrations/0094_pricing_v3.sql` to prod D1.
-  - [ ] Set `PRICING_V3_FROM` = the notice's effective date (ISO UTC, e.g. `2027-02-01T00:00:00Z`) in wrangler.json and deploy before that day. `USAGE_MARKUP_FROM` can stay empty (v3 starts the markup with its first full month).
+  - [ ] Set `PRICING_V3_BILLING_FROM` = the notice's effective date (ISO UTC) in wrangler.json and deploy before that day: usage at cost + 10% (from its first full month), the shared $2 allowance for every account, grace/pauses/statements, renewals from the wallet for every domain, the new /terms.
   - [ ] On that date: `scripts/opadmin.sh post /admin/api/billing/v3-subscribers '{}'` (dry run), check it, then `{"apply":true}` (cancels each subscription at period end, credits 2 months' fee).
   - [ ] The static texts PR (README, POSITIONING, store texts, skills: [pricing-v3-static-texts.md](research/pricing-v3-static-texts.md)) merged with the switch's deploy.
   - [ ] Later, as before: Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`.

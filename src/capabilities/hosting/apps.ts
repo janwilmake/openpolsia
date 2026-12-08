@@ -101,7 +101,7 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
-import { pricingV3On } from "../../platform/pricing";
+import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -285,6 +285,8 @@ export const MAIN_APP_FOLDER = "apps/site";
 /** Apps besides the main app (the website doesn't count). */
 export const MAX_APPS_FREE = 1;
 export const MAX_APPS_PAID = 10;
+/** Pricing v3: no plan limit, only an abuse cap per company (apps besides the website) */
+export const MAX_APPS_V3 = 50;
 export const MAX_APP_FILES = 100;
 /** Total stored size of one version (images count as their base64 text);
  *  also keeps every app_file row far below the ~2 MB row limit. */
@@ -1319,7 +1321,7 @@ export class CompanyApps {
       usage: this.usage,
       db: () => this.o.env.DB as D1Database | undefined,
       companyId: o.companyId,
-      v3: () => pricingV3On(this.o.env as { PRICING_V3_FROM?: string }),
+      v3: () => pricingV3BillingOn(this.o.env as { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }),
       paused: async () => {
         const env = this.o.env as Env;
         const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(await o.companyId()).first<{ user_id: string }>();
@@ -2318,7 +2320,7 @@ export class CompanyApps {
 
     if (!existing && !main) {
       const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
-      const max = tier === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+      const max = tier === "paid" ? (pricingV3On(this.o.env as { PRICING_V3_FROM?: string }) ? MAX_APPS_V3 : MAX_APPS_PAID) : MAX_APPS_FREE;
       if (count >= max) {
         const names = ([...this.sql.exec("SELECT name FROM app WHERE name != ? ORDER BY created_at", MAIN_APP)] as any[]).map((r) => r.name);
         const error = `This plan allows ${max} app${max === 1 ? "" : "s"} besides the website (existing: ${names.join(", ")}). Deploy a new version of an existing app instead${tier === "paid" ? "" : `, or start the trial (up to ${MAX_APPS_PAID} apps)`}.`;
@@ -2829,7 +2831,7 @@ export class CompanyApps {
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return { error: "This trash entry has no app." };
     const name = row.name;
     if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
-    const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+    const max = (await this.tier()) === "paid" ? (pricingV3On(this.o.env as { PRICING_V3_FROM?: string }) ? MAX_APPS_V3 : MAX_APPS_PAID) : MAX_APPS_FREE;
     // Its custom domains (only released by the purge, unless the founder
     // removed one meanwhile)
     let domains: string[] = [];

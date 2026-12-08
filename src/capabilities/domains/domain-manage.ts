@@ -15,7 +15,7 @@
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
 import type { Env } from "../../platform/types";
-import { pricingV3On } from "../../platform/pricing";
+import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
 import { DOMAIN_SALES, connectBought, getReg, regView, renewalPriceCents, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
@@ -64,7 +64,7 @@ export async function listOwnerDomains(env: Env, userId: string, origin: string)
     .all<RegRow & { co_slug: string; co_name: string }>();
   const out = [];
   for (const r of results || []) {
-    const v = regView(r, Date.now(), pricingV3On(env));
+    const v = regView(r, Date.now(), pricingV3On(env), pricingV3BillingOn(env));
     const apps = await appsOn(env.DB, r.company_id, r.domain);
     out.push({
       domain: r.domain,
@@ -127,7 +127,7 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
   if (!r.ok && on) return { ok: false, error: `Cloudflare didn't change it (${r.error?.message || r.status}). Try again in a minute.` };
   await env.DB.prepare(`UPDATE domain_registration SET auto_renew = ?, auto_renew_off_at = ?, updated_at = ? WHERE id = ?`).bind(on ? 1 : 0, offAt, nowIso(now), row.id).run();
   const fresh = (await getReg(env.DB, row.id)) || row;
-  const v = regView(fresh, now, pricingV3On(env));
+  const v = regView(fresh, now, pricingV3On(env), pricingV3BillingOn(env));
   return {
     ok: true,
     domain: row.domain,

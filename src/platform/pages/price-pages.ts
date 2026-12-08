@@ -29,7 +29,7 @@ import { planPriceCheck, stripeTaxOn, usdText } from "../../capabilities/payment
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { includedForPrice, usageMarkupOn } from "../usage";
-import { FREE_ALLOWANCE_USD, pricingV3On } from "../pricing";
+import { FREE_ALLOWANCE_USD, pricingV3BillingOn, pricingV3On } from "../pricing";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";
@@ -99,7 +99,8 @@ export const v3Blocks = (html: string, v3: boolean): string => pickBlocks(html, 
 export async function renderPricePage(path: string, html: string, env: Env): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
   const flat = flatFeeOn(env);
-  const v3 = pricingV3On(env);
+  // The terms change on the notice's date (v3's billing part); the other pages with v3 itself
+  const v3 = path === "/terms" ? pricingV3BillingOn(env) : pricingV3On(env);
   const picked = v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), v3);
   // Stripe's price only where the page still shows the plan's price
   const check = /\{\{(PLAN_PRICE_|INCLUDED)/.test(picked) || (!v3 && picked.includes("{{COST_LINE}}")) ? await planPriceCheck(env).catch(() => null) : null;

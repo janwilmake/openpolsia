@@ -33,7 +33,7 @@
 //   and emails the owner once.
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
-import { LIFECYCLE, pricingV3On } from "../../platform/pricing";
+import { LIFECYCLE, pricingV3BillingOn } from "../../platform/pricing";
 import { getStripe, createOrGetCustomer, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { reserveDailyCap } from "../../platform/caps";
 import { sendPlatformEmail } from "../email/mail";
@@ -58,7 +58,7 @@ import type { Env } from "../../platform/types";
 export const TOPUP_KIND = "wallet_topup";
 export const RECHARGE_KIND = "wallet_recharge";
 
-type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM">>;
+type WalletEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "RESEND_API_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">>;
 
 /** What a PaymentIntent tells the wallet. */
 export interface WalletPayment {
@@ -310,7 +310,7 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
   const row = await db
     .prepare(
       `UPDATE wallet SET recharge_inflight = CASE WHEN recharge_inflight LIKE 'rc!_%' ESCAPE '!' THEN recharge_inflight ELSE ?2 END, recharge_inflight_at = ?3, updated_at = ?3
-        WHERE user_id = ?1 AND auto_on = 1 AND payment_method_id IS NOT NULL${pricingV3On(env) ? " AND recharge_failed_at IS NULL" : ""}
+        WHERE user_id = ?1 AND auto_on = 1 AND payment_method_id IS NOT NULL${pricingV3BillingOn(env) ? " AND recharge_failed_at IS NULL" : ""}
           AND (recharge_inflight IS NULL OR recharge_inflight_at < ?4)
           AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1 AND kind = 'recharge' AND created_at >= ?5) + MAX(auto_amount_cents, ?7) * 10000 <= auto_month_max_cents * 10000
           AND (SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ?1)
@@ -377,7 +377,7 @@ export async function rechargeFailed(env: WalletEnv, userId: string, ref: string
   // Pricing v3 (billing-cycle.ts): auto-recharge stays on; the 7 days of
   // grace start, the card isn't tried again until paid, and the founder
   // hears at once (then daily, billing-cycle.ts billingNotices)
-  if (pricingV3On(env)) {
+  if (pricingV3BillingOn(env)) {
     const first = await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = ?, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NULL RETURNING auto_amount_cents AS cents`)
       .bind(new Date().toISOString(), new Date().toISOString(), userId)
       .first<{ cents: number }>();
@@ -428,7 +428,7 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   const cents = Math.min(Number.isInteger(asked) && asked > 0 ? asked : pi.amount_received, pi.amount_received);
   const credited = await creditPayment(env.DB, { userId, kind, cents, paymentIntent: pi.id, note: kind === "recharge" ? "auto-recharge" : "top-up" });
   // Pricing v3: paid, so the grace after a failed recharge ends here and everything resumes (billing-cycle.ts)
-  if (pricingV3On(env)) await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = NULL, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(new Date().toISOString(), userId).run();
+  if (pricingV3BillingOn(env)) await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = NULL, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(new Date().toISOString(), userId).run();
   const pm = pi.payment_method;
   if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
     const id = typeof pm === "string" ? pm : pm.id;

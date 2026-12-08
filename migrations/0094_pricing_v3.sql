@@ -88,3 +88,14 @@ CREATE TABLE IF NOT EXISTS billing_notice (
   sent_at TEXT NOT NULL,
   PRIMARY KEY (user_id, kind, period)
 );
+
+-- Grandfathered (Jan, 8 Dec 2026): every company whose apps could run when
+-- pricing v3 went live (its owner's subscription active, trial included,
+-- as the tier checked then) keeps running worker apps and crons without the
+-- card gate (company-do.ts isTrialOrPaid). Taken once, when this runs.
+CREATE TABLE IF NOT EXISTS v3_grandfather (
+  company_id TEXT PRIMARY KEY,
+  at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO v3_grandfather (company_id, at)
+  SELECT c.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE b.subscription_status = 'active';

@@ -18,7 +18,7 @@
 // - The website, sign-ups, inbound email and calls and the founder's
 //   customers' Stripe payments never pause here.
 // Only while pricing v3 is on: before it nothing here runs.
-import { LIFECYCLE, WALLET_SPEND_SQL, monthBounds, pricingV3On } from "../../platform/pricing";
+import { LIFECYCLE, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
 import { allowanceOf } from "./wallet";
 import { CARD_HOW, autoChargeOf } from "../../platform/pricing";
@@ -48,8 +48,8 @@ export interface BillingState {
 }
 
 /** Where the account stands (v3 only: else nothing stops). */
-export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_FROM">, userId: string, now = Date.now()): Promise<BillingState | null> {
-  if (!pricingV3On(env, now)) return null;
+export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, now = Date.now()): Promise<BillingState | null> {
+  if (!pricingV3BillingOn(env, now)) return null;
   const b = monthBounds(now);
   const r = await env.DB.prepare(`SELECT ${MONTH_LIMIT("?1")} AS lim, ${SPENT("?1", "?2")} AS spent, (SELECT recharge_failed_at FROM wallet WHERE user_id = ?1) AS failed`)
     .bind(userId, b.month)
@@ -83,7 +83,7 @@ export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_FROM">, use
 
 /** A refusal for what pauses (AI, outgoing calls and texts, bulk sending),
  *  or null when it may run. */
-export async function pausedRefusal(env: Pick<Env, "DB" | "PRICING_V3_FROM">, userId: string, origin?: string): Promise<string | null> {
+export async function pausedRefusal(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, origin?: string): Promise<string | null> {
   const s = await billingState(env, userId);
   if (!s?.paused) return null;
   return `Paused: ${s.why}${origin ? ` (${origin}/billing)` : ""}. The website, sign-ups, incoming email and calls and customers' payments keep running; nothing is deleted. It resumes by itself once paid or raised.`;
@@ -110,7 +110,7 @@ async function claim(db: D1Database, userId: string, kind: string, period: strin
   return !!r.meta?.changes;
 }
 
-type NoticeEnv = Pick<Env, "DB" | "PRICING_V3_FROM" | "RESEND_API_KEY" | "BETTER_AUTH_URL">;
+type NoticeEnv = Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY" | "BETTER_AUTH_URL">;
 
 async function mail(env: NoticeEnv, userId: string, subject: string, lines: string[], key: string): Promise<boolean> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>();
@@ -126,7 +126,7 @@ async function mail(env: NoticeEnv, userId: string, subject: string, lines: stri
  *   from the 2nd, for last month, to each account that spent or earned.
  */
 export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 300): Promise<{ sent: number }> {
-  if (!pricingV3On(env, now)) return { sent: 0 };
+  if (!pricingV3BillingOn(env, now)) return { sent: 0 };
   const db = env.DB;
   const origin = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
   const pay = `${origin}/billing`;
@@ -150,7 +150,7 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
   const spenders =
     (
       await db
-        .prepare(`SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN ('spend', 'phone') AND created_at >= ? UNION SELECT DISTINCT user_id FROM agent_purchase WHERE created_at >= ? LIMIT ?`)
+        .prepare(`SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN ${SPEND_KINDS_SQL} AND created_at >= ? UNION SELECT DISTINCT user_id FROM agent_purchase WHERE created_at >= ? LIMIT ?`)
         .bind(b.month, b.month, limit)
         .all<{ user_id: string }>()
         .catch(() => null)
@@ -184,7 +184,7 @@ export async function statementOf(db: D1Database, userId: string, month: string)
       await db
         .prepare(
           `SELECT COALESCE(c.name, l.company_id, 'Purchases') AS name, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
-            WHERE l.user_id = ? AND l.kind IN ('spend', 'phone') AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id ORDER BY micros DESC`
+            WHERE l.user_id = ? AND l.kind IN ${SPEND_KINDS_SQL} AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id ORDER BY micros DESC`
         )
         .bind(userId, from, to)
         .all<{ name: string; micros: number }>()
@@ -209,7 +209,7 @@ async function statements(env: NoticeEnv, month: string, now: number, pay: strin
     (
       await db
         .prepare(
-          `SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN ('spend', 'phone') AND created_at >= ?1 AND created_at < ?2
+          `SELECT DISTINCT user_id FROM wallet_ledger WHERE kind IN ${SPEND_KINDS_SQL} AND created_at >= ?1 AND created_at < ?2
            UNION SELECT DISTINCT builder_user_id FROM builder_share WHERE month = ?3 AND share_micros > 0
            LIMIT ?4`
         )
@@ -247,7 +247,7 @@ export async function walletSpendCents(db: D1Database, userId: string, now = Dat
 /** whoami's account lines under pricing v3: auto-charge (card,
  *  auto-recharge, both limits, this month's spend), the free allowance,
  *  and the lifecycle's notes. For the owner only. */
-export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
+export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
   const [auto, limits, allowance, state] = await Promise.all([autoChargeOf(env.DB, userId), spendLimits(env.DB, userId), allowanceOf(env.DB, userId), billingState(env, userId)]);
   return {
     autoCharge: {

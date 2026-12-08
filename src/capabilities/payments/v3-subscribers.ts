@@ -7,7 +7,7 @@
 //
 // POST /admin/api/billing/v3-subscribers (admin.ts): a dry run by default
 // (per subscription: the customer's user, status, monthly fee, the credit,
-// the period's end); {apply: true} does it. Refused unless PRICING_V3_FROM
+// the period's end); {apply: true} does it. Refused unless PRICING_V3_BILLING_FROM
 // is set. Idempotent: the cancel has an idempotency key per subscription,
 // the credit a ledger ref per subscription (plan_credit:<sub>), so a rerun
 // changes nothing twice.
@@ -15,7 +15,7 @@ import type Stripe from "stripe";
 import type { Env } from "../../platform/types";
 import { getStripe } from "./stripe";
 import { monthlyOf, planMoveStripe, type PlanSubscription } from "./plan-move";
-import { EARLY_BUILDER_MONTHS, pricingV3Start } from "../../platform/pricing";
+import { EARLY_BUILDER_MONTHS, pricingV3BillingStart } from "../../platform/pricing";
 import { usdPerUnit } from "../ads/ads-fx";
 
 const STATUSES = ["active", "trialing", "past_due", "unpaid"];
@@ -74,7 +74,7 @@ export async function subscriberEndOf(s: PlanSubscription, userId: string | null
 }
 
 export async function v3Subscribers(env: Env, opts: { apply?: boolean; now?: number } = {}): Promise<{ apply: boolean; ends: SubscriberEnd[]; totals: { subscriptions: number; creditUsd: number }; error?: string }> {
-  if (!Number.isFinite(pricingV3Start(env))) return { apply: !!opts.apply, ends: [], totals: { subscriptions: 0, creditUsd: 0 }, error: "PRICING_V3_FROM isn't set: nothing runs before pricing v3" };
+  if (!Number.isFinite(pricingV3BillingStart(env))) return { apply: !!opts.apply, ends: [], totals: { subscriptions: 0, creditUsd: 0 }, error: "PRICING_V3_BILLING_FROM isn't set: nothing runs before the notice's date" };
   const now = opts.now ?? Date.now();
   const product = await v3SubscribersStripe.product(env);
   const subs = await v3SubscribersStripe.subscriptions(env, product);

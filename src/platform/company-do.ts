@@ -1,4 +1,4 @@
-import { GATE_SQL, SUBSCRIBED_SQL, pricingV3On } from "./pricing";
+import { AUTO_CHARGE_READY_SQL, GATE_SQL, SUBSCRIBED_SQL, pricingV3BillingOn, pricingV3On } from "./pricing";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -1614,22 +1614,34 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Pricing v3 and the owner has no running subscription: the company's
-   *  included usage comes from the account's free allowance (pricing.ts). */
+   *  included usage comes from the account's free allowance (pricing.ts).
+   *  Before v3's billing part only for an owner with auto-charge ready (the
+   *  new way to run worker apps) or a grandfathered company whose
+   *  subscription ended (never the plan's included amount for free): an
+   *  account without a card keeps the free plan's included amount per
+   *  company until the notice's date. */
   private async allowanceMode(): Promise<boolean> {
     if (!pricingV3On(this.env)) return false;
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
-    const r = await this.env.DB.prepare(`SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub FROM company c WHERE c.id = ?`).bind(companyId).first<{ sub: number }>();
-    return !!r && r.sub !== 1;
+    const r = await this.env.DB.prepare(
+      `SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub, ${AUTO_CHARGE_READY_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ready FROM company c WHERE c.id = ?`
+    )
+      .bind(companyId)
+      .first<{ sub: number; ready: number }>();
+    return !!r && r.sub !== 1 && (r.ready === 1 || pricingV3BillingOn(this.env));
   }
 
   private async isTrialOrPaid(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
     // Pricing v3 (pricing.ts): a subscription still running, or the owner's
-    // saved card with auto-recharge on
+    // saved card with auto-recharge on; a company whose apps could run when
+    // v3 started (v3_grandfather, migration 0094) keeps running
     if (pricingV3On(this.env)) {
-      const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} AS ok FROM company c WHERE c.id = ?`).bind(companyId).first<{ ok: number }>();
+      const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} OR EXISTS (SELECT 1 FROM v3_grandfather g WHERE g.company_id = c.id) AS ok FROM company c WHERE c.id = ?`)
+        .bind(companyId)
+        .first<{ ok: number }>();
       return r?.ok === 1;
     }
     const row = await this.env.DB.prepare(

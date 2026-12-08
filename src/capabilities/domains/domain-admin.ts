@@ -20,7 +20,7 @@
 import { parse } from "tldts";
 import { noStoreJson as json, type Env } from "../../platform/types";
 import { completeIdentity } from "../../platform/company-identity";
-import { pricingV3On } from "../../platform/pricing";
+import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { DOMAIN_SALES, connectBought, contactOf, isoOf, liveReg, newPurchaseId, regView, toCents, txtText, unclaimedRegistrations, type RegRow } from "./domain-sales";
 import { addDns, checkDomains, findRegistrarZone, getRegistration, listDns, registrarConfigured, sourceCall, zoneFor, type DnsRecord } from "./registrar";
 import { MAIN_APP } from "./domain-setup";
@@ -163,7 +163,7 @@ export async function importRegistration(env: Env, b: Record<string, unknown>, n
     connected = await connectBought(env, row);
     row = (await env.DB.prepare(`SELECT * FROM domain_registration WHERE id = ?`).bind(id).first<RegRow>())!;
   }
-  const v = regView(row, now, pricingV3On(env));
+  const v = regView(row, now, pricingV3On(env), pricingV3BillingOn(env));
   const left = row.expires_at ? (Date.parse(row.expires_at) - now) / DAY : null;
   const warnings = [
     ...(zoneError ? [`no DNS zone: ${zoneError}`] : []),

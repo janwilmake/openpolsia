@@ -24,13 +24,16 @@ Jan's decision of 8 Dec 2026. It replaces the $20/company/month switch of [#221]
    - **Running out**: a failed recharge no longer turns auto-recharge off. 7 days of grace: everything runs and the wallet may go below zero up to last month's spend, at most $50 (`drawHold`'s overdraft). A daily email with the payment link. Ads stop at once. After the grace, AI, outgoing calls and texts and bulk sending pause; the website, sign-ups, inbound email and calls and customers' Stripe payments keep running. Nothing is deleted; a payment clears it and everything resumes. Domain renewals (Jan, 8 Dec): no card per domain. 35 days before expiry the renewal is taken from the company owner's usage wallet (`walletRenewal`: ledger kind `domain`, one ref per expiry), recharged once from their card when short, within the per-purchase and monthly limits (above one: an email, and the owner pays with one click on the domain page, from the wallet, or by card on Stripe's page). Short or over a limit: one email, tried again daily; with 33 days left auto-renew goes off (`renewalFailed`), as before: we never pay Cloudflare for a renewal the wallet didn't cover, and the wallet never goes below zero for it. Imported and handed-over domains the same. The "Add a card for renewals" prompt is gone under v3. A domain that leaves before Cloudflare renewed it gets the renewal back in the wallet.
    - **Monthly spending limit reached**: ads stop at the limit; other usage may go to the limit + 10%, then pauses in the same order. A confirm link (or `/billing`) raises it.
 
-## Flags (all inert while unset)
+## Flags
+
+Jan, 8 Dec: what only gives more is live for everyone at once; what charges existing customers differently waits for the combined notice.
 
 | Var | What it starts |
 |---|---|
-| `PRICING_V3_FROM` | ISO UTC time. From then: no plan slots, no trial or subscribe offers, the card gate instead of the subscription, the shared allowance, auto-charge purchases, the builder share, the v3 texts. Unset, empty or not a time: everything as today. |
-| `USAGE_MARKUP_FROM` | (#221) cost + 10% above the included amount. With v3 on, the markup also starts with the first month that starts at or after `PRICING_V3_FROM` (whichever is earlier). |
-| `FEE_FLAT_FROM` | (#221) the flat 10% fee. Unchanged; v3 assumes it is on (set it at or before `PRICING_V3_FROM`). |
+| `PRICING_V3_FROM` | Live since 8 Dec. No plan slots, no trial or subscribe offers, own domain and mail domain without a plan, the card gate instead of the subscription for worker apps and crons (every company whose owner's subscription or trial ran at go-live is grandfathered: `v3_grandfather`, migration 0094), up to 50 apps a company (`MAX_APPS_V3`, an abuse cap; was 10 on the plan), the shared allowance for accounts with a card and auto-recharge (and grandfathered companies after their subscription ends), auto-charge purchases within the limits, the builder share, renewals from the wallet for domains without a usable card of the owner's, the v3 texts (/pricing, MCP). |
+| `PRICING_V3_BILLING_FROM` | The notice's date (never before `PRICING_V3_FROM`). Usage at cost + 10% (from its first full month), the shared allowance for every account without a subscription (instead of the free plan's included amount per company), the lifecycle (grace with overdraft, pauses at the monthly limit + 10%, notices and statements), renewals from the wallet for every domain (a card per domain until then), the subscribers' route (refused before it), the new /terms. |
+| `USAGE_MARKUP_FROM` | (#221) cost + 10% above the included amount. Starts with the earlier of it and `PRICING_V3_BILLING_FROM`'s first full month. |
+| `FEE_FLAT_FROM` | (#221) the flat 10% fee. Unchanged; set it on the notice's date. |
 
 Existing subscribers keep everything they pay for until their subscription ends: tier "paid", their plan's included usage, their active companies. The card gate only decides for accounts without an active subscription.
 

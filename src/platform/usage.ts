@@ -63,6 +63,7 @@
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
 import type { Tier } from "../capabilities/hosting/app-serve";
+import { pricingV3BillingStart } from "./pricing";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
 export const USAGE_METRICS = {
@@ -187,20 +188,21 @@ const OWN_MARKUP: ReadonlySet<string> = new Set(Object.keys(MEET_LIST_PRICES));
  *  a month that started already would be marked up as a whole.
  *  Calls are exempt in proportion to the month's whole cost (markupOf):
  *  the included amount isn't tied to any metric. */
-export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string }): number {
+export function usageMarkupStart(env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): number {
   const first = (v: string | undefined) => {
     const raw = String(v || "").trim();
     const t = raw ? Date.parse(raw) : NaN;
     if (!Number.isFinite(t)) return Infinity;
     return t === monthStart(t) ? t : nextMonthStart(t);
   };
-  // Pricing v3 (pricing.ts) starts the mark-up too: whichever is first
-  return Math.min(first(env.USAGE_MARKUP_FROM), first(env.PRICING_V3_FROM));
+  // Pricing v3's billing part (pricing.ts) starts the mark-up too: whichever is first
+  const v3 = pricingV3BillingStart(env);
+  return Math.min(first(env.USAGE_MARKUP_FROM), Number.isFinite(v3) ? first(new Date(v3).toISOString()) : Infinity);
 }
 
 /** The usage mark-up has started (the texts that state usage prices say so
  *  from then on). */
-export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
+export const usageMarkupOn = (env: { USAGE_MARKUP_FROM?: string; PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }, nowMs = Date.now()): boolean => usageMarkupStart(env) <= nowMs;
 
 /** A month ("2027-01") whose usage carries the mark-up, by its start. */
 export const monthMarkedUp = (month: string, from: number): boolean => Date.parse(`${month}-01T00:00:00Z`) >= from;

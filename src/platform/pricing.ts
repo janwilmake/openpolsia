@@ -1,9 +1,21 @@
 // Pricing v3 (Jan, 8 Dec 2026; research/pricing-v3.md): companies are free
 // and unlimited, usage is paid from the usage wallet at cost + 10% above a
 // small allowance per account, and a saved card with auto-recharge on
-// ("auto-charge ready") is the abuse gate instead of the subscription. One
-// var starts it: PRICING_V3_FROM (an ISO time, UTC). Unset, empty or not a
-// time: everything stays as it was (the plan, the trial, the slots).
+// ("auto-charge ready") is the abuse gate instead of the subscription.
+// Two vars (ISO times, UTC; unset, empty or not a time: off):
+// - PRICING_V3_FROM (Jan, 8 Dec: on for everyone at once): what only gives
+//   more: free unlimited companies, no slots, trial or plan offers, own
+//   domain and more apps without a plan, the card gate instead of the
+//   subscription (apps that could run then are grandfathered:
+//   v3_grandfather), the agent's purchases within the founder's limits, the
+//   builder share, renewals from the wallet for domains without a card.
+// - PRICING_V3_BILLING_FROM (the combined notice's date, Jan approves it):
+//   what charges existing customers differently: usage at cost + 10%, the
+//   shared allowance for every account without a subscription, the billing
+//   lifecycle (grace and overdraft, the monthly limit's pauses, statements
+//   and notices), renewals from the wallet for every domain, the
+//   subscribers' route (cancel at period end + 2 months' credit), /terms.
+//   Never before PRICING_V3_FROM.
 //
 // Existing subscribers keep what they pay for until their subscription
 // ends (tier "paid", their plan's included usage); the gate decides only
@@ -31,6 +43,17 @@ export function pricingV3Start(env: { PRICING_V3_FROM?: string }): number {
 
 /** v3 is on now. */
 export const pricingV3On = (env: { PRICING_V3_FROM?: string } | null | undefined, nowMs = Date.now()): boolean => !!env && pricingV3Start(env) <= nowMs;
+
+/** When v3's billing part starts (ms), or Infinity: PRICING_V3_BILLING_FROM, never before PRICING_V3_FROM. */
+export function pricingV3BillingStart(env: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): number {
+  const raw = String(env?.PRICING_V3_BILLING_FROM || "").trim();
+  const t = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(t) ? Math.max(t, pricingV3Start(env)) : Infinity;
+}
+
+/** v3's billing part is on now (see the top of this file). */
+export const pricingV3BillingOn = (env: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string } | null | undefined, nowMs = Date.now()): boolean =>
+  !!env && pricingV3BillingStart(env) <= nowMs;
 
 /** SQL: user ?u's saved card with auto-recharge on (the gate). */
 export const AUTO_CHARGE_READY_SQL = (u: string) => `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.auto_on = 1 AND w.payment_method_id IS NOT NULL)`;

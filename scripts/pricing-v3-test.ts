@@ -13,7 +13,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { pricingV3On, pricingV3Start, autoChargeOf, ownerGate, FREE_ALLOWANCE_USD, LIFECYCLE } from "../src/platform/pricing";
+import { pricingV3BillingOn, pricingV3On, pricingV3Start, autoChargeOf, ownerGate, FREE_ALLOWANCE_USD, LIFECYCLE } from "../src/platform/pricing";
+import { usageMarkupStart } from "../src/platform/usage";
+const DAY_MS = 86_400_000;
 import { CompanyWallet, allowanceOf, companyWalletState, drawAllowance, drawHold, walletNumbers } from "../src/capabilities/payments/wallet";
 import { AGENT_SPEND, reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../src/capabilities/payments/agent-spend";
 import { billingState, billingNotices } from "../src/capabilities/payments/billing-cycle";
@@ -41,7 +43,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const ROOT = process.env.OP_ROOT || process.cwd();
 const M = 1_000_000;
 const V3 = "2027-02-01T00:00:00Z";
-const ON = { PRICING_V3_FROM: "2020-01-01T00:00:00Z" };
+const ON = { PRICING_V3_FROM: "2020-01-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" };
 
 function fakeD1(db: DatabaseSync) {
   const exec = (sql: string, args: any[]) => {
@@ -124,12 +126,27 @@ await test("the flag: unset, empty or not a time is off (everything as before); 
   assert.equal(pricingV3On(undefined), false);
   assert.equal(pricingV3On({ PRICING_V3_FROM: V3 }, Date.parse(V3) - 1), false);
   assert.equal(pricingV3On({ PRICING_V3_FROM: V3 }, Date.parse(V3)), true);
+  // The billing part: its own time, never before v3 itself
+  assert.equal(pricingV3BillingOn({ PRICING_V3_FROM: V3 }, Date.parse(V3) + DAY_MS), false, "v3 alone: no billing part");
+  assert.equal(pricingV3BillingOn({ PRICING_V3_BILLING_FROM: V3 }, Date.parse(V3) + DAY_MS), false, "never without v3");
+  assert.equal(pricingV3BillingOn({ PRICING_V3_FROM: V3, PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" }, Date.parse(V3) - 1), false, "never before v3");
+  assert.equal(pricingV3BillingOn({ PRICING_V3_FROM: V3, PRICING_V3_BILLING_FROM: V3 }, Date.parse(V3)), true);
+  assert.equal(usageMarkupStart({ PRICING_V3_FROM: "2020-01-01T00:00:00Z" }), Infinity, "no mark-up from v3 alone");
   const wrangler = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8"));
   const prod = wrangler.env?.prod?.vars ?? {};
-  assert.equal(prod.PRICING_V3_FROM ?? "", "", "never set in the repo: Jan sets it");
+  assert.equal(prod.PRICING_V3_BILLING_FROM ?? "", "", "the notice's date: Jan sets it");
 });
 
 // ---------- The gate ----------
+
+await test("grandfathered: the migration keeps every company whose owner's subscription (or trial) runs when v3 goes live; no one else", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL); CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT);
+    INSERT INTO "company" VALUES ('ca', 'ua'), ('cb', 'ua'), ('cc', 'ub'), ('cd', 'uc');
+    INSERT INTO user_billing VALUES ('ua', 'active'), ('ub', 'canceled');`);
+  db.exec(readFileSync(join(ROOT, "migrations", "0094_pricing_v3.sql"), "utf8").replace(/^[\s\S]*?(CREATE TABLE IF NOT EXISTS v3_grandfather)/m, "$1"));
+  assert.deepEqual(q(db, `SELECT company_id FROM v3_grandfather ORDER BY company_id`).map((r: any) => r.company_id), ["ca", "cb"]);
+});
 
 await test("the gate: a saved card with auto-recharge on, or a subscription still running; a card alone or auto-recharge alone isn't enough", async () => {
   const { db, d1 } = freshDb();
@@ -487,7 +504,9 @@ await test("subscribers: refused without the flag; a dry run changes nothing; ap
   const base = { DB: d1, STRIPE_SECRET_KEY: "sk", STRIPE_PRICE_COMPANY: "price_50" } as any;
   const off = await v3Subscribers(base, { apply: true });
   assert.ok(off.error && cancelled.length === 0, "refused without PRICING_V3_FROM");
-  const env = { ...base, PRICING_V3_FROM: V3 };
+  const early = await v3Subscribers({ ...base, PRICING_V3_FROM: V3 }, { apply: true });
+  assert.ok(early.error && cancelled.length === 0, "refused before the notice's date (PRICING_V3_BILLING_FROM)");
+  const env = { ...base, PRICING_V3_FROM: V3, PRICING_V3_BILLING_FROM: V3 };
   const dry = await v3Subscribers(env);
   assert.equal(dry.apply, false);
   assert.equal(cancelled.length, 0);
