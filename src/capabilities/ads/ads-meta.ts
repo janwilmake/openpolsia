@@ -175,6 +175,11 @@ export const metaAds: AdNetwork = {
       .reduce((s: number, a: any) => s + (Number(a?.value) || 0), 0);
     return { spendMicros: microsOfAmount(d.spend), impressions: Number(d.impressions) || 0, clicks: Number(d.clicks) || 0, conversions };
   },
+  async state(env, _account, ext) {
+    const read = (id: string | undefined) => (id ? meta(env, "GET", id, { fields: "status,effective_status" }).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 300) })) : null);
+    const [c, a] = await Promise.all([read(idOf(ext.campaign, "campaign")), read(ext.ad ? idOf(ext.ad, "ad") : undefined)]);
+    return { campaign: ext.campaign, status: c?.status, effectiveStatus: c?.effective_status, ...(c?.error ? { error: c.error } : {}), ...(a ? { ad: ext.ad, adStatus: a.status, adEffectiveStatus: a.effective_status, ...(a.error ? { adError: a.error } : {}) } : {}) };
+  },
   async review(env, _account, ext) {
     // effective_status DISAPPROVED, its review feedback says why. (While the campaign is paused it says
     // CAMPAIGN_PAUSED: a rejection shows once it runs. Old feedback can stay after an appeal, so it alone isn't one.)

@@ -215,6 +215,22 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       // A person takes a campaign's landing page as it is now as its approved page (then it may be resumed)
       return json({ accepted: await acceptLanding(env.DB, String(b.id || "")) });
     }
+    if (action === "network-state") {
+      // Read only: a campaign's status at the network from its ids (also one already purged here), e.g. after a stop
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string }>();
+      if (!company) return json({ error: "No such company" }, 404);
+      const network = String(b.network || "");
+      if (!(AD_NETWORKS as readonly string[]).includes(network) || !b.ext || typeof b.ext !== "object") return json({ error: "network and ext" }, 400);
+      const net = NETWORKS[network as AdNetworkId];
+      const account = await env.DB.prepare(`SELECT * FROM ad_account WHERE company_id = ? AND network = ?`).bind(company.id, network).first<any>();
+      if (!account || !net.state) return json({ error: account ? "This network has no status read" : "No account at the network" }, 400);
+      const ext = Object.fromEntries(Object.entries(b.ext as Record<string, unknown>).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, String(v).slice(0, 100)]));
+      try {
+        return json({ network, account: account.external_id, state: await net.state(e, account, { ...ext, account: account.external_id }) });
+      } catch (err) {
+        return json({ error: String((err as Error)?.message || err).slice(0, 500) }, 502);
+      }
+    }
     if (action === "probe") {
       // Microsoft: who the signed-in user is and what it may use (nothing changed)
       return json(await msProbe(e));

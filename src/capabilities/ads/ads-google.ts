@@ -215,6 +215,12 @@ export const googleAds: AdNetwork = {
     }
     return out;
   },
+  async state(env, account, ext) {
+    const cid = customerOf(ext, account);
+    const r = await gads(env, `customers/${cid}/googleAds:search`, { query: `SELECT campaign.id, campaign.status, campaign.serving_status FROM campaign WHERE campaign.id = ${campaignOf(ext)}` });
+    const c = r?.results?.[0]?.campaign;
+    return c ? { campaign: c.id, status: c.status, servingStatus: c.servingStatus } : { campaign: campaignOf(ext), found: false };
+  },
   async review(env, account, ext) {
     // The ad's policy review: DISAPPROVED is rejected (its topics say why)
     const cid = customerOf(ext, account);
