@@ -53,7 +53,7 @@ Built and shown to work for founders in production. Next steps per capability; a
   - [ ] 1 Feb: `scripts/opadmin.sh post /admin/api/billing/v3-subscribers '{}'` (dry run); its credits should match what the notice promised (paid variants: 2 × their monthly fee); then `{"apply":true}` (cancels each subscription at period end, credits 2 months' fee) (Claude, Jan checks).
   - [ ] 1 Feb: `GET /admin/api/terms` says `inForce` 2027-02-01 and `live.matchesInForce` true; firmkit.cc/terms and openpolsia.com/terms show the new text (Claude).
   - [ ] The static texts PR (README, POSITIONING, store texts, skills: [pricing-v3-static-texts.md](research/pricing-v3-static-texts.md)) merged with the switch's deploy.
-  - [ ] Later, as before: Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`.
+  - [ ] Later, as before: Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`; from 1 Feb the terms are a fixed version, so VAT in them needs a new terms version (with notice if it changes what people pay).
   - Auto-charge setup: the Stripe restricted live key needs PaymentIntents: Write and PaymentMethods: Read (auto-recharge uses them already: verify). Agent-purchase receipts come from the brand's noreply sender (no setup).
 - [ ] **Drop-off** ([drop-off.md](research/drop-off.md)): a personal email to the 6 paying and 6 past-due founders (none connected since the move), with /call; say yes to Claude rewriting the connect email and a welcome email for founders who already have a company.
 - [ ] **Google Business Profile API**: make sure the access request is sent; Claude builds it once granted.

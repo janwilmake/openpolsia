@@ -17,7 +17,7 @@
 import type { Env } from "../../platform/types";
 import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { MAIN_APP } from "./domain-setup";
-import { DOMAIN_SALES, connectBought, getReg, regView, renewalPriceCents, type RegRow } from "./domain-sales";
+import { DOMAIN_SALES, connectBought, getReg, nextRenewalPriceCents, regView, type RegRow } from "./domain-sales";
 import { setAutoRenew } from "./registrar";
 
 const DAY = 86_400_000;
@@ -73,7 +73,7 @@ export async function listOwnerDomains(env: Env, userId: string, origin: string)
       ...(v.sandbox ? { sandbox: true } : {}),
       expiresAt: v.expiresAt,
       autoRenew: v.autoRenew,
-      renewalPerYearUsd: renewalPriceCents(r) / 100,
+      renewalPerYearUsd: nextRenewalPriceCents(r) / 100,
       renewal: v.renewal,
       ...(v.needsCard ? { needsCard: true } : {}),
       ...(r.imported_at ? { imported: day(r.imported_at) } : {}),

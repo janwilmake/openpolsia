@@ -46,6 +46,7 @@ import { walletRenewal,
   settleRenewal,
   regView,
   renewalPriceCents,
+  nextRenewalPriceCents,
   domainsHandedOver,
   emailDomainHandover,
   type RegRow,
@@ -423,6 +424,11 @@ await test("price: Cloudflare's (the higher of first year and renewal, every yea
   assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null }, from), 1149, "bought before, from 1 Feb 2027: + 10% (the terms of 2027-02-01)");
   assert.equal(renewalPriceCents({ renewal_cost_cents: 5000, margin_bps: null }, from), 5500);
   assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: 1000 }, before), 1149, "a margin of its own never changes");
+  // Shown now: the price on the day it is charged (35 days before the end)
+  const dec = Date.parse("2026-12-10T00:00:00Z");
+  assert.equal(nextRenewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null, expires_at: "2027-12-05T00:00:00.000Z" }, dec), 1149, "charged in October 2027: + 10%");
+  assert.equal(nextRenewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null, expires_at: "2027-02-20T00:00:00.000Z" }, dec), 1344, "charged 16 Jan 2027: + $3");
+  assert.equal(nextRenewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null, expires_at: null }, dec), 1344, "no end date: now");
 });
 
 await test("contact: name, email, E.164 phone, full address, two-letter country", () => {

@@ -255,6 +255,9 @@ await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /priv
   assert.equal(legalPageAt("terms", at - 1), readFileSync(join(ROOT, "public/terms.html"), "utf8"), "the current page until the date");
   assert.equal(legalPageAt("terms", at), t!.html);
   assert.equal(legalPageAt("privacy", at), p!.html);
+  assert.doesNotMatch(t!.html + p!.html, /\{\{|<!--\/?if:/, "the final text: no markers or blocks (nothing from env, e.g. STRIPE_TAX)");
+  const anyEnv = { ...env, STRIPE_TAX: "1", FEE_FLAT_FROM: "2027-02-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2027-02-01T00:00:00Z" };
+  assert.equal(await renderLegalPage("terms", t!.html, anyEnv), t!.html, "renders as written, whatever the env");
   // The hash published now (the page as /terms/2027-02-01 renders it) is the live hash from the date
   const terms = await renderLegalPage("terms", t!.html, env);
   const privacy = await renderLegalPage("privacy", p!.html, env);

@@ -36,9 +36,9 @@ export type LegalPage = "terms" | "privacy";
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
- *  /terms and /privacy themselves from effectiveAt. Their pages hold only
- *  the text for that date (no plan or fee-bracket blocks), so they render
- *  the same before and after it. Publish one with its texts as /terms/<id>
+ *  /terms and /privacy themselves from effectiveAt. Their pages are the
+ *  final text (no markers or blocks: nothing from env or the date), so they
+ *  render the same before and after it. Publish one with its texts as /terms/<id>
  *  and /privacy/<id> render them for OpenPolsia (POST /admin/api/terms):
  *  from effectiveAt the live hashes match it. */
 export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; terms: string; privacy: string }[] = [
