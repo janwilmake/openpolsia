@@ -303,7 +303,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with"
+      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -422,6 +422,18 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && readFileSync(join(root, "public/docs.html"), "utf8").includes('href="/works-with"') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
+
+  // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
+  const cmp = m.GUIDE_PAGES["/capabilities"];
+  const cmpTables = [...cmp.matchAll(/<section class="cmp" id="([a-z]+)">[\s\S]*?<\/section>/g)];
+  check(
+    "/capabilities: a section per capability (website, email, domains, payments, phone, booking, video calls, social, ads, analytics, repos), each with one table of OpenPolsia and one other product, a sign-up row and a price row",
+    ["website", "email", "domains", "payments", "phone", "booking", "meetings", "social", "ads", "analytics", "repos"].every((id) => cmpTables.some((t) => t[1] === id)) &&
+      cmpTables.every((t) => (t[0].match(/<table>/g) || []).length === 1 && /<tr><th><\/th><th>OpenPolsia<\/th><th>[^<]+<\/th><\/tr>/.test(t[0]) && t[0].includes("<td>Sign-up and bill</td>") && t[0].includes('<tr class="price"><td>Price</td>'))
+  );
+  check("/capabilities: each section links its capability page", ["/website", "/email", "/domains", "/payments", "/booking", "/social"].every((p) => cmp.includes(`More: <a href="${p}">`)));
+  check("/capabilities: Add to Claude at the top and the bottom, with its own ref", (cmp.match(/connectorUrl=https%3A%2F%2Fopenpolsia\.com%2Fmcp%3Fref%3Dcapabilities/g) || []).length === 2);
+  check("/capabilities: ads say they aren't open to every company yet", /id="ads">[\s\S]*?Opening soon/.test(cmp));
 
   // /agents
   const agents = m.GUIDE_PAGES["/agents"];
