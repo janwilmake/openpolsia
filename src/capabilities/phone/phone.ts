@@ -278,11 +278,27 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
-  if (row?.status === "closed") return { ok: false, error: "Phone was closed for this company; its numbers were released. Ask OpenPolsia support to open it again." };
-  if (!row && !phoneOnFor(env, el.company)) return { ok: false, error: "Phone isn't open for this company yet." };
-  if (!row || row.status === "setup") {
+  if ((!row || row.status === "closed") && !phoneOnFor(env, el.company)) return { ok: false, error: "Phone isn't open for this company yet." };
+  if (!row || row.status === "setup" || row.status === "closed") {
     const have = await availableUsd(env.DB, el.company.user_id);
     if (have < PHONE.minWalletUsd) return { ok: false, error: walletShort(have, PHONE.minWalletUsd) };
+  }
+  if (row?.status === "closed") {
+    // Closed before (by the founder, or unpaid past the grace: its email
+    // says "turn phone on again"): a new subaccount, from the start. The
+    // old one's last days were charged when it closed; its day rows go, so
+    // the new subaccount's days are charged from zero (the ledger's refs
+    // carry the subaccount, so they don't meet the old ones)
+    const reset = await env.DB.prepare(
+      `UPDATE phone_account SET account_sid = NULL, auth_token_sealed = NULL, key_sid = NULL, key_secret_sealed = NULL, trigger_sid = NULL, dialing_set = 0,
+         status = 'setup', suspend_reason = NULL, suspended_at = NULL, warned_at = NULL, checked_at = NULL, user_id = ?2, updated_at = ?3
+       WHERE company_id = ?1 AND status = 'closed'`
+    )
+      .bind(companyId, el.company.user_id, nowIso(now))
+      .run();
+    if (reset.meta?.changes) await env.DB.prepare(`DELETE FROM phone_usage_day WHERE company_id = ?`).bind(companyId).run();
+    row = await phoneAccount(env.DB, companyId);
+    if (!row || row.status === "closed") return { ok: false, error: "Phone is being set up already; try again in a few minutes." };
   }
   if (!row) {
     await env.DB.prepare(`INSERT OR IGNORE INTO phone_account (company_id, user_id, status, daily_cap_cents, created_at, updated_at) VALUES (?, ?, 'setup', ?, ?, ?)`)
@@ -942,12 +958,14 @@ export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: Twil
   if (cost <= charged) return 0;
   await env.DB.prepare(`INSERT OR IGNORE INTO phone_usage_day (company_id, day, charged_micros, updated_at) VALUES (?, ?, 0, ?)`).bind(row.company_id, day, nowIso(now)).run();
   // One batch: the ledger row only while the day still says what was read
-  // (a compare-and-set), then the day moved on; a rerun books nothing
+  // (a compare-and-set), then the day moved on; a rerun books nothing. The
+  // ref names the subaccount: one opened again after a close starts its
+  // days from zero (enablePhone)
   const [ins] = await env.DB.batch([
     env.DB.prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, company_id, day, ref, note, created_at)
        SELECT ?1, 'phone', ?2, ?3, ?4, ?5, ?6, ?7 FROM phone_usage_day WHERE company_id = ?3 AND day = ?4 AND charged_micros = ?8`
-    ).bind(row.user_id, -(cost - charged), row.company_id, day, `phone:usage:${row.company_id}:${day}:${charged}`, `phone calls and texts ${day}`, nowIso(now), charged),
+    ).bind(row.user_id, -(cost - charged), row.company_id, day, `phone:usage:${row.company_id}:${row.account_sid}:${day}:${charged}`, `phone calls and texts ${day}`, nowIso(now), charged),
     env.DB.prepare(`UPDATE phone_usage_day SET charged_micros = ?, updated_at = ? WHERE company_id = ? AND day = ? AND charged_micros = ?`).bind(cost, nowIso(now), row.company_id, day, charged)
   ]);
   return ins?.meta?.changes ? cost - charged : 0;
@@ -1164,6 +1182,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
     on: row.status !== "closed",
     status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
     ...(row.status === "setup" ? { setup: 'not finished: action "on" again continues it' } : {}),
+    ...(row.status === "closed" ? { how: 'closed, its numbers released: action "on" starts phone afresh (a new account; numbers bought again)' } : {}),
     dailyCap: money(row.daily_cap_cents / 100),
     chargedThisMonth: money(Math.max(0, Number(spent?.m) || 0) / MICROS),
     numbers: numbers.map((n) => ({
