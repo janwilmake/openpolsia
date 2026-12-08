@@ -1,9 +1,12 @@
-// Tests for the repos host (src/repos-host.ts, the /repos-host routes in
-// src/repos.ts, src/pages/repos-host.ts): host parsing, private repos
-// hidden, the clone proxy allowing only upload-pack, owner sign-in,
-// escaping and Delete repository; also the admin API's write guard. Node's
-// built-in SQLite stands in for the Durable Object's and for D1; Artifacts
-// and the upstream Git server are fakes.
+// Tests for the repo pages on the site (/repo/<slug>/<repo>, repos-host.ts
+// handleRepoSite), the old repos host that now serves raw files, the old
+// clone address and redirects (handleReposHost), the /repos-host routes in
+// src/repos.ts and the pages (src/pages/repos-host.ts): private repos hidden
+// from everyone outside the company, roles (member, admin, owner), the
+// actions' origin checks, the clone proxy allowing only upload-pack, raw
+// tokens, escaping and Delete repository; also the admin API's write guard.
+// Node's built-in SQLite stands in for the Durable Object's and for D1;
+// Artifacts and the upstream Git server are fakes. Fake companies only.
 // Run: npm run check:repos (scripts/check.mjs bundles this).
 // The Documents list's repo links are checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
@@ -14,19 +17,19 @@ import {
   gitRoute,
   proxyGit,
   handleReposHost,
-  signToken,
-  verifyToken,
+  handleRepoSite,
+  signRawToken,
+  verifyRawToken,
   safeReturnPath,
-  OWNER_PURPOSE,
-  HANDOFF_PURPOSE,
-  OWNER_COOKIE,
+  safeRepoPath,
   ipLimitKey,
-  type GitProxyDeps
+  type GitProxyDeps,
+  type RepoViewer
 } from "../src/capabilities/git/repos-host";
-import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, repoTools, repoPageUrl, type RepoCtx } from "../src/capabilities/git/repos";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/capabilities/git/pages/repos-host";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, type ReposPageCtx } from "../src/capabilities/git/pages/repos-host";
 import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/capabilities/git/pages/repo-markdown";
 import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/capabilities/git/repos-host";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
@@ -62,8 +65,9 @@ function doSql() {
 
 function d1() {
   const raw = new DatabaseSync(":memory:");
-  raw.exec(`CREATE TABLE company (id TEXT, slug TEXT, name TEXT, user_id TEXT);
-    CREATE TABLE session (id TEXT, "userId" TEXT, "expiresAt" TEXT);`);
+  raw.exec(`CREATE TABLE company (id TEXT, slug TEXT, name TEXT, user_id TEXT, brand TEXT);
+    CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, invited_by TEXT, created_at TEXT NOT NULL, PRIMARY KEY (company_id, user_id));
+    CREATE TABLE slug_rename (old_slug TEXT, company_id TEXT, renamed_at TEXT);`);
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async () => (raw.prepare(q).get(...args) as any) ?? null,
@@ -168,10 +172,20 @@ const README = [
   "## link out"
 ].join("\n");
 
+const SITE = "https://firmkit.cc";
+const RAW = "https://acme-repos.openpolsia.com";
+
+/** People: u1 owns acme, u2 is its admin, u3 a member, u4 is in no company */
+const PEOPLE: Record<string, RepoViewer> = {
+  owner: { userId: "u1", email: "owner@example.com" },
+  admin: { userId: "u2", email: "admin@example.com" },
+  member: { userId: "u3", email: "member@example.com" },
+  outsider: { userId: "u4", email: `x${EVIL}@example.com` }
+};
+
 function setup() {
   const sql = doSql();
   sql.exec(REPO_TABLE_SQL);
-  sql.exec(REPO_HANDOFF_TABLE_SQL);
   sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
   sql.exec(CARD_TABLE_SQL);
@@ -181,7 +195,7 @@ function setup() {
       "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public) VALUES (?, ?, ?, '', ?, ?, ?, ?, NULL, ?, ?)",
       name, `c1--${name}`, folder, "2026-11-30T10:00:00.000Z", commit, commit ? "2026-11-30T10:00:00.000Z" : null, commit ? `msg ${EVIL}` : null, files(f), isPublic
     );
-  add("secret", "apps/booking", 0, "a".repeat(40), { "index.js": "SECRET-CODE", [`${EVIL}.txt`]: "x", "README.md": "# Secret readme" });
+  add("secret", "apps/booking", 0, "a".repeat(40), { "index.js": "SECRET-CODE", [`${EVIL}.txt`]: "x", "README.md": "# Secret readme\n\n![shot](shot.png)", "shot.png": PNG });
   add("open", "", 1, "b".repeat(40), {
     "README.md": README,
     "Mission": `Our mission ${EVIL}`,
@@ -203,8 +217,10 @@ function setup() {
   add("empty", "website", 1, null);
   add("everything", "", 0, "d".repeat(40), { "Mission": "m" });
   const db = d1();
-  db.raw.prepare("INSERT INTO company VALUES ('c1', 'acme', ?, 'u1')").run(`Acme ${EVIL}`);
-  db.raw.prepare("INSERT INTO session VALUES ('s1', 'u1', ?)").run(new Date(Date.now() + 86400000).toISOString());
+  db.raw.prepare("INSERT INTO company VALUES ('c1', 'acme', ?, 'u1', 'firmkit')").run(`Acme ${EVIL}`);
+  db.raw.prepare("INSERT INTO company VALUES ('c2', 'other', 'Other', 'u4', NULL)").run();
+  db.raw.prepare("INSERT INTO company_member VALUES ('c1', 'u2', 'admin', 'u1', '2026-12-01')").run();
+  db.raw.prepare("INSERT INTO company_member VALUES ('c1', 'u3', 'member', 'u1', '2026-12-01')").run();
   const fa = fakeArtifacts();
   const ctx: RepoCtx = { sql, db, artifacts: fa.artifacts, companyId: "c1", companySlug: "acme", authSecret: "test-secret" };
   const env = {
@@ -216,10 +232,31 @@ function setup() {
   return { sql, db, env, ctx, fa };
 }
 
+type Init = RequestInit & { headers?: Record<string, string> };
+
+/** The old repos host (raw files, the old clone address, redirects) */
 const host = { slug: "acme", local: false };
-const req = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) => new Request("https://acme-repos.openpolsia.com" + path, init);
-const ownerCookie = async (o: Partial<{ c: string; u: string; s: string; exp: number }> = {}) =>
-  `${OWNER_COOKIE}=${await signToken("test-secret", OWNER_PURPOSE, { c: "c1", u: "u1", s: "s1", exp: Date.now() + 3600_000, ...o })}`;
+const req = (path: string, init: Init = {}) => new Request(RAW + path, init);
+const old = (env: any, path: string, init: Init = {}) => handleReposHost(req(path, init), env, host);
+
+/** The site, as someone (or signed out); `signIns` records sign-in redirects */
+const signIns: string[] = [];
+async function site(env: any, path: string, as: keyof typeof PEOPLE | null = null, init: Init = {}, origin = SITE): Promise<Response> {
+  const request = new Request(origin + path, init);
+  const res = await handleRepoSite(request, env, new URL(request.url), {
+    viewer: async () => (as ? PEOPLE[as] : null),
+    signIn: async (r) => (signIns.push(r), new Response(null, { status: 302, headers: { Location: "https://accounts.google.com/o?cb=" + encodeURIComponent(r) } }))
+  });
+  if (!res) throw new Error("not a repo path: " + path);
+  return res;
+}
+const page = async (env: any, path: string, as: keyof typeof PEOPLE | null = null) => (await site(env, path, as)).text();
+/** A team action from the site's own page (the headers a browser sends) */
+const act = (env: any, repo: string, action: string, body: unknown, as: keyof typeof PEOPLE | null = "owner", headers: Record<string, string> = { "Sec-Fetch-Site": "same-origin" }) =>
+  site(env, `/api/repo/acme/${repo}/${action}`, as, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...headers } });
+
+const rawToken = (o: Partial<{ c: string; r: string; u: string; exp: number }> = {}) =>
+  signRawToken("test-secret", { c: "c1", r: "secret", u: "u3", exp: Date.now() + 600_000, ...o });
 
 // Upstream Git server (global fetch, as the worker uses it)
 const upstreamCalls: { url: string; init: any }[] = [];
@@ -230,7 +267,7 @@ let upstream: (url: string, init: any) => Response = () => new Response("x");
 };
 const advert = () => new Response("001e# service=git-upload-pack\n0000", { headers: { "Content-Type": "application/x-git-upload-pack-advertisement" } });
 
-// ---------- Host names ----------
+// ---------- Host names and paths ----------
 
 await test("repos host: <slug>-repos parses, nothing else does", () => {
   assert.deepEqual(parseReposHost("acme-repos.openpolsia.com"), { slug: "acme", local: false });
@@ -242,7 +279,7 @@ await test("repos host: <slug>-repos parses, nothing else does", () => {
   assert.deepEqual(parseReposHost("acme-repos.localhost.localhost", true), { slug: "acme", local: true });
   // A slug from before migration 0037 parses: it only gets the redirect to its new name
   assert.deepEqual(parseReposHost("acme_co_1a2b-repos.openpolsia.com"), { slug: "acme_co_1a2b", local: false });
-  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co-x-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app"]) {
+  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co-x-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app", "acme-repos.firmkit.cc"]) {
     assert.equal(parseReposHost(h), null, h);
   }
 });
@@ -257,26 +294,44 @@ await test("repos host is never an app host or a company slug", () => {
   assert.deepEqual(parseAppHost("booking--my-shop.openpolsia.app"), { app: "booking", slug: "my-shop", env: "production" });
 });
 
-await test("return paths after sign-in stay on the host", () => {
+await test("the site answers only /repo/..., /api/repo/... and /repos-login", async () => {
+  const { env } = setup();
+  for (const p of ["/", "/repos", "/repository", "/repo-x", "/api/repos/acme/open/delete", "/dashboard", "/api/repo/acme/open", "/api/repo/acme"]) {
+    const r = new Request(SITE + p);
+    assert.equal(await handleRepoSite(r, env, new URL(r.url), { viewer: async () => null, signIn: async () => null }), null, p);
+  }
+  assert.equal((await site(env, "/repo")).status, 404);
+  assert.equal((await site(env, "/repo/")).status, 404);
+  assert.equal((await site(env, "/repo/-")).status, 404, '"-" is no company');
+});
+
+await test("return paths after sign-in stay on the repo pages", () => {
+  // The old host's paths (its /_/login links)
   assert.equal(safeReturnPath("/booking"), "/booking");
   assert.equal(safeReturnPath("/"), "/");
   for (const r of ["//evil.com", "https://evil.com", "/\\evil.com", "/a/b", "/_/api/x/public", "booking", "/%2F%2Fevil", null]) assert.equal(safeReturnPath(r as any), "/", String(r));
+  for (const ok of ["/open/commits", "/open/tree/apps/site", "/open/blob/apps/site/a%20b.md"]) assert.equal(safeReturnPath(ok), ok);
+  for (const bad of ["/open/tree//evil.com", "/open/blob/a\\b", "/open/raw/x", "/open/tree/", "/open/blob/a b", "//open/commits", "/open/commits/x"]) assert.equal(safeReturnPath(bad), "/", bad);
+  // The site's
+  for (const ok of ["/repo/acme", "/repo/my-shop/open", "/repo/acme/open/commits", "/repo/acme/open/tree/apps/site", "/repo/acme/open/blob/a%20b.md"]) assert.equal(safeRepoPath(ok), ok);
+  for (const bad of ["//evil.com", "https://evil.com", "/repo//evil.com", "/repo/acme/open/raw/x", "/repo/-/sign-in", "/repo/acme/open/tree//x", "/repo/acme/../../dashboard", "/api/repo/acme/open/delete", "/repo/Acme", "/repo/acme/open/blob/a\\b", null, "", "/dashboard/x"]) {
+    assert.equal(safeRepoPath(bad as any), "/dashboard", String(bad));
+  }
 });
 
-// ---------- Signed tokens ----------
+// ---------- Raw tokens ----------
 
-await test("handoff and owner tokens: signed, purpose-bound, expiring", async () => {
-  const claims = { c: "c1", u: "u1", s: "s1", exp: Date.now() + 60_000, n: "n".repeat(24) };
-  const t = await signToken("k", HANDOFF_PURPOSE, claims);
-  assert.deepEqual(await verifyToken("k", HANDOFF_PURPOSE, t), claims);
-  assert.equal(await verifyToken("k", OWNER_PURPOSE, t), null, "a handoff token is no owner cookie");
-  assert.equal(await verifyToken("other", HANDOFF_PURPOSE, t), null, "wrong key");
+await test("raw tokens: signed, purpose-bound, expiring", async () => {
+  const claims = { c: "c1", r: "secret", u: "u3", exp: Date.now() + 60_000 };
+  const t = await signRawToken("k", claims);
+  assert.deepEqual(await verifyRawToken("k", t), claims);
+  assert.equal(await verifyRawToken("other", t), null, "wrong key");
   const [body, sig] = t.split(".");
-  const forged = Buffer.from(JSON.stringify({ ...claims, u: "u2" })).toString("base64url");
-  assert.equal(await verifyToken("k", HANDOFF_PURPOSE, forged + "." + sig), null, "tampered");
-  assert.equal(await verifyToken("k", HANDOFF_PURPOSE, body), null, "no signature");
-  assert.equal(await verifyToken("k", HANDOFF_PURPOSE, await signToken("k", HANDOFF_PURPOSE, { ...claims, exp: Date.now() - 1 })), null, "expired");
-  assert.equal(await verifyToken("", HANDOFF_PURPOSE, t), null, "no secret, no owner");
+  const forged = Buffer.from(JSON.stringify({ ...claims, r: "everything" })).toString("base64url");
+  assert.equal(await verifyRawToken("k", forged + "." + sig), null, "tampered");
+  assert.equal(await verifyRawToken("k", body), null, "no signature");
+  assert.equal(await verifyRawToken("k", await signRawToken("k", { ...claims, exp: Date.now() - 1 })), null, "expired");
+  assert.equal(await verifyRawToken("", t), null, "no secret, no token");
 });
 
 // ---------- Git routes: only upload-pack ----------
@@ -399,124 +454,153 @@ await test("per-IP limit key: hashed, IPv6 by /64", async () => {
   assert.ok(a.startsWith("repo_clone_ip:") && !a.includes("2001") && !(await ipLimitKey("192.0.2.1")).includes("192"), "no address stored");
 });
 
-// ---------- The host, end to end (worker + DO routes) ----------
+// ---------- The site, end to end (worker + DO routes) ----------
 
 await test("visitor: only public repos are listed; private ones 404 like missing ones", async () => {
   const { env } = setup();
-  const list = await handleReposHost(req("/"), env, host);
-  const html = await list.text();
-  assert.equal(list.status, 200);
-  assert.ok(html.includes('href="/open"') && html.includes('href="/empty"'));
-  assert.ok(!html.includes("secret") && !html.includes("apps/booking"), "no trace of the private repo");
-  assert.ok(!html.includes('data-act="public"'), "no owner controls");
+  for (const as of [null, "outsider"] as const) {
+    const list = await site(env, "/repo/acme", as);
+    const html = await list.text();
+    assert.equal(list.status, 200);
+    assert.ok(html.includes('href="/repo/acme/open"') && html.includes('href="/repo/acme/empty"'));
+    assert.ok(!html.includes("secret") && !html.includes("apps/booking"), "no trace of the private repo");
+    assert.ok(!html.includes('data-act="public"'), "no controls");
 
-  const priv = await handleReposHost(req("/secret"), env, host);
-  const missing = await handleReposHost(req("/nothere"), env, host);
-  assert.equal(priv.status, 404);
-  assert.equal(missing.status, 404);
-  assert.equal((await priv.text()).replace(/secret/g, "X"), (await missing.text()).replace(/nothere/g, "X"), "same answer as a repo that doesn't exist");
+    const priv = await site(env, "/repo/acme/secret", as);
+    const missing = await site(env, "/repo/acme/nothere", as);
+    assert.equal(priv.status, 404);
+    assert.equal(missing.status, 404);
+    assert.equal((await priv.text()).replace(/secret/g, "X"), (await missing.text()).replace(/nothere/g, "X"), "same answer as a repo that doesn't exist");
+  }
 
   upstreamCalls.length = 0;
-  const gitPriv = await handleReposHost(req("/secret/info/refs?service=git-upload-pack"), env, host);
-  const gitMissing = await handleReposHost(req("/nothere/info/refs?service=git-upload-pack"), env, host);
+  const gitPriv = await site(env, "/repo/acme/secret.git/info/refs?service=git-upload-pack");
+  const gitMissing = await site(env, "/repo/acme/nothere.git/info/refs?service=git-upload-pack");
   assert.equal(gitPriv.status, 404);
   assert.equal(await gitPriv.text(), await gitMissing.text());
   assert.equal(upstreamCalls.length, 0, "nothing fetched for a private repo");
-  const api = await handleReposHost(req("/_/api/secret/public", { method: "POST", body: JSON.stringify({ public: true }), headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" } }), env, host);
-  assert.equal(api.status, 403, "visitors can't flip the switch");
+  assert.equal((await act(env, "secret", "public", { public: true }, null)).status, 401, "signed out");
+  const outsider = await act(env, "secret", "public", { public: true }, "outsider");
+  const outsiderMissing = await act(env, "nothere", "public", { public: true }, "outsider");
+  assert.equal(outsider.status, 404, "someone outside the company can't flip the switch");
+  assert.deepEqual(await outsider.json(), await outsiderMissing.json(), "and learns nothing");
 });
 
 await test("visitor: a public repo page, escaped, with the permanent clone address", async () => {
   const { env } = setup();
-  const res = await handleReposHost(req("/open"), env, host);
+  const res = await site(env, "/repo/acme/open");
   const html = await res.text();
   assert.equal(res.status, 200);
-  assert.ok(html.includes('value="git clone https://acme-repos.openpolsia.com/open"'));
-  assert.ok(html.includes('href="/open/tree/apps"') && html.includes('href="/open/blob/Mission"'), "top-level file list");
-  assert.ok(html.indexOf('href="/open/tree/apps"') < html.indexOf('href="/open/blob/Mission"'), "folders first");
+  assert.ok(html.includes('value="git clone https://firmkit.cc/repo/acme/open.git"'));
+  assert.ok(html.includes('href="/repo/acme/open/tree/apps"') && html.includes('href="/repo/acme/open/blob/Mission"'), "top-level file list");
+  assert.ok(html.indexOf('href="/repo/acme/open/tree/apps"') < html.indexOf('href="/repo/acme/open/blob/Mission"'), "folders first");
   assert.ok(html.includes('id="readme"') && html.includes('<h1 id="md-booking-app">Booking app</h1>'), "README rendered");
+  assert.ok(html.includes(`<img src="${RAW}/open/raw/apps/site/logo.png"`), "README images from the raw host");
   assert.ok(html.includes("About") && html.includes("Mirrors all of Acme"), "About");
-  const commits = await (await handleReposHost(req("/open/commits"), env, host)).text();
+  assert.ok(html.includes('Hosted on <a href="https://firmkit.cc">Firmkit</a>'), "the site's brand");
+  const commits = await page(env, "/repo/acme/open/commits");
   assert.ok(commits.includes(">ccccccc</code>") && commits.includes("Commits on"), "commits page");
   assert.ok(!commits.includes("<script>alert") && !commits.includes("<img src=x"), "commits escaped");
   assert.ok(!html.includes("<script>alert") && !html.includes("<img src=x"), "escaped");
-  assert.ok(!html.includes('data-act="clone-link"') && !html.includes('data-act="public"') && !html.includes("Revoke"), "no owner controls");
+  assert.ok(!html.includes('data-act="clone-link"') && !html.includes('data-act="public"') && !html.includes("Revoke"), "no team controls");
   const csp = res.headers.get("content-security-policy") || "";
   const nonce = html.match(/<script nonce="([^"]+)">/)?.[1];
-  assert.ok(nonce && csp.includes(`'nonce-${nonce}'`) && csp.includes("default-src 'none'") && csp.includes("frame-ancestors 'none'"));
+  assert.ok(nonce && csp.includes(`'nonce-${nonce}'`) && csp.includes("default-src 'none'") && csp.includes("frame-ancestors 'none'") && csp.includes("base-uri 'none'"));
+  assert.ok(csp.includes(`img-src 'self' ${RAW}`), "images only from the site and the raw host: " + csp);
+  assert.equal(res.headers.get("x-frame-options"), "DENY");
+  assert.equal(res.headers.get("cache-control"), "no-store");
   assert.equal([...html.matchAll(/<script/g)].length, 1, "one script, the nonce one");
-  assert.ok(!html.includes("/_/api/"), "no owner script for visitors");
-  // /<repo>.git and /<repo>/ go to the page
-  const dotGit = await handleReposHost(req("/open.git"), env, host);
-  assert.equal(dotGit.status, 301);
-  assert.equal(dotGit.headers.get("location"), "https://acme-repos.openpolsia.com/open");
+  assert.ok(!html.includes("/api/repo/"), "no team script for visitors");
+  assert.ok(html.includes('href="/repo/-/sign-in?r=%2Frepo%2Facme%2Fopen"'), "Sign in, back here");
+  // /<repo>.git and /<repo>/ go to the page; the company's list without a slash
+  const dotGit = await site(env, "/repo/acme/open.git");
+  assert.equal(dotGit.status, 302, "known only once the repo is visible: never cached");
+  assert.equal(dotGit.headers.get("cache-control"), "no-store");
+  assert.equal(dotGit.headers.get("location"), "https://firmkit.cc/repo/acme/open");
+  assert.equal((await site(env, "/repo/acme/open/")).headers.get("location"), "https://firmkit.cc/repo/acme/open");
+  assert.equal((await site(env, "/repo/acme/")).headers.get("location"), "https://firmkit.cc/repo/acme");
+  // The same pages on openpolsia.com, in its brand
+  const op = await (await site(env, "/repo/acme/open", null, {}, "https://openpolsia.com")).text();
+  assert.ok(op.includes('value="git clone https://openpolsia.com/repo/acme/open.git"') && op.includes('Hosted on <a href="https://openpolsia.com">OpenPolsia</a>'));
 });
 
-await test("public clone through the proxy: only upload-pack, token server-side", async () => {
+await test("public clone through the proxy, on the site and the old address: only upload-pack, token server-side", async () => {
   const { env, fa } = setup();
   upstreamCalls.length = 0;
   upstream = () => advert();
-  const res = await handleReposHost(req("/open.git/info/refs?service=git-upload-pack"), env, host);
+  const res = await site(env, "/repo/acme/open.git/info/refs?service=git-upload-pack");
   assert.equal(res.status, 200);
   assert.ok(!(await res.text()).includes(SECRET));
   assert.equal(upstreamCalls[0].url, "https://acct.artifacts.example/git/ns/c1--open.git/info/refs?service=git-upload-pack");
   assert.ok(String(upstreamCalls[0].init.headers.get("authorization")).startsWith(`Bearer ${SECRET}`));
   assert.equal(fa.tokens.filter((t) => t.scope === "read").length, 1);
-  // The token is reused
-  await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host);
+  // The token is reused; the page's address clones too, and the old host's
+  assert.equal((await site(env, "/repo/acme/open/info/refs?service=git-upload-pack")).status, 200);
+  const oldRefs = await old(env, "/open.git/info/refs?service=git-upload-pack");
+  assert.equal(oldRefs.status, 200, "the old clone address works as it did (no redirect)");
+  assert.equal(oldRefs.headers.get("content-type"), "application/x-git-upload-pack-advertisement");
   assert.equal(fa.tokens.length, 1);
+  upstream = (u) => (u.endsWith("/git-upload-pack") ? new Response("PACK", { headers: { "Content-Type": "application/x-git-upload-pack-result" } }) : advert());
+  for (const r of [
+    await site(env, "/repo/acme/open.git/git-upload-pack", null, { method: "POST", body: "0000", headers: { "Content-Type": "application/x-git-upload-pack-request" } }),
+    await old(env, "/open.git/git-upload-pack", { method: "POST", body: "0000", headers: { "Content-Type": "application/x-git-upload-pack-request" } })
+  ]) {
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "PACK");
+  }
   // Push and the dumb protocol are refused without going upstream
   upstreamCalls.length = 0;
   for (const [m, p] of [["GET", "/open/info/refs?service=git-receive-pack"], ["POST", "/open/git-receive-pack"], ["GET", "/open/HEAD"], ["GET", "/open/info/refs"]]) {
-    const r = await handleReposHost(req(p, { method: m, body: m === "POST" ? "0000" : undefined }), env, host);
-    assert.ok(r.status === 403 || r.status === 404, `${m} ${p}: ${r.status}`);
+    for (const r of [await site(env, "/repo/acme" + p, "owner", { method: m, body: m === "POST" ? "0000" : undefined }), await old(env, p, { method: m, body: m === "POST" ? "0000" : undefined })]) {
+      assert.ok(r.status === 403 || r.status === 404, `${m} ${p}: ${r.status}`);
+    }
   }
   assert.equal(upstreamCalls.length, 0);
   // An empty public repo has nothing to clone
-  assert.equal((await handleReposHost(req("/empty/info/refs?service=git-upload-pack"), env, host)).status, 404);
+  assert.equal((await site(env, "/repo/acme/empty/info/refs?service=git-upload-pack")).status, 404);
 });
 
 await test("clone limits: per IP first, then company; the platform cap counts pack requests only", async () => {
   const { env, db } = setup();
   upstream = (u) => (u.endsWith("/git-upload-pack") ? new Response("PACK", { headers: { "Content-Type": "application/x-git-upload-pack-result" } }) : advert());
   const ip = { "CF-Connecting-IP": "198.51.100.7" };
-  const refs = () => handleReposHost(req("/open/info/refs?service=git-upload-pack", { headers: ip }), env, host);
-  const pack = () => handleReposHost(req("/open/git-upload-pack", { method: "POST", body: "0000", headers: { ...ip, "Content-Type": "application/x-git-upload-pack-request" } }), env, host);
+  const refs = () => site(env, "/repo/acme/open/info/refs?service=git-upload-pack", null, { headers: ip });
+  const pack = () => site(env, "/repo/acme/open/git-upload-pack", null, { method: "POST", body: "0000", headers: { ...ip, "Content-Type": "application/x-git-upload-pack-request" } });
   assert.equal((await refs()).status, 200);
   assert.equal((await pack()).status, 200);
   const n = (kind: string) => Number((db.raw.prepare("SELECT n FROM daily_cap WHERE kind = ?").get(kind) as any)?.n || 0);
   assert.equal(n("repo_clone"), 1, "only the POST counts platform-wide");
   assert.equal(n("repo_clone:c1"), 2);
   assert.equal(n(await ipLimitKey("198.51.100.7")), 2);
+  // The old address counts the same
+  assert.equal((await old(env, "/open/info/refs?service=git-upload-pack", { headers: ip })).status, 200);
+  assert.equal(n("repo_clone:c1"), 3);
   // One IP that used its day can't use up the company's
   db.raw.prepare("UPDATE daily_cap SET n = 300 WHERE kind = ?").run(await ipLimitKey("198.51.100.7"));
   assert.equal((await refs()).status, 429);
-  assert.equal(n("repo_clone:c1"), 2, "the company's count didn't move");
-  const other = await handleReposHost(req("/open/info/refs?service=git-upload-pack", { headers: { "CF-Connecting-IP": "198.51.100.8" } }), env, host);
+  assert.equal(n("repo_clone:c1"), 3, "the company's count didn't move");
+  const other = await site(env, "/repo/acme/open/info/refs?service=git-upload-pack", null, { headers: { "CF-Connecting-IP": "198.51.100.8" } });
   assert.equal(other.status, 200, "another visitor still can");
 });
 
 await test("proxy read token: stored encrypted, reused after a restart, not counted by Revoke all links", async () => {
   const { env, sql, fa } = setup();
   upstream = () => advert();
-  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
+  assert.equal((await site(env, "/repo/acme/open/info/refs?service=git-upload-pack")).status, 200);
   const row = [...sql.exec("SELECT * FROM repo_proxy_token")][0] as any;
   assert.ok(row && row.token_enc.startsWith("v1.") && !row.token_enc.includes(SECRET), "encrypted at rest");
   // A "restart": nothing in memory; the stored token is used, no new one
-  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
+  assert.equal((await site(env, "/repo/acme/open/info/refs?service=git-upload-pack")).status, 200);
   assert.equal(fa.tokens.length, 1);
   assert.equal(upstreamCalls.at(-1)!.init.headers.get("authorization"), `Bearer ${fa.tokens[0].plaintext}`);
-  // The founder's Revoke all links: their links only
-  const cookie = await ownerCookie();
-  const post = (path: string, body: unknown) =>
-    handleReposHost(req(path, { method: "POST", body: JSON.stringify(body), headers: { Cookie: cookie, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" } }), env, host);
-  assert.equal((await post("/_/api/open/clone-link", {})).status, 200);
-  const out = (await (await post("/_/api/open/revoke-links", {})).json()) as any;
+  // Revoke all links: the links only
+  assert.equal((await act(env, "open", "clone-link", {})).status, 200);
+  const out = (await (await act(env, "open", "revoke-links", {})).json()) as any;
   assert.equal(out.revoked, 1, "the proxy's token isn't counted");
   assert.equal(fa.tokens[0].state, "active", "the public address keeps working");
   // Going private revokes every proxy token
-  await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host);
-  assert.equal((await post("/_/api/open/public", { public: false })).status, 200);
+  await site(env, "/repo/acme/open/info/refs?service=git-upload-pack");
+  assert.equal((await act(env, "open", "public", { public: false })).status, 200);
   assert.equal(fa.tokens[0].state, "revoked");
   assert.equal([...sql.exec("SELECT * FROM repo_proxy_token")].length, 0);
 });
@@ -525,178 +609,267 @@ await test("repo page: recent commits read once per head commit", async () => {
   const { env, sql, fa } = setup();
   // (the cache outlives setup(): a head no earlier test used)
   sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "f".repeat(40));
-  for (let i = 0; i < 3; i++) assert.equal((await handleReposHost(req("/open"), env, host)).status, 200);
+  for (let i = 0; i < 3; i++) assert.equal((await site(env, "/repo/acme/open")).status, 200);
   assert.equal(fa.calls.log, 1);
   sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "e".repeat(40));
-  await handleReposHost(req("/open"), env, host);
+  await site(env, "/repo/acme/open");
   assert.equal(fa.calls.log, 2, "a new commit reads again");
 });
 
 await test("the repo of all documents goes public only with its name typed", async () => {
   const { env } = setup();
-  const cookie = await ownerCookie();
-  const post = (body: unknown) =>
-    handleReposHost(req("/_/api/everything/public", { method: "POST", body: JSON.stringify(body), headers: { Cookie: cookie, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" } }), env, host);
-  const page = await (await handleReposHost(req("/everything", { headers: { Cookie: cookie } }), env, host)).text();
-  assert.ok(page.includes('data-all-docs="1"') && page.includes("whole Git history"));
-  assert.equal((await post({ public: true })).status, 400);
-  assert.equal((await post({ public: true, confirmName: "wrong" })).status, 400);
-  assert.equal((await handleReposHost(req("/everything"), env, host)).status, 404);
-  assert.equal((await post({ public: true, confirmName: "everything" })).status, 200);
-  assert.equal((await handleReposHost(req("/everything"), env, host)).status, 200);
+  const html = await page(env, "/repo/acme/everything", "admin");
+  assert.ok(html.includes('data-all-docs="1"') && html.includes("whole Git history"));
+  assert.equal((await act(env, "everything", "public", { public: true }, "admin")).status, 400);
+  assert.equal((await act(env, "everything", "public", { public: true, confirmName: "wrong" }, "admin")).status, 400);
+  assert.equal((await site(env, "/repo/acme/everything")).status, 404);
+  assert.equal((await act(env, "everything", "public", { public: true, confirmName: "everything" }, "admin")).status, 200);
+  assert.equal((await site(env, "/repo/acme/everything")).status, 200);
 });
 
-await test("owner: sees private repos and the controls; the switch needs this host's own page", async () => {
-  const { env, fa } = setup();
-  const cookie = await ownerCookie();
-  const list = await (await handleReposHost(req("/", { headers: { Cookie: cookie } }), env, host)).text();
-  assert.ok(list.includes('href="/secret"') && list.includes("Signed in as the owner"));
-  const page = await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host);
-  const html = await page.text();
-  assert.equal(page.status, 200);
-  assert.ok(html.includes('data-act="public"') && html.includes('data-act="clone-link"') && html.includes("Share a read-only link") && html.includes("Revoke all links"));
-  assert.ok(!html.includes("git clone https://acme-repos"), "a private repo has no permanent address");
-  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
-  assert.ok(script.includes("/_/api/"), "the owner script");
-  new Function(script); // parses
-  assert.ok(!html.includes("<script>alert") && !html.includes("<img src=x"), "escaped");
-
-  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-    handleReposHost(req(path, { method: "POST", body: JSON.stringify(body), headers: { Cookie: cookie, "Content-Type": "application/json", ...headers } }), env, host);
-  assert.equal((await post("/_/api/secret/public", { public: true })).status, 403, "no Sec-Fetch-Site / Origin");
-  assert.equal((await post("/_/api/secret/public", { public: true }, { "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain");
-  assert.equal((await post("/_/api/secret/public", { public: true }, { Origin: "https://evil--acme.openpolsia.app" })).status, 403);
-  const flip = await post("/_/api/secret/public", { public: true }, { "Sec-Fetch-Site": "same-origin" });
-  assert.equal(flip.status, 200, await flip.clone().text());
-  // Now anyone sees it and can clone it
-  assert.equal((await handleReposHost(req("/secret"), env, host)).status, 200);
-  upstream = () => advert();
-  assert.equal((await handleReposHost(req("/secret/info/refs?service=git-upload-pack"), env, host)).status, 200);
-  const minted = fa.tokens.find((t) => t.scope === "read" && t.state === "active");
-  assert.ok(minted);
-  // Back to private: the proxy token is revoked and it is hidden again
-  assert.equal((await post("/_/api/secret/public", { public: false }, { Origin: "https://acme-repos.openpolsia.com" })).status, 200);
-  assert.equal(minted.state, "revoked");
-  assert.equal((await handleReposHost(req("/secret"), env, host)).status, 404);
-  assert.equal((await handleReposHost(req("/secret/info/refs?service=git-upload-pack"), env, host)).status, 404);
-
-  // Clone link (owner, minted on click) and revoke
-  const link = await post("/_/api/secret/clone-link", {}, { "Sec-Fetch-Site": "same-origin" });
-  const j = (await link.json()) as any;
-  assert.equal(link.status, 200);
-  assert.ok(j.cloneUrl.startsWith("https://x:") && j.readOnly === true);
-  const revoked = (await (await post("/_/api/secret/revoke-links", {}, { "Sec-Fetch-Site": "same-origin" })).json()) as any;
-  assert.ok(revoked.revoked >= 1);
-});
-
-await test("owner cookie: other company, other user, ended session, forged = visitor", async () => {
-  const { env, db } = setup();
-  for (const cookie of [
-    await ownerCookie({ c: "c2" }),
-    await ownerCookie({ u: "u2" }),
-    await ownerCookie({ s: "gone" }),
-    await ownerCookie({ exp: Date.now() - 1 }),
-    (await ownerCookie()).replace(/\.(.)/, (_m, ch) => "." + (ch === "A" ? "B" : "A")),
-    `${OWNER_COOKIE}=${await signToken("test-secret", HANDOFF_PURPOSE, { c: "c1", u: "u1", s: "s1", exp: Date.now() + 60_000 })}`
-  ]) {
-    assert.equal((await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host)).status, 404, cookie);
+await test("roles: the owner and admins get every control, a member sees private repos and Clone only", async () => {
+  const { env } = setup();
+  for (const as of ["owner", "admin", "member"] as const) {
+    const list = await page(env, "/repo/acme", as);
+    assert.ok(list.includes('href="/repo/acme/secret"') && list.includes(PEOPLE[as].email) && list.includes('href="/dashboard"'), as + ": the private repo in the list");
+    const res = await site(env, "/repo/acme/secret", as);
+    const html = await res.text();
+    assert.equal(res.status, 200, as);
+    assert.ok(html.includes("Secret readme") && html.includes('data-act="clone-link"'), as + ": the page, with Clone");
+    assert.ok(!html.includes("git clone https://firmkit.cc/repo/acme/secret"), "a private repo has no permanent address");
+    const admin = as !== "member";
+    assert.equal(html.includes('aria-label="Public"'), admin, as + ": the Public switch");
+    assert.equal(html.includes("Share a read-only link"), admin, as + ": Share");
+    assert.equal(html.includes('id="revoke-open"'), admin, as + ": Revoke");
+    assert.equal(html.includes('id="delete-open"'), admin, as + ": Delete");
+    const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
+    assert.ok(script.includes("data-api") && html.includes('data-api="/api/repo/acme/secret"') && html.includes('data-list="/repo/acme"'), "the team script, with the repo's action address");
+    new Function(script); // parses
+    assert.ok(!html.includes("<script>alert") && !html.includes("<img src=x"), "escaped");
   }
-  // Signing out of the dashboard (the session row goes) ends it too
-  const cookie = await ownerCookie();
-  assert.equal((await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host)).status, 200);
-  db.raw.prepare("DELETE FROM session").run();
-  assert.equal((await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host)).status, 404);
+  // A member: Clone yes, nothing else
+  const clone = await act(env, "secret", "clone-link", {}, "member");
+  assert.equal(clone.status, 200);
+  assert.ok(((await clone.json()) as any).cloneUrl.startsWith("https://x:"));
+  for (const [action, body] of [["public", { public: true }], ["delete", { confirmName: "secret" }], ["share-link", {}], ["revoke-links", {}]] as const) {
+    const r = await act(env, "secret", action, body, "member");
+    assert.equal(r.status, 403, "member: " + action);
+    assert.match(String(((await r.json()) as any).error), /admins and owner/);
+  }
+  assert.equal((await site(env, "/repo/acme/secret", "member")).status, 200, "still private, still there");
+  // An admin: everything
+  const share = await act(env, "secret", "share-link", {}, "admin");
+  assert.equal(share.status, 200, await share.clone().text());
+  assert.ok(((await (await act(env, "secret", "revoke-links", {}, "admin")).json()) as any).revoked >= 2);
+  assert.equal((await act(env, "secret", "public", { public: true }, "admin")).status, 200);
+  assert.equal((await site(env, "/repo/acme/secret")).status, 200, "public now");
+  assert.equal((await act(env, "secret", "public", { public: false }, "owner")).status, 200);
+  assert.equal((await site(env, "/repo/acme/secret")).status, 404, "private again");
+  // Someone removed from the company: a visitor again
+  env.DB.raw.prepare("DELETE FROM company_member WHERE user_id = 'u3'").run();
+  assert.equal((await site(env, "/repo/acme/secret", "member")).status, 404);
+  assert.equal((await act(env, "secret", "clone-link", {}, "member")).status, 404);
 });
 
-await test("handoff: /_/auth sets the owner cookie once", async () => {
+await test("actions: same origin and JSON only, POST only, known actions only", async () => {
   const { env } = setup();
-  const t = await signToken("test-secret", HANDOFF_PURPOSE, { c: "c1", u: "u1", s: "s1", exp: Date.now() + 60_000, n: "N".repeat(24) });
-  const res = await handleReposHost(req(`/_/auth?t=${encodeURIComponent(t)}&r=%2Fsecret`), env, host);
-  assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), "/secret");
-  const set = res.headers.get("set-cookie") || "";
-  assert.ok(set.startsWith(OWNER_COOKIE + "=") && /HttpOnly/.test(set) && /Secure/.test(set) && /SameSite=Lax/.test(set) && /Path=\//.test(set) && !/Domain=/i.test(set));
-  const cookie = set.split(";")[0];
-  assert.equal((await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host)).status, 200);
-  // The same link again, an open redirect, another company's token
-  assert.equal((await handleReposHost(req(`/_/auth?t=${encodeURIComponent(t)}`), env, host)).status, 403, "single use");
-  const t2 = await signToken("test-secret", HANDOFF_PURPOSE, { c: "c1", u: "u1", s: "s1", exp: Date.now() + 60_000, n: "M".repeat(24) });
-  assert.equal((await handleReposHost(req(`/_/auth?t=${encodeURIComponent(t2)}&r=${encodeURIComponent("//evil.com")}`), env, host)).headers.get("location"), "/");
-  const t3 = await signToken("test-secret", HANDOFF_PURPOSE, { c: "c2", u: "u1", s: "s1", exp: Date.now() + 60_000, n: "O".repeat(24) });
-  assert.equal((await handleReposHost(req(`/_/auth?t=${encodeURIComponent(t3)}`), env, host)).status, 403);
-  // Login goes to the main host
-  const login = await handleReposHost(req("/_/login?r=%2Fsecret"), env, host);
-  assert.equal(login.headers.get("location"), "https://openpolsia.com/repos-login?slug=acme&r=%2Fsecret");
-  // Logout only from this host
-  assert.equal((await handleReposHost(req("/_/logout", { method: "POST", headers: { Cookie: cookie } }), env, host)).status, 403);
-  const out = await handleReposHost(req("/_/logout", { method: "POST", headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } }), env, host);
-  assert.equal(out.status, 303);
-  assert.ok((out.headers.get("set-cookie") || "").includes("Max-Age=0"));
+  const flip = (headers: Record<string, string>) => act(env, "secret", "public", { public: true }, "owner", headers);
+  assert.equal((await flip({})).status, 403, "no Sec-Fetch-Site / Origin");
+  assert.equal((await flip({ "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain (acme-repos.openpolsia.com)");
+  assert.equal((await flip({ "Sec-Fetch-Site": "cross-site" })).status, 403);
+  assert.equal((await flip({ Origin: "https://evil--acme.openpolsia.app" })).status, 403);
+  assert.equal((await flip({ Origin: "https://openpolsia.com" })).status, 403, "the other brand's site");
+  assert.equal((await flip({ Origin: "https://acme-repos.openpolsia.com" })).status, 403, "the raw host");
+  const form = await site(env, "/api/repo/acme/secret/public", "owner", { method: "POST", body: "public=true", headers: { "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin" } });
+  assert.equal(form.status, 403, "a form post");
+  const plain = await site(env, "/api/repo/acme/secret/public", "owner", { method: "POST", body: '{"public":true}', headers: { "Content-Type": "text/plain", "Sec-Fetch-Site": "same-origin" } });
+  assert.equal(plain.status, 403, "a text/plain post (no preflight)");
+  assert.equal((await site(env, "/api/repo/acme/secret/public", "owner")).status, 405, "GET");
+  assert.equal((await act(env, "secret", "make-public", {})).status, 404, "an unknown action");
+  assert.equal((await site(env, "/repo/acme/secret", null)).status, 404, "nothing changed");
+  assert.equal((await flip({ Origin: SITE })).status, 200, "the site's own page (Origin)");
+  assert.equal((await site(env, "/repo/acme/secret", null)).status, 200);
+  // Pages can only be read
+  assert.equal((await site(env, "/repo/acme/open", "owner", { method: "POST", headers: { "Sec-Fetch-Site": "same-origin" } })).status, 405);
 });
 
-await test("unknown company: 404 for pages and Git", async () => {
+await test("sign in: back to the repo page, never elsewhere", async () => {
   const { env } = setup();
+  signIns.length = 0;
+  const r = await site(env, "/repo/-/sign-in?r=%2Frepo%2Facme%2Fsecret");
+  assert.equal(r.status, 302);
+  assert.deepEqual(signIns, ["/repo/acme/secret"]);
+  for (const bad of ["https://evil.com", "//evil.com", "/repo/acme/x/raw/y", "/api/repo/acme/open/delete"]) {
+    await site(env, "/repo/-/sign-in?r=" + encodeURIComponent(bad));
+    assert.equal(signIns.at(-1), "/dashboard", bad);
+  }
+  // Signed in already: straight back
+  assert.equal((await site(env, "/repo/-/sign-in?r=%2Frepo%2Facme%2Fsecret", "member")).headers.get("location"), "https://firmkit.cc/repo/acme/secret");
+  // A signed-out 404 offers it; a signed-in one doesn't
+  assert.ok((await page(env, "/repo/acme/secret")).includes('href="/repo/-/sign-in?r=%2Frepo%2Facme%2Fsecret"'));
+  assert.ok(!(await page(env, "/repo/acme/secret", "outsider")).includes("sign-in"));
+  // The old host's sign-in step goes to the page
+  assert.equal((await site(env, "/repos-login?slug=acme&r=%2Fsecret%2Fcommits", "owner")).headers.get("location"), "https://firmkit.cc/repo/acme/secret/commits");
+  assert.equal((await site(env, "/repos-login?slug=acme&r=%2F%2Fevil.com")).headers.get("location"), "https://firmkit.cc/repo/acme");
+  assert.equal((await site(env, "/repos-login?slug=..%2Fx")).headers.get("location"), "https://firmkit.cc/dashboard");
+});
+
+await test("unknown company: 404 for pages and Git; a renamed one: 301", async () => {
+  const { env, db } = setup();
+  assert.equal((await site(env, "/repo/nobody")).status, 404);
+  assert.equal((await site(env, "/repo/nobody/x")).status, 404);
+  assert.equal((await site(env, "/repo/nobody/x/info/refs?service=git-upload-pack")).status, 404);
+  assert.equal((await site(env, "/repo/ACME")).status, 404, "slugs are lowercase");
   assert.equal((await handleReposHost(req("/"), env, { slug: "nobody", local: false })).status, 404);
   assert.equal((await handleReposHost(req("/x/info/refs?service=git-upload-pack"), env, { slug: "nobody", local: false })).status, 404);
+  db.raw.prepare("INSERT INTO slug_rename VALUES ('acme-old', 'c1', '2026-12-01')").run();
+  const moved = await site(env, "/repo/acme-old/open/blob/Mission?plain=1");
+  assert.equal(moved.status, 301);
+  assert.equal(moved.headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission?plain=1");
+  assert.equal((await site(env, "/repo/acme-old/open.git/info/refs?service=git-upload-pack")).headers.get("location"), "https://firmkit.cc/repo/acme/open.git/info/refs?service=git-upload-pack");
+});
+
+// ---------- The old repos host ----------
+
+await test("old repos host: pages 301 to the company's brand's site, path and query kept", async () => {
+  const { env, db } = setup();
+  const want: Record<string, string> = {
+    "/": "https://firmkit.cc/repo/acme",
+    "/open": "https://firmkit.cc/repo/acme/open",
+    "/open/": "https://firmkit.cc/repo/acme/open/",
+    "/open.git": "https://firmkit.cc/repo/acme/open.git",
+    "/open/tree/apps/site": "https://firmkit.cc/repo/acme/open/tree/apps/site",
+    "/open/blob/apps/site/README.md?plain=1": "https://firmkit.cc/repo/acme/open/blob/apps/site/README.md?plain=1",
+    "/open/commits": "https://firmkit.cc/repo/acme/open/commits",
+    "/secret": "https://firmkit.cc/repo/acme/secret"
+  };
+  for (const [p, to] of Object.entries(want)) {
+    const r = await old(env, p);
+    assert.equal(r.status, 301, p);
+    assert.equal(r.headers.get("location"), to, p);
+  }
+  // The old sign-in link goes to the page it was for
+  assert.equal((await old(env, "/_/login?r=%2Fsecret")).headers.get("location"), "https://firmkit.cc/repo/acme/secret");
+  assert.equal((await old(env, "/_/login?r=%2F%2Fevil.com")).headers.get("location"), "https://firmkit.cc/repo/acme");
+  // The rest of the old sign-in and actions are gone
+  for (const p of ["/_/auth?t=x", "/_/logout", "/_/api/open/public", "/a/b/c", "/open/other"]) assert.equal((await old(env, p)).status, 404, p);
+  assert.equal((await old(env, "/_/api/open/public", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } })).status, 405);
+  // An OpenPolsia company's go to openpolsia.com
+  db.raw.prepare("UPDATE company SET brand = NULL WHERE id = 'c1'").run();
+  assert.equal((await old(env, "/open")).headers.get("location"), "https://openpolsia.com/repo/acme/open");
+  // wrangler dev
+  const local = await handleReposHost(new Request("http://acme-repos.localhost.localhost:8787/open"), env, { slug: "acme", local: true });
+  assert.equal(local.headers.get("location"), "http://localhost:8787/repo/acme/open");
 });
 
 // ---------- Folders, files, raw, commits ----------
 
-const SUBPAGES = ["/secret/tree/x", "/secret/blob/index.js", "/secret/raw/index.js", "/secret/commits", "/secret/blob/README.md", "/secret/raw/README.md"];
+const SUBPAGES = ["/secret/tree/x", "/secret/blob/index.js", "/secret/commits", "/secret/blob/README.md"];
+const RAWS = ["/secret/raw/index.js", "/secret/raw/README.md"];
 
 await test("private repo: tree, blob, raw and commits 404 for visitors, exactly like a missing repo", async () => {
   const { env, fa } = setup();
   const reads = fa.calls.readBlob;
-  for (const p of SUBPAGES) {
-    const priv = await handleReposHost(req(p), env, host);
-    const missing = await handleReposHost(req(p.replace("/secret/", "/nothere/")), env, host);
+  for (const as of [null, "outsider"] as const) {
+    for (const p of SUBPAGES) {
+      const priv = await site(env, "/repo/acme" + p, as);
+      const missing = await site(env, "/repo/acme" + p.replace("/secret/", "/nothere/"), as);
+      assert.equal(priv.status, 404, p);
+      assert.equal(missing.status, 404, p);
+      const a = (await priv.text()).replace(/secret/g, "X");
+      const b = (await missing.text()).replace(/nothere/g, "X");
+      assert.equal(a, b, p + ": same answer as a repo that doesn't exist");
+      assert.ok(!a.includes("SECRET-CODE") && !a.includes("Secret readme"));
+    }
+  }
+  for (const p of RAWS) {
+    const priv = await old(env, p);
+    const missing = await old(env, p.replace("/secret/", "/nothere/"));
     assert.equal(priv.status, 404, p);
-    assert.equal(missing.status, 404, p);
-    const a = (await priv.text()).replace(/secret/g, "X");
-    const b = (await missing.text()).replace(/nothere/g, "X");
-    assert.equal(a, b, p + ": same answer as a repo that doesn't exist");
-    assert.ok(!a.includes("SECRET-CODE") && !a.includes("Secret readme"));
+    assert.equal(await priv.text(), await missing.text(), p);
   }
   assert.equal(fa.calls.readBlob, reads, "nothing read from Artifacts for a visitor");
-  // Other cookies are visitors too
-  for (const p of SUBPAGES) {
-    assert.equal((await handleReposHost(req(p, { headers: { Cookie: await ownerCookie({ u: "u2" }) } }), env, host)).status, 404, p);
+  // The company's people see them
+  assert.equal((await site(env, "/repo/acme/secret/blob/index.js", "member")).status, 200);
+  assert.equal((await site(env, "/repo/acme/secret/commits", "member")).status, 200);
+  assert.ok((await page(env, "/repo/acme/secret", "member")).includes("Secret readme"), "README of a private repo");
+});
+
+await test("raw on the site: never served there, 302 to the raw host (a raw token for the company's people)", async () => {
+  const { env } = setup();
+  const pub = await site(env, "/repo/acme/open/raw/apps/site/index.html");
+  assert.equal(pub.status, 302);
+  assert.equal(pub.headers.get("location"), `${RAW}/open/raw/apps/site/index.html`);
+  assert.equal(pub.body, null, "no bytes from the site");
+  // A visitor: the same redirect for a private and a missing repo; the raw host says 404
+  assert.equal((await site(env, "/repo/acme/secret/raw/index.js")).headers.get("location"), `${RAW}/secret/raw/index.js`);
+  assert.equal((await site(env, "/repo/acme/nothere/raw/index.js")).headers.get("location"), `${RAW}/nothere/raw/index.js`);
+  // Someone in the company: a token for that repo and person
+  const to = new URL(String((await site(env, "/repo/acme/secret/raw/index.js", "member")).headers.get("location")));
+  assert.equal(to.origin + to.pathname, `${RAW}/secret/raw/index.js`);
+  const claims = await verifyRawToken("test-secret", to.searchParams.get("t"));
+  assert.ok(claims && claims.c === "c1" && claims.r === "secret" && claims.u === "u3");
+  assert.ok(claims.exp - Date.now() >= 14 * 60_000 && claims.exp - Date.now() <= 21 * 60_000, "15 to 20 minutes");
+  assert.equal(await (await old(env, to.pathname + to.search)).text(), "SECRET-CODE");
+  // A bad path: 404 on the site itself
+  assert.equal((await site(env, "/repo/acme/open/raw/..%2Fx")).status, 404);
+  assert.equal((await site(env, "/repo/acme/open/raw")).status, 404);
+});
+
+await test("raw tokens on the raw host: that company, that repo, someone still in it, not expired", async () => {
+  const { env, db } = setup();
+  const get = async (t: string, p = "/secret/raw/index.js") => old(env, `${p}?t=${encodeURIComponent(t)}`);
+  assert.equal(await (await get(await rawToken())).text(), "SECRET-CODE");
+  assert.equal((await get(await rawToken({ u: "u1" }))).status, 200, "the owner");
+  for (const [why, t] of [
+    ["another repo's", await rawToken({ r: "everything" })],
+    ["another company's", await rawToken({ c: "c2", u: "u4" })],
+    ["someone outside", await rawToken({ u: "u4" })],
+    ["expired", await rawToken({ exp: Date.now() - 1 })],
+    ["forged", (await rawToken()).replace(/\.(.)/, (_m, ch) => "." + (ch === "A" ? "B" : "A"))],
+    ["another key", await signRawToken("other-secret", { c: "c1", r: "secret", u: "u3", exp: Date.now() + 60_000 })],
+    ["junk", "x.y"]
+  ] as const) {
+    assert.equal((await get(t)).status, 404, why);
   }
-  // The owner sees them
-  const cookie = await ownerCookie();
-  const get = (p: string) => handleReposHost(req(p, { headers: { Cookie: cookie } }), env, host);
-  assert.equal((await get("/secret/blob/index.js")).status, 200);
-  assert.ok((await (await get("/secret/raw/index.js")).text()) === "SECRET-CODE");
-  assert.equal((await get("/secret/commits")).status, 200);
-  assert.ok((await (await get("/secret")).text()).includes("Secret readme"), "README of a private repo for the owner");
+  // A token for one repo doesn't open another
+  assert.equal((await get(await rawToken(), "/everything/raw/Mission")).status, 404);
+  // Removed from the company: the token stops at once
+  const t = await rawToken();
+  db.raw.prepare("DELETE FROM company_member WHERE user_id = 'u3'").run();
+  assert.equal((await get(t)).status, 404);
 });
 
 await test("folders and files: listing, redirects, text with line numbers, images, binary, too large", async () => {
   const { env } = setup();
-  const get = (p: string) => handleReposHost(req(p), env, host);
+  const get = (p: string) => site(env, "/repo/acme" + p);
   const tree = await get("/open/tree/apps/site");
   const html = await tree.text();
   assert.equal(tree.status, 200);
-  assert.ok(html.includes('href="/open/blob/apps/site/index.html"') && html.includes('href="/open/tree/apps"'), "files and the parent");
-  assert.ok(html.includes('<img src="/open/raw/apps/site/logo.png" alt="logo"'), "the folder's README, images via raw");
-  assert.ok(html.includes('href="/open/blob/apps/site/index.html"') && html.includes('href="/open"'), "README links resolve in the folder");
+  assert.ok(html.includes('href="/repo/acme/open/blob/apps/site/index.html"') && html.includes('href="/repo/acme/open/tree/apps"'), "files and the parent");
+  assert.ok(html.includes(`<img src="${RAW}/open/raw/apps/site/logo.png" alt="logo"`), "the folder's README, images from the raw host");
+  assert.ok(html.includes('href="/repo/acme/open/blob/apps/site/index.html"') && html.includes('href="/repo/acme/open"'), "README links resolve in the folder");
   // A folder at /blob/ and a file at /tree/ go to the right place; /tree alone is the repo
-  assert.equal((await get("/open/blob/apps")).headers.get("location"), "https://acme-repos.openpolsia.com/open/tree/apps");
-  assert.equal((await get("/open/tree/Mission")).headers.get("location"), "https://acme-repos.openpolsia.com/open/blob/Mission");
-  assert.equal((await get("/open/tree")).headers.get("location"), "https://acme-repos.openpolsia.com/open");
-  assert.equal((await get("/open.git/blob/Mission")).headers.get("location"), "https://acme-repos.openpolsia.com/open/blob/Mission");
+  const folderAsFile = await get("/open/blob/apps");
+  assert.equal(folderAsFile.headers.get("location"), "https://firmkit.cc/repo/acme/open/tree/apps");
+  assert.equal(folderAsFile.status, 302, "only someone who sees the repo gets it: not a cacheable 301");
+  assert.equal(folderAsFile.headers.get("cache-control"), "no-store");
+  assert.equal((await get("/open/tree/Mission")).headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission");
+  assert.equal((await get("/open/tree")).headers.get("location"), "https://firmkit.cc/repo/acme/open");
+  assert.equal((await get("/open.git/blob/Mission")).headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission");
   // Missing paths: 404
-  for (const p of ["/open/blob/nope", "/open/tree/nope", "/open/raw/nope", "/open/raw/apps", "/open/blob", "/open/raw", "/open/commits/x"]) assert.equal((await get(p)).status, 404, p);
+  for (const p of ["/open/blob/nope", "/open/tree/nope", "/open/blob", "/open/commits/x"]) assert.equal((await get(p)).status, 404, p);
+  for (const p of ["/open/raw/nope", "/open/raw/apps"]) assert.equal((await old(env, p)).status, 404, p);
   // A text file: escaped, with line numbers
   const text = await (await get("/open/blob/apps/site/index.html")).text();
   assert.ok(text.includes('<td class="ln" data-n="1"></td><td class="lc">&lt;script&gt;alert(5)&lt;/script&gt;</td>'), "escaped code");
   assert.ok(!text.includes("<script>alert(5)"));
-  assert.ok(text.includes('href="/open/raw/apps/site/index.html"'), "Raw button");
+  assert.ok(text.includes(`href="${RAW}/open/raw/apps/site/index.html"`), "Raw button, on the raw host");
   // SVG is shown as its source
   const svgPage = await (await get("/open/blob/apps/site/icon.svg")).text();
-  assert.ok(svgPage.includes("&lt;svg") && !svgPage.includes('<img src="/open/raw/apps/site/icon.svg"'));
+  assert.ok(svgPage.includes("&lt;svg") && !svgPage.includes(`<img src="${RAW}/open/raw/apps/site/icon.svg"`));
   // An image, a binary file, a large file
-  assert.ok((await (await get("/open/blob/apps/site/logo.png")).text()).includes('<img src="/open/raw/apps/site/logo.png"'));
+  assert.ok((await (await get("/open/blob/apps/site/logo.png")).text()).includes(`<img src="${RAW}/open/raw/apps/site/logo.png"`));
   assert.ok((await (await get("/open/blob/data.bin")).text()).includes("Binary file, 4 Bytes"));
   assert.ok((await (await get("/open/blob/big.txt")).text()).includes("too large to show (600 KB)"));
   // Markdown: rendered, or its code with ?plain=1
@@ -704,11 +877,21 @@ await test("folders and files: listing, redirects, text with line numbers, image
   assert.ok(md.includes('<h1 id="md-site">Site</h1>') && md.includes(">Preview</a>"));
   const plainMd = await (await get("/open/blob/apps/site/README.md?plain=1")).text();
   assert.ok(plainMd.includes('<td class="lc"># Site</td>'));
+  // A private repo's images and Raw links carry the member's raw token, and work
+  const priv = await page(env, "/repo/acme/secret", "member");
+  const src = priv.match(/<img src="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&") || "";
+  assert.ok(src.startsWith(`${RAW}/secret/raw/shot.png?t=`), src);
+  const img = await old(env, src.slice(RAW.length));
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get("content-type"), "image/png");
+  const blobPage = await page(env, "/repo/acme/secret/blob/index.js", "member");
+  assert.ok(blobPage.includes(`href="${RAW}/secret/raw/index.js?t=`), "Raw with a token");
+  assert.ok(!(await page(env, "/repo/acme/open", "member")).includes("?t="), "a public repo's links need none");
 });
 
 await test("raw: never HTML, SVG or script as active content", async () => {
   const { env } = setup();
-  const get = (p: string) => handleReposHost(req(p), env, host);
+  const get = (p: string) => old(env, p);
   const want: Record<string, [string, string]> = {
     "/open/raw/apps/site/index.html": ["text/plain; charset=utf-8", "inline"],
     "/open/raw/apps/site/icon.svg": ["text/plain; charset=utf-8", "inline"],
@@ -725,7 +908,8 @@ await test("raw: never HTML, SVG or script as active content", async () => {
     assert.ok(!/html|svg|javascript|xml/i.test(ct), p + " is never active");
     assert.equal(res.headers.get("x-content-type-options"), "nosniff", p);
     assert.equal(res.headers.get("content-security-policy"), "sandbox; default-src 'none'", p);
-    assert.equal(res.headers.get("cross-origin-resource-policy"), "same-origin", p);
+    assert.equal(res.headers.get("cross-origin-resource-policy"), "cross-origin", p);
+    assert.equal(res.headers.get("x-frame-options"), "DENY", p);
     assert.ok((res.headers.get("content-disposition") || "").startsWith(disp + ";"), p);
   }
   assert.equal(await (await get("/open/raw/apps/site/index.html")).text(), "<script>alert(5)</script>", "the bytes as they are");
@@ -738,6 +922,7 @@ await test("raw: never HTML, SVG or script as active content", async () => {
   const fake = rawFileResponse("x.png", new TextEncoder().encode("<html><script>alert(1)</script>"), true);
   assert.equal(fake.headers.get("content-type"), "image/png");
   assert.equal(fake.headers.get("x-content-type-options"), "nosniff");
+  assert.equal((await old(env, "/open/raw/Mission", { method: "POST" })).status, 405);
 });
 
 await test("paths: .., encoded slashes and dots are refused", async () => {
@@ -756,10 +941,14 @@ await test("paths: .., encoded slashes and dots are refused", async () => {
     "/open/raw/.git/config",
     "/open/raw/apps/site/index.html%00.png"
   ]) {
-    const res = await handleReposHost(req(p), env, host);
+    const res = await site(env, "/repo/acme" + p, "owner");
     assert.ok(res.status === 404 || res.status === 301, `${p}: ${res.status}`);
     if (res.status === 301) assert.ok(!String(res.headers.get("location")).includes("secret"), p);
     assert.ok(!(await res.text()).includes("SECRET-CODE"), p);
+    // The old host: raw answers 404 itself; a page goes to the site, which answers as above
+    const o = await old(env, p);
+    assert.ok(o.status === 404 || (o.status === 301 && String(o.headers.get("location")).startsWith("https://firmkit.cc/repo/acme/open/")), `old ${p}: ${o.status}`);
+    assert.ok(!(await o.text()).includes("SECRET-CODE"), p);
   }
   // The DO itself only finds exact paths of the repo's file list
   for (const path of ["../secret/index.js", "apps/../Mission", "/Mission", "Mission/", ".git"]) {
@@ -800,6 +989,12 @@ await test("README: Markdown rendered safely (no HTML, no script links, images o
   assert.equal(mdImageSrc("pic.svg", L), null);
   assert.equal(mdImageSrc("https://x.example/a.png", L), null);
   assert.equal(mdImageSrc("pic.PNG", L), "/r/raw/a/b/pic.PNG");
+  // On the site: pages under /repo/<slug>, images from the raw host (with a private repo's token)
+  const S = { repo: "r", dir: "a", base: "/repo/acme", raw: RAW, rawQuery: "?t=T" };
+  assert.equal(mdHref("../c.md", S), "/repo/acme/r/blob/c.md");
+  assert.equal(mdHref("../", S), "/repo/acme/r");
+  assert.equal(mdImageSrc("p.png", S), `${RAW}/r/raw/a/p.png?t=T`);
+  assert.equal(mdImageSrc("../../x.png", S), null);
   // Long or odd input stays fast and closed
   const t = Date.now();
   renderRepoMarkdown("*a ".repeat(60000) + "[".repeat(20000) + "`".repeat(5000) + "_x ".repeat(20000), L);
@@ -809,37 +1004,37 @@ await test("README: Markdown rendered safely (no HTML, no script links, images o
   assert.ok(!renderRepoMarkdown("<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>", L).includes("<script"));
 });
 
-await test("owner page: confirmations are inline (no confirm() or prompt()), on the page only for the owner", async () => {
+await test("team pages: confirmations are inline (no confirm() or prompt()), on the page only for admins", async () => {
   const { env } = setup();
-  const cookie = await ownerCookie();
   for (const p of ["/everything", "/secret", "/open", "/open/tree/apps", "/open/blob/Mission", "/open/commits"]) {
-    const html = await (await handleReposHost(req(p, { headers: { Cookie: cookie } }), env, host)).text();
+    const html = await page(env, "/repo/acme" + p, "owner");
     const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
     new Function(script);
     assert.ok(!/(^|[^\w$.])(confirm|prompt|alert)\s*\(/.test(script) && !/window\.(confirm|prompt|alert)/.test(script), p + ": no browser dialogs");
   }
-  const all = await (await handleReposHost(req("/everything", { headers: { Cookie: cookie } }), env, host)).text();
+  const all = await page(env, "/repo/acme/everything", "owner");
   assert.ok(all.includes('id="public-confirm" hidden') && all.includes('id="public-name"') && all.includes("Type <code>everything</code> to make it public"), "type the name of the all-documents repo");
   assert.ok(all.includes('id="revoke-confirm" hidden') && all.includes('id="revoke-go"'), "revoke asks inline");
-  const folder = await (await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host)).text();
+  const folder = await page(env, "/repo/acme/secret", "owner");
   assert.ok(folder.includes('id="public-confirm"') && !folder.includes('id="public-name"'), "a folder repo: a confirm button, no name to type");
   assert.ok(folder.includes("whole Git history"));
-  // Visitors get none of it
-  const visitor = await (await handleReposHost(req("/open"), env, host)).text();
-  assert.ok(!visitor.includes("public-confirm") && !visitor.includes("revoke-confirm") && !visitor.includes("/_/api/"));
-  assert.ok(visitor.includes("Owner? Sign in") && visitor.includes('<span class="pill">Public</span>'));
+  // Visitors and members get none of it
+  for (const as of [null, "outsider", "member"] as const) {
+    const html = await page(env, "/repo/acme/open", as);
+    assert.ok(!html.includes('id="public-confirm"') && !html.includes('id="revoke-confirm"') && !html.includes('id="delete-confirm"'), String(as));
+    assert.equal(html.includes("data-api="), as === "member", String(as) + ": the action address for the company's people only");
+  }
+  const visitor = await page(env, "/repo/acme/open");
+  assert.ok(!visitor.includes("/api/repo/") && visitor.includes(">Sign in</a>") && visitor.includes('<span class="pill">Public</span>'));
+  const outsider = await page(env, "/repo/acme/open", "outsider");
+  assert.ok(!outsider.includes("/api/repo/") && !outsider.includes(EVIL) && outsider.includes("x&quot;&gt;&lt;script&gt;"), "the signed-in email, escaped");
 });
 
 await test("file contents are read once (cached by blob)", async () => {
   const { env, fa } = setup();
   const before = fa.calls.readBlob;
-  for (let i = 0; i < 3; i++) await handleReposHost(req("/open/raw/apps/site/app.js"), env, host);
+  for (let i = 0; i < 3; i++) await old(env, "/open/raw/apps/site/app.js");
   assert.equal(fa.calls.readBlob - before, 1);
-});
-
-await test("return paths after sign-in: deeper repo pages, nothing else", () => {
-  for (const ok of ["/open/commits", "/open/tree/apps/site", "/open/blob/apps/site/a%20b.md"]) assert.equal(safeReturnPath(ok), ok);
-  for (const bad of ["/open/tree//evil.com", "/open/blob/a\\b", "/open/raw/x", "/open/tree/", "/open/blob/a b", "//open/commits", "/open/commits/x"]) assert.equal(safeReturnPath(bad), "/", bad);
 });
 
 // ---------- Cost: crafted README / files can't burn the Worker ----------
@@ -900,28 +1095,46 @@ await test("Markdown: tables are capped (columns, rows), long files are cut with
   assert.ok(many.length <= MD_OUTPUT_MAX + 64 * 1024 && many.includes("The rest of this file isn&#39;t shown here."), "output cap");
   const long = renderRepoMarkdown("# A\n\n" + "x ".repeat(MD_RENDER_MAX), L);
   assert.ok(long.includes("The rest of this file isn&#39;t shown here."), "input cap");
-  // Rendered READMEs are cached by blob and place (links depend on the folder)
-  const a = renderRepoMarkdownCached("s".repeat(40), "[x](y.md)", { repo: "r", dir: "a" });
+  // Rendered READMEs are cached by blob and place (links depend on the company, folder and token)
+  const a = renderRepoMarkdownCached("s".repeat(40), "[x](y.md) ![i](i.png)", { repo: "r", dir: "a" });
   assert.equal(renderRepoMarkdownCached("s".repeat(40), "changed", { repo: "r", dir: "a" }), a, "same blob, same HTML");
-  assert.ok(renderRepoMarkdownCached("s".repeat(40), "[x](y.md)", { repo: "r", dir: "b" }).includes("/r/blob/b/y.md"));
+  assert.ok(renderRepoMarkdownCached("s".repeat(40), "[x](y.md) ![i](i.png)", { repo: "r", dir: "b" }).includes("/r/blob/b/y.md"));
+  assert.ok(renderRepoMarkdownCached("s".repeat(40), "[x](y.md) ![i](i.png)", { repo: "r", dir: "a", base: "/repo/other" }).includes("/repo/other/r/blob/a/y.md"), "another company");
+  assert.ok(renderRepoMarkdownCached("s".repeat(40), "[x](y.md) ![i](i.png)", { repo: "r", dir: "a", rawQuery: "?t=2" }).includes("i.png?t=2"), "another token");
+});
+
+const pageCtx = (o: Partial<ReposPageCtx> = {}): ReposPageCtx => ({
+  companyName: "Acme",
+  slug: "acme",
+  base: "/repo/acme",
+  cloneBase: "https://firmkit.cc/repo/acme",
+  raw: { origin: RAW, query: "" },
+  api: "/api/repo/acme/r",
+  member: false,
+  admin: false,
+  email: "",
+  site: { name: "Firmkit", host: "firmkit.cc" },
+  nonce: "n",
+  path: "/repo/acme",
+  ...o
 });
 
 await test("pages: long Markdown shows as code, long files show 5,000 lines, README problems say what happened", async () => {
   const { env } = setup();
-  const get = async (p: string) => (await handleReposHost(req(p), env, host)).text();
+  const get = async (p: string) => page(env, "/repo/acme" + p);
   const longMd = await get("/open/blob/long.md");
   assert.ok(!longMd.includes(">Preview</a>") && longMd.includes('<td class="lc"># Long</td>'), "over MD_RENDER_MAX: the code view");
   const many = await get("/open/blob/many.txt");
   assert.equal((many.match(/<td class="ln"/g) || []).length, 5000);
-  assert.ok(many.includes("Showing the first 5,000 of 6,000 lines.") && many.includes('href="/open/raw/many.txt"'));
-  const ctx = { companyName: "Acme", slug: "acme", base: "https://acme-repos.openpolsia.com", owner: false, nonce: "n", path: "/" };
+  assert.ok(many.includes("Showing the first 5,000 of 6,000 lines.") && many.includes(`href="${RAW}/open/raw/many.txt"`));
+  const ctx = pageCtx();
   const repo = { name: "r", folder: "", public: true, created_at: "", last_commit: "a".repeat(40), last_commit_at: "", last_message: "m", files: 1 };
-  const page = (readme: any) => repoTreePageHTML(ctx, { repo, path: "", entries: [{ name: "README.md", dir: false }], entryTotal: 1, readme, commits: [], commitsMore: false });
-  const down = page({ path: "README.md", sha: "x", size: 0, text: null, problem: "unavailable" });
+  const tree = (readme: any) => repoTreePageHTML(ctx, { repo, path: "", entries: [{ name: "README.md", dir: false }], entryTotal: 1, readme, commits: [], commitsMore: false });
+  const down = tree({ path: "README.md", sha: "x", size: 0, text: null, problem: "unavailable" });
   assert.ok(down.includes("README.md couldn&#39;t be loaded right now") && !down.includes("0 Bytes"));
-  assert.ok(page({ path: "README.md", sha: "x", size: 600 * 1024, text: null, problem: "large" }).includes("too large to show here (600 KB)"));
-  assert.ok(page({ path: "README.md", sha: "x", size: 10, text: null, problem: "binary" }).includes("isn&#39;t a text file"));
-  assert.ok(page({ path: "README.md", sha: "x", size: 1, text: "# " + "x ".repeat(MD_RENDER_MAX) }).includes('<pre class="plain-readme"># x'), "a long README is plain text");
+  assert.ok(tree({ path: "README.md", sha: "x", size: 600 * 1024, text: null, problem: "large" }).includes("too large to show here (600 KB)"));
+  assert.ok(tree({ path: "README.md", sha: "x", size: 10, text: null, problem: "binary" }).includes("isn&#39;t a text file"));
+  assert.ok(tree({ path: "README.md", sha: "x", size: 1, text: "# " + "x ".repeat(MD_RENDER_MAX) }).includes('<pre class="plain-readme"># x'), "a long README is plain text");
   // A name no address can carry is listed without a link
   const top = await get("/open");
   assert.ok(top.includes("odd\tname.txt") && !top.includes("odd%09name.txt"));
@@ -932,11 +1145,11 @@ await test("commits: \"100+\" only when there are more than 100", async () => {
   try {
     LOG_COUNT = 100;
     sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "1".repeat(40));
-    let html = await (await handleReposHost(req("/open/commits"), env, host)).text();
+    let html = await page(env, "/repo/acme/open/commits");
     assert.ok(html.includes('<span class="count">100</span>') && !html.includes("100+"), "exactly 100");
     LOG_COUNT = 150;
     sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "2".repeat(40));
-    html = await (await handleReposHost(req("/open/commits"), env, host)).text();
+    html = await page(env, "/repo/acme/open/commits");
     assert.ok(html.includes('<span class="count">100+</span>') && (html.match(/class="sha-box"/g) || []).length === 100, "more than 100");
   } finally {
     LOG_COUNT = 1;
@@ -945,7 +1158,7 @@ await test("commits: \"100+\" only when there are more than 100", async () => {
 
 await test("raw: streamed up to 2 MB; every error is sandboxed plain text", async () => {
   const { env } = setup();
-  const get = (p: string, headers: Record<string, string> = {}) => handleReposHost(req(p, { headers }), env, host);
+  const get = (p: string, headers: Record<string, string> = {}) => old(env, p, { headers });
   const mid = await get("/open/raw/mid.txt");
   assert.equal(mid.status, 200);
   assert.equal(mid.headers.get("content-type"), "text/plain; charset=utf-8");
@@ -956,16 +1169,19 @@ await test("raw: streamed up to 2 MB; every error is sandboxed plain text", asyn
     assert.equal(res.status, status, p);
     assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", p);
     assert.equal(res.headers.get("content-security-policy"), "sandbox; default-src 'none'", p);
-    assert.equal(res.headers.get("cross-origin-resource-policy"), "same-origin", p);
     assert.equal(res.headers.get("x-content-type-options"), "nosniff", p);
   }
   assert.equal(await (await get("/secret/raw/index.js")).text(), await (await get("/nothere/raw/index.js")).text(), "private = missing");
+  // An unknown company's raw file: the same plain text
+  const none = await handleReposHost(req("/x/raw/y"), env, { slug: "nobody", local: false });
+  assert.equal(none.status, 404);
+  assert.equal(none.headers.get("content-security-policy"), "sandbox; default-src 'none'");
 });
 
-await test("raw: daily limits per visitor IP, then per company; the owner has none", async () => {
+await test("raw: daily limits per visitor IP, then per company; a raw token has none", async () => {
   const { env, db } = setup();
   const ip = { "CF-Connecting-IP": "203.0.113.9" };
-  const get = (p: string, headers: Record<string, string> = ip) => handleReposHost(req(p, { headers }), env, host);
+  const get = (p: string, headers: Record<string, string> = ip) => old(env, p, { headers });
   assert.equal((await get("/open/raw/Mission")).status, 200);
   const n = (kind: string) => Number((db.raw.prepare("SELECT n FROM daily_cap WHERE kind = ?").get(kind) as any)?.n || 0);
   const ipKey = await ipLimitKey("203.0.113.9", "repo_raw_ip");
@@ -982,27 +1198,28 @@ await test("raw: daily limits per visitor IP, then per company; the owner has no
   assert.equal((await get("/open/raw/Mission", { "CF-Connecting-IP": "203.0.113.10" })).status, 200, "another visitor");
   db.raw.prepare("UPDATE daily_cap SET n = ? WHERE kind = ?").run(RAW_LIMITS.perCompanyPerDay, "repo_raw:c1");
   assert.equal((await get("/open/raw/Mission", { "CF-Connecting-IP": "203.0.113.11" })).status, 429, "the company's day");
-  assert.equal((await get("/open/raw/Mission", { "CF-Connecting-IP": "203.0.113.9", Cookie: await ownerCookie() })).status, 200, "the owner");
+  assert.equal((await get(`/secret/raw/index.js?t=${encodeURIComponent(await rawToken())}`, ip)).status, 200, "someone in the company");
 });
 
 // ---------- Pages: escaping of everything untrusted ----------
 
-await test("pages escape names, folders, paths, messages and the company name", () => {
-  const ctx = { companyName: EVIL, slug: "acme", base: "https://acme-repos.openpolsia.com", owner: true, nonce: "n0nce", path: "/" + EVIL };
+await test("pages escape names, folders, paths, messages, the company name and the email", () => {
+  const ctx = pageCtx({ companyName: EVIL, member: true, admin: true, email: EVIL, api: "/api/repo/acme/" + encodeURIComponent(EVIL), path: "/repo/acme/" + EVIL, raw: { origin: RAW, query: "?t=" + encodeURIComponent(EVIL) } });
   const repo = { name: EVIL, folder: EVIL, public: true, created_at: "", last_commit: EVIL, last_commit_at: EVIL, last_message: EVIL, files: 2 };
   const commits = [{ commit: EVIL, message: EVIL, at: EVIL, author: EVIL }];
   const entries = [{ name: EVIL, dir: true }, { name: EVIL, dir: false }];
   const b64 = Buffer.from(EVIL).toString("base64");
   for (const html of [
     reposListPageHTML(ctx, [repo]),
-    reposListPageHTML({ ...ctx, owner: false }, [repo]),
-    repoTreePageHTML(ctx, { repo, path: "", entries, entryTotal: 3, readme: { path: "README.md", size: 1, text: EVIL }, commits, commitsMore: false }),
-    repoTreePageHTML(ctx, { repo: { ...repo, folder: "" }, path: EVIL + "/" + EVIL, entries, entryTotal: 2, readme: { path: EVIL + "/README", size: 1, text: EVIL }, commits, commitsMore: true }),
-    repoTreePageHTML({ ...ctx, owner: false }, { repo: { ...repo, public: false }, path: "", entries: [], entryTotal: 0, readme: null, commits: null, commitsMore: false }),
-    repoBlobPageHTML(ctx, { repo, path: EVIL + "/" + EVIL, size: 9, content: b64 }),
-    repoBlobPageHTML(ctx, { repo, path: EVIL + ".md", size: 9, content: b64 }),
-    repoBlobPageHTML(ctx, { repo, path: EVIL + ".md", size: 9, content: b64 }, { plain: true }),
-    repoBlobPageHTML(ctx, { repo, path: EVIL + ".png", size: 9, content: null }),
+    reposListPageHTML({ ...ctx, member: false, admin: false, email: "" }, [repo]),
+    repoTreePageHTML(ctx, { repo, path: "", entries, entryTotal: 3, readme: { path: "README.md", size: 1, text: EVIL } as any, commits, commitsMore: false }),
+    repoTreePageHTML(ctx, { repo: { ...repo, folder: "" }, path: EVIL + "/" + EVIL, entries, entryTotal: 2, readme: { path: EVIL + "/README", size: 1, text: EVIL } as any, commits, commitsMore: true }),
+    repoTreePageHTML({ ...ctx, member: false, admin: false }, { repo: { ...repo, public: false }, path: "", entries: [], entryTotal: 0, readme: null, commits: null, commitsMore: false }),
+    repoTreePageHTML({ ...ctx, admin: false }, { repo: { ...repo, public: false }, path: "", entries: [], entryTotal: 0, readme: null, commits: null, commitsMore: false }),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + "/" + EVIL, size: 9, content: b64 } as any),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + ".md", size: 9, content: b64 } as any),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + ".md", size: 9, content: b64 } as any, { plain: true }),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + ".png", size: 9, content: null } as any),
     repoCommitsPageHTML(ctx, { repo, commits, commitsMore: true })
   ]) {
     assert.ok(!html.includes("<script>alert") && !html.includes("<img src=x") && !html.includes(`"><script`), html.slice(0, 400));
@@ -1016,20 +1233,20 @@ await test("repo tools: clone links point to the repo page and the permanent URL
   const tools = repoTools(ctx) as any;
   assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
   const pub = await tools.repoCloneLink.execute({ repo: "open", for: "customer", customer: "Bob", readOnly: true });
-  assert.equal(pub.cloneCommand, "git clone https://acme-repos.openpolsia.com/open");
+  assert.equal(pub.cloneCommand, "git clone https://openpolsia.com/repo/acme/open.git");
+  assert.equal(pub.page, "https://openpolsia.com/repo/acme/open");
   const founder = await tools.repoCloneLink.execute({ repo: "secret", for: "founder", readOnly: true });
-  assert.ok(founder.message.includes("https://acme-repos.openpolsia.com/secret") && !JSON.stringify(founder).includes(SECRET));
+  assert.ok(founder.message.includes("https://openpolsia.com/repo/acme/secret") && !JSON.stringify(founder).includes(SECRET));
+  // On the site the agent connected to
+  const fk = repoTools({ ...ctx, site: "firmkit.cc" }) as any;
+  assert.equal((await fk.repoCloneLink.execute({ repo: "open", for: "founder", readOnly: true })).cloneCommand, "git clone https://firmkit.cc/repo/acme/open.git");
+  assert.ok((await fk.repoCloneLink.execute({ repo: "secret", for: "founder", readOnly: true })).message.includes("https://firmkit.cc/repo/acme/secret (signed in on firmkit.cc)"));
+  assert.equal(repoPageUrl("my-shop"), "https://openpolsia.com/repo/my-shop");
 });
 
-await test("owner: Delete repository, only with its name typed; gone everywhere afterwards", async () => {
+await test("Delete repository: an admin, with its name typed; gone everywhere afterwards", async () => {
   const { env, fa, sql, ctx } = setup();
-  const cookie = await ownerCookie();
-  const post = (path: string, body: unknown, headers: Record<string, string> = { "Sec-Fetch-Site": "same-origin" }, withCookie = true) =>
-    handleReposHost(
-      req(path, { method: "POST", body: JSON.stringify(body), headers: { ...(withCookie ? { Cookie: cookie } : {}), "Content-Type": "application/json", ...headers } }),
-      env,
-      host
-    );
+  const del = (body: unknown, as: keyof typeof PEOPLE | null = "admin", headers?: Record<string, string>) => act(env, "open", "delete", body, as, headers);
   const card = (id: string, kind: string, repo: string) =>
     sql.exec("INSERT INTO card (id, kind, title, payload, status, created_at) VALUES (?, ?, 't', ?, 'pending', '2026-11-30')", id, kind, JSON.stringify({ repo }));
   card("k1", "clone_link", "open");
@@ -1037,51 +1254,52 @@ await test("owner: Delete repository, only with its name typed; gone everywhere 
   card("k3", "clone_link", "secret");
   // The public repo in use: a proxy read token, its history and a file in memory
   upstream = () => advert();
-  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
+  assert.equal((await site(env, "/repo/acme/open/info/refs?service=git-upload-pack")).status, 200);
   assert.ok([...sql.exec("SELECT 1 FROM repo_proxy_token WHERE artifact_name = 'c1--open'")].length >= 1);
-  await handleReposHost(req("/open"), env, host);
+  await site(env, "/repo/acme/open");
   const logs = fa.calls.log;
 
-  // The page: inline, the name to type, the owner only
-  const page = await (await handleReposHost(req("/open", { headers: { Cookie: cookie } }), env, host)).text();
-  assert.ok(page.includes('id="delete-confirm" hidden') && page.includes("Type <code>open</code> to delete it") && page.includes('id="delete-go" disabled'));
-  const script = page.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
-  assert.ok(script.includes("post('delete'") && !/(^|[^\w$.])(confirm|prompt)\s*\(/.test(script));
-  assert.ok(!(await (await handleReposHost(req("/open"), env, host)).text()).includes("delete-confirm"), "visitors don't see it");
+  // The page: inline, the name to type, admins only
+  const html = await page(env, "/repo/acme/open", "admin");
+  assert.ok(html.includes('id="delete-confirm" hidden') && html.includes("Type <code>open</code> to delete it") && html.includes('id="delete-go" disabled'));
+  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
+  assert.ok(script.includes("post('delete'") && script.includes("data-list") && !/(^|[^\w$.])(confirm|prompt)\s*\(/.test(script));
+  assert.ok(!(await page(env, "/repo/acme/open")).includes("delete-confirm"), "visitors don't see it");
 
-  // Refused: visitors, other origins, no or a wrong name, Artifacts down
-  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { "Sec-Fetch-Site": "same-origin" }, false)).status, 403, "not signed in");
-  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain");
-  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { Origin: "https://evil--acme.openpolsia.app" })).status, 403);
-  assert.equal((await handleReposHost(req("/_/api/open/delete", { method: "POST", body: "confirmName=open", headers: { Cookie: cookie, "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin" } }), env, host)).status, 403, "a form post");
-  assert.equal((await handleReposHost(req("/_/api/open/delete", { headers: { Cookie: cookie } }), env, host)).status, 405, "GET");
-  assert.equal((await post("/_/api/open/delete", {})).status, 400, "no name typed");
-  assert.equal((await post("/_/api/open/delete", { confirmName: "Open" })).status, 400, "a wrong name");
+  // Refused: signed out, a member, other origins, no or a wrong name, Artifacts down
+  assert.equal((await del({ confirmName: "open" }, null)).status, 401, "not signed in");
+  assert.equal((await del({ confirmName: "open" }, "member")).status, 403, "a member");
+  assert.equal((await del({ confirmName: "open" }, "outsider")).status, 404, "someone outside");
+  assert.equal((await del({ confirmName: "open" }, "admin", { "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain");
+  assert.equal((await del({ confirmName: "open" }, "admin", { Origin: "https://evil--acme.openpolsia.app" })).status, 403);
+  assert.equal((await del({})).status, 400, "no name typed");
+  assert.equal((await del({ confirmName: "Open" })).status, 400, "a wrong name");
   fa.deleteFails = true;
-  const down = await post("/_/api/open/delete", { confirmName: "open" });
+  const down = await del({ confirmName: "open" });
   assert.ok(down.status === 400 && !JSON.stringify(await down.json()).includes("INTERNAL_ERROR"), "Artifacts down: an error, nothing removed");
   fa.deleteFails = false;
   assert.equal(fa.deleted.length, 0);
-  assert.equal((await handleReposHost(req("/open"), env, host)).status, 200, "still there");
+  assert.equal((await site(env, "/repo/acme/open")).status, 200, "still there");
 
   // Deleted
-  const ok = await post("/_/api/open/delete", { confirmName: "open" });
+  const ok = await del({ confirmName: "open" });
   assert.equal(ok.status, 200, await ok.clone().text());
   assert.deepEqual(await ok.json(), { deleted: "open" });
   assert.deepEqual(fa.deleted, ["c1--open"], "the Artifacts repo is deleted");
-  for (const p of ["/open", "/open/tree/apps", "/open/blob/Mission", "/open/raw/Mission", "/open/commits"]) {
-    assert.equal((await handleReposHost(req(p, { headers: { Cookie: cookie } }), env, host)).status, 404, "owner: " + p);
-    assert.equal((await handleReposHost(req(p), env, host)).status, 404, "visitor: " + p);
+  for (const p of ["/open", "/open/tree/apps", "/open/blob/Mission", "/open/commits"]) {
+    assert.equal((await site(env, "/repo/acme" + p, "owner")).status, 404, "owner: " + p);
+    assert.equal((await site(env, "/repo/acme" + p)).status, 404, "visitor: " + p);
   }
-  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 404, "no clone");
-  assert.ok(!(await (await handleReposHost(req("/", { headers: { Cookie: cookie } }), env, host)).text()).includes('href="/open"'), "not listed");
+  assert.equal((await old(env, "/open/raw/Mission")).status, 404, "raw");
+  assert.equal((await site(env, "/repo/acme/open/info/refs?service=git-upload-pack")).status, 404, "no clone");
+  assert.ok(!(await page(env, "/repo/acme", "owner")).includes('href="/repo/acme/open"'), "not listed");
   assert.equal([...sql.exec("SELECT 1 FROM repo_proxy_token WHERE artifact_name = 'c1--open'")].length, 0, "its proxy tokens are gone");
   const status = (id: string) => ([...sql.exec("SELECT status FROM card WHERE id = ?", id)][0] as any).status;
   assert.deepEqual([status("k1"), status("k2"), status("k3")], ["rejected", "pending", "pending"], "its waiting clone-link cards close; others stay");
-  assert.equal((await post("/_/api/open/delete", { confirmName: "open" })).status, 404, "a second delete: not found");
+  assert.equal((await del({ confirmName: "open" })).status, 404, "a second delete: not found");
   // Its history isn't served from memory to a new repo with the same name
   sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, files, public) VALUES ('open', 'c1--open', '', '', '2026-11-30', ?, '{}', 1)", "b".repeat(40));
-  await handleReposHost(req("/open"), env, host);
+  await site(env, "/repo/acme/open");
   assert.equal(fa.calls.log, logs + 1, "history read again");
 
   // The AI deletes repos only into the trash (scripts/trash-test.ts)
@@ -1089,7 +1307,7 @@ await test("owner: Delete repository, only with its name typed; gone everywhere 
 });
 
 // The admin API's write guard (admin-guard.ts): the same kind of rule as the
-// owner actions above, for /admin on openpolsia.com
+// team actions above, for /admin on openpolsia.com
 await test("admin writes: own origin or a bearer without Origin, JSON only", () => {
   const ENV = { BETTER_AUTH_URL: "https://openpolsia.com" };
   const req = (method: string, path: string, headers: Record<string, string> = {}, host = "https://openpolsia.com") => {

@@ -1,8 +1,8 @@
-// Pages of the repos host, <slug>-repos.openpolsia.com (see repos-host.ts):
+// The repo pages on the brand's site, /repo/<slug>/... (see repos-host.ts):
 // the list of repos, and per repo its folders (the repo page is the top
 // one), files, commits. Laid out like a familiar code-hosting repo page, on
 // white (light only), server-rendered, no external assets; icons are our own
-// inline SVGs.
+// inline SVGs. Images and Raw links point to the raw host, never the site.
 //
 // Repo names, folders, file paths, file contents, commit messages and
 // authors and the company name are untrusted: all of it goes through esc(),
@@ -11,7 +11,7 @@
 // owns and writes with textContent / value (never innerHTML), and asks for
 // confirmation inline (no confirm() / prompt()). The pages are served with a
 // CSP that allows only the script carrying this response's nonce.
-import type { HostCommit, HostRepo, HostRepoPage, HostBlobPage, HostEntry } from "../repos";
+import { REPO_PATH, type HostCommit, type HostRepo, type HostRepoPage, type HostBlobPage, type HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
 import { MD_RENDER_MAX, decodeText, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
 import { escapeHtml } from "../../../platform/types";
@@ -21,9 +21,23 @@ const esc = escapeHtml;
 export interface ReposPageCtx {
   companyName: string;
   slug: string;
-  /** This host's origin, e.g. https://acme-repos.openpolsia.com */
+  /** The company's repos on the site: /repo/<slug> */
   base: string;
-  owner: boolean;
+  /** The same as a URL, for clone addresses: https://firmkit.cc/repo/<slug> */
+  cloneBase: string;
+  /** Where files come from: the raw host's origin, and for a private repo
+   *  the raw token query ("?t=..."; "" otherwise) */
+  raw: { origin: string; query: string };
+  /** This repo's actions (POST <api>/<action>); "" on the list */
+  api: string;
+  /** In the company (any role): private repos, Clone */
+  member: boolean;
+  /** An admin or the owner: the settings, Share */
+  admin: boolean;
+  /** The signed-in user's email, "" when signed out */
+  email: string;
+  /** The brand's site the page is on */
+  site: { name: string; host: string };
   /** CSP nonce of this response */
   nonce: string;
   path: string;
@@ -58,10 +72,13 @@ function timeTag(iso: string | null | undefined, now?: number): string {
 
 const kb = (n: number) => (n < 1024 ? `${n} Bytes` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const repoHref = (name: string) => "/" + encodeURIComponent(name);
-const treeHref = (repo: string, path: string) => (path ? `${repoHref(repo)}/tree/${encodePath(path)}` : repoHref(repo));
-const blobHref = (repo: string, path: string) => `${repoHref(repo)}/blob/${encodePath(path)}`;
-const rawHref = (repo: string, path: string) => `${repoHref(repo)}/raw/${encodePath(path)}`;
+type Links = Pick<ReposPageCtx, "base" | "raw">;
+const repoHref = (c: Links, name: string) => `${c.base}/${encodeURIComponent(name)}`;
+const treeHref = (c: Links, repo: string, path: string) => (path ? `${repoHref(c, repo)}/tree/${encodePath(path)}` : repoHref(c, repo));
+const blobHref = (c: Links, repo: string, path: string) => `${repoHref(c, repo)}/blob/${encodePath(path)}`;
+const rawHref = (c: Links, repo: string, path: string) => `${c.raw.origin}/${encodeURIComponent(repo)}/raw/${encodePath(path)}${c.raw.query}`;
+/** Where a repo's Markdown links and images go (repo-markdown.ts) */
+const mdLinks = (c: Links, repo: string, dir: string) => ({ repo, dir, base: c.base, raw: c.raw.origin, rawQuery: c.raw.query });
 const initial = (s: string) => esc((String(s || "?").trim()[0] || "?").toUpperCase());
 
 // ---------- Icons (our own, 16x16) ----------
@@ -281,16 +298,17 @@ const SCRIPT = String.raw`
 })();
 `;
 
-// Only on the owner's repo pages: the buttons call this host's own /_/api
-// (the server checks the owner cookie and the origin). Confirmations are
-// boxes on the page, never browser dialogs.
-const OWNER_SCRIPT = String.raw`
+// Only on repo pages for the company's people: the buttons call the site's
+// /api/repo/<slug>/<repo>/<action> (the server checks the session, the role
+// and the origin). Confirmations are boxes on the page, never browser dialogs.
+const TEAM_SCRIPT = String.raw`
 (function() {
   function $(id) { return document.getElementById(id); }
   var repo = document.body.getAttribute('data-repo');
-  if (!repo) return;
+  var api = document.body.getAttribute('data-api');
+  if (!repo || !api) return;
   function post(action, body) {
-    return fetch('/_/api/' + encodeURIComponent(repo) + '/' + action, {
+    return fetch(api + '/' + action, {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
     }).then(function(r) { return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, j: j }; }); });
   }
@@ -397,7 +415,7 @@ const OWNER_SCRIPT = String.raw`
     busy(dgo, true, 'Deleting…');
     post('delete', { confirmName: dname ? dname.value.trim() : '' }).then(function(res) {
       if (!res.ok || (res.j && res.j.error)) { busy(dgo, false); dsync(); say('delete-error', fail(res.j), true); return; }
-      location.href = '/';
+      location.href = document.body.getAttribute('data-list') || '/';
     }).catch(function() { busy(dgo, false); dsync(); say('delete-error', 'Network error, please try again.', true); });
   });
 })();
@@ -417,24 +435,25 @@ interface ShellOpts {
 function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOpts = {}): string {
   const who = !ctx
     ? ""
-    : ctx.owner
-      ? `<span>Signed in as the owner</span><span aria-hidden="true">&middot;</span><form method="post" action="/_/logout"><button type="submit" class="link-btn">Sign out</button></form>`
-      : `<a href="/_/login?r=${esc(encodeURIComponent(ctx.path))}">Owner? Sign in</a>`;
+    : ctx.email
+      ? `<span>${esc(ctx.email)}</span><span aria-hidden="true">&middot;</span><a href="/dashboard">Dashboard</a>`
+      : `<a href="${REPO_PATH}/-/sign-in?r=${esc(encodeURIComponent(ctx.path))}">Sign in</a>`;
   const r = o.repo;
   const crumbs = ctx
-    ? `${ICON.repo}<a href="/">${esc(ctx.companyName)}</a>${r ? `<span class="sep">/</span><strong><a href="${esc(repoHref(r.name))}">${esc(r.name)}</a></strong>${pill(!!r.public)}` : ""}`
+    ? `${ICON.repo}<a href="${esc(ctx.base)}">${esc(ctx.companyName)}</a>${r ? `<span class="sep">/</span><strong><a href="${esc(repoHref(ctx, r.name))}">${esc(r.name)}</a></strong>${pill(!!r.public)}` : ""}`
     : `${ICON.repo}<span>Repositories</span>`;
   const tabs = !ctx
     ? ""
     : r
-      ? `<nav class="tabs container" aria-label="Repository"><a class="tab${o.tab === "code" ? " active" : ""}" href="${esc(repoHref(r.name))}"${o.tab === "code" ? ' aria-current="page"' : ""}>${ICON.code}Code</a><a class="tab${o.tab === "commits" ? " active" : ""}" href="${esc(repoHref(r.name))}/commits"${o.tab === "commits" ? ' aria-current="page"' : ""}>${ICON.history}Commits${o.commitCount ? ` <span class="count">${esc(o.commitCount)}</span>` : ""}</a></nav>`
-      : `<nav class="tabs container" aria-label="Company"><a class="tab active" href="/" aria-current="page">${ICON.repo}Repositories</a></nav>`;
-  const scripts = ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.owner && r ? OWNER_SCRIPT : ""}</script>` : "";
+      ? `<nav class="tabs container" aria-label="Repository"><a class="tab${o.tab === "code" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}"${o.tab === "code" ? ' aria-current="page"' : ""}>${ICON.code}Code</a><a class="tab${o.tab === "commits" ? " active" : ""}" href="${esc(repoHref(ctx, r.name))}/commits"${o.tab === "commits" ? ' aria-current="page"' : ""}>${ICON.history}Commits${o.commitCount ? ` <span class="count">${esc(o.commitCount)}</span>` : ""}</a></nav>`
+      : `<nav class="tabs container" aria-label="Company"><a class="tab active" href="${esc(ctx.base)}" aria-current="page">${ICON.repo}Repositories</a></nav>`;
+  const scripts = ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.member && ctx.api && r ? TEAM_SCRIPT : ""}</script>` : "";
+  const hosted = ctx ? `Hosted on <a href="https://${esc(ctx.site.host)}">${esc(ctx.site.name)}</a>. ` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
 <body${o.attrs || ""}>
 <header class="top"><div class="container top-row"><nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav><div class="who">${who}</div></div>${tabs}</header>
 <main class="container">${body}</main>
-<footer class="container">Hosted on <a href="https://openpolsia.com">OpenPolsia</a>. Read-only copies of the company&#39;s documents.</footer>
+<footer class="container">${hosted}Read-only copies of the company&#39;s documents.</footer>
 ${scripts}</body></html>`;
 }
 
@@ -452,15 +471,15 @@ export function reposListPageHTML(ctx: ReposPageCtx, repos: HostRepo[]): string 
     ? `<ul class="repo-list">${repos
         .map(
           (r) =>
-            `<li><div class="repo-title"><a href="${esc(repoHref(r.name))}">${esc(r.name)}</a>${pill(!!r.public)}</div><p class="repo-desc">Mirrors ${r.folder ? `<code>${esc(r.folder)}/</code>` : "all documents"} &middot; ${plural(r.files, "file")}</p><div class="repo-meta">${
+            `<li><div class="repo-title"><a href="${esc(repoHref(ctx, r.name))}">${esc(r.name)}</a>${pill(!!r.public)}</div><p class="repo-desc">Mirrors ${r.folder ? `<code>${esc(r.folder)}/</code>` : "all documents"} &middot; ${plural(r.files, "file")}</p><div class="repo-meta">${
               r.last_commit
                 ? `<span>${ICON.commit}${esc(r.last_message || "")}</span><span>Updated ${timeTag(r.last_commit_at, ctx.now)}</span>`
                 : `<span>No commits yet</span>`
             }</div></li>`
         )
         .join("")}</ul>`
-    : `<div class="box"><div class="empty"><h3>${ctx.owner ? "No repositories yet" : "No public repositories"}</h3></div></div>`;
-  const intro = ctx.owner
+    : `<div class="box"><div class="empty"><h3>${ctx.member ? "No repositories yet" : "No public repositories"}</h3></div></div>`;
+  const intro = ctx.member
     ? `<p class="intro">Visitors see only the public ones.</p>`
     : `<p class="intro">Code of ${esc(ctx.companyName)}, read-only.</p>`;
   return shell(ctx, `${ctx.companyName} · Repositories`, intro + list, { tab: "repos" });
@@ -477,55 +496,59 @@ function codeMenu(ctx: ReposPageCtx, r: HostRepo): string {
   let inner: string;
   if (!r.last_commit) inner = `<p class="note">Nothing to clone yet: this repository has no commits.</p>`;
   else if (r.public) {
-    inner = `<div class="dd-sub">HTTPS</div><div class="input-group"><input id="clone-cmd" readonly value="${esc(`git clone ${ctx.base}/${r.name}`)}" aria-label="Clone command"><button type="button" class="btn btn-sm" data-copy="clone-cmd">Copy</button></div><p class="note">Read-only. Anyone can clone this repository with this address; it doesn&#39;t expire.</p>`;
-  } else if (ctx.owner) {
-    inner = `<p class="note">Private: only you can see this repository.</p><div class="dd-actions"><button type="button" class="btn btn-sm" data-act="clone-link">Clone</button><button type="button" class="btn btn-sm" data-act="share-link">Share a read-only link</button></div><p class="note">Clone makes a read-only command for you (${FOUNDER_LINK_DAYS} days). Share makes a read-only link for a customer (${CUSTOMER_LINK_DAYS} days). Both are shown only once.</p><div id="link-out" hidden><div class="input-group" id="link-row"><input id="link-text" readonly aria-label="Link"><button type="button" class="btn btn-sm" data-copy="link-text">Copy</button></div><div id="link-note" class="note"></div></div>`;
+    inner = `<div class="dd-sub">HTTPS</div><div class="input-group"><input id="clone-cmd" readonly value="${esc(`git clone ${ctx.cloneBase}/${r.name}.git`)}" aria-label="Clone command"><button type="button" class="btn btn-sm" data-copy="clone-cmd">Copy</button></div><p class="note">Read-only. Anyone can clone this repository with this address; it doesn&#39;t expire.</p>`;
+  } else if (ctx.member) {
+    const share = ctx.admin ? `<button type="button" class="btn btn-sm" data-act="share-link">Share a read-only link</button>` : "";
+    const note = ctx.admin
+      ? `Clone makes a read-only command for you (${FOUNDER_LINK_DAYS} days). Share makes a read-only link for a customer (${CUSTOMER_LINK_DAYS} days). Both are shown only once.`
+      : `Clone makes a read-only command for you (${FOUNDER_LINK_DAYS} days), shown only once.`;
+    inner = `<p class="note">Private: only the company&#39;s team can see this repository.</p><div class="dd-actions"><button type="button" class="btn btn-sm" data-act="clone-link">Clone</button>${share}</div><p class="note">${note}</p><div id="link-out" hidden><div class="input-group" id="link-row"><input id="link-text" readonly aria-label="Link"><button type="button" class="btn btn-sm" data-copy="link-text">Copy</button></div><div id="link-note" class="note"></div></div>`;
   } else inner = `<p class="note">This repository is private.</p>`;
   return `<details class="dd"><summary class="btn btn-primary">${ICON.code}Code${ICON.caret}</summary><div class="dd-menu"><div class="dd-title">${ICON.terminal}Clone</div>${inner}</div></details>`;
 }
 
-function commitRow(r: HostRepo, commits: HostCommit[] | null, more: boolean, now?: number): string {
+function commitRow(c: Links, r: HostRepo, commits: HostCommit[] | null, more: boolean, now?: number): string {
   if (!r.last_commit) return "";
   const author = commits?.[0]?.author || "";
-  const href = `${repoHref(r.name)}/commits`;
+  const href = `${repoHref(c, r.name)}/commits`;
   const count = commitCount(commits, more);
   return `<div class="box-head commit-row"><div class="left">${author ? `<span class="avatar" aria-hidden="true">${initial(author)}</span><span class="author hide-sm">${esc(author)}</span>` : ""}<a class="msg" href="${esc(href)}" title="${esc(r.last_message || "")}">${esc(r.last_message || "")}</a></div><div class="right"><a class="sha hide-sm" href="${esc(href)}">${esc(String(r.last_commit).slice(0, 7))}</a><span class="hide-sm">&middot; ${timeTag(r.last_commit_at, now)}</span><a href="${esc(href)}">${ICON.history}${count ? `${esc(count)} ${count === "1" ? "Commit" : "Commits"}` : "History"}</a></div></div>`;
 }
 
-function pathCrumbs(repo: string, path: string): string {
+function pathCrumbs(c: Links, repo: string, path: string): string {
   const parts = path ? path.split("/") : [];
   let acc = "";
-  const out = [`<a href="${esc(repoHref(repo))}">${esc(repo)}</a>`];
+  const out = [`<a href="${esc(repoHref(c, repo))}">${esc(repo)}</a>`];
   parts.forEach((p, i) => {
     acc = acc ? acc + "/" + p : p;
-    out.push(i === parts.length - 1 ? `<strong>${esc(p)}</strong>` : `<a href="${esc(treeHref(repo, acc))}">${esc(p)}</a>`);
+    out.push(i === parts.length - 1 ? `<strong>${esc(p)}</strong>` : `<a href="${esc(treeHref(c, repo, acc))}">${esc(p)}</a>`);
   });
   return `<nav class="path" aria-label="Path">${out.join('<span class="sep">/</span>')}</nav>`;
 }
 
-function fileTable(r: HostRepo, path: string, entries: HostEntry[], total: number): string {
+function fileTable(c: Links, r: HostRepo, path: string, entries: HostEntry[], total: number): string {
   const rows: string[] = [];
   if (path) {
     const up = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    rows.push(`<tr><td class="icon">${ICON.folder}</td><td class="name"><a href="${esc(treeHref(r.name, up))}" aria-label="Parent folder">..</a></td></tr>`);
+    rows.push(`<tr><td class="icon">${ICON.folder}</td><td class="name"><a href="${esc(treeHref(c, r.name, up))}" aria-label="Parent folder">..</a></td></tr>`);
   }
   for (const e of entries) {
     const p = path ? `${path}/${e.name}` : e.name;
     // A name with control characters is a valid Git path, but no page has an
     // address for it (repoUrlPath refuses them): listed without a link
     const linked = !/[\0-\x1f\x7f]/.test(e.name);
-    const label = linked ? `<a href="${esc(e.dir ? treeHref(r.name, p) : blobHref(r.name, p))}">${esc(e.name)}</a>` : `<span title="This name can&#39;t be opened here; clone the repository">${esc(e.name)}</span>`;
+    const label = linked ? `<a href="${esc(e.dir ? treeHref(c, r.name, p) : blobHref(c, r.name, p))}">${esc(e.name)}</a>` : `<span title="This name can&#39;t be opened here; clone the repository">${esc(e.name)}</span>`;
     rows.push(`<tr><td class="icon">${e.dir ? ICON.folder : ICON.file}</td><td class="name">${label}</td></tr>`);
   }
   if (total > entries.length) rows.push(`<tr><td></td><td class="name"><span class="note">and ${total - entries.length} more; clone the repository to see everything</span></td></tr>`);
   return `<table class="files"><tbody>${rows.join("")}</tbody></table>`;
 }
 
-function readmeBox(r: HostRepo, readme: NonNullable<HostRepoPage["readme"]>): string {
+function readmeBox(c: Links, r: HostRepo, readme: NonNullable<HostRepoPage["readme"]>): string {
   const name = readme.path.split("/").pop() || "README";
   const dir = readme.path.includes("/") ? readme.path.slice(0, readme.path.lastIndexOf("/")) : "";
   let content: string;
-  const open = `<a href="${esc(blobHref(r.name, readme.path))}">Open it</a>`;
+  const open = `<a href="${esc(blobHref(c, r.name, readme.path))}">Open it</a>`;
   if (readme.text === null) {
     const why =
       readme.problem === "large"
@@ -535,9 +558,9 @@ function readmeBox(r: HostRepo, readme: NonNullable<HostRepoPage["readme"]>): st
           : `${esc(name)} couldn&#39;t be loaded right now. Please try again in a moment.`;
     content = `<div class="empty"><p>${why}</p></div>`;
   } else if (/\.(md|markdown)$/i.test(name) && readme.text.length <= MD_RENDER_MAX) {
-    content = `<article class="md">${renderRepoMarkdownCached(readme.sha, readme.text, { repo: r.name, dir })}</article>`;
+    content = `<article class="md">${renderRepoMarkdownCached(readme.sha, readme.text, mdLinks(c, r.name, dir))}</article>`;
   } else content = `<pre class="plain-readme">${esc(readme.text)}</pre>`;
-  return `<section class="box readme" id="readme" aria-label="README"><div class="box-head">${ICON.book}<a href="${esc(blobHref(r.name, readme.path))}" class="readme-name">${esc(name)}</a></div>${content}</section>`;
+  return `<section class="box readme" id="readme" aria-label="README"><div class="box-head">${ICON.book}<a href="${esc(blobHref(c, r.name, readme.path))}" class="readme-name">${esc(name)}</a></div>${content}</section>`;
 }
 
 function aboutSidebar(ctx: ReposPageCtx, page: HostRepoPage): string {
@@ -546,10 +569,10 @@ function aboutSidebar(ctx: ReposPageCtx, page: HostRepoPage): string {
   const about = `<section class="side-sec"><h2 class="side-h">About</h2><p class="side-desc">Mirrors ${mirrorsText(r.folder, ctx.companyName)}.</p><ul class="side-list">
 <li>${ICON.clock}${r.last_commit ? `<span>Updated ${timeTag(r.last_commit_at, ctx.now)}</span>` : "No commits yet"}</li>
 <li>${ICON.files}<span><strong>${r.files}</strong> ${r.files === 1 ? "file" : "files"}</span></li>
-<li>${r.public ? ICON.globe : ICON.lock}<span>${r.public ? "Public: anyone can see and clone it" : "Private: only the owner sees it"}</span></li>
-${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(r.name))}/commits"><strong>${esc(count || "")}</strong> ${count === "1" ? "commit" : "commits"}</a></li>` : ""}
+<li>${r.public ? ICON.globe : ICON.lock}<span>${r.public ? "Public: anyone can see and clone it" : "Private: only the company&#39;s team sees it"}</span></li>
+${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(ctx, r.name))}/commits"><strong>${esc(count || "")}</strong> ${count === "1" ? "commit" : "commits"}</a></li>` : ""}
 </ul></section>`;
-  if (!ctx.owner) return `<aside class="side">${about}</aside>`;
+  if (!ctx.admin) return `<aside class="side">${about}</aside>`;
   const name = esc(r.name);
   const goingPublic = !r.public;
   const publicWarning = `Anyone can then see its page and clone it without a link: the whole Git history, including files that were deleted or changed since, not only the current files. Every later commit is public as soon as it is made. Switching it back to private stops new clones, but copies already made stay out there.`;
@@ -565,8 +588,8 @@ ${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(r.name))}/commits"
     r.public
       ? "Anyone can see this page and clone the code with its whole history. Every new commit is public at once."
       : r.folder
-        ? "Off: only you see this repository. Turn on to let anyone see it and clone it, with its whole history, without a link."
-        : "Off: only you see this repository. It holds all of the company&#39;s documents: making it public publishes all of them, with their whole history."
+        ? "Off: only the company&#39;s team sees this repository. Turn on to let anyone see it and clone it, with its whole history, without a link."
+        : "Off: only the company&#39;s team sees this repository. It holds all of the company&#39;s documents: making it public publishes all of them, with their whole history."
   }</div></div><button type="button" class="switch" role="switch" aria-checked="${r.public ? "true" : "false"}" aria-label="Public" aria-expanded="false" aria-controls="public-confirm" data-act="public"><span class="switch-knob"></span></button></div>
 <div class="confirm-box" id="public-confirm" hidden>${confirmPublic}<div class="confirm-actions"><button type="button" class="btn btn-sm btn-danger" id="public-go">${goingPublic ? "Make public" : "Make private"}</button><button type="button" class="btn btn-sm" data-cancel>Cancel</button></div><div id="public-error" class="error" hidden></div></div>
 <div class="setting"><div><strong>Clone links</strong><div class="note">Revoke ends every clone link made for you or a customer.${r.public ? " The public address keeps working." : ""}</div></div><button type="button" class="btn btn-sm" id="revoke-open" data-act="revoke-links" aria-expanded="false" aria-controls="revoke-confirm">Revoke all links</button></div>
@@ -578,20 +601,21 @@ ${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(r.name))}/commits"
   return `<aside class="side">${about}${settings}</aside>`;
 }
 
-const repoAttrs = (r: HostRepo) => ` data-repo="${esc(r.name)}"${r.folder ? "" : ' data-all-docs="1"'}`;
+const repoAttrs = (ctx: ReposPageCtx, r: HostRepo) =>
+  ` data-repo="${esc(r.name)}"${ctx.member && ctx.api ? ` data-api="${esc(ctx.api)}"` : ""} data-list="${esc(ctx.base)}"${r.folder ? "" : ' data-all-docs="1"'}`;
 
 /** A folder of a repo; the top folder (path "") is the repo page, with the About sidebar. */
 export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
   const r = page.repo;
   const top = !page.path;
-  const toolbar = `<div class="toolbar">${top ? `<span class="branch">${ICON.commit}main</span>` : pathCrumbs(r.name, page.path)}${codeMenu(ctx, r)}</div>`;
+  const toolbar = `<div class="toolbar">${top ? `<span class="branch">${ICON.commit}main</span>` : pathCrumbs(ctx, r.name, page.path)}${codeMenu(ctx, r)}</div>`;
   const box = !r.last_commit
     ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>Nothing is committed yet.</p></div></div>`
-    : `<div class="box">${commitRow(r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
-  const main = `<div class="main-col">${toolbar}${box}${page.readme ? readmeBox(r, page.readme) : ""}</div>`;
+    : `<div class="box">${commitRow(ctx, r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(ctx, r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
+  const main = `<div class="main-col">${toolbar}${box}${page.readme ? readmeBox(ctx, r, page.readme) : ""}</div>`;
   const body = top ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;
   const title = top ? `${r.name} · ${ctx.companyName}` : `${r.name}/${page.path} · ${ctx.companyName}`;
-  return shell(ctx, title, body, { repo: r, tab: "code", commitCount: commitCount(page.commits, page.commitsMore), attrs: repoAttrs(r) });
+  return shell(ctx, title, body, { repo: r, tab: "code", commitCount: commitCount(page.commits, page.commitsMore), attrs: repoAttrs(ctx, r) });
 }
 
 // ---------- A repo: one file ----------
@@ -623,7 +647,7 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
   const r = page.repo;
   const name = page.path.split("/").pop() || page.path;
   const dir = page.path.includes("/") ? page.path.slice(0, page.path.lastIndexOf("/")) : "";
-  const raw = rawHref(r.name, page.path);
+  const raw = rawHref(ctx, r.name, page.path);
   const isMd = /\.(md|markdown)$/i.test(name);
   let meta = esc(kb(page.size));
   let view: string;
@@ -640,15 +664,15 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
       // Markdown is rendered up to MD_RENDER_MAX; longer files are shown as code
       const renders = isMd && text.length <= MD_RENDER_MAX;
       if (renders) {
-        const self = blobHref(r.name, page.path);
+        const self = blobHref(ctx, r.name, page.path);
         seg = `<span class="seg"><a href="${esc(self)}"${opts.plain ? "" : ' class="on" aria-current="true"'}>Preview</a><a href="${esc(self)}?plain=1"${opts.plain ? ' class="on" aria-current="true"' : ""}>Code</a></span>`;
       }
-      view = renders && !opts.plain ? `<article class="md">${renderRepoMarkdownCached(page.sha, text, { repo: r.name, dir })}</article>` : codeLines(text, raw);
+      view = renders && !opts.plain ? `<article class="md">${renderRepoMarkdownCached(page.sha, text, mdLinks(ctx, r.name, dir))}</article>` : codeLines(text, raw);
     }
   }
   const head = `<div class="box-head file-head"><span class="meta">${meta}</span><span class="right">${seg}<a class="btn btn-sm" href="${esc(raw)}">Raw</a></span></div>`;
-  const body = `<div class="toolbar">${pathCrumbs(r.name, page.path)}</div><div class="box">${head}${view}</div>`;
-  return shell(ctx, `${r.name}/${page.path} · ${ctx.companyName}`, body, { repo: r, tab: "code", attrs: repoAttrs(r) });
+  const body = `<div class="toolbar">${pathCrumbs(ctx, r.name, page.path)}</div><div class="box">${head}${view}</div>`;
+  return shell(ctx, `${r.name}/${page.path} · ${ctx.companyName}`, body, { repo: r, tab: "code", attrs: repoAttrs(ctx, r) });
 }
 
 // ---------- A repo: commits ----------
@@ -680,7 +704,7 @@ export function repoCommitsPageHTML(ctx: ReposPageCtx, data: { repo: HostRepo; c
     if (data.commitsMore) list += `<p class="note">Showing the latest ${data.commits.length} commits. Clone the repository for the whole history.</p>`;
   }
   const body = `<h1 class="page-h">Commits</h1>${list}`;
-  return shell(ctx, `Commits · ${r.name} · ${ctx.companyName}`, body, { repo: r, tab: "commits", commitCount: commitCount(data.commits, data.commitsMore), attrs: repoAttrs(r) });
+  return shell(ctx, `Commits · ${r.name} · ${ctx.companyName}`, body, { repo: r, tab: "commits", commitCount: commitCount(data.commits, data.commitsMore), attrs: repoAttrs(ctx, r) });
 }
 
 /** A short page: not found, sign in again, ... (no script). */

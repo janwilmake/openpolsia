@@ -12,9 +12,10 @@
 // - PLATFORM_DOMAIN, openpolsia.com: OpenPolsia itself. The home page, the
 //   dashboard and its sign-in (the Better Auth session cookie, host-only on
 //   openpolsia.com), the admin, the API, webhooks (Stripe, Stripe Connect,
-//   Resend), the images and files APIs, stripe.openpolsia.com (stripe-proxy.ts),
-//   the repos hosts <slug>-repos.openpolsia.com (repos-host.ts: pages that
-//   OpenPolsia renders, never the company's own active content),
+//   Resend), the images and files APIs, the repo pages /repo/<slug>/<repo>
+//   (on firmkit.cc too), stripe.openpolsia.com (stripe-proxy.ts), the raw
+//   hosts <slug>-repos.openpolsia.com (repos-host.ts: repo files, never as
+//   active content, the old clone address and redirects to /repo/),
 //   fallback.openpolsia.com (the Cloudflare for SaaS fallback origin that
 //   founders' own domains point to) and OpenPolsia's own email (noreply@,
 //   monitor@).
@@ -28,7 +29,7 @@
 // Company websites and apps run code the AI wrote. On a registrable domain of
 // their own they are cross-site to openpolsia.com: they can't read or set
 // cookies for it, browsers send Sec-Fetch-Site: cross-site from them, and
-// SameSite cookies of the dashboard and the repos hosts aren't sent along.
+// SameSite cookies of the dashboard aren't sent along.
 // A company host on openpolsia.com (<slug>.openpolsia.com, ...) serves
 // nothing any more (404, worker.ts): no redirect, no second address.
 //

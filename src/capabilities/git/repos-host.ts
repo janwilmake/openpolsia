@@ -1,40 +1,57 @@
-// The repos host of a company: https://<slug>-repos.openpolsia.com
-// (<slug>-repos.localhost.localhost in wrangler dev).
+// A company's Git repos on the brand's site, laid out like a code host:
 //
-//   /                 the company's repos (anyone: the public ones; the owner: all)
-//   /<repo>           a repo page: its top folder, README, About, how to clone
-//                     it (/<repo>.git is the same page)
-//   /<repo>/tree/<path>, /<repo>/blob/<path>   a folder, a file
-//   /<repo>/raw/<path>   the file itself, never as active content (rawFileResponse)
-//   /<repo>/commits   the last commits
-//   /<repo>/info/refs?service=git-upload-pack, POST /<repo>/git-upload-pack
-//                     the read-only clone proxy for PUBLIC repos (below)
-//   /_/login, /_/auth, POST /_/logout   owner sign-in (below)
-//   POST /_/api/<repo>/(public|clone-link|share-link|revoke-links|delete)   owner actions
+//   https://<site>/repo/<slug>                 the company's repos (anyone: the public ones)
+//   /repo/<slug>/<repo>                        a repo page: its top folder, README, About,
+//                                              how to clone it (/<repo>.git: 301 to it)
+//   /repo/<slug>/<repo>/tree/<path>, /blob/<path>   a folder, a file
+//   /repo/<slug>/<repo>/commits                the last commits
+//   /repo/<slug>/<repo>/raw/<path>             302 to the raw host (below)
+//   /repo/<slug>/<repo>(.git)/info/refs?service=git-upload-pack,
+//   POST /repo/<slug>/<repo>(.git)/git-upload-pack   the read-only clone proxy for
+//                                              PUBLIC repos (git clone https://<site>/repo/<slug>/<repo>.git)
+//   /repo/-/sign-in?r=<page>                   sign in with Google, back to the page
+//   POST /api/repo/<slug>/<repo>/(public|clone-link|share-link|revoke-links|delete)
+//                                              the team's actions on a repo page
 //
+// <site> is a brand's site (openpolsia.com, firmkit.cc: hosts.ts), each with
+// its own dashboard session. Links we hand out are on the company's brand's
+// site, or, in an MCP answer, on the site the agent connected to
+// (repos.ts repoPageUrl). "-" is no slug (slugs.ts), so /repo/-/ is ours.
+//
+// Who sees what. The viewer is the dashboard session (Better Auth, its
+// host-only cookie on the site) and their role in the company now
+// (members.ts roleOf, on every request):
+// - anyone: the public repos;
+// - anyone in the company (owner, admin, member): the private ones too, and
+//   Clone, a read-only clone command for themselves (repoCloneLink is a
+//   member's tool);
+// - admins and the owner: also the settings (Public, Revoke all links,
+//   Delete) and Share a read-only link for a customer (members.ts: deleting
+//   repos and deciding what leaves the company are an admin's).
 // A private repo answers exactly like a repo that doesn't exist (404), on
-// its page and to Git, unless the visitor is the signed-in owner.
+// its pages, its raw files and to Git, unless the viewer is in the company.
+// The actions are JSON POSTs under /api/, so worker.ts isCrossSiteWrite
+// refuses them from anywhere but the site itself (as the dashboard's), and
+// they are checked here again (isSameOrigin, the JSON content type); the
+// session cookie is SameSite=Lax.
 //
-// The repos host stays on openpolsia.com (hosts.ts): its pages are
-// OpenPolsia's own (repo content is shown as text, never run), and it
-// carries the owner's cookie, so it is kept away from openpolsia.app, where
-// company websites and apps run AI-written code (cross-site from here).
+// Repo content is untrusted (anyone in the company, the AI, or an import
+// from any URL writes it): the pages escape it and render Markdown without
+// HTML (pages/repos-host.ts, repo-markdown.ts) under a nonce CSP, and the
+// site never serves the files themselves. Those come from the raw host,
+// https://<slug>-repos.openpolsia.com/<repo>/raw/<path> (rawFileResponse:
+// never active content either), the way a code host serves raw files from a
+// domain of its own: a file there can't share the dashboard's origin, and a
+// file someone reports (malware, phishing) can't get the site itself
+// flagged. A private repo's files there need a raw token in the URL (signed
+// with BETTER_AUTH_SECRET for this purpose, for one company, repo and user,
+// 15 to 20 minutes), which the pages put in the links they show to someone
+// in the company; that user must still be in it.
 //
-// Owner sign-in. The dashboard's session cookie (Better Auth) belongs to
-// openpolsia.com only (host-only, no Domain attribute), and it should stay
-// that way: the other repos hosts are subdomains too. So the repos host has
-// its own cookie, made by a handoff:
-// /_/login sends the founder to openpolsia.com/repos-login, which checks the
-// dashboard session and that this user owns the company, and redirects back
-// to /_/auth with a token signed with BETTER_AUTH_SECRET (HMAC, its own
-// purpose), valid 60 seconds and single-use (its nonce is taken in the
-// company's DO). /_/auth sets __Host-op_repos, an HttpOnly, Secure,
-// SameSite=Lax cookie for this host only, signed the same way, which names
-// the company, the user and the dashboard session: every request checks
-// that the session still exists in D1 and the user still owns the company,
-// so signing out of the dashboard ends it too (at most 7 days). Owner
-// actions are POSTs that must come from this host itself (Sec-Fetch-Site or
-// Origin), because the other subdomains are same-site for the cookie.
+// The old repos host, <slug>-repos.openpolsia.com, before the pages moved
+// to the site: its pages 301 to the site, its clone address keeps working
+// (the same proxy, no redirect: remotes of existing clones keep fetching),
+// and it serves the raw files.
 //
 // The clone proxy: only GET info/refs?service=git-upload-pack and POST
 // git-upload-pack, for a public repo with commits; push (receive-pack), the
@@ -48,20 +65,17 @@
 // the git-upload-pack POSTs only (the requests that send packs).
 
 import type { Env } from "../../platform/types";
-import { roleOf } from "../../platform/members";
+import { atLeast, roleOf, type Role } from "../../platform/members";
 import { b64url, fromB64url, sha256 } from "../../platform/encode";
-import { googleSignInRedirect, type createAuth } from "../../platform/auth";
-import { faviconResponse } from "../../platform/brand";
+import { brandOf, brandOfHost, faviconResponse } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
 import { isValidSlug } from "../../platform/slugs";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
 import { encodePath, isRasterImage } from "./pages/repo-markdown";
-import type { HostBlobPage, HostCommit, HostRedirect, HostRepo, HostRepoPage } from "./repos";
+import { REPO_PATH, type HostBlobPage, type HostCommit, type HostRedirect, type HostRepo, type HostRepoPage } from "./repos";
 
-type Auth = ReturnType<typeof createAuth>;
-
-// ---------- Host names ----------
+// ---------- Host names and paths ----------
 
 export interface ReposHost {
   slug: string;
@@ -88,20 +102,37 @@ export function parseReposHost(hostname: string, local = false): ReposHost | nul
   return null;
 }
 
-/** The repos host's origin, from the scheme and base domain the dashboard
- *  uses (https + openpolsia.com, or http + localhost.localhost:8787). */
+/** The raw host's origin (the old repos host): https://<slug>-repos.openpolsia.com. */
 export function reposOrigin(slug: string, protocol = "https", baseDomain = PLATFORM_DOMAIN): string {
   return `${protocol}://${slug}-repos.${baseDomain}`;
 }
 
-/** A path on the repos host to come back to after signing in: only "/",
- *  "/<repo>", "/<repo>/commits" and "/<repo>/(tree|blob)/<path>" with
- *  percent-encoded segments (no "//", no scheme, no "\", nothing odd). */
+/** wrangler dev: localhost and *.localhost */
+const isLocalUrl = (url: URL) => url.hostname === "localhost" || url.hostname.endsWith(".localhost") || url.hostname === "127.0.0.1";
+
+/** The raw host seen from a page on `url` (its local twin in wrangler dev). */
+function rawOriginFor(slug: string, url: URL): string {
+  return isLocalUrl(url) ? `${url.protocol}//${slug}-repos.${LOCAL_SITES_DOMAIN}${url.port ? ":" + url.port : ""}` : reposOrigin(slug);
+}
+
+const SEG = "[A-Za-z0-9._~%!$&()*+,;=:@-]+";
+const REPO_NAME = "[a-z0-9][a-z0-9._-]{0,40}";
+
+/** A path on the old repos host: only "/", "/<repo>", "/<repo>/commits"
+ *  and "/<repo>/(tree|blob)/<path>" with percent-encoded segments (no "//",
+ *  no scheme, no "\", nothing odd); else "/". */
 export function safeReturnPath(r: string | null | undefined): string {
   const p = String(r || "/");
-  const seg = "[A-Za-z0-9._~%!$&()*+,;=:@-]+";
-  const re = new RegExp(`^/(?:[a-z0-9][a-z0-9._-]{0,40}(?:/commits|/(?:tree|blob)/${seg}(?:/${seg})*)?)?$`);
+  const re = new RegExp(`^/(?:${REPO_NAME}(?:/commits|/(?:tree|blob)/${SEG}(?:/${SEG})*)?)?$`);
   return p.length <= 1024 && re.test(p) ? p : "/";
+}
+
+/** A page to come back to after signing in: /repo/<slug>, /repo/<slug>/<repo>,
+ *  its /commits or /(tree|blob)/<path>; anything else is /dashboard. */
+export function safeRepoPath(r: string | null | undefined): string {
+  const p = String(r || "");
+  const re = new RegExp(`^${REPO_PATH}/[a-z0-9]+(?:-[a-z0-9]+)*(?:/${REPO_NAME}(?:/commits|/(?:tree|blob)/${SEG}(?:/${SEG})*)?)?$`);
+  return p.length <= 1024 && re.test(p) ? p : "/dashboard";
 }
 
 /** The file path of a /<repo>/(tree|blob|raw)/<path> URL: each segment
@@ -124,6 +155,8 @@ export function repoUrlPath(rest: string | undefined): string | null {
   return path.length <= 1024 ? path : null;
 }
 
+// ---------- Raw files (the raw host only) ----------
+
 const RAW_IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -135,13 +168,14 @@ const RAW_IMAGE_TYPES: Record<string, string> = {
   ico: "image/x-icon"
 };
 
-/** A file from /<repo>/raw/<path>. This host carries the owner's cookie, so
- *  nothing here is ever active content: raster images keep their image
- *  type; every other text file (HTML, SVG and JavaScript included) is
- *  text/plain; anything else is a download. SVG is text, not an image: as
- *  image/svg+xml a browser runs its scripts when the file is opened
- *  directly, and the sandbox CSP below is a second line, not the only one.
- *  Always: nosniff, a sandbox CSP that allows nothing, same-origin only.
+/** A file from /<repo>/raw/<path> on the raw host. Nothing here is ever
+ *  active content: raster images keep their image type; every other text
+ *  file (HTML, SVG and JavaScript included) is text/plain; anything else is
+ *  a download. SVG is text, not an image: as image/svg+xml a browser runs
+ *  its scripts when the file is opened directly, and the sandbox CSP below
+ *  is a second line, not the only one. Always: nosniff, a sandbox CSP that
+ *  allows nothing, never framed. Loadable from other sites (CORP
+ *  cross-origin): the site's pages show images from here.
  *  The body is passed on as it comes (streamed); `text`: whether the file
  *  looks like text (worked out from its first bytes, see looksText). */
 export function rawFileResponse(path: string, body: Uint8Array | ReadableStream | null, text: boolean): Response {
@@ -171,7 +205,7 @@ const RAW_HEADERS: Record<string, string> = {
   "X-Frame-Options": "DENY",
   "Cache-Control": "no-store",
   "Content-Security-Policy": "sandbox; default-src 'none'",
-  "Cross-Origin-Resource-Policy": "same-origin"
+  "Cross-Origin-Resource-Policy": "cross-origin"
 };
 
 /** A /raw/ error: plain text, the same headers. A private repo's file and
@@ -180,33 +214,31 @@ export function rawError(status: number, text: string): Response {
   return new Response(text + "\n", { status, headers: { ...RAW_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
 }
 
-/** Daily limits of /raw/ for visitors (the owner has none): per IP (hashed,
- *  IPv6 by /64), then per company. Pages show images through it, so a page
- *  view can be a few requests. */
+/** Daily limits of /raw/ for visitors (the company's people have none): per
+ *  IP (hashed, IPv6 by /64), then per company. Pages show images through
+ *  it, so a page view can be a few requests. */
 export const RAW_LIMITS = { perIpPerDay: 2000, perCompanyPerDay: 20000 } as const;
 
-// ---------- Signed tokens (handoff and owner cookie) ----------
+// ---------- Raw tokens (a private repo's files on the raw host) ----------
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-export const HANDOFF_PURPOSE = "openpolsia-repos-handoff-v1";
-export const OWNER_PURPOSE = "openpolsia-repos-owner-v1";
-export const HANDOFF_MS = 60_000;
-export const OWNER_COOKIE = "__Host-op_repos";
-export const OWNER_COOKIE_MAX_MS = 7 * 24 * 3600 * 1000;
+export const RAW_PURPOSE = "openpolsia-repos-raw-v1";
+/** A raw token works at least this long... */
+export const RAW_TOKEN_MS = 15 * 60_000;
+/** ...its expiry rounded up to this, so a page's links stay the same a while */
+const RAW_TOKEN_STEP_MS = 5 * 60_000;
 
-export interface OwnerClaims {
+export interface RawClaims {
   /** company id */
   c: string;
+  /** repo name */
+  r: string;
   /** user id */
   u: string;
-  /** dashboard (Better Auth) session id */
-  s: string;
   /** expiry, ms */
   exp: number;
-  /** handoff only: single-use nonce */
-  n?: string;
 }
 
 /** An HMAC key of its own per purpose, derived (HKDF) from BETTER_AUTH_SECRET. */
@@ -221,118 +253,33 @@ async function hmacKey(secret: string, purpose: string) {
   );
 }
 
-export async function signToken(secret: string, purpose: string, claims: OwnerClaims): Promise<string> {
+export async function signRawToken(secret: string, claims: RawClaims): Promise<string> {
   if (!secret) throw new Error("no signing secret");
   const body = b64url(enc.encode(JSON.stringify(claims)));
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret, purpose), enc.encode(purpose + "|" + body)));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret, RAW_PURPOSE), enc.encode(RAW_PURPOSE + "|" + body)));
   return body + "." + b64url(sig);
 }
 
-/** The claims of a token signed for this purpose and not expired, else null. */
-export async function verifyToken(secret: string, purpose: string, token: string | null | undefined): Promise<OwnerClaims | null> {
+/** The claims of a raw token signed with this secret and not expired, else null. */
+export async function verifyRawToken(secret: string, token: string | null | undefined): Promise<RawClaims | null> {
   if (!secret || typeof token !== "string" || token.length > 2048) return null;
   const parts = token.split(".");
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   try {
     // crypto.subtle.verify compares in constant time
-    if (!(await crypto.subtle.verify("HMAC", await hmacKey(secret, purpose), fromB64url(parts[1]), enc.encode(purpose + "|" + parts[0])))) return null;
+    if (!(await crypto.subtle.verify("HMAC", await hmacKey(secret, RAW_PURPOSE), fromB64url(parts[1]), enc.encode(RAW_PURPOSE + "|" + parts[0])))) return null;
     const c = JSON.parse(dec.decode(fromB64url(parts[0])));
-    if (!c || typeof c.c !== "string" || typeof c.u !== "string" || typeof c.s !== "string" || typeof c.exp !== "number") return null;
-    return c.exp > Date.now() ? (c as OwnerClaims) : null;
+    if (!c || typeof c.c !== "string" || typeof c.r !== "string" || typeof c.u !== "string" || typeof c.exp !== "number") return null;
+    return c.exp > Date.now() ? (c as RawClaims) : null;
   } catch {
     return null;
   }
 }
 
-function cookieValue(request: Request, name: string): string | null {
-  for (const part of (request.headers.get("cookie") || "").split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return null;
-}
-
-/** Better Auth stores dates as ISO text or as numbers (s or ms). */
-function timeMs(v: unknown): number {
-  if (typeof v === "number") return v < 1e12 ? v * 1000 : v;
-  const s = String(v ?? "");
-  if (/^\d+$/.test(s)) return timeMs(Number(s));
-  return Date.parse(s) || 0;
-}
-
-/** When the dashboard session ends (ms), or null when it is gone or isn't this user's. */
-async function sessionEnd(env: Env, sessionId: string, userId: string): Promise<number | null> {
-  const row = await env.DB.prepare(`SELECT "userId" AS u, "expiresAt" AS e FROM "session" WHERE id = ?`)
-    .bind(sessionId)
-    .first<{ u: string; e: unknown }>()
-    .catch(() => null);
-  if (!row || row.u !== userId) return null;
-  const end = timeMs(row.e);
-  return end > Date.now() ? end : null;
-}
-
-interface HostCompany {
-  id: string;
-  slug: string;
-  name: string;
-  user_id: string;
-}
-
-/** True when the request carries a valid owner cookie for this company:
- *  its user still in the company (any role: members.ts). */
-async function isOwner(request: Request, env: Env, company: HostCompany): Promise<boolean> {
-  const claims = await verifyToken(env.BETTER_AUTH_SECRET, OWNER_PURPOSE, cookieValue(request, OWNER_COOKIE));
-  if (!claims || claims.c !== company.id || !claims.u || !(await roleOf(env.DB, company.id, String(claims.u)))) return false;
-  return !!(await sessionEnd(env, claims.s, claims.u));
-}
-
-/** A state-changing request from this host's own pages (not from another
- *  subdomain, which is same-site for SameSite cookies). */
-export function isSameOrigin(request: Request, url: URL): boolean {
-  const site = request.headers.get("sec-fetch-site");
-  if (site) return site === "same-origin";
-  const origin = request.headers.get("origin");
-  return !!origin && origin === url.origin;
-}
-
-function mainOrigin(env: Env, host: ReposHost, url: URL): string {
-  if (host.local) return `${url.protocol}//localhost${url.port ? ":" + url.port : ""}`;
-  try {
-    const u = new URL(env.BETTER_AUTH_URL);
-    if (u.hostname === "openpolsia.com" || u.hostname === "www.openpolsia.com") return u.origin;
-  } catch {}
-  return "https://openpolsia.com";
-}
-
-// ---------- Main host: /repos-login (the handoff's first half) ----------
-
-/** GET /repos-login?slug=<slug>&r=<path> on openpolsia.com: the signed-in
- *  owner goes on to their repos host with a short-lived handoff token. */
-export async function handleReposLogin(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
-  if (url.pathname !== "/repos-login") return null;
-  if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) {
-    return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302);
-  }
-  const slug = String(url.searchParams.get("slug") || "");
-  const company = isValidSlug(slug)
-    ? await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`).bind(slug).first<{ id: string; slug: string }>()
-    : null;
-  // Anyone in the company (members.ts)
-  if (company && !(await roleOf(env.DB, company.id, session.user.id))) return html(404, reposMessagePageHTML("Not found", "None of your companies has this address."));
-  if (!company) return html(404, reposMessagePageHTML("Not found", "None of your companies has this address."));
-  const local = url.hostname === "localhost" || url.hostname.endsWith(".localhost") || url.hostname === "127.0.0.1";
-  const origin = local ? `${url.protocol}//${company.slug}-repos.localhost.localhost${url.port ? ":" + url.port : ""}` : reposOrigin(company.slug);
-  const token = await signToken(env.BETTER_AUTH_SECRET, HANDOFF_PURPOSE, {
-    c: company.id,
-    u: session.user.id,
-    s: session.session.id,
-    exp: Date.now() + HANDOFF_MS,
-    n: b64url(crypto.getRandomValues(new Uint8Array(18)))
-  });
-  const to = `${origin}/_/auth?t=${encodeURIComponent(token)}&r=${encodeURIComponent(safeReturnPath(url.searchParams.get("r")))}`;
-  return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+/** A raw token for this user and repo, valid 15 to 20 minutes. */
+async function rawTokenFor(env: Env, companyId: string, repo: string, userId: string): Promise<string> {
+  const exp = Math.ceil((Date.now() + RAW_TOKEN_MS) / RAW_TOKEN_STEP_MS) * RAW_TOKEN_STEP_MS;
+  return signRawToken(env.BETTER_AUTH_SECRET, { c: companyId, r: repo, u: userId, exp });
 }
 
 // ---------- The read-only clone proxy ----------
@@ -358,7 +305,8 @@ export type GitRoute = { kind: "refs" | "upload-pack"; repo: string } | { kind: 
 
 const READ_ONLY = "This address is read-only: pushing is not possible.";
 
-/** Which Git request this is, or null when it isn't one (a page). */
+/** Which Git request this is, or null when it isn't one (a page). The path
+ *  is the part after the company: /<repo>/info/refs and so on. */
 export function gitRoute(method: string, pathname: string, search: URLSearchParams): GitRoute | null {
   const service = search.get("service");
   const m = pathname.match(/^\/([^/]+)\/(info\/refs|git-upload-pack|git-receive-pack|HEAD|objects\/.*|info\/.*)$/);
@@ -484,7 +432,7 @@ export async function proxyGit(request: Request, route: GitRoute, deps: GitProxy
   });
 }
 
-// ---------- The host ----------
+// ---------- Shared by the site and the old host ----------
 
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -493,53 +441,53 @@ const SECURITY_HEADERS = {
   "Cache-Control": "no-store"
 };
 
-function html(status: number, body: string, nonce?: string, extra: Record<string, string> = {}): Response {
+/** A page. `imgSrc`: where its images may come from (the raw host). */
+function html(status: number, body: string, nonce?: string, imgSrc?: string): Response {
   const csp = [
     "default-src 'none'",
     nonce ? `script-src 'nonce-${nonce}'` : "script-src 'none'",
     "style-src 'unsafe-inline'",
-    "img-src 'self'",
+    `img-src 'self'${imgSrc ? " " + imgSrc : ""}`,
     "connect-src 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
     "base-uri 'none'"
   ].join("; ");
-  return new Response(body, { status, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Security-Policy": csp, ...SECURITY_HEADERS, ...extra } });
+  return new Response(body, { status, headers: { "Content-Type": "text/html;charset=utf-8", "Content-Security-Policy": csp, ...SECURITY_HEADERS } });
 }
 
-const REPO_SEGMENT = /^\/([a-z0-9][a-z0-9._-]{0,40})(\/?)$/;
-/** /<repo>/tree/<path>, /<repo>/blob/<path>, /<repo>/raw/<path>, /<repo>/commits */
-const REPO_SUBPAGE = /^\/([a-z0-9][a-z0-9._-]{0,40})\/(tree|blob|raw|commits)(?:\/(.*))?$/;
+interface HostCompany {
+  id: string;
+  slug: string;
+  name: string;
+  user_id: string;
+  brand: string | null;
+}
 
-/** Everything on <slug>-repos.openpolsia.com. */
-export async function handleReposHost(request: Request, env: Env, host: ReposHost): Promise<Response> {
-  const url = new URL(request.url);
-  const p = url.pathname;
-  if (p === "/favicon.svg" || p === "/favicon.ico") return faviconResponse();
-  const company = isValidSlug(host.slug)
-    ? await env.DB.prepare(`SELECT id, slug, name, user_id FROM "company" WHERE slug = ?`).bind(host.slug).first<HostCompany>()
-    : null;
-  if (!company) {
-    // The one address kept from before the move to hyphenated slugs
-    // (migration 0037): clone URLs given to customers. 301 to the company's
-    // repos host under its slug now, path and query kept (Git follows it)
-    let moved: { slug: string } | null = null;
-    try {
-      moved = await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
-        .bind(host.slug)
-        .first<{ slug: string }>();
-    } catch {
-      // no slug_rename table (before migration 0037)
-    }
-    if (moved?.slug && moved.slug !== host.slug) {
-      const origin = host.local ? `${url.protocol}//${moved.slug}-repos.${LOCAL_SITES_DOMAIN}${url.port ? ":" + url.port : ""}` : reposOrigin(moved.slug);
-      return new Response(null, { status: 301, headers: { Location: origin + p + url.search, "Cache-Control": "public, max-age=3600" } });
-    }
-    if (gitRoute(request.method, p, url.searchParams)) return gitText(404, "Repository not found.");
-    return html(404, reposMessagePageHTML("Not found", "There is nothing at this address."));
+async function companyBySlug(env: Env, slug: string): Promise<HostCompany | null> {
+  return isValidSlug(slug) ? env.DB.prepare(`SELECT id, slug, name, user_id, brand FROM "company" WHERE slug = ?`).bind(slug).first<HostCompany>() : null;
+}
+
+/** The company's slug now, for a slug it had before (updateCompany, or
+ *  migration 0037's "_" to "-"), else null. */
+async function renamedSlug(env: Env, slug: string): Promise<string | null> {
+  if (!/^[a-z0-9_-]{1,63}$/.test(slug)) return null;
+  try {
+    const moved = await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
+      .bind(slug)
+      .first<{ slug: string }>();
+    return moved?.slug && moved.slug !== slug ? moved.slug : null;
+  } catch {
+    // no slug_rename table (before migration 0037)
+    return null;
   }
+}
+
+/** The company DO's /repos-host/* routes (repos.ts handleRepoHostRoute).
+ *  `member`: may see private repos and do what the worker allowed. */
+function companyDO(env: Env, company: HostCompany) {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
-  const callDO = (path: string, owner: boolean, body?: unknown) =>
+  return (path: string, member: boolean, body?: unknown) =>
     stub.fetch(
       new Request("https://do/repos-host/" + path, {
         method: body === undefined ? "GET" : "POST",
@@ -547,154 +495,285 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
         headers: {
           "x-company-id": company.id,
           "x-company-slug": company.slug,
-          "x-repos-owner": owner ? "1" : "0",
+          "x-repos-owner": member ? "1" : "0",
           ...(body === undefined ? {} : { "Content-Type": "application/json" })
         },
         body: body === undefined ? undefined : JSON.stringify(body)
       })
     );
+}
 
-  // --- Git ---
-  const git = gitRoute(request.method, p, url.searchParams);
-  if (git) {
-    const repo = git.kind === "refused" ? "" : git.repo;
-    return proxyGit(request, git, {
-      credentials: async (refresh) => {
-        const r = await callDO("git-auth", false, { name: repo, refresh });
-        if (!r.ok) return null;
-        const j = (await r.json()) as { remote?: unknown; token?: unknown };
-        return typeof j.remote === "string" && typeof j.token === "string" && /^https?:\/\//.test(j.remote) ? { remote: j.remote, token: j.token } : null;
-      },
-      // Per IP first (one client can't use up a company's or the platform's
-      // day), then per company; the platform cap counts pack requests only
-      reserve: async (kind) =>
-        (await reserveDailyLimit(env.DB, await ipLimitKey(request.headers.get("cf-connecting-ip")), GIT_PROXY_LIMITS.requestsPerIpPerDay)) &&
-        (await reserveDailyLimit(env.DB, `repo_clone:${company.id}`, GIT_PROXY_LIMITS.requestsPerCompanyPerDay)) &&
-        (kind === "refs" || (await reserveDailyCap(env.DB, "repo_clone"))),
-      fetch: (input, init) => fetch(input, init)
-    });
-  }
+/** A Git request for this company: the proxy, with its limits. */
+function serveGit(request: Request, env: Env, company: HostCompany, git: GitRoute): Promise<Response> {
+  const callDO = companyDO(env, company);
+  const repo = git.kind === "refused" ? "" : git.repo;
+  return proxyGit(request, git, {
+    credentials: async (refresh) => {
+      const r = await callDO("git-auth", false, { name: repo, refresh });
+      if (!r.ok) return null;
+      const j = (await r.json()) as { remote?: unknown; token?: unknown };
+      return typeof j.remote === "string" && typeof j.token === "string" && /^https?:\/\//.test(j.remote) ? { remote: j.remote, token: j.token } : null;
+    },
+    // Per IP first (one client can't use up a company's or the platform's
+    // day), then per company; the platform cap counts pack requests only
+    reserve: async (kind) =>
+      (await reserveDailyLimit(env.DB, await ipLimitKey(request.headers.get("cf-connecting-ip")), GIT_PROXY_LIMITS.requestsPerIpPerDay)) &&
+      (await reserveDailyLimit(env.DB, `repo_clone:${company.id}`, GIT_PROXY_LIMITS.requestsPerCompanyPerDay)) &&
+      (kind === "refs" || (await reserveDailyCap(env.DB, "repo_clone"))),
+    fetch: (input, init) => fetch(input, init)
+  });
+}
 
-  const origin = url.origin;
-  const main = mainOrigin(env, host, url);
+/** A state-changing request from the page's own origin (not from another
+ *  subdomain, which is same-site for SameSite cookies). */
+export function isSameOrigin(request: Request, url: URL): boolean {
+  const site = request.headers.get("sec-fetch-site");
+  if (site) return site === "same-origin";
+  const origin = request.headers.get("origin");
+  return !!origin && origin === url.origin;
+}
 
-  // --- Owner sign-in ---
-  if (p === "/_/login") {
-    const r = safeReturnPath(url.searchParams.get("r"));
-    return Response.redirect(`${main}/repos-login?slug=${encodeURIComponent(company.slug)}&r=${encodeURIComponent(r)}`, 302);
-  }
-  if (p === "/_/auth") {
-    const again = (text: string) =>
-      html(403, reposMessagePageHTML("Sign in again", text, { href: `/_/login?r=${encodeURIComponent(safeReturnPath(url.searchParams.get("r")))}`, label: "Sign in" }));
-    const claims = await verifyToken(env.BETTER_AUTH_SECRET, HANDOFF_PURPOSE, url.searchParams.get("t"));
-    if (!claims || !claims.n || claims.c !== company.id || !claims.u || !(await roleOf(env.DB, company.id, String(claims.u)))) return again("This sign-in link is no longer valid.");
-    const end = await sessionEnd(env, claims.s, claims.u);
-    if (!end) return again("Your OpenPolsia session has ended.");
-    const taken = await callDO("handoff", false, { nonce: claims.n, exp: claims.exp });
-    if (!taken.ok || !((await taken.json()) as { ok?: boolean }).ok) return again("This sign-in link was already used.");
-    const exp = Math.min(end, Date.now() + OWNER_COOKIE_MAX_MS);
-    const cookie = await signToken(env.BETTER_AUTH_SECRET, OWNER_PURPOSE, { c: company.id, u: claims.u, s: claims.s, exp });
-    return new Response(null, {
-      status: 303,
-      headers: {
-        Location: safeReturnPath(url.searchParams.get("r")),
-        "Set-Cookie": `${OWNER_COOKIE}=${cookie}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor((exp - Date.now()) / 1000)}`,
-        ...SECURITY_HEADERS
-      }
-    });
-  }
-  if (p === "/_/logout") {
-    if (request.method !== "POST" || !isSameOrigin(request, url)) return html(403, reposMessagePageHTML("Not allowed", "Sign out from the repos page."));
-    return new Response(null, {
-      status: 303,
-      headers: { Location: "/", "Set-Cookie": `${OWNER_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`, ...SECURITY_HEADERS }
-    });
-  }
+const REPO_SEGMENT = /^\/([a-z0-9][a-z0-9._-]{0,40})(\/?)$/;
+/** /<repo>/tree/<path>, /<repo>/blob/<path>, /<repo>/raw/<path>, /<repo>/commits */
+const REPO_SUBPAGE = /^\/([a-z0-9][a-z0-9._-]{0,40})\/(tree|blob|raw|commits)(?:\/(.*))?$/;
 
-  const owner = await isOwner(request, env, company);
+// ---------- The old repos host: raw files, Git, and redirects to the site ----------
 
-  // --- Owner actions (JSON, from this host's own page) ---
-  const api = p.match(/^\/_\/api\/([a-z0-9][a-z0-9._-]{0,40})\/(public|clone-link|share-link|revoke-links|delete)$/);
-  if (api) {
-    const j = (status: number, data: unknown) => Response.json(data, { status, headers: SECURITY_HEADERS });
-    if (request.method !== "POST") return j(405, { error: "Method not allowed" });
-    if (!isSameOrigin(request, url) || !(request.headers.get("content-type") || "").startsWith("application/json")) {
-      return j(403, { error: "Cross-site request blocked" });
+/** The brand's site a company's pages are on (https://firmkit.cc), or the
+ *  local server in wrangler dev. */
+function siteOrigin(company: HostCompany, host: ReposHost, url: URL): string {
+  return host.local ? `${url.protocol}//localhost${url.port ? ":" + url.port : ""}` : `https://${brandOf(company.brand).siteDomain}`;
+}
+
+/** Everything on <slug>-repos.openpolsia.com. */
+export async function handleReposHost(request: Request, env: Env, host: ReposHost): Promise<Response> {
+  const url = new URL(request.url);
+  const p = url.pathname;
+  if (p === "/favicon.svg" || p === "/favicon.ico") return faviconResponse();
+  const company = await companyBySlug(env, host.slug);
+  if (!company) {
+    // A company's old slug (clone URLs given to customers): 301 to the
+    // repos host under its slug now, path and query kept (Git follows it)
+    const moved = await renamedSlug(env, host.slug);
+    if (moved) {
+      const origin = host.local ? `${url.protocol}//${moved}-repos.${LOCAL_SITES_DOMAIN}${url.port ? ":" + url.port : ""}` : reposOrigin(moved);
+      return new Response(null, { status: 301, headers: { Location: origin + p + url.search, "Cache-Control": "public, max-age=3600" } });
     }
-    if (!owner) return j(403, { error: "Sign in as the owner first." });
-    const b = (await request.json<{ public?: unknown; confirmName?: unknown }>().catch(() => ({}))) as { public?: unknown; confirmName?: unknown };
-    const res = await callDO(`action/${api[2]}`, true, {
-      name: api[1],
-      ...(api[2] === "public" ? { public: b.public, confirmName: b.confirmName } : api[2] === "delete" ? { confirmName: b.confirmName } : {})
-    });
-    return j(res.status, await res.json().catch(() => ({ error: "Something went wrong." })));
+    if (gitRoute(request.method, p, url.searchParams)) return gitText(404, "Repository not found.");
+    if (REPO_SUBPAGE.exec(p)?.[2] === "raw") return rawError(404, "Not found.");
+    return html(404, reposMessagePageHTML("Not found", "There is nothing at this address."));
   }
 
-  if (request.method !== "GET" && request.method !== "HEAD") return html(405, reposMessagePageHTML("Not allowed", "This page can only be read."));
-  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  const ctx: ReposPageCtx = { companyName: company.name, slug: company.slug, base: origin, owner, nonce, path: p };
-
-  // --- Pages ---
-  if (p === "/") {
-    const res = await callDO("list", owner);
-    const repos = res.ok ? (((await res.json()) as { repos?: HostRepo[] }).repos || []) : [];
-    return html(200, reposListPageHTML(ctx, repos), nonce);
-  }
-  const m = p.match(REPO_SEGMENT);
-  const sub = m ? null : p.match(REPO_SUBPAGE);
-  const name = m ? m[1] : sub ? sub[1] : "";
-  const kind = m ? "tree" : sub ? sub[2] : "";
-  // Private repos (and paths that aren't there) answer the 404 below, like a missing repo
-  const path = sub && kind !== "commits" ? repoUrlPath(sub[3]) : sub && sub[3] ? null : "";
-  if (m && m[2]) return Response.redirect(origin + "/" + m[1], 301);
-  if (kind === "tree" && sub && path === "") return Response.redirect(origin + "/" + name, 301);
+  // --- Git: the clone address of before stays (no redirect) ---
+  const git = gitRoute(request.method, p, url.searchParams);
+  if (git) return serveGit(request, env, company, git);
 
   // --- Raw files: plain-text errors with the same headers; visitors have daily limits ---
-  if (kind === "raw") {
+  const sub = p.match(REPO_SUBPAGE);
+  if (sub && sub[2] === "raw") {
+    if (request.method !== "GET" && request.method !== "HEAD") return rawError(405, "Method not allowed.");
+    const name = sub[1];
+    const path = repoUrlPath(sub[3]);
+    // A private repo's file: a raw token from its page, for this company
+    // and repo, of someone still in the company
+    const claims = await verifyRawToken(env.BETTER_AUTH_SECRET, url.searchParams.get("t"));
+    const member = !!claims && claims.c === company.id && claims.r === name && !!(await roleOf(env.DB, company.id, claims.u));
     // Counted before anything is looked up, so a private file and a missing one answer alike
-    if (!owner) {
+    if (!member) {
       const ok =
         (await reserveDailyLimit(env.DB, await ipLimitKey(request.headers.get("cf-connecting-ip"), "repo_raw_ip"), RAW_LIMITS.perIpPerDay)) &&
         (await reserveDailyLimit(env.DB, `repo_raw:${company.id}`, RAW_LIMITS.perCompanyPerDay));
       if (!ok) return rawError(429, "Today's limit for files is reached. Try again tomorrow, or clone the repository.");
     }
     if (!path) return rawError(404, "Not found.");
-    const res = await callDO(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`, owner);
+    const res = await companyDO(env, company)(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`, member);
     if (res.ok) return rawFileResponse(path, res.body, res.headers.get("x-raw-text") === "1");
     await res.body?.cancel().catch(() => {});
     if (res.status === 413) return rawError(413, "This file is too large to download here. Clone the repository to get it.");
     if (res.status === 503) return rawError(503, "This file can't be read right now. Please try again in a moment.");
     return rawError(404, "Not found.");
   }
+
+  // --- Pages: on the site now (the old sign-in link goes to the page it was for) ---
+  if (request.method !== "GET" && request.method !== "HEAD") return html(405, reposMessagePageHTML("Not allowed", "This page can only be read."));
+  const site = siteOrigin(company, host, url);
+  const to = (path: string, search = "") => `${site}${REPO_PATH}/${company.slug}${path === "/" ? "" : path}${search}`;
+  if (p === "/_/login") return Response.redirect(to(safeReturnPath(url.searchParams.get("r"))), 302);
+  if (p === "/" || REPO_SEGMENT.test(p) || sub) {
+    return new Response(null, { status: 301, headers: { Location: to(p, url.search), "Cache-Control": "public, max-age=3600" } });
+  }
+  return html(404, reposMessagePageHTML("Not found", "There is nothing at this address."));
+}
+
+// ---------- The site: /repo/... and /api/repo/... ----------
+
+export interface RepoViewer {
+  userId: string;
+  email: string;
+}
+
+export interface RepoSiteDeps {
+  /** The signed-in user (the dashboard session), or null */
+  viewer: () => Promise<RepoViewer | null>;
+  /** Sign in with Google, then back to this path (auth.ts googleSignInRedirect) */
+  signIn: (returnPath: string) => Promise<Response | null>;
+}
+
+export const REPO_SIGN_IN_PATH = `${REPO_PATH}/-/sign-in`;
+const ACTIONS = ["public", "clone-link", "share-link", "revoke-links", "delete"] as const;
+type Action = (typeof ACTIONS)[number];
+/** The least role per action (see the top of this file) */
+const ACTION_ROLE: Record<Action, Role> = { "clone-link": "member", "share-link": "admin", public: "admin", "revoke-links": "admin", delete: "admin" };
+
+/** The repo pages, their actions and the clone proxy on a brand's site;
+ *  null when the path isn't one of them. */
+export async function handleRepoSite(request: Request, env: Env, url: URL, deps: RepoSiteDeps): Promise<Response | null> {
+  const p = url.pathname;
+
+  // The old repos host's sign-in step (links in old pages, browser history)
+  if (p === "/repos-login") {
+    const slug = String(url.searchParams.get("slug") || "");
+    if (!isValidSlug(slug)) return Response.redirect(url.origin + "/dashboard", 302);
+    const r = safeReturnPath(url.searchParams.get("r"));
+    return Response.redirect(`${url.origin}${REPO_PATH}/${slug}${r === "/" ? "" : r}`, 302);
+  }
+
+  if (p === REPO_SIGN_IN_PATH) {
+    const r = safeRepoPath(url.searchParams.get("r"));
+    if (await deps.viewer()) return Response.redirect(url.origin + r, 302);
+    return (await deps.signIn(r)) || Response.redirect(url.origin + r, 302);
+  }
+
+  const api = p.match(/^\/api\/repo\/([^/]+)\/([^/]+)\/([a-z-]+)$/);
+  if (api) return repoAction(request, env, url, deps, api[1], api[2], api[3]);
+
+  const m = p.match(/^\/repo(?:\/([^/]*)(\/.*)?)?$/);
+  if (!m) return null;
+  const slug = m[1] || "";
+  const rest = m[2] || "";
+  const company = await companyBySlug(env, slug);
+  if (!company) {
+    const moved = slug ? await renamedSlug(env, slug) : null;
+    if (moved) return new Response(null, { status: 301, headers: { Location: `${url.origin}${REPO_PATH}/${moved}${rest}${url.search}`, "Cache-Control": "public, max-age=3600" } });
+    if (gitRoute(request.method, rest || "/", url.searchParams)) return gitText(404, "Repository not found.");
+    return html(404, reposMessagePageHTML("Not found", "There is nothing at this address."));
+  }
+  const base = `${REPO_PATH}/${company.slug}`;
+
+  // --- Git ---
+  const git = gitRoute(request.method, rest || "/", url.searchParams);
+  if (git) return serveGit(request, env, company, git);
+
+  if (request.method !== "GET" && request.method !== "HEAD") return html(405, reposMessagePageHTML("Not allowed", "This page can only be read."));
+  if (rest === "/") return Response.redirect(url.origin + base, 301);
+
+  // Who looks: anyone in the company sees its private repos too
+  const viewer = await deps.viewer();
+  const role = viewer ? await roleOf(env.DB, company.id, viewer.userId) : null;
+  const member = !!role;
+  const callDO = companyDO(env, company);
+  const rawOrigin = rawOriginFor(company.slug, url);
+  const brand = brandOfHost(url.hostname);
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const ctx = (repo?: string, rawQuery = ""): ReposPageCtx => ({
+    companyName: company.name,
+    slug: company.slug,
+    base,
+    cloneBase: url.origin + base,
+    raw: { origin: rawOrigin, query: rawQuery },
+    api: repo ? `/api/repo/${company.slug}/${encodeURIComponent(repo)}` : "",
+    member,
+    admin: atLeast(role, "admin"),
+    email: viewer?.email || "",
+    site: { name: brand.name, host: brand.siteDomain },
+    nonce,
+    path: p
+  });
+  // A private repo's raw links carry a raw token (members only)
+  const rawQuery = async (repo: HostRepo) => (member && viewer && !repo.public ? `?t=${encodeURIComponent(await rawTokenFor(env, company.id, repo.name, viewer.userId))}` : "");
+
+  // --- The list ---
+  if (!rest) {
+    const res = await callDO("list", member);
+    const repos = res.ok ? (((await res.json()) as { repos?: HostRepo[] }).repos || []) : [];
+    return html(200, reposListPageHTML(ctx(), repos), nonce);
+  }
+
+  const seg = rest.match(REPO_SEGMENT);
+  const sub = seg ? null : rest.match(REPO_SUBPAGE);
+  const name = seg ? seg[1] : sub ? sub[1] : "";
+  const kind = seg ? "tree" : sub ? sub[2] : "";
+  // Private repos (and paths that aren't there) answer the 404 below, like a missing repo
+  const path = sub && kind !== "commits" ? repoUrlPath(sub[3]) : sub && sub[3] ? null : "";
+  const origin = url.origin + base;
+  if (seg && seg[2]) return Response.redirect(origin + "/" + seg[1], 301);
+  if (kind === "tree" && sub && path === "") return Response.redirect(origin + "/" + name, 301);
+
+  // --- Raw files: never from the site; the raw host decides (private = missing there too) ---
+  if (kind === "raw") {
+    if (!path) return html(404, reposMessagePageHTML("Not found", "There is no repository at this address."));
+    const t = member && viewer ? `?t=${encodeURIComponent(await rawTokenFor(env, company.id, name, viewer.userId))}` : "";
+    return new Response(null, { status: 302, headers: { Location: `${rawOrigin}/${name}/raw/${encodePath(path)}${t}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+  }
+
   if (name && path !== null && !(kind !== "tree" && kind !== "commits" && !path)) {
     const q = `name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`;
     // The canonical address: the repo's own name (not <repo>.git), the right kind
     const to = (k: string, repo: string) => (!path ? `${origin}/${repo}` : `${origin}/${repo}/${k}/${encodePath(path)}`);
+    // Known only to someone who may see the repo, and a file can become a
+    // folder: never cached (a shared cache would tell a visitor it exists)
+    const moved = (location: string) => new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store" } });
     if (kind === "tree") {
-      const res = await callDO("repo?" + q, owner);
+      const res = await callDO("repo?" + q, member);
       if (res.ok) {
         const page = (await res.json()) as HostRepoPage | HostRedirect;
-        if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
-        if (page.repo.name !== name) return Response.redirect(to("tree", page.repo.name), 301);
-        return html(200, repoTreePageHTML(ctx, page), nonce);
+        if ("redirect" in page) return moved(to(page.redirect, page.repo));
+        if (page.repo.name !== name) return moved(to("tree", page.repo.name));
+        return html(200, repoTreePageHTML(ctx(page.repo.name, await rawQuery(page.repo)), page), nonce, rawOrigin);
       }
     } else if (kind === "blob") {
-      // Images are shown from /raw/; other files come with their content
-      const res = await callDO(`blob?${q}&content=${isRasterImage(path) ? "0" : "1"}`, owner);
+      // Images are shown from the raw host; other files come with their content
+      const res = await callDO(`blob?${q}&content=${isRasterImage(path) ? "0" : "1"}`, member);
       if (res.ok) {
         const page = (await res.json()) as HostBlobPage | HostRedirect;
-        if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
-        if (page.repo.name !== name) return Response.redirect(to("blob", page.repo.name), 301);
-        return html(200, repoBlobPageHTML(ctx, page, { plain: url.searchParams.get("plain") === "1" }), nonce);
+        if ("redirect" in page) return moved(to(page.redirect, page.repo));
+        if (page.repo.name !== name) return moved(to("blob", page.repo.name));
+        return html(200, repoBlobPageHTML(ctx(page.repo.name, await rawQuery(page.repo)), page, { plain: url.searchParams.get("plain") === "1" }), nonce, rawOrigin);
       }
     } else if (kind === "commits") {
-      const res = await callDO("commits?" + q, owner);
+      const res = await callDO("commits?" + q, member);
       if (res.ok) {
         const data = (await res.json()) as { repo: HostRepo; commits: HostCommit[] | null; commitsMore: boolean };
-        if (data.repo.name !== name) return Response.redirect(`${origin}/${data.repo.name}/commits`, 301);
-        return html(200, repoCommitsPageHTML(ctx, data), nonce);
+        if (data.repo.name !== name) return moved(`${origin}/${data.repo.name}/commits`);
+        return html(200, repoCommitsPageHTML(ctx(data.repo.name), data), nonce);
       }
     }
   }
-  return html(404, reposMessagePageHTML("Not found", "There is no repository at this address.", owner ? undefined : { href: `/_/login?r=${encodeURIComponent(safeReturnPath(p))}`, label: "Owner? Sign in" }));
+  const signIn = viewer ? undefined : { href: `${REPO_SIGN_IN_PATH}?r=${encodeURIComponent(safeRepoPath(p))}`, label: "In this company? Sign in" };
+  return html(404, reposMessagePageHTML("Not found", "There is no repository at this address.", signIn));
+}
+
+/** POST /api/repo/<slug>/<repo>/<action>: JSON, from the site's own page,
+ *  by someone in the company with the action's role. */
+async function repoAction(request: Request, env: Env, url: URL, deps: RepoSiteDeps, slug: string, repo: string, action: string): Promise<Response> {
+  const j = (status: number, data: unknown) => Response.json(data, { status, headers: SECURITY_HEADERS });
+  if (!(ACTIONS as readonly string[]).includes(action) || !new RegExp(`^${REPO_NAME}$`).test(repo)) return j(404, { error: "Not found" });
+  if (request.method !== "POST") return j(405, { error: "Method not allowed" });
+  if (!isSameOrigin(request, url) || !(request.headers.get("content-type") || "").startsWith("application/json")) {
+    return j(403, { error: "Cross-site request blocked" });
+  }
+  const viewer = await deps.viewer();
+  if (!viewer) return j(401, { error: "Sign in first." });
+  const company = await companyBySlug(env, slug);
+  const role = company ? await roleOf(env.DB, company.id, viewer.userId) : null;
+  // Not in the company: as if the company and the repo weren't there
+  if (!company || !role) return j(404, { error: "Repo not found." });
+  const need = ACTION_ROLE[action as Action];
+  if (!atLeast(role, need)) return j(403, { error: `Only the company's ${need === "admin" ? "admins and owner" : "team"} can do this.` });
+  const b = (await request.json<{ public?: unknown; confirmName?: unknown }>().catch(() => ({}))) as { public?: unknown; confirmName?: unknown };
+  const res = await companyDO(env, company)(`action/${action}`, true, {
+    name: repo,
+    ...(action === "public" ? { public: b.public, confirmName: b.confirmName } : action === "delete" ? { confirmName: b.confirmName } : {})
+  });
+  return j(res.status, await res.json().catch(() => ({ error: "Something went wrong." })));
 }

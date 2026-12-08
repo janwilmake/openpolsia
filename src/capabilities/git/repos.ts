@@ -13,13 +13,14 @@
 // The AI deletes a repo itself (deleteRepo): the row goes to the trash
 // (trash.ts) for TRASH_DAYS, the Artifacts repo and its history stay, its
 // links stop; restoring puts the row back, purging deletes the Artifacts
-// repo. The founder's "Delete repository" on the repos host is immediate.
+// repo. The founder's "Delete repository" on the repo page is immediate.
 //
-// Every company has a repos host, https://<slug>-repos.openpolsia.com (see
-// repos-host.ts): a page per repo, private by default. Only the founder can
-// make a repo public (the switch on its page; the AI has no tool for it); a
-// public repo can be cloned from that host without a token, through a
-// read-only proxy that uses a server-side read token (gitReadCredentials).
+// Every repo has a page on the brand's site, https://<site>/repo/<slug>/<name>
+// (see repos-host.ts), private by default. Only the founder's team (an admin
+// or the owner) can make a repo public (the switch on its page; the AI has
+// no tool for it); a public repo can be cloned from there without a token,
+// through a read-only proxy that uses a server-side read token
+// (gitReadCredentials).
 //
 // One Artifacts namespace for OpenPolsia (the ARTIFACTS binding); repo names
 // are <companyId>--<name>. The binding creates repos, mints tokens and reads
@@ -44,7 +45,7 @@ import { isImageTitle } from "../files/images";
 import { FilesError, ScopedFiles } from "../files/files";
 import { strictUtf8 } from "../../platform/doc-store";
 import { companyAddress } from "../../platform/hosts";
-import { companyBrand } from "../../platform/brand";
+import { DEFAULT_BRAND, companyBrand } from "../../platform/brand";
 import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
 import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
@@ -115,13 +116,6 @@ export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [
   ["repo", "exec", "TEXT"]
 ];
 
-/** Single-use owner sign-in handoffs to the repos host (see repos-host.ts):
- *  a nonce is taken once, rows are dropped after they expire. */
-export const REPO_HANDOFF_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo_handoff (
-  nonce TEXT PRIMARY KEY,
-  exp INTEGER NOT NULL
-)`;
-
 /** The clone proxy's read tokens (public repos, see gitReadCredentials): the
  *  token encrypted (AES-GCM, key derived from BETTER_AUTH_SECRET), so one
  *  token is reused across restarts; every one minted is kept until it
@@ -149,6 +143,9 @@ export interface RepoCtx {
   authSecret?: string;
   /** The worker's bindings: importRepo reads a bundle from the company files (FILES) */
   env?: { FILES?: R2Bucket };
+  /** The brand's site the repo pages in answers are on (firmkit.cc): the
+   *  MCP connection's; OpenPolsia's when not given (repoPageUrl) */
+  site?: string;
 }
 
 interface RepoRow {
@@ -549,7 +546,7 @@ async function importInto(
       tags,
       commits,
       ...(commits >= IMPORT_COUNT_LIMIT ? { commitsMore: true } : {}),
-      page: reposHostUrl(ctx.companySlug, name),
+      page: repoPageUrl(ctx.companySlug, name, ctx.site),
       note:
         `Imported with its history; it opens on ${branch}. Keep pushing to it with git: repoPushLink. ` +
         `The documents don't change: restoreFromRepo puts a commit's files into ${row?.folder || "the folder"} if the AI should edit them there (then commitFolder works on it again).`
@@ -1154,13 +1151,20 @@ async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep
   });
 }
 
-// ---------- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts) ----------
+// ---------- The repo pages (https://<site>/repo/<slug>/<name>, see repos-host.ts) ----------
 
-/** The public address of a company's repos, or of one repo (also its
- *  permanent clone URL when the repo is public). */
-export function reposHostUrl(slug: string, repo?: string): string {
-  return `https://${slug}-repos.openpolsia.com${repo ? "/" + repo : ""}`;
+/** Where the repo pages are on a brand's site */
+export const REPO_PATH = "/repo";
+
+/** The page of a company's repos, or of one repo, on a brand's site
+ *  (firmkit.cc; OpenPolsia's when not given). A public repo clones from it
+ *  with ".git" added (repoCloneUrl). */
+export function repoPageUrl(slug: string, repo?: string, site: string = DEFAULT_BRAND.siteDomain): string {
+  return `https://${site}${REPO_PATH}/${slug}${repo ? "/" + repo : ""}`;
 }
+
+/** A public repo's permanent clone address. */
+export const repoCloneUrl = (slug: string, repo: string, site?: string) => repoPageUrl(slug, repo, site) + ".git";
 
 /** A repo by the name in a URL: exactly, else without a trailing ".git"
  *  (git clone .../booking.git). */
@@ -1173,8 +1177,9 @@ function findRepo(sql: any, name: string): RepoRow | undefined {
   );
 }
 
-/** Visible on the repos host: every repo for the owner, public ones for
- *  anyone else (a private repo is "not found", as if it didn't exist). */
+/** Visible on the repo pages: every repo for the company's people (owner:
+ *  the worker's x-repos-owner), public ones for anyone else (a private repo
+ *  is "not found", as if it didn't exist). */
 const visible = (r: RepoRow | undefined, owner: boolean): r is RepoRow => !!r && (owner || Number(r.public) === 1);
 
 function fileCount(r: RepoRow): number {
@@ -1456,8 +1461,8 @@ export async function hostCommits(ctx: RepoCtx, name: string, owner: boolean): P
   return { repo: hostRepoOf(ctx.sql, row), ...(await pageHistory(ctx, row)) };
 }
 
-/** The founder's Public switch (owner only: the repos host checks that; the
- *  AI has no tool for it). Making the repo of all documents public needs
+/** The Public switch on the repo page (an admin or the owner: the worker
+ *  checks that; the AI has no tool for it). Making the repo of all documents public needs
  *  its name typed (confirmName). Going private revokes every read token
  *  the proxy minted, so the permanent clone address stops working at once. */
 export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolean, confirmName?: string): Promise<{ repo: HostRepo } | Err> {
@@ -1471,8 +1476,9 @@ export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolea
   return { repo: hostRepoList(ctx.sql, true).find((r) => r.name === row.name)! };
 }
 
-/** The founder's "Delete repository" (owner only: the repos host checks
- *  that; the AI has no tool for it), with the repo's name typed. Deletes
+/** "Delete repository" on the repo page (an admin or the owner: the worker
+ *  checks that; the AI deletes into the trash instead), with the repo's
+ *  name typed. Deletes
  *  the Artifacts repo (its whole history and every token made for it, so
  *  clone links and the public address stop at once), then the row, the
  *  clone proxy's stored tokens, what is cached in memory and the cards that
@@ -1595,7 +1601,7 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       );
       return {
         restored: `repo ${r.name}`,
-        page: reposHostUrl(ctx.companySlug, r.name),
+        page: repoPageUrl(ctx.companySlug, r.name, ctx.site),
         note: "Its history is back. Clone links made before the delete stay revoked: make new ones if needed."
       };
     },
@@ -1703,17 +1709,9 @@ export async function gitReadCredentials(ctx: RepoCtx, name: string, refresh = f
   }
 }
 
-/** Take a sign-in handoff's nonce once (false when it was used before). */
-export function takeHandoffNonce(sql: any, nonce: string, expMs: number): boolean {
-  if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) return false;
-  sql.exec("DELETE FROM repo_handoff WHERE exp < ?", Date.now());
-  const taken = [...sql.exec("INSERT INTO repo_handoff (nonce, exp) VALUES (?, ?) ON CONFLICT(nonce) DO NOTHING RETURNING nonce", nonce, expMs)];
-  return taken.length === 1;
-}
-
 /** The company DO's /repos-host/* routes. Only the worker calls them;
- *  x-repos-owner is set by the worker alone, after it checked the owner's
- *  sign-in (repos-host.ts). */
+ *  x-repos-owner ("may see private repos and do this action") is set by the
+ *  worker alone, after it checked who asks (repos-host.ts). */
 export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?: () => void): Promise<Response> {
   const sql = ctx.sql;
   const owner = request.headers.get("x-repos-owner") === "1";
@@ -1743,19 +1741,15 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
     const page = await hostCommits(ctx, q("name"), owner);
     return page ? Response.json(page) : notFound();
   }
-  if (route === "handoff" && request.method === "POST") {
-    const b = await body();
-    return Response.json({ ok: takeHandoffNonce(sql, String(b.nonce || ""), Number(b.exp) || 0) });
-  }
   if (route === "git-auth" && request.method === "POST") {
     const b = await body();
     const cred = await gitReadCredentials(ctx, String(b.name || ""), b.refresh === true);
     return cred ? Response.json(cred) : notFound();
   }
-  // The founder's actions on a repo page
+  // The team's actions on a repo page (the worker checked the role)
   const action = route.match(/^action\/(public|clone-link|share-link|revoke-links|delete)$/);
   if (action && request.method === "POST") {
-    if (!owner) return Response.json({ error: "Only the owner can do this." }, { status: 403 });
+    if (!owner) return Response.json({ error: "Not allowed." }, { status: 403 });
     const b = await body();
     const row = getRow(sql, String(b.name || ""));
     if (!row || row.name !== b.name) return Response.json({ error: "Repo not found." }, { status: 404 });
@@ -1892,7 +1886,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
 
     repoCloneLink: tool({
       description:
-        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token, and you can't make a repo public (only the founder can, on the repo page).",
+        "How someone gets a read-only copy of a repo. A public repo: anyone clones it with its permanent address (returned; no card needed). For the founder: returns the repo page, where they click Clone. For a customer of a private repo: proposes a card; the founder creates the expiring link and sends it. You never get a link with a token, and you can't make a repo public (only the founder or an admin can, on the repo page).",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
         for: z.enum(["founder", "customer"]).describe("Who the link is for"),
@@ -1903,19 +1897,20 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
       execute: async (input) => {
         const row = getRow(ctx.sql, input.repo);
         if (!row) return fail(`No repo named "${input.repo}".`);
-        const page = reposHostUrl(ctx.companySlug, row.name);
+        const page = repoPageUrl(ctx.companySlug, row.name, ctx.site);
         if (Number(row.public) === 1) {
+          const clone = repoCloneUrl(ctx.companySlug, row.name, ctx.site);
           return {
             public: true,
             page,
-            cloneCommand: `git clone ${page}`,
-            message: `${row.name} is public: anyone can clone it read-only with "git clone ${page}" (permanent, no token). Its page: ${page}.`
+            cloneCommand: `git clone ${clone}`,
+            message: `${row.name} is public: anyone can clone it read-only with "git clone ${clone}" (permanent, no token). Its page: ${page}.`
           };
         }
         if (input.for === "founder") {
           return {
             page,
-            message: `Tell the founder to open ${page} (signed in with their OpenPolsia account) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch (only the founder decides to make a repo public).`
+            message: `Tell the founder to open ${page} (signed in on ${new URL(page).host}) and click "Clone": it shows a read-only git clone command that works for 7 days. The page also has "Share a read-only link" for a customer and the Public switch (only the founder or an admin decides to make a repo public).`
           };
         }
         const out = proposeCloneLink(ctx, { repo: input.repo, customer: input.customer || "", expiresInDays: input.expiresInDays });

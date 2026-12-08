@@ -10,7 +10,7 @@ import { accessSql, roleSql, withMembers, type Role } from "./members";
 import { brandOf, type Brand } from "./brand";
 import { siteHostOf } from "./hosts";
 import { platformAppUrl } from "../capabilities/hosting/app-address";
-import { reposHostUrl } from "../capabilities/git/repos";
+import { repoPageUrl } from "../capabilities/git/repos";
 
 export interface OverviewDomain {
   hostname: string;
@@ -45,7 +45,7 @@ export interface OverviewPerson {
 
 export interface OverviewRepo {
   name: string;
-  /** Its page on the repos host (as listRepos' "page") */
+  /** Its page on the brand's site (as listRepos' "page") */
   url: string;
 }
 
@@ -127,7 +127,7 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
       .split(" ")
       .filter(Boolean)
       .sort()
-      .map((name) => ({ name, url: reposHostUrl(c.slug, name) })),
+      .map((name) => ({ name, url: repoPageUrl(c.slug, name, brand.siteDomain) })),
     people: peopleOf(c.people)
   };
 }

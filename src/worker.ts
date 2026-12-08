@@ -39,7 +39,7 @@ import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
-import { parseReposHost, handleReposHost, handleReposLogin } from "./capabilities/git/repos-host";
+import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
 import { pruneDailyCaps } from "./platform/caps";
 import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files";
 import { MEET_WEBHOOK_PATH, handleMeetWebhook, meetCron, meetEventDeps } from "./capabilities/meet/meet-events";
@@ -189,7 +189,7 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
  * carries it (ownHost): the edge sends visitors there (app-address.ts).
  * Hosts on openpolsia.com are never company hosts (null; worker.ts answers
  * 404 for the ones that aren't OpenPolsia's own, see hosts.ts).
- * (<slug>-repos.openpolsia.com, the repos host, is handled before this:
+ * (<slug>-repos.openpolsia.com, the raw host, is handled before this:
  * see repos-host.ts)
  */
 async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
@@ -433,9 +433,10 @@ const worker = {
       return handleStripeApi(request, env, { via: "public", waitUntil: (p) => ctx.waitUntil(p) });
     }
 
-    // --- A company's Git repos: <slug>-repos.openpolsia.com (repos-host.ts),
-    // on the platform domain, where no company host exists; in wrangler dev
-    // (all on localhost.localhost) it is checked before the company hosts ---
+    // --- The old repos host <slug>-repos.openpolsia.com (repos-host.ts): raw
+    // files, the old clone address, redirects to /repo/ on the site. On the
+    // platform domain, where no company host exists; in wrangler dev (all on
+    // localhost.localhost) it is checked before the company hosts ---
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
@@ -600,10 +601,17 @@ const worker = {
     const adminRes = await handleAdmin(request, env, auth, url);
     if (adminRes) return adminRes;
 
-    // --- Owner sign-in for the repos host: hands the dashboard session over
-    // as a short-lived signed token (see repos-host.ts) ---
-    const reposLogin = await handleReposLogin(request, env, url, auth);
-    if (reposLogin) return reposLogin;
+    // --- A company's Git repos: /repo/<slug>/<repo> pages and their clone
+    // address, the team's actions under /api/repo/ (same-origin only, above),
+    // the old /repos-login (repos-host.ts) ---
+    const repoRes = await handleRepoSite(request, env, url, {
+      viewer: async () => {
+        const s = await auth.api.getSession({ headers: request.headers });
+        return s ? { userId: s.user.id, email: s.user.email } : null;
+      },
+      signIn: (r) => googleSignInRedirect(auth, request, r).catch(() => null)
+    });
+    if (repoRes) return repoRes;
 
     // --- Domains bought here: the page, the purchase form, renewal, transfer
     // out, DNS (domain-sales-routes.ts; nothing without CF_REGISTRAR_TOKEN) ---
