@@ -267,7 +267,8 @@ export const snapAds: AdNetwork = {
   async state(env, _account, ext) {
     const r = await snap(env, "GET", `campaigns/${idOf(ext.campaign, "campaign")}`).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 300) }));
     const c = r?.campaigns?.[0]?.campaign;
-    return c ? { campaign: c.id, status: c.status, deleted: !!c.delete_status || c.status === "DELETED" || undefined } : { campaign: ext.campaign, found: false, ...(r?.error ? { error: r.error } : {}) };
+    const why = r?.error || r?.campaigns?.[0]?.sub_request_error_reason || r?.request_status;
+    return c ? { campaign: c.id, status: c.status } : { campaign: ext.campaign, found: false, ...(why ? { error: String(why).slice(0, 300) } : {}) };
   },
   async review(env, _account, ext) {
     // review_status REJECTED, with its reasons
