@@ -26,6 +26,7 @@ import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo }
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
+import type { CronReport } from "../capabilities/hosting/app-cron-runner";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
 /** Emails about scheduled posts that didn't go out, per company and UTC day */
@@ -304,6 +305,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { gone: "This company has no apps." };
     await this.ensureInit();
     return this.apps.hostSpec(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
+  }
+
+  /** A cron's runner reports a run's result (app-cron-runner.ts). */
+  async appCronDone(report: CronReport): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    await this.apps.cronDone(report);
   }
 
   /** An object is used for the first time (the limits count it). */

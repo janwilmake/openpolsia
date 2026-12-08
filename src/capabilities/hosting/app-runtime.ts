@@ -73,7 +73,7 @@ import type { AppConfig } from "./app-config";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r18";
+export const RUNTIME_VERSION = "r19";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -299,40 +299,72 @@ function __crash(e) {
 `;
 
 /** Internal operation: run the app's scheduled handler for one cron
- *  (app-crons.ts, CompanyApps.runCron in apps.ts). */
+ *  (app-crons.ts, run by its runner in app-cron-runner.ts). */
 export const SCHEDULED_OP = "scheduled";
 const NO_SCHEDULED_HANDLER = "This app has crons but no scheduled handler: export default { async scheduled(event, env, ctx) { ... } }, or a method async scheduled(event) { ... } in class App.";
 
 /** The scheduled operation inside the app's sandbox (both wrappers): the
- *  body {name, cron, scheduledTime} becomes the event ({name,
+ *  body {name, cron, scheduledTime, timeoutMs} becomes the event ({name,
  *  scheduledTime, cron, type, noRetry()}); `call` runs the app's handler
  *  (null: there is none) and gets a waitUntil: work handed to a plain
- *  app's ctx.waitUntil is awaited as part of the run (within its time
- *  limit; a rejection fails the run). Answers {ok} or {ok: false, error},
- *  with the console lines of the run; a throw is logged as an exception,
- *  like a request's. */
-const SCHEDULED_JS = `async function __scheduled(request, call) {
+ *  app's ctx.waitUntil is awaited as part of the run (a rejection fails
+ *  it). The run has until timeoutMs (the cron's runner sends it,
+ *  app-cron-runner.ts; the handler with its waitUntil work): past it the
+ *  answer is {ok: false, late: true} at once (a plain app's request then
+ *  ends with it; a database object is stopped by the company DO). Answers
+ *  {ok} or {ok: false, error}, with the console lines of the run; a throw
+ *  is logged as an exception, like a request's. */
+const SCHEDULED_JS = `function __cronDuration(ms) {
+  return ms >= 120000 ? Math.round(ms / 6000) / 10 + " minutes" : Math.round(ms) / 1000 + " seconds";
+}
+/** Whether \`p\` is still running after \`ms\` (true) or ended (false),
+ *  checked by the clock at least every second, so it ends on time. */
+function __cronLate(p, ms) {
+  const end = Date.now() + ms;
+  return new Promise((resolve) => {
+    let timer = null;
+    const tick = () => {
+      if (Date.now() >= end) return resolve(true);
+      timer = setTimeout(tick, Math.min(1000, Math.max(1, end - Date.now())));
+    };
+    const done = () => { if (timer) clearTimeout(timer); resolve(false); };
+    Promise.resolve(p).then(done, done);
+    tick();
+  });
+}
+async function __scheduled(request, call) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const event = { type: "scheduled", name: String(body.name || ""), cron: String(body.cron || ""), scheduledTime: Number(body.scheduledTime) || Date.now(), noRetry: function () {} };
+  const limit = Number(body.timeoutMs) > 0 ? Number(body.timeoutMs) : 0;
   let out;
   if (typeof call !== "function") out = { ok: false, error: ${JSON.stringify(NO_SCHEDULED_HANDLER)}, noHandler: true };
   else {
     const pending = [];
-    const waitUntil = function (p) { pending.push(Promise.resolve(p)); };
-    try {
-      await call(event, waitUntil);
-      while (pending.length) {
-        for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") throw r.reason;
+    let error = null;
+    let closed = false;
+    const waitUntil = function (p) { if (!closed) pending.push(Promise.resolve(p)); };
+    const work = (async () => {
+      try {
+        await call(event, waitUntil);
+        while (pending.length) {
+          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") throw r.reason;
+        }
+      } catch (e) {
+        error = e;
       }
-      out = { ok: true };
-    } catch (e) {
+    })();
+    const late = limit ? await __cronLate(work, limit) : (await work, false);
+    closed = true;
+    if (late) {
+      out = { ok: false, late: true, error: "Stopped after " + __cronDuration(limit) + " (the limit of one cron run)." };
+    } else if (error) {
       let text = "Error";
-      try { text = __str(e); } catch (x) {}
+      try { text = __str(error); } catch (x) {}
       if (text.length > 4000) text = text.slice(0, 4000) + "... (" + text.length + " characters)";
       try { __push("exception", text); } catch (x) {}
       out = { ok: false, error: __wf(text).slice(0, 3000) };
-    }
+    } else out = { ok: true };
   }
   return __attachLogs(new Response(JSON.stringify(out), { headers: { "content-type": "application/json" } }));
 }

@@ -23,20 +23,30 @@
 // turning off), and the company DO wakes for the earliest next_at through
 // its one alarm, together with tasks (alarmWithCrons): a minute's tick
 // touches only that company and only its due crons (app_cron by next_at),
-// never a scan of all companies. A run goes through the
-// app's wrapper as an internal operation (SCHEDULED_OP in app-runtime.ts),
-// inside the app's own sandbox or database facet, with its normal env,
-// secrets, FILES and limits. Catch-up: a cron that is due runs once and its
-// next time is computed from now, so missed runs never pile up. A run
-// still going when the cron comes due again doesn't stop the next one (as
-// on Cloudflare), up to CRON_LIMITS.overlap runs of one cron at once; past
-// that a run is skipped (logged). Runs are metered as the app's usage
-// (requests and CPU for a stateless app, its object's for class App), at
-// cost + 10% like all of it. Gating
-// (an active trial or subscription, an active company) and the daily cap
-// pause the crons (app_cron_state, CronPause): no alarm for them while
-// paused. Preview crons never run on schedule: runAppCron runs one by hand
-// (preview to test, production for a small fix).
+// never a scan of all companies. The company DO only dispatches a due run:
+// it records the run (app_cron_run, started) and hands it to the cron's
+// runner (app-cron-runner.ts: a Durable Object per app, environment, cron
+// and slot), which runs it from its own alarm and reports the result back.
+// So a run may take CRON_LIMITS.timeoutMs (15 minutes, like Cloudflare's
+// cron triggers) without holding up the company's other crons, posts or
+// tasks. A run goes through the app's wrapper as an internal operation
+// (SCHEDULED_OP in app-runtime.ts), inside the app's own sandbox or App
+// "main" (a class App: its database), with its normal env, secrets, FILES
+// and limits; the runner stops it at its deadline, waitUntil work
+// included, on whatever runtime the app runs. Catch-up: a cron that is due runs once and its next time is
+// computed from now, so missed runs never pile up. A run still going when
+// the cron comes due again doesn't stop the next one (as on Cloudflare), up
+// to CRON_LIMITS.overlap runs of one cron at once (counted from the run
+// records, each in a slot of its own); past that a run is skipped (logged).
+// A run whose runner restarted midway is reported failed by the runner's
+// next alarm; one with no result long after its deadline (graceMs) counts
+// as failed too. Runs are metered as the app's usage (requests and CPU for
+// a stateless app, its object's for class App), at cost + 10% like all of
+// it. Gating (an active trial or subscription, an active company) and the
+// daily cap pause the crons (app_cron_state, CronPause): no alarm for them
+// while paused. Preview crons never run on schedule: runAppCron runs one by
+// hand (preview to test, production for a small fix); its answer waits
+// CRON_LIMITS.answerMs at most, then says the run goes on.
 //
 // This file has no imports, so the tests can run it in Node.
 
@@ -44,23 +54,36 @@ export const CRON_LIMITS = {
   /** Live crons of a company, all apps together (Cloudflare Workers Paid:
    *  1,000 cron triggers per account; none per Worker); one app's list too */
   perCompany: 1000,
-  /** Wall time of one run; a database facet is aborted after it
-   *  (Cloudflare's default CPU limit of a cron under an hour) */
-  timeoutMs: 30_000,
+  /** Wall time of one run, its waitUntil work included (Cloudflare's cron
+   *  triggers: 15 minutes); the runner stops it then (it aborts the call
+   *  into the sandbox), and a database object is aborted (the runner's own alarm may also run 15 minutes, so
+   *  it ends a run about 20 s before that to record the result:
+   *  app-cron-runner.ts) */
+  timeoutMs: 15 * 60_000,
+  /** A run with no result this long after its deadline counts as failed
+   *  (its runner is gone): its slot is free again. Longer than its runner
+   *  may take after the deadline (app-cron-runner.ts CRON_RUNNER: a start
+   *  up to 5 minutes late, the stop grace, the watchdog, 10 report tries
+   *  30 s apart), so a run that went fine is never swept */
+  graceMs: 15 * 60_000,
+  /** runAppCron waits this long for the run's result, then answers that
+   *  it goes on (listApps and appLogs show the result) */
+  answerMs: 30_000,
   /** Runs of one cron (app, environment, name) going at once: a run still
    *  going when the next comes due doesn't stop it (as on Cloudflare);
    *  past this many the new one is skipped, so they never pile up */
   overlap: 3,
-  /** Runs the company DO starts at once in one tick (the rest follow as
-   *  these end, within the same tick) */
+  /** Runs the company DO hands to their runners at once in one tick (the
+   *  rest follow as these are handed over, within the same tick) */
   parallel: 50,
   /** Runs recorded per cron (the newest) */
   keepRuns: 20,
   /** A cron that keeps failing becomes the app's error (and its routine
    *  event) again at most this often */
   errorEveryMs: 3600_000,
-  /** The alarm handler goes on looking at crons that come due while runs
-   *  still go, at most this long (then the next alarm takes over) */
+  /** The alarm handler goes on looking at crons that come due while
+   *  handovers (or the task part) still go, at most this long (then the
+   *  next alarm takes over) */
   alarmMaxMs: 10 * 60_000,
   /** Runs per company per UTC day, scheduled and manual together: only a
    *  guard against a runaway (1,000 crons every minute are 1,440,000); the
@@ -151,9 +174,11 @@ export const APP_CRON_SQL = `
     ok INTEGER,
     error TEXT,
     ms INTEGER,
-    manual INTEGER NOT NULL DEFAULT 0
+    manual INTEGER NOT NULL DEFAULT 0,
+    slot INTEGER
   );
   CREATE INDEX IF NOT EXISTS app_cron_run_by_app ON app_cron_run (app, started_at);
+  CREATE INDEX IF NOT EXISTS app_cron_run_open ON app_cron_run (app, env, name) WHERE ok IS NULL;
   CREATE TABLE IF NOT EXISTS app_cron_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -400,12 +425,14 @@ export interface CronRunRow {
   error: string | null;
   ms: number | null;
   manual: number;
+  /** Its runner's slot (0 .. CRON_LIMITS.overlap - 1) */
+  slot: number | null;
 }
 
 /** A run as the AI and the dashboard see it (the error is app output: wrap
  *  or escape it). */
 export function cronRunView(r: CronRunRow, now = Date.now()) {
-  const stuck = r.ok === null && r.started_at < now - CRON_LIMITS.timeoutMs - 5 * 60_000;
+  const stuck = r.ok === null && r.started_at < now - CRON_LIMITS.timeoutMs - CRON_LIMITS.graceMs;
   return {
     id: r.id,
     env: r.env,
@@ -434,10 +461,11 @@ export function earlierAlarm(current: number | null, want: number | null): numbe
 export type CronTick = "ok" | "retry";
 
 export interface CronAlarmHost {
-  /** Run the production crons that are due: resolves when they finished,
-   *  or (the object form) once they are claimed and started, `done` when
-   *  they finished. When the company may not run crons, they pause
-   *  (nextCronAt is then null, or the next day for the daily limit). */
+  /** Run the production crons that are due: resolves when they were
+   *  handed to their runners, or (the object form) once they are claimed,
+   *  `done` when they were handed over (a run itself is never awaited
+   *  here). When the company may not run crons, they pause (nextCronAt is
+   *  then null, or the next day for the daily limit). */
   runDueCrons(): Promise<CronTick | { tick: CronTick; done: Promise<unknown> }>;
   /** The time the alarm must wake for crons (ms), or null (none, or paused) */
   nextCronAt(): number | null;
@@ -448,14 +476,15 @@ export interface CronAlarmHost {
 }
 
 /**
- * The company DO's alarm with crons: due crons start right away, beside the
- * task part. While runs still go (or the task part does), crons that come
- * due meanwhile are looked at on an in-memory timer (the platform doesn't
- * fire the alarm again while this handler runs), so a cron every minute
- * runs every minute even when its runs are slow, and a run still going
- * doesn't stop the next (as on Cloudflare; CRON_LIMITS.overlap and the
- * company's CRON_LIMITS.parallel keep them from piling up). That goes on
- * for at most CRON_LIMITS.alarmMaxMs. Afterwards the alarm is moved earlier
+ * The company DO's alarm with crons: due crons are handed to their runners
+ * right away, beside the task part (the runs themselves go on in the
+ * runners, never awaited here). While handovers still go (or the task part
+ * does), crons that come due meanwhile are looked at on an in-memory timer
+ * (the platform doesn't fire the alarm again while this handler runs), so a
+ * cron every minute runs every minute, and a run still going doesn't stop
+ * the next (as on Cloudflare; CRON_LIMITS.overlap and the company's
+ * CRON_LIMITS.parallel keep them from piling up). That goes on for at most
+ * CRON_LIMITS.alarmMaxMs. Afterwards the alarm is moved earlier
  * for the next cron if the task part set a later one (or none); after a
  * failed plan check, no earlier than CRON_LIMITS.retryMs from now. When the
  * task part throws, the cron runs are awaited and the error rethrown
