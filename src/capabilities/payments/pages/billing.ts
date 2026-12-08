@@ -267,7 +267,7 @@ function monthlyHTML(v: BillingV3View): string {
 <h2>Monthly top-up</h2>
 <form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="set">
 <div class="row">${amount(ask, "Add to your wallet each month")}<button type="submit" class="pri">Start ${escapeHtml(m(ask))} a month</button></div></form>
-<p class="note">${v.card ? "On your saved card." : `Your card is saved on Stripe's page; $${v.bonusUsd ?? 5} bonus on your first card.`} Change, pause or stop any time.</p>
+<p class="note">First charge now${v.card ? ", on your saved card" : `; $${v.bonusUsd ?? 5} bonus on your first card`}. Change, pause or stop any time.</p>
 </section>`;
   }
   const state =

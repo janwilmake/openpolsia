@@ -6,11 +6,14 @@
 //   top-ups when STRIPE_TAX is on). Each paid invoice adds its amount
 //   without tax to the wallet (ledger kind 'monthly', ref pi:<its
 //   PaymentIntent>, so refunds and disputes debit it as a top-up's do).
-//   Starting it, raising it and resuming it are the founder's own click on
-//   /billing (the agent's propose gives that page with the amount filled
-//   in); lowering, pausing and stopping run at once from the agent too.
-//   With a saved card it starts on that card; else on Stripe's Checkout,
-//   which saves the card. A live one (trialing, active, paused, past_due)
+//   Starting it is the founder's own confirmation, two ways (Jan, 8 Dec):
+//   the link (the agent's propose, /pricing's Start: /billing?monthly=N)
+//   goes straight to Stripe's Checkout with the trial below
+//   (monthlyLinkCheckout: only without a live one, never a subscription
+//   made off-session); the Start button on /billing starts it with the
+//   first charge now (setMonthlyByFounder: on the saved card, else
+//   Checkout). Raising and resuming are their click on /billing; lowering,
+//   pausing and stopping run at once from the agent too. A live one (trialing, active, paused, past_due)
 //   with a saved card passes the card gate like auto-recharge
 //   (pricing.ts AUTO_CHARGE_READY_SQL). Auto-recharge stays the safety net.
 // - Card-save bonus instead of a trial: when an account saves its first
@@ -18,16 +21,17 @@
 //   MONTHLY.bonusUsd is added at once (ledger kind 'card_bonus'): once per
 //   account, and once per card (its Stripe fingerprint; no fingerprint: no
 //   bonus). Bonus credit is never refunded or paid out (credit-lots.ts).
-// - The first monthly charge: 3 days after the bonus (a Stripe trial), or
-//   as soon as the bonus is used up (the available credit below
-//   MONTHLY.trialEndBelowUsd: wallet-stripe.ts walletCheck ends the trial),
-//   whichever is first. Without a bonus (a card that brought one to
-//   another account), at once.
+// - The first monthly charge, from the link: 3 days after the bonus (a
+//   Stripe trial), or as soon as the bonus is used up (the available credit
+//   below MONTHLY.trialEndBelowUsd: wallet-stripe.ts walletCheck ends the
+//   trial), whichever is first. Without a bonus (a card that brought one to
+//   another account), at once. From /billing's button: at once, no trial.
 // - Only the verified webhook credits (handleMonthlyEvent, run first by
 //   wallet-stripe.ts handleWalletEvent): subscriptions and invoices are read
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
 import { MONTHLY, pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
+import { reserveDailyLimit } from "../../platform/caps";
 import { getStripe, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { ensureWalletStatement, money } from "./wallet";
 import { notifyCompanies } from "./wallet-stripe";
@@ -41,6 +45,8 @@ export const MONTHLY_PRODUCT = "op_wallet_monthly_topup";
 
 /** In platform/pricing.ts (a module with no imports: wallet-tools reads it while modules load) */
 export { MONTHLY };
+/** Checkout sessions the link (a GET of /billing?monthly=N) makes per founder and day */
+export const MONTHLY_LINK_CHECKOUTS_PER_DAY = 10;
 
 /** Statuses that keep the card gate (with a saved card). */
 export const LIVE_STATUSES = ["trialing", "active", "paused", "past_due"] as const;
@@ -418,9 +424,11 @@ export type MonthlyOutcome = { ok: true; text: string; redirect?: string } | { o
 
 /**
  * Start, raise, change or resume the monthly top-up at `cents`: only from
- * the founder's own click (/billing). A live one is changed (from its next
- * charge) and resumed; else it starts on the saved card, or on Stripe's
- * Checkout (no card, or the card or VAT needs the founder).
+ * the founder's own click (/billing's button, a POST). A live one is
+ * changed (from its next charge) and resumed; else it starts with the
+ * first charge now (no trial: they typed the amount there), on the saved
+ * card, or on Stripe's Checkout (no card, or the card or VAT needs the
+ * founder).
  */
 export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; email: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<MonthlyOutcome> {
   const now = o.now ?? Date.now();
@@ -439,7 +447,6 @@ export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; e
   }
   const customer = await o.customer();
   const w = await db.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(user.id).first<{ payment_method_id: string | null }>();
-  const firstAt = await firstChargeAt(db, user.id, now);
   const returnUrl = o.origin + "/billing";
   if (w?.payment_method_id) {
     try {
@@ -454,20 +461,40 @@ export async function setMonthlyByFounder(env: MonthlyEnv, user: { id: string; e
           proration_behavior: "none",
           description: `${o.brand.name} monthly usage credit`,
           metadata: { op_kind: MONTHLY_KIND, user_id: user.id },
-          ...(firstAt ? { trial_end: Math.floor(firstAt / 1000) } : {}),
           ...(stripeTaxOn(env) ? { automatic_tax: { enabled: true } } : {})
         },
         `monthly-${user.id}-${cents}-${Math.floor(now / 60_000)}`
       );
       await syncMonthly(env, sub.id, now, sub);
-      return { ok: true, text: `Monthly top-up on: ${money(cents / 100)} a month on your saved card${firstAt ? `, first on ${new Date(firstAt).toISOString().slice(0, 10)} (or when your bonus is used up)` : ", the first now"}.` };
+      return { ok: true, text: `Monthly top-up on: ${money(cents / 100)} a month on your saved card, the first now.` };
     } catch (e) {
       // The card needs the founder (3-D Secure, declined) or VAT needs an address: Stripe's page
       console.error("monthly top-up: not started on the saved card", String((e as Error)?.message || e).slice(0, 200));
     }
   }
-  const url = await monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: firstAt, returnUrl, brand: o.brand, now }));
+  const url = await monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: null, returnUrl, brand: o.brand, now }));
   return { ok: true, text: "On to Stripe.", redirect: url };
+}
+
+/**
+ * The link (a GET of /billing?monthly=N: the agent's propose, /pricing's
+ * Start), opened signed in: straight to Stripe's Checkout for `cents`, the
+ * first charge after the trial (firstChargeAt: MONTHLY.trialDays after the
+ * bonus, or when the bonus is used up; Checkout's 48-hour rule). The
+ * founder confirms on Stripe's page: this never makes a subscription
+ * itself, so a GET charges no saved card. Null (the page, with the amount
+ * filled in) for a live one (changing or resuming is their click there),
+ * an amount out of bounds, no Stripe, or over the day's sessions.
+ */
+export async function monthlyLinkCheckout(env: MonthlyEnv, user: { id: string }, cents: number, o: { origin: string; brand: Brand; customer: () => Promise<string>; now?: number }): Promise<string | null> {
+  const now = o.now ?? Date.now();
+  if (!Number.isInteger(cents) || cents < MONTHLY.min * 100 || cents > MONTHLY.max * 100 || !env.STRIPE_SECRET_KEY) return null;
+  const db = env.DB;
+  const had = await monthlyOf(db, user.id);
+  if (had && live(had.status)) return null;
+  if (!(await reserveDailyLimit(db, `billing_monthly_link:${user.id}`, MONTHLY_LINK_CHECKOUTS_PER_DAY))) return null;
+  const [product, customer, firstAt] = await Promise.all([monthlyStripe.product(env), o.customer(), firstChargeAt(db, user.id, now)]);
+  return monthlyStripe.checkout(env, monthlyCheckoutParams(env, { customer, cents, userId: user.id, product, trialEnd: firstAt, returnUrl: o.origin + "/billing", brand: o.brand, now }));
 }
 
 /** Lower (never raise), pause or stop: at once, from the agent too. */
@@ -500,7 +527,7 @@ export async function changeMonthly(env: MonthlyEnv, userId: string, op: { lower
 export async function monthlyView(db: D1Database, userId: string, origin: string): Promise<Record<string, unknown>> {
   const r = await monthlyOf(db, userId);
   if (!r || !live(r.status))
-    return { on: false, propose: `wallet monthlyTopUp "propose" with amount: the founder's billing page with it filled in (default $${MONTHLY.defaultUsd}); their click starts it.` };
+    return { on: false, propose: `wallet monthlyTopUp "propose" with amount (default $${MONTHLY.defaultUsd}): a link straight to Stripe's checkout; the founder confirms there.` };
   return {
     on: r.status !== "paused",
     amountUsd: r.amount_cents / 100,
