@@ -125,6 +125,17 @@ export interface Env {
   /** Secret: API token scoped to CF_REGISTRAR_ACCOUNT_ID only, with
    *  Registrar (edit), Zone (edit) and DNS (edit) */
   CF_REGISTRAR_TOKEN?: string;
+  /** Secret: the catch-all's shared secret with the edge worker
+   *  (edge-forward.ts), 32+ characters; deployEdge puts the same value on
+   *  the edge worker. Unset: forwarded requests are refused. */
+  EDGE_FORWARD_SECRET?: string;
+  /** The catch-all on zones in the platform's own Cloudflare account
+   *  (domain-catchall.ts): its id (a var) and a token (a secret) with
+   *  Zone Read, DNS Edit, Workers Routes Edit and Workers Scripts Edit */
+  CF_EDGE_PLATFORM_ACCOUNT_ID?: string;
+  CF_EDGE_PLATFORM_TOKEN?: string;
+  /** Where the edge worker forwards to (default BETTER_AUTH_URL's origin) */
+  EDGE_PLATFORM_ORIGIN?: string;
   /** Phone (src/capabilities/phone/): our main Twilio account's SID (a
    *  var or secret) and a Main API key on it (SID and secret: secrets;
    *  Main, not Standard, since only Main keys manage subaccounts). Unset:

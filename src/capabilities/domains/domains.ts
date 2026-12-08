@@ -31,6 +31,7 @@ import { pricingV3On } from "../../platform/pricing";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import { pointsToUs } from "./domain-dns";
+import { catchallBlocks, removeCompanyCatchalls } from "./domain-catchall";
 
 /** Which app and environment a domain serves. */
 export interface DomainTarget {
@@ -528,6 +529,8 @@ export async function removeCompanyDomains(env: Env, companyId: string, force = 
   }
   // "*" (nothing at Cloudflare to delete)
   await env.DB.prepare(`DELETE FROM domain_wildcard WHERE company_id = ?`).bind(companyId).run();
+  // The catch-all: stops now; its routes go now or with the cron
+  await removeCompanyCatchalls(env, companyId).catch((e) => console.log("catch-all release failed", String(e).slice(0, 120)));
   return { ok: true };
 }
 
@@ -540,6 +543,11 @@ export async function releaseUserDomains(env: Env, userId: string): Promise<numb
     .all<CustomDomainRow>();
   for (const row of results) await releaseDomain(env, row, true);
   await env.DB.prepare(`DELETE FROM domain_wildcard WHERE company_id IN (SELECT id FROM "company" WHERE user_id = ?)`).bind(userId).run();
+  // The catch-all is an own domain's too (before pricing v3: the plan)
+  if (!pricingV3On(env)) {
+    const { results: own } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ?`).bind(userId).all<{ id: string }>();
+    for (const c of own || []) await removeCompanyCatchalls(env, c.id).catch((e) => console.log("catch-all release failed", String(e).slice(0, 120)));
+  }
   return results.length;
 }
 
@@ -594,6 +602,9 @@ export async function connectDomain(
 
   const zoneOwner = await wildcardOwner(env.DB, hostname);
   if (zoneOwner && zoneOwner !== companyId) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  // A zone whose catch-all is another account's (domain-catchall.ts): its
+  // names reach us through the edge worker, where an address wins
+  if (await catchallBlocks(env.DB, hostname, companyId)) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
 
   // Each connect reaches Cloudflare (the platform's shared rate limit): a
   // limit per company and day, for the dashboard and MCP alike

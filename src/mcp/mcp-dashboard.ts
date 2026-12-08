@@ -36,6 +36,7 @@ import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { moveText } from "../capabilities/domains/domain-move";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
+import { catchallView, companyCatchalls, removeCatchall } from "../capabilities/domains/domain-catchall";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
@@ -198,7 +199,10 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   }
   const m = (await listMailDomains(ctx.db, ctx.companyId)).find((r) => zones.has(r.domain) || host.endsWith("." + r.domain));
   const mail = m ? await mailView(ctx, m) : undefined;
-  if (!addresses.length && !wildcards.length && !mail) {
+  // The catch-all of the domain (domain-catchall.ts): every subdomain to one app
+  const c = (await companyCatchalls(ctx.db, ctx.companyId)).filter((x) => zones.has(x.zone) || host.endsWith("." + x.zone)).map(catchallView)[0];
+  const catchAll = c && { ...c, status: c.live ? `live: every subdomain of ${c.zone} (one level) goes to ${c.app}` : `not live yet${c.problem ? `: ${c.problem}` : ""} (we retry by ourselves)` };
+  if (!addresses.length && !wildcards.length && !mail && !catchAll) {
     const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
     return {
       domain: host,
@@ -211,6 +215,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
     domain: host,
     addresses,
     ...(wildcards.length ? { wildcard: wildcards } : {}),
+    ...(catchAll ? { catchAll } : {}),
     ...(mail ? { email: mail } : {}),
     note:
       (addresses.some((a) => "boughtHere" in a) ? "An address with boughtHere: bought here, we manage its DNS: never ask the founder to change its records. Others: " : "") +
@@ -321,7 +326,7 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     removeDomain: tool({
       description:
-        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app goes back to its openpolsia.app address), only the bare domain (example.com of a www address), or \"*\" (*.example.com: apps already on subdomains keep them). Right away, no trash: setupDomain connects it again.",
+        "Remove an address the company's own domain gives an app, as the domain page's Remove does: an address (www.example.com: the app goes back to its openpolsia.app address), only the bare domain (example.com of a www address), or \"*\" (*.example.com: apps already on subdomains keep them; it also stops the catch-all, assignDomain's *.example.com). Right away, no trash: setupDomain connects it again.",
       inputSchema: z.object({ hostname: z.string().describe("www.example.com, example.com, or *.example.com") }),
       execute: async ({ hostname }) => {
         if (!ctx.env) return noEnv;
@@ -334,9 +339,16 @@ export function mcpDashboardTools(ctx: ToolContext) {
         };
         if (h.startsWith("*.")) {
           const zone = h.slice(2);
-          if (!(await companyWildcards(ctx.db, ctx.companyId)).some((w) => w.zone === zone)) return { error: `"*" isn't set up on ${zone} for this company.` };
-          await removeWildcard(ctx.db, ctx.companyId, zone);
-          return done({ removed: h, what: '"*"' });
+          // The catch-all (every subdomain to one app) and "*" (the AI's single subdomains): both go
+          const catchall = (await companyCatchalls(ctx.db, ctx.companyId)).some((c) => c.zone === zone);
+          const wildcard = (await companyWildcards(ctx.db, ctx.companyId)).some((w) => w.zone === zone);
+          if (!catchall && !wildcard) return { error: `"*" (or a catch-all) isn't set up on ${zone} for this company.` };
+          if (catchall) {
+            const r = await removeCatchall(ctx.env, ctx.companyId, zone);
+            if (!r.ok) return { error: r.error };
+          }
+          if (wildcard) await removeWildcard(ctx.db, ctx.companyId, zone);
+          return done({ removed: h, what: catchall && wildcard ? 'catch-all and "*"' : catchall ? "catch-all" : '"*"', ...(catchall ? { note: `Subdomains of ${zone} no longer go to an app; addresses given to an app keep working.` } : {}) });
         }
         const row = await ctx.db.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(h, ctx.companyId).first<DomainRow>();
         if (row) {

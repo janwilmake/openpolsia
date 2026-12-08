@@ -17,6 +17,7 @@ import {
 } from "../../platform/secrets";
 import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
 import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
+import { setCatchall } from "../../capabilities/domains/domain-catchall";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
 import { companyBrand } from "../../platform/brand";
 import { pricingV3On } from "../../platform/pricing";
@@ -155,15 +156,32 @@ export function companyInfoTools(ctx: ToolContext) {
 
     assignDomain: tool({
       description:
-        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. The address is secured within minutes; then it is the app\'s only address (its openpolsia.app address redirects there). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider).',
+        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. The address is secured within minutes; then it is the app\'s only address (its openpolsia.app address redirects there). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider). ' +
+        'Catch-all: hostname "*.example.com" sends EVERY subdomain of a domain bought or moved here (anything.example.com, one level deep only: not a.b.example.com, not www, not example.com itself) to this app\'s live version, at once; an address given to an app of its own still goes there. The app reads which subdomain was asked from request.url or the Host header. Only on the founder\'s word; again with another app switches it; removeDomain "*.example.com" stops it.',
       inputSchema: z.object({
         app: z.string().describe('App name ("site" is the website)'),
-        hostname: z.string().describe("The full address, e.g. shop.example.com"),
+        hostname: z.string().describe("The full address, e.g. shop.example.com; *.example.com for the catch-all"),
         env: z.enum(["production", "preview"]).default("production").describe("production (the live app, default) or its preview address"),
         replace: z.boolean().default(false).describe("Move the app away from an address assignDomain gave it before: only after the founder said yes")
       }),
       execute: async ({ app, hostname, env, replace }) => {
         if (!ctx.env) return { error: "Domains can't be changed from here." };
+        if (/^\s*\*\./.test(hostname)) {
+          if (env !== "production") return { error: "The catch-all serves the live version only: leave env out." };
+          if (app !== MAIN_APP && !ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
+          const c = await setCatchall(ctx.env, ctx.companyId, hostname, app, { actor: ctx.runBy || "chat" });
+          if (!c.ok) return /Company plan/.test(c.error) ? { error: c.error, ...paywall("own_domain") } : { error: c.error };
+          ctx.onDataChange?.("app");
+          return {
+            ok: true,
+            catchAll: `*.${c.zone}`,
+            app: c.app,
+            live: c.live,
+            note: c.live
+              ? `Every subdomain of ${c.zone} (one level, e.g. https://anything.${c.zone}) now goes to ${c.app}, within a minute; addresses given to other apps keep theirs.`
+              : `Saved, not live yet: ${c.problem} We retry by ourselves; checkDomain or domainSteps shows when it is live.`
+          };
+        }
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
         const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}/domain` });
         // Not on the Company plan: the paywall (paywall.ts)

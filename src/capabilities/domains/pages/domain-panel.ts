@@ -71,6 +71,36 @@ export function wildcardPanelHTML(opts: DomainPanelOpts & { status: unknown[]; o
   )}${a("offer", JSON.stringify(opts.offer))}></div>`;
 }
 
+/** A zone of the company in our accounts and its catch-all (domain-catchall.ts) */
+export interface CatchallRowView {
+  zone: string;
+  /** The app every subdomain goes to now, or null */
+  app: string | null;
+  live: boolean;
+  problem?: string;
+}
+
+/** "All subdomains": one row per domain bought or moved here, *.zone to
+ *  this app or another, with one button. Server-rendered; the clicks are
+ *  DOMAIN_PANEL_SCRIPT's ([data-ca]). */
+export function catchallPanelHTML(opts: { companyId: string; app: string; eligible: boolean; rows: CatchallRowView[] }): string {
+  const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
+  const rows = opts.rows
+    .map((r) => {
+      const here = r.app === opts.app;
+      const to = r.app === null ? "" : here ? "this app" : r.app;
+      const pill = r.app === null ? "" : `<span class="dp-pill dp-pill-${r.live ? "live" : "setting_up"}">${r.live ? "Live" : "Setting up"}</span>`;
+      const button = here
+        ? `<button type="button" class="dp-link" data-ca="remove" data-zone="${e(r.zone)}">Remove</button>`
+        : opts.eligible
+          ? `<button type="button" class="dp-link" data-ca="set" data-zone="${e(r.zone)}">${r.app === null ? "Send here" : "Send here instead"}</button>`
+          : "";
+      return `<div class="dp-head ca-row"><span class="dp-host">*.${e(r.zone)}</span>${to ? `<span class="dp-muted">→ ${e(to)}</span>` : ""}${pill}${button}${!r.live && r.problem && r.app !== null ? `<div class="dp-err">${e(r.problem)}</div>` : ""}</div>`;
+    })
+    .join("");
+  return `<div class="domain-panel catchall-panel" data-dp-bound="1" data-company="${e(opts.companyId)}" data-app="${e(opts.app)}">${rows}<div class="dp-err ca-msg"></div></div>`;
+}
+
 export const DOMAIN_PANEL_CSS = `
     .domain-panel { font-size: 14px; line-height: 1.5; }
     .domain-panel .dp-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 4px; }
@@ -111,6 +141,8 @@ export const DOMAIN_PANEL_CSS = `
     .domain-panel .dp-ticks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
     .domain-panel .dp-ticks label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; overflow-wrap: anywhere; }
     .wildcard-panel .wc-one { margin-bottom: 12px; }
+    .catchall-panel .ca-row { margin-bottom: 6px; }
+    .catchall-panel .ca-row .dp-err { flex-basis: 100%; margin-top: 0; }
 `;
 
 /** Browser script: renderDomainPanel(state) and its wiring. Plain ES5 inside
@@ -716,6 +748,26 @@ export const DOMAIN_PANEL_SCRIPT = `
     paintWildcard(w);
     refreshWildcards(w, false);
   }
+
+  // --- The catch-all: every subdomain of a domain bought here to one app ---
+  function bindCatchall(el) {
+    el.setAttribute('data-ca-bound', '1');
+    el.addEventListener('click', function(ev) {
+      var t = ev.target.closest ? ev.target.closest('[data-ca]') : null;
+      if (!t || !el.contains(t) || t.disabled) return;
+      var what = t.getAttribute('data-ca'), zone = t.getAttribute('data-zone') || '';
+      var url = '/api/company/' + encodeURIComponent(el.getAttribute('data-company') || '') + '/catchall/' + encodeURIComponent(zone);
+      if (what === 'remove' && !confirm('Stop sending every subdomain of ' + zone + ' here? Addresses given to an app keep working.')) return;
+      t.disabled = true;
+      var msg = el.querySelector('.ca-msg');
+      req(what === 'remove' ? 'DELETE' : 'POST', url, what === 'remove' ? null : { app: el.getAttribute('data-app') || 'site' }).then(function(data) {
+        if (data && data.error) { t.disabled = false; if (msg) msg.textContent = data.error; return; }
+        location.reload();
+      }, function() { t.disabled = false; if (msg) msg.textContent = 'Something went wrong. Please try again.'; });
+    });
+  }
+  var cas = document.querySelectorAll ? document.querySelectorAll('.catchall-panel:not([data-ca-bound])') : [];
+  for (var ci = 0; ci < cas.length; ci++) bindCatchall(cas[ci]);
 
   window.renderDomainPanel = renderDomainPanel;
   window.renderWildcardPanel = renderWildcardPanel;

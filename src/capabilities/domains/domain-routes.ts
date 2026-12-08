@@ -10,6 +10,7 @@
 //   POST   /api/company/:id/domains/:app/setup          {domain, bare, www, preview, email, wildcard}
 //          (what the founder ticked, each on its own) -> {zone, errors}
 //   GET    /api/company/:id/wildcard/:zone[?force=1]    "*" of a zone (DELETE: stop using it)
+//   POST   /api/company/:id/catchall/:zone              {app}: every subdomain to that app (DELETE: stop)
 //   GET    /api/domains/cloudflare/start?company=&app=&env=[&zone=]
 //          (zone: start from "*" of that zone when the app has no address there)
 //   GET    /api/domains/cloudflare/callback
@@ -47,6 +48,7 @@ import {
   type DomainRow,
 } from "./domain-setup";
 import { guideText } from "./domain-guide";
+import { companyCatchallZones, companyCatchalls, removeCatchall, setCatchall } from "./domain-catchall";
 import { removeAppDomain } from "./domains";
 import { addWildcard, companyWildcards, getWildcard, removeWildcard, wildcardName, wildcardStatus } from "./domain-wildcard";
 import {
@@ -77,6 +79,7 @@ type Auth = ReturnType<typeof createAuth>;
 const OWNER_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/(production|preview)(?:\/(status|connect|bare|share))?$/;
 const SETUP_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/setup$/;
 const WILDCARD_RE = /^\/api\/company\/([^/]+)\/wildcard\/([a-z0-9.-]{3,253})$/;
+const CATCHALL_RE = /^\/api\/company\/([^/]+)\/catchall\/([a-z0-9.-]{3,253})$/;
 
 /** The routes above (the domain page's), or null for any other path. */
 export async function handleDomainRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
@@ -84,6 +87,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   if (p.startsWith("/domain-steps/")) return sharePage(request, env, url);
   if (p.startsWith("/api/domains/cloudflare/")) return cloudflareRoutes(request, env, url, auth);
   if (SETUP_RE.test(p) || WILDCARD_RE.test(p)) return setupRoutes(request, env, url, auth);
+  if (CATCHALL_RE.test(p)) return catchallRoutes(request, env, url, auth);
   const m = p.match(OWNER_RE);
   if (!m) return null;
 
@@ -163,6 +167,29 @@ async function appExists(env: Env, companyId: string, app: string): Promise<bool
     .then((r) => r.json())
     .catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
   return (list.apps || []).some((a) => a.name === app);
+}
+
+/** POST/DELETE .../catchall/:zone (owners and admins): the catch-all of a
+ *  domain bought or moved here (domain-catchall.ts). */
+async function catchallRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return json({ error: "Unauthorized" }, 401);
+  const m = url.pathname.match(CATCHALL_RE)!;
+  const company = await companyWithRole<Company & Record<string, unknown>>(env.DB, m[1], session.user.id, "admin");
+  if (!company) return json({ error: "Not found" }, 404);
+  if (request.method === "DELETE") {
+    const r = await removeCatchall(env, company.id, m[2]);
+    return r.ok ? json({ removed: r.zone }) : json({ error: r.error }, r.status);
+  }
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+  const plan = await getPlan(env, company.user_id);
+  if (!canOwnDomain(plan, company)) return json({ error: "Your own domain is available for active companies on the Company plan." }, 403);
+  const b = await request.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+  const app = cleanAppName(String(b.app ?? ""));
+  if (!app) return json({ error: "Unknown app name." }, 400);
+  if (!(await appExists(env, company.id, app))) return json({ error: `There is no app called ${app}.` }, 404);
+  const r = await setCatchall(env, company.id, m[2], app, { actor: session.user.id });
+  return r.ok ? json({ zone: r.zone, app: r.app, live: r.live, ...(r.problem ? { problem: r.problem } : {}) }) : json({ error: r.error }, r.status);
 }
 
 /** POST .../domains/:app/setup and GET/DELETE .../wildcard/:zone (the owner). */
@@ -312,6 +339,12 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   // "*" of the company's domains (the zones of this app's addresses first)
   const wildcards = await Promise.all((await companyWildcards(env.DB, company.id)).map((w) => wildcardStatus(env, w)));
   const zones = [...new Set([production?.zone, preview?.zone].filter((z): z is string => !!z))];
+  // Domains bought or moved here: "All subdomains" (domain-catchall.ts)
+  const catchalls = await companyCatchalls(env.DB, company.id);
+  const catchall = (await companyCatchallZones(env.DB, company.id)).map((zone) => {
+    const c = catchalls.find((x) => x.zone === zone);
+    return c ? { zone, app: c.app_name, live: c.state === "live", ...(c.error ? { problem: c.error } : {}) } : { zone, app: null, live: false };
+  });
   // Email from hello@<their domain>: on the website's page only
   let mail: string | null = null;
   let emailTick = false;
@@ -345,6 +378,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     showPreview: !!preview || (!!info?.kind && !!info.preview),
     mail,
     wildcards,
+    catchall,
     emailTick,
     // Zones of this app's addresses without "*": offered with one tick
     wildcardOffer: zones.filter((z) => !wildcards.some((w) => w.zone === z)),
