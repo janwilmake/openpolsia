@@ -18,9 +18,9 @@
 // and addresses on the platform's suppression list (outreach.ts: hard
 // bounces, complaints, Resend's suppressions; skipped and logged, as they
 // would only bounce or complain again). From the brand the user signed up
-// on (user.brand: the sender's name and {{brand}}, {{site}}), from
-// noreply@openpolsia.com like all platform mail (brand.ts), replies to a
-// person (reply_to).
+// on (user.brand: the sender's name and {{brand}}, {{site}}), from that
+// brand's noreply@ like all platform mail (noreply@firmkit.cc for Firmkit,
+// brand.ts brandMail), replies to a person (reply_to).
 //
 // The template (markdown) has placeholders and blocks:
 //   {{first_name}} {{brand}} {{site}} {{apps_domain}} {{companies}}
@@ -51,7 +51,7 @@
 //   starts the count again.
 // - sent: user_terms gets the notice's terms version as notified
 //   (terms-versions.ts).
-import { brandOf, type Brand } from "./brand";
+import { brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
 import { notEvalUser } from "./evals";
@@ -579,7 +579,7 @@ export async function sendNotice(
       .first();
     if (!claimed) continue;
     const payload = {
-      from: `${r.brand.name} <noreply@openpolsia.com>`,
+      from: `${r.brand.name} <${brandMail(r.brand).platformFrom}>`,
       to: [r.email],
       subject: mail.subject,
       text: mail.text,

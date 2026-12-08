@@ -794,11 +794,13 @@ const worker = {
     return new Response("Not found", { status: 404 });
   },
 
-  // Email to <slug>@openpolsia.app (Cloudflare Email Routing). Email to a
+  // Email to <slug>@openpolsia.app or <slug>@firmkit.cloud (Cloudflare Email
+  // Routing on both zones; one slug is one company on either). Email to a
   // company's own domain comes through Resend's webhook instead; both are
   // handled by handleInboundMail (inbound-mail.ts).
-  // Only <slug>@openpolsia.app is a company's (hosts.ts): mail to
-  // <slug>@openpolsia.com, if that zone still routes it here, is refused.
+  // Only <slug>@ a brand's company mail domain is a company's (hosts.ts):
+  // mail to <slug>@openpolsia.com, if that zone still routes it here, is
+  // refused.
   async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);

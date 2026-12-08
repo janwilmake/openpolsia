@@ -47,10 +47,11 @@
 //   From address is always one of the company's (resolveFrom in mail.ts):
 //   the app's own `from` address when it is on one of the company's
 //   verified own domains (any part before the @ checkLocalPart allows, e.g.
-//   receipts@acme.com) or is <slug>@openpolsia.app; any other address
-//   (none, another company's, one on a shared domain, Resend's
-//   onboarding@resend.dev) is replaced by the company's default address
-//   (<slug>@openpolsia.app for every brand, or its default own domain) and
+//   receipts@acme.com) or is one of its brand addresses (<slug>@openpolsia.app,
+//   <slug>@firmkit.cloud); any other address (none, another company's, one
+//   on a shared domain, Resend's onboarding@resend.dev) is replaced by the
+//   company's default address (its default own domain, else the address on
+//   its brand's mail domain: <slug>@firmkit.cloud for a Firmkit company) and
 //   "from" is in OpenPolsia-Rewritten. The display name is the app's.
 //   Every cap, the pause and the suppression list are the company's,
 //   whatever address it sends from; app_email logs the address used.
@@ -69,6 +70,7 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { addressKey, singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { companyBrand } from "../../platform/brand";
 import { FORWARD_KIND, forwardBounced } from "./mail-routes";
 import { COMPANY_MAIL_KIND, OUTREACH_KIND, outreachDoor, platformSuppress } from "./outreach";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -1244,9 +1246,10 @@ export class CompanyAppMail {
     // The app's own address when the company may send from it, else the
     // company's default (and "from" stays in OpenPolsia-Rewritten)
     const rows = await verifiedMailDomains(this.h.env.DB, companyId);
-    const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress) : null;
+    const brand = await companyBrand(this.h.env.DB, companyId);
+    const asked = email.fromAddress ? resolveFrom(facts.slug, rows, email.fromAddress, brand) : null;
     // (With no address asked for, resolveFrom always has the default)
-    const identity = asked && !("error" in asked) ? asked : (resolveFrom(facts.slug, rows) as { address: string; replyTo: string | null; custom: boolean });
+    const identity = asked && !("error" in asked) ? asked : (resolveFrom(facts.slug, rows, undefined, brand) as { address: string; replyTo: string | null; custom: boolean });
     const rewritten = identity.custom ? email.rewritten.filter((r) => r !== "from") : email.rewritten;
     // Mail from this address is the company's own from now on (no loops)
     if (identity.custom) await recordSentFrom(this.h.env.DB, companyId, identity.address);

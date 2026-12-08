@@ -9,7 +9,9 @@
 // the address written to, several domains per company (the cap, the
 // default), Resend's limit counted here, release of every domain, the
 // inbound catch-all, routing rules (drop, forward after confirmation, the
-// catch-all) and their caps (mail-routes.ts). Resend,
+// catch-all) and their caps (mail-routes.ts). Mail per brand: a Firmkit
+// company's From on firmkit.cloud, a Firmkit founder's on firmkit.cc, the
+// OpenPolsia fallback, inbound on both domains. Resend,
 // Cloudflare and DNS-over-HTTPS are stubbed (no network), Node's SQLite
 // stands in for D1 and for the company's SQLite, and a fake Durable Object
 // namespace records what the company receives.
@@ -37,7 +39,10 @@ import {
   VERIFY_WINDOW_MS,
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
-import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { mailIdentity, sendCompanyEmail, sendPlatformEmail, isUnverifiedDomainRefusal, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { BRANDS, brandMail } from "../src/platform/brand";
+import { companyAddress } from "../src/platform/hosts";
+import worker from "../src/worker";
 import { recordContact } from "../src/capabilities/email/outreach";
 import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
 import {
@@ -125,6 +130,8 @@ function setupDb() {
   // (0044 adds a column to the secret links of 0041)
   db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
+  // user.brand and company.brand (NULL: OpenPolsia)
+  db.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
   const add = (id: string, user: string, slug: string, status: string, active = 1) => {
     db.prepare(`INSERT OR IGNORE INTO "user" (id, email, name) VALUES (?, ?, ?)`).run(user, `${user}@founder.example`, `Founder ${user}`);
     db.prepare(`INSERT OR REPLACE INTO user_billing (user_id, subscription_status) VALUES (?, ?)`).run(user, status);
@@ -158,6 +165,8 @@ let resendList: any[] = [];
 let resendDeleteFails = false;
 /** Cloudflare: existing records by name */
 let cfRecords: Record<string, any[]> = {};
+/** Resend: POST /emails answers this instead of sending, when it returns something */
+let resendSend: (body: any) => { status: number; json: any } | null = () => null;
 
 const NS = [{ name: "acme.com", type: 2, data: "ada.ns.cloudflare.com." }, { name: "acme.com", type: 2, data: "bob.ns.cloudflare.com." }];
 
@@ -195,7 +204,10 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     if (/^\/domains\/[^/]+\/verify$/.test(url.pathname)) return json({ object: "domain", id: "x" });
     if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") return resendDomain ? json(resendDomain) : json({ name: "not_found" }, 404);
     if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") return resendDeleteFails ? json({ name: "application_error" }, 500) : json({ deleted: true });
-    if (url.pathname === "/emails" && method === "POST") return json({ id: "sent-" + calls.length });
+    if (url.pathname === "/emails" && method === "POST") {
+      const refused = resendSend(body);
+      return refused ? json(refused.json, refused.status) : json({ id: "sent-" + calls.length });
+    }
     if (url.pathname.startsWith("/emails/receiving/")) return receivedEmail ? json(receivedEmail) : json({}, 404);
   }
   if (url.hostname === "dash.cloudflare.com") {
@@ -224,6 +236,7 @@ function reset() {
   resendList = [];
   resendDeleteFails = false;
   cfRecords = {};
+  resendSend = () => null;
   resendCreate = (body) => ({
     status: 200,
     json: {
@@ -709,6 +722,9 @@ await test("domain page section: upsell, form, steps with Connect with Cloudflar
   const base = { companyId: "c1", slug: "acme", eligible: true, inactive: false, cloudflare: true, suggest: "acme.com", view: null, result: null };
   assert.match(mailPanelHTML({ ...base, eligible: false }), /comes with the Company plan\. <a href="\/pricing"/);
   assert.match(mailPanelHTML({ ...base, eligible: false, inactive: true }), /works once this company is active/);
+  // The address it emails from without the domain: the company's brand's
+  assert.match(mailPanelHTML(base), /instead of acme@openpolsia\.app\./);
+  assert.match(mailPanelHTML({ ...base, address: "acme@firmkit.cloud" }), /instead of acme@firmkit\.cloud\./);
   const form = mailPanelHTML(base);
   assert.match(form, /value="acme\.com"/);
   assert.match(form, /instead of acme@openpolsia\.app/);
@@ -1251,7 +1267,13 @@ await test("resolveFrom: the default without from; any part on a verified own do
   assert.deepEqual(resolveFrom("acme", rows, "acme@openpolsia.app"), { address: "acme@openpolsia.app", replyTo: null, custom: true });
   const err = (from: string, r = rows) => (resolveFrom("acme", r, from) as any).error as string;
   assert.match(err("other@openpolsia.app"), /sends only from acme@openpolsia\.app/);
-  assert.match(err("acme@firmkit.cloud"), /sends only from/);
+  assert.deepEqual(resolveFrom("acme", rows, "acme@firmkit.cloud"), { address: "acme@firmkit.cloud", replyTo: null, custom: true }, "every brand's address of the company");
+  assert.match(err("other@firmkit.cloud"), /On firmkit\.cloud the company sends only from acme@firmkit\.cloud/, "its address on that domain");
+  // A Firmkit company: its default and Reply-To on firmkit.cloud; its openpolsia.app address still its own
+  assert.deepEqual(resolveFrom("acme", [], undefined, BRANDS.firmkit), { address: "acme@firmkit.cloud", replyTo: null, custom: false });
+  assert.deepEqual(resolveFrom("acme", rows, "sales@acme.io", BRANDS.firmkit), { address: "sales@acme.io", replyTo: "acme@firmkit.cloud", custom: true });
+  assert.deepEqual(resolveFrom("acme", [], "acme@openpolsia.app", BRANDS.firmkit), { address: "acme@openpolsia.app", replyTo: null, custom: true });
+  assert.match((resolveFrom("acme", [], "x@firmkit.cloud", BRANDS.firmkit) as any).error, /sends only from acme@firmkit\.cloud/);
   assert.match(err("noreply@openpolsia.com"), /sends only from/);
   assert.match(err("x@sub.openpolsia.app"), /sends only from/);
   assert.match(err("hi@beta.io"), /isn't a verified email domain of this company \(verified: acme\.com, acme\.io\)/);
@@ -1364,18 +1386,19 @@ await test("several domains: up to the cap (failed ones don't count, the var cha
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE domain = 'delta.org'`).get() as any).n, 1);
 });
 
-await test("Resend's domain limit: counted here (companies, queued deletes, the platform's 2); 80% alerts the owner; at the limit Resend isn't asked", async () => {
+await test("Resend's domain limit: counted here (companies, queued deletes, the brands' 4); 80% alerts the owner; at the limit Resend isn't asked", async () => {
   reset();
   zone("gamma.org");
   zone("beta.io");
   const db = setupDb();
-  const { env } = envFor(db, { RESEND_DOMAIN_LIMIT: "4" });
+  const { env } = envFor(db, { RESEND_DOMAIN_LIMIT: "7" });
   const owner = () => sent("/emails").filter((c) => (c.body.to || []).includes("owner@platform.example")).map((c) => c.body.subject);
-  assert.deepEqual(await resendDomainUse(env), { used: 2, limit: 4, warnAt: 4, companies: 0, verified: 0, orphans: 0 });
+  // openpolsia.com, openpolsia.app, firmkit.cc and firmkit.cloud
+  assert.deepEqual(await resendDomainUse(env), { used: 4, limit: 7, warnAt: 6, companies: 0, verified: 0, orphans: 0 });
   assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
-  assert.deepEqual(owner(), [], "3 of 4: below 80%");
-  db.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES ('old', 'old.example', '2026-12-01')`).run();
-  // 3 + the orphan = 4 of 4: at the limit
+  assert.deepEqual(owner(), [], "5 of 7: below 80%");
+  db.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES ('old', 'old.example', '2026-12-01'), ('old2', 'old2.example', '2026-12-01')`).run();
+  // 5 + the orphans = 7 of 7: at the limit
   calls = [];
   const r = await createMailDomain(env, "c2", { domain: "beta.io" });
   assert.deepEqual(r, { ok: false, error: UNAVAILABLE, status: 503 });
@@ -1385,10 +1408,10 @@ await test("Resend's domain limit: counted here (companies, queued deletes, the 
   // Near it: the 80% alert once a domain is made
   db.prepare(`DELETE FROM mail_domain_orphan`).run();
   calls = [];
-  assert.ok((await createMailDomain(envFor(db, { RESEND_DOMAIN_LIMIT: "5" }).env, "c2", { domain: "beta.io" })).ok);
-  assert.deepEqual(owner(), ["⚠️ Resend domains at 80%"]);
-  const count = await mailDomainCount(env);
-  assert.deepEqual([count.used, count.limit, count.warn], [4, 4, true]);
+  assert.ok((await createMailDomain(env, "c2", { domain: "beta.io" })).ok);
+  assert.deepEqual(owner(), ["⚠️ Resend domains at 80%"], "6 of 7");
+  const count = await mailDomainCount(envFor(db, { RESEND_DOMAIN_LIMIT: "6" }).env);
+  assert.deepEqual([count.used, count.limit, count.warn], [6, 6, true]);
 });
 
 await test("release: plan ended or company deleted takes every domain of the company, with its rules and forward addresses", async () => {
@@ -1685,6 +1708,186 @@ await test("the rules cap is checked before a confirmation email goes out", asyn
   assert.match((r as any).error, /has 50 rules/);
   assert.equal(outgoing().length, 0, "no confirmation email");
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_forward_dest`).get() as any).n, 0);
+});
+
+// --- Mail per brand (brand.ts brandMail): a Firmkit founder's mail from
+// firmkit.cc, a Firmkit company's from firmkit.cloud; both receive ---
+
+/** c2 (beta) is a Firmkit company of a Firmkit founder */
+function firmkitDb() {
+  const db = setupDb();
+  db.prepare(`UPDATE "user" SET brand = 'firmkit' WHERE id = 'u2'`).run();
+  db.prepare(`UPDATE company SET brand = 'firmkit' WHERE id = 'c2'`).run();
+  return db;
+}
+const unverified = (domain: string) => ({ status: 403, json: { statusCode: 403, name: "validation_error", message: `The ${domain} domain is not verified. Please, add and verify your domain on https://resend.com/domains` } });
+/** Resend refuses every From on these domains as not verified */
+const refuseDomains = (...domains: string[]) => (body: any) => {
+  const d = domains.find((x) => String(body?.from || "").endsWith(`@${x}>`));
+  return d ? unverified(d) : null;
+};
+/** console.log lines while fn runs */
+async function logged(fn: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    await fn();
+  } finally {
+    console.log = log;
+  }
+  return lines;
+}
+
+await test("brandMail: one place for the sending domains; the company address per brand", () => {
+  assert.deepEqual(brandMail(BRANDS.openpolsia), { platformFrom: "noreply@openpolsia.com", companyMailDomain: "openpolsia.app" });
+  assert.deepEqual(brandMail(BRANDS.firmkit), { platformFrom: "noreply@firmkit.cc", companyMailDomain: "firmkit.cloud" });
+  assert.equal(companyAddress("beta"), "beta@openpolsia.app");
+  assert.equal(companyAddress("beta", BRANDS.firmkit), "beta@firmkit.cloud");
+  assert.deepEqual(mailIdentity("beta", null, BRANDS.firmkit), { address: "beta@firmkit.cloud", replyTo: null });
+  assert.deepEqual(mailIdentity("beta", { domain: "beta.io", local_part: "hi", status: "verified", receiving: 0 }, BRANDS.firmkit), { address: "hi@beta.io", replyTo: "beta@firmkit.cloud" }, "the own domain is unchanged");
+  assert.ok(isUnverifiedDomainRefusal(403, JSON.stringify(unverified("firmkit.cloud").json)));
+  assert.ok(!isUnverifiedDomainRefusal(403, '{"name":"validation_error","message":"API key is invalid"}'));
+  assert.ok(!isUnverifiedDomainRefusal(500, "domain is not verified"));
+});
+
+await test("company mail: a Firmkit company sends from <slug>@firmkit.cloud; an OpenPolsia company's request is byte for byte as before", async () => {
+  reset();
+  const db = firmkitDb();
+  const { env } = envFor(db);
+  const c = companySql();
+  const beta = { sql: c.sql, resendApiKey: "re_test", companySlug: "beta", companyName: "Beta", db: env.DB, companyId: "c2" };
+  assert.ok("sent" in (await sendCompanyEmail(beta, { to: "a@customer.example", subject: "Hi", body: "Hello" })));
+  let mail = sent("/emails")[0].body;
+  assert.equal(mail.from, "Beta <beta@firmkit.cloud>");
+  assert.equal(mail.reply_to, undefined);
+  // Its own domain without receiving: Reply-To is the firmkit.cloud address
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd', 'hi', 'verified', 0, '2026-11-01')`).run();
+  calls = [];
+  await sendCompanyEmail(beta, { to: "b@customer.example", subject: "Hi", body: "Hello" });
+  mail = sent("/emails")[0].body;
+  assert.equal(mail.from, "Beta <hi@beta.io>");
+  assert.equal(mail.reply_to, "beta@firmkit.cloud");
+  assert.deepEqual((c.db.prepare(`SELECT from_addr FROM email ORDER BY to_addr`).all() as any[]).map((r) => r.from_addr), ["beta@firmkit.cloud", "hi@beta.io"]);
+  // OpenPolsia (c1, brand NULL): exactly the request it always was
+  calls = [];
+  const acme = { sql: companySql().sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: env.DB, companyId: "c1" };
+  await sendCompanyEmail(acme, { to: "a@customer.example", subject: "Hi", body: "Hello" }, { idempotencyKey: "k-1" });
+  assert.equal(sent("/emails").length, 1);
+  assert.equal(JSON.stringify(sent("/emails")[0].body), '{"from":"Acme <acme@openpolsia.app>","to":["a@customer.example"],"subject":"Hi","text":"Hello","tags":[{"name":"op_company","value":"c1"},{"name":"op_kind","value":"mail"}]}');
+  assert.deepEqual(sent("/emails")[0].headers, { Authorization: "Bearer re_test", "Content-Type": "application/json", "Idempotency-Key": "k-1" });
+});
+
+await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmkit.cc>, in Firmkit with firmkit.cc links; OpenPolsia's byte for byte as before", async () => {
+  reset();
+  const text = "Hi,\n\nYour page: https://openpolsia.com/dashboard/c2/domain. The AI emails from beta@openpolsia.app, your site is beta.openpolsia.app.\n\nOpenPolsia";
+  assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "OpenPolsia: done", text, brand: BRANDS.firmkit }, "key-1"), true);
+  let mail = sent("/emails")[0];
+  assert.equal(mail.body.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(mail.body.subject, "Firmkit: done");
+  assert.equal(mail.body.text, "Hi,\n\nYour page: https://firmkit.cc/dashboard/c2/domain. The AI emails from beta@firmkit.cloud, your site is beta.firmkit.cloud.\n\nFirmkit");
+  assert.equal(mail.headers["Idempotency-Key"], "key-1");
+  // OpenPolsia: unchanged
+  calls = [];
+  assert.equal(await sendPlatformEmail("re_test", { to: "u1@founder.example", subject: "OpenPolsia: done", text }, "key-2"), true);
+  mail = sent("/emails")[0];
+  assert.equal(JSON.stringify(mail.body), JSON.stringify({ from: "OpenPolsia <noreply@openpolsia.com>", to: ["u1@founder.example"], subject: "OpenPolsia: done", text }));
+  assert.deepEqual(mail.headers, { Authorization: "Bearer re_test", "Content-Type": "application/json", "Idempotency-Key": "key-2" });
+  // Through a real flow: the email domain that never verified, for the Firmkit company
+  reset();
+  const db = firmkitDb();
+  const { env } = envFor(db);
+  record("beta.io", 2, "ns1.example-dns.net.");
+  assert.ok((await createMailDomain(env, "c2", { domain: "beta.io" })).ok);
+  resendDomain = { id: "rd-beta.io", name: "beta.io", status: "pending", capabilities: { receiving: "enabled" }, records: resendRecords(true, "pending") };
+  calls = [];
+  await checkMailDomain(env, (await getMailDomain(env.DB, "c2"))!, Date.now() + VERIFY_WINDOW_MS + 60_000);
+  const fail = sent("/emails").filter((c) => c.method === "POST");
+  assert.equal(fail.length, 1);
+  assert.equal(fail[0].body.from, "Firmkit <noreply@firmkit.cc>");
+  assert.equal(fail[0].body.to[0], "u2@founder.example");
+  assert.match(fail[0].body.text, /keeps emailing from beta@firmkit\.cloud\./);
+  assert.match(fail[0].body.text, /https:\/\/firmkit\.cc\/dashboard\/c2\/domain/);
+  assert.doesNotMatch(fail[0].body.text, /Open ?Polsia|openpolsia\./);
+});
+
+await test("a Firmkit domain Resend refuses as not verified: sent once more from OpenPolsia's address (logged); nothing else is retried", async () => {
+  reset();
+  const db = firmkitDb();
+  const { env } = envFor(db);
+  resendSend = refuseDomains("firmkit.cloud", "firmkit.cc");
+  const c = companySql();
+  const beta = { sql: c.sql, resendApiKey: "re_test", companySlug: "beta", companyName: "Beta", db: env.DB, companyId: "c2" };
+  let out: any;
+  const lines = await logged(async () => {
+    out = await sendCompanyEmail(beta, { to: "a@customer.example", subject: "Hi", body: "Hello" }, { idempotencyKey: "card-1" });
+  });
+  assert.ok("sent" in out, JSON.stringify(out));
+  const tries = sent("/emails");
+  assert.deepEqual(tries.map((t) => t.body.from), ["Beta <beta@firmkit.cloud>", "Beta <beta@openpolsia.app>"]);
+  assert.deepEqual(tries.map((t) => t.headers["Idempotency-Key"]), ["card-1", "card-1:openpolsia"]);
+  assert.equal(tries[1].body.reply_to, undefined, "openpolsia.app receives itself");
+  assert.equal((c.db.prepare(`SELECT from_addr FROM email`).get() as any).from_addr, "beta@openpolsia.app", "the address it really went from");
+  assert.deepEqual(lines, ["company email: firmkit.cloud not verified at Resend, sent from openpolsia.app"]);
+  // Platform mail the same way
+  calls = [];
+  const plines = await logged(async () => {
+    assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "S", text: "T", brand: BRANDS.firmkit }, "p-1"), true);
+  });
+  assert.deepEqual(sent("/emails").map((t) => [t.body.from, t.headers["Idempotency-Key"]]), [["Firmkit <noreply@firmkit.cc>", "p-1"], ["Firmkit <noreply@openpolsia.com>", "p-1:openpolsia"]]);
+  assert.deepEqual(plines, ["platform email: firmkit.cc not verified at Resend, sent from noreply@openpolsia.com"]);
+  // Another refusal (a bad key): no second try, the place given back
+  resendSend = () => ({ status: 403, json: { name: "validation_error", message: "API key is invalid" } });
+  calls = [];
+  out = await sendCompanyEmail(beta, { to: "b@customer.example", subject: "Hi", body: "Hello" });
+  assert.ok("error" in out && /API key is invalid/.test(out.details));
+  assert.equal(sent("/emails").length, 1);
+  calls = [];
+  assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "S", text: "T", brand: BRANDS.firmkit }), false);
+  assert.equal(sent("/emails").length, 1);
+  // OpenPolsia's own domain refused: nothing to fall back to
+  resendSend = refuseDomains("openpolsia.app", "openpolsia.com");
+  calls = [];
+  out = await sendCompanyEmail({ ...beta, companySlug: "acme", companyId: "c1" }, { to: "c@customer.example", subject: "Hi", body: "Hello" });
+  assert.ok("error" in out);
+  assert.equal(sent("/emails").length, 1);
+  // A Firmkit company's own domain refused: not retried from another address
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c2', 'beta.io', 'rd', 'hi', 'verified', 1, '2026-11-01')`).run();
+  resendSend = refuseDomains("beta.io");
+  calls = [];
+  out = await sendCompanyEmail(beta, { to: "a@customer.example", subject: "Again", body: "Hello" });
+  assert.ok("error" in out && /not verified/.test(out.details), JSON.stringify(out));
+  assert.equal(sent("/emails").length, 1, "a known address (no outreach): refused once, not retried");
+});
+
+await test("inbound (worker email()): <slug>@openpolsia.app and <slug>@firmkit.cloud reach the same company, never another; mail from either is ours", async () => {
+  reset();
+  const db = firmkitDb();
+  const { env, doCalls } = envFor(db);
+  const deliver = async (to: string, from = "buyer@shop.example") => {
+    const m: any = cfMessage([`From: ${from}`, `To: ${to}`, "Subject: Hello"], from);
+    m.to = to;
+    m.rejected = "";
+    m.setReject = (r: string) => (m.rejected = r);
+    doCalls.length = 0;
+    await worker.email(m, env, undefined as any);
+    return { rejected: m.rejected as string, stored: doCalls.filter((c) => c.path === "/emails") };
+  };
+  for (const [to, company] of [["acme@openpolsia.app", "c1"], ["ACME@Firmkit.Cloud", "c1"], ["beta@firmkit.cloud", "c2"], ["beta@openpolsia.app", "c2"]]) {
+    const r = await deliver(to);
+    assert.equal(r.rejected, "", to);
+    assert.deepEqual(r.stored.map((s) => [s.company, s.body.to_addr, s.body.needs_reply]), [[company, to, true]], to);
+  }
+  for (const to of ["acme@firmkit.cc", "acme@x.firmkit.cloud", "acme@firmkit.cloud.evil.com", "nobody@firmkit.cloud", "@firmkit.cloud"]) {
+    const r = await deliver(to);
+    assert.equal(r.rejected, "Unknown recipient", to);
+    assert.equal(r.stored.length, 0, to);
+  }
+  // From the company's own address on either domain (a loop): stored, never waits for a reply
+  for (const from of ["beta@openpolsia.app", "beta@firmkit.cloud"]) {
+    const r = await deliver("beta@firmkit.cloud", from);
+    assert.equal(r.stored[0].body.needs_reply, false, from);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

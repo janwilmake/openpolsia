@@ -288,7 +288,7 @@ await test("send in batches: from the user's brand, reply to a person, tags, one
   assert.equal(resend.length, 2);
   const first = resend[0];
   assert.equal(first.key, "notice:terms-2027-02:u1");
-  assert.equal(first.body.from, "Firmkit <noreply@openpolsia.com>");
+  assert.equal(first.body.from, "Firmkit <noreply@firmkit.cc>");
   assert.deepEqual(first.body.to, ["ann@example.com"]);
   assert.equal(first.body.reply_to, "jan@firmkit.cc");
   assert.deepEqual(first.body.tags, [{ name: "op_kind", value: "notice" }, { name: "op_notice", value: "terms-2027-02" }]);

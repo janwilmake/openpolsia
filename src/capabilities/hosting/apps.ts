@@ -1406,7 +1406,7 @@ export class CompanyApps {
       const companyId = await this.o.companyId();
       const row = await this.o.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
       const rows = await verifiedMailDomains(this.o.env.DB, companyId);
-      if (row?.slug) from = mailIdentity(row.slug, rows[0] || null).address;
+      if (row?.slug) from = mailIdentity(row.slug, rows[0] || null, await companyBrand(this.o.env.DB, companyId)).address;
       fromDomains = rows.map((r) => r.domain);
     } catch {}
     return {

@@ -4,6 +4,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
+import { companyBrand } from "../../platform/brand";
 
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
@@ -38,7 +39,7 @@ export function mailTools(ctx: ToolContext) {
         const recipient = singleAddress(to);
         const bucket = Math.floor(Date.now() / DUPLICATE_MS);
         // (From the same address: the one it would go out from)
-        const fromAsked = resolveFrom(ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), from);
+        const fromAsked = resolveFrom(ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), from, await companyBrand(ctx.db, ctx.companyId));
         const fromAddr = "address" in fromAsked ? fromAsked.address : "";
         const dup = recipient && fromAddr
           ? ([...sql.exec(
@@ -237,8 +238,9 @@ export function mailTools(ctx: ToolContext) {
         // The address it will go out from (as approving it decides)
         const original = [...sql.exec("SELECT to_addr FROM email WHERE id = ?", emailId)][0] as { to_addr?: string } | undefined;
         const rows = await verifiedMailDomains(ctx.db, ctx.companyId);
-        const asked = resolveFrom(ctx.companySlug, rows, replyFromFor(original?.to_addr));
-        const from = "error" in asked ? resolveFrom(ctx.companySlug, rows) : asked;
+        const brand = await companyBrand(ctx.db, ctx.companyId);
+        const asked = resolveFrom(ctx.companySlug, rows, replyFromFor(original?.to_addr), brand);
+        const from = "error" in asked ? resolveFrom(ctx.companySlug, rows, undefined, brand) : asked;
         return { ...out, ...("address" in from ? { from: from.address } : {}) };
       }
     }),

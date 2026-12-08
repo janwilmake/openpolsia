@@ -6907,6 +6907,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.doesNotMatch(tools, /Open ?Polsia/, "the tools in Firmkit");
   assert.match(tools, /firmkit\.cloud/);
   assert.match(tools, /openpolsia\.json/, "internal names stay");
+  assert.doesNotMatch(tools, /@openpolsia\.app/);
   const skills = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 3, method: "skills/list", params: {} })).json()) as any;
   assert.ok(skills.result.skills.length > 0);
   for (const entry of skills.result.skills) {
@@ -6926,6 +6927,11 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(who.company.id, "f1");
   assert.equal(who.addresses.website, "https://kitco.firmkit.cloud");
   assert.equal(who.addresses.dashboard, undefined, "no dashboard link: it is gone");
+  // Its email on firmkit.cloud: whoami, and sendMail's From (dry run: stored as sent)
+  assert.equal(who.addresses.email, "kitco@firmkit.cloud");
+  const mailed = await toolOn(FK, token, "sendMail", { to: "kit.customer@example.com", subject: "Hi", body: "Hello" });
+  assert.equal(mailed.isError, false, mailed.text);
+  assert.equal(([...companies.f1.sql.exec("SELECT from_addr FROM email WHERE to_addr = 'kit.customer@example.com'")] as any[])[0].from_addr, "kitco@firmkit.cloud");
   companies.f1.write("apps/site/index.html", "<h1>Kit</h1>");
   const dep = await toolOn(FK, token, "deployApp", { name: "site" });
   assert.equal(dep.isError, false, dep.text);
@@ -6937,7 +6943,9 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   const opInit = (await initSession(op.access_token)).body;
   assert.deepEqual({ name: opInit.result.serverInfo.name, title: opInit.result.serverInfo.title }, { name: "openpolsia", title: "OpenPolsia" });
   assert.match(opInit.result.instructions, /^OpenPolsia/);
-  assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
+  const opWho = toolJson(await callTool(op.access_token, "whoami"));
+  assert.equal(opWho.addresses.website, "https://oldco.openpolsia.app");
+  assert.equal(opWho.addresses.email, "oldco@openpolsia.app");
 });
 
 await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview, shareLinks), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
@@ -6945,7 +6953,7 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f2");
   assert.equal(who.addresses.website, "https://oldco.firmkit.cloud");
-  assert.equal(who.addresses.email, "oldco@openpolsia.app", "mail is on openpolsia.app for every brand for now");
+  assert.equal(who.addresses.email, "oldco@openpolsia.app", "an OpenPolsia company's mail stays on openpolsia.app, whatever the connection");
   assert.equal(who.addresses.dashboard, undefined);
   companies.f2.write("apps/site/index.html", "<h1>Old</h1>");
   const dep = await toolOn(FK, token, "deployApp", { name: "site" });

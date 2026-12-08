@@ -51,7 +51,7 @@ import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailId
 import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, NEWSLETTER_KIND, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
 import { reserveDailyAmount, releaseDailyAmount, reserveDailyLimit, capDay } from "../../platform/caps";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
-import { appsBrandOf, brandOf, DEFAULT_BRAND, type Brand } from "../../platform/brand";
+import { appsBrandOf, brandOf, companyBrand, DEFAULT_BRAND, type Brand } from "../../platform/brand";
 import { wrapUntrusted, tagSiteLinks, createCard, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
 
 /** The host an app's handleSignup posts a newsletter sign-up to; only
@@ -929,7 +929,7 @@ export class CompanyList {
     const r = await this.renderFor(n, f, f.postal, f.founderEmail);
     if (!(await this.h.evalCompany?.().catch(() => false))) {
       const companyId = await this.h.companyId();
-      const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId));
+      const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId));
       const sent = await resendSend(this.h.env.RESEND_API_KEY, {
         from: `"${f.name}" <${identity.address}>`,
         to: [f.founderEmail],
@@ -1266,7 +1266,7 @@ export class CompanyList {
         await giveBack(picked.length);
         return this.later(id, again, null);
       }
-      const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId));
+      const identity = mailIdentity(f.slug, await verifiedMailDomain(this.h.env.DB, companyId), await companyBrand(this.h.env.DB, companyId));
       const emails: Record<string, unknown>[] = [];
       for (const r of picked) {
         const out = await this.renderFor(n, f, postal, r.email);

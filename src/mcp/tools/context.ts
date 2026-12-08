@@ -8,6 +8,8 @@ import { fileTrashHandler } from "../../capabilities/files/files";
 import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
 import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
 import type { SiteRef } from "../../platform/cards";
+import { companyAddress } from "../../platform/hosts";
+import { companyBrand } from "../../platform/brand";
 
 export interface ToolContext {
   sql: any;
@@ -83,6 +85,9 @@ export const siteOf = (ctx: ToolContext): SiteRef => ({ slug: ctx.companySlug, d
 /** The apps domain of the company's brand (openpolsia.app or
  *  firmkit.cloud, read by the DO with the own domains): its addresses */
 export const sitesDomainOf = (ctx: ToolContext): string | undefined => ctx.apps?.sitesDomain();
+/** The company's email address: on its own domain once verified, else on
+ *  its brand's mail domain (<slug>@openpolsia.app, <slug>@firmkit.cloud) */
+export const mailAddressOf = async (ctx: ToolContext): Promise<string> => ctx.mailFrom || companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
 
 /** Text from anywhere on one line: no line breaks or control characters, capped. */
 export function oneLine(v: unknown, max: number): string {

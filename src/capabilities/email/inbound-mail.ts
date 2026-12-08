@@ -1,6 +1,7 @@
 // Inbound email for a company, from two places, handled the same way:
-// - Cloudflare Email Routing: <slug>@openpolsia.app (worker.ts email(),
-//   fromCloudflare);
+// - Cloudflare Email Routing: <slug>@openpolsia.app and <slug>@firmkit.cloud
+//   (every brand's company address, the same company for one slug;
+//   worker.ts email(), fromCloudflare);
 // - Resend: any address at a company's own domain, once that domain is
 //   verified and receiving (mail-domain.ts), through the webhook
 //   POST /webhooks/resend-inbound (handleResendInbound).
@@ -31,9 +32,9 @@
 //    (routine-triggers.ts: the email id and a customer's address, never
 //    the subject or body).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
-//    addresses: <slug>@openpolsia.app and the default address of each of
-//    its own domains) starts
-//    no routine and never waits for a reply, so nothing can loop.
+//    addresses: <slug>@openpolsia.app, <slug>@firmkit.cloud and the
+//    default address of each of its own domains) starts no routine and
+//    never waits for a reply, so nothing can loop.
 //
 // The webhook: the Svix-style signature (svix-id, svix-timestamp,
 // svix-signature; RESEND_WEBHOOK_SECRET, whsec_...) is checked with
@@ -65,7 +66,8 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
 import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
-import { companyAddress } from "../../platform/hosts";
+import { companyAddresses } from "../../platform/hosts";
+import { companyBrand } from "../../platform/brand";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
@@ -378,15 +380,16 @@ export function htmlToText(html: string): string {
     .replace(/\n{3,}/g, "\n\n");
 }
 
-/** The company's own addresses: <slug>@openpolsia.app, the default one on
- *  each of its own domains (any state: mail from it is ours too), and every
+/** The company's own addresses: <slug>@openpolsia.app and
+ *  <slug>@firmkit.cloud (every brand's), the default one on each of its own
+ *  domains (any state: mail from it is ours too), and every
  *  other address on them it really sent from (mail_sent_from: sendMail,
  *  replies, app email, forwards). Mail from these is never answered or
  *  forwarded, so a forward or auto-reply that comes back can't loop. Only
  *  addresses it used: not the whole domain (a colleague's own mailbox on
  *  it is a person). */
 export async function ownAddresses(db: D1Database, company: Pick<Company, "id" | "slug">): Promise<string[]> {
-  const own = [companyAddress(company.slug)];
+  const own = companyAddresses(company.slug);
   const { results } = await db
     .prepare(`SELECT domain, local_part FROM mail_domain WHERE company_id = ? LIMIT 20`)
     .bind(company.id)
@@ -433,8 +436,9 @@ export async function forwardInbound(
   if (appMailOff(env) || (await breakerTripped(env.DB))) return { forwarded: false, why: "breaker" };
   if (!(await reserveDailyLimit(env.DB, `mail_forward:${company.id}`, FORWARDS_PER_DAY))) return { forwarded: false, why: "daily limit" };
   const rows = await verifiedMailDomains(env.DB, company.id);
-  let from = resolveFrom(company.slug, rows, mail.to);
-  if ("error" in from) from = resolveFrom(company.slug, rows);
+  const brand = await companyBrand(env.DB, company.id);
+  let from = resolveFrom(company.slug, rows, mail.to, brand);
+  if ("error" in from) from = resolveFrom(company.slug, rows, undefined, brand);
   if ("error" in from) return { forwarded: false, why: "no address" };
   const clean = (s: string, n: number) => s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, n);
   const name = clean(`${sender.replace("@", " at ")} via ${mail.to.slice(mail.to.lastIndexOf("@") + 1)}`, 64).replace(/["<>\\,;:@]/g, " ");

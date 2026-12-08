@@ -335,8 +335,11 @@ await test("Firmkit's domains: firmkit.cc a platform domain, firmkit.cloud an ap
   assert.equal(platformAppUrl("shop", "acme", "preview", "tok12345", "firmkit.cloud"), "https://shop--preview-tok12345--acme.firmkit.cloud");
   assert.equal(websiteAddress("acme", {}, "firmkit.cloud"), "https://acme.firmkit.cloud");
   assert.equal(websiteAddress("acme", { site: { production: "acme.example" } } as any, "firmkit.cloud"), "https://acme.example", "an active own domain first");
-  // Email stays on openpolsia.app for every brand (no firmkit.cloud sending domain yet)
-  assert.equal(slugOfCompanyAddress("acme@firmkit.cloud"), null);
+  // Email: every company receives on both brands' addresses; a Firmkit company's is on firmkit.cloud
+  assert.equal(slugOfCompanyAddress("Acme@FirmKit.cloud"), "acme");
+  for (const a of ["acme@firmkit.cc", "acme@x.firmkit.cloud", "acme@firmkit.cloud.evil.com", "@firmkit.cloud"]) assert.equal(slugOfCompanyAddress(a), null, a);
+  assert.equal(companyAddress("acme", BRANDS.firmkit), "acme@firmkit.cloud");
+  assert.deepEqual(mailIdentity("acme", null, BRANDS.firmkit), { address: "acme@firmkit.cloud", replyTo: null });
   // Brands by host; stored brands
   assert.equal(siteBrandOf("firmkit.cc")?.id, "firmkit");
   assert.equal(siteBrandOf("FIRMKIT.CC."), BRANDS.firmkit);
@@ -349,17 +352,19 @@ await test("Firmkit's domains: firmkit.cc a platform domain, firmkit.cloud an ap
   assert.equal(brandOf("toString"), DEFAULT_BRAND);
 });
 
-await test("brandText: OpenPolsia's texts unchanged; in Firmkit the name, site and apps domain, never email, fallback., repos, stripe. or internal names", () => {
+await test("brandText: OpenPolsia's texts unchanged; in Firmkit the name, site, apps domain and company addresses, never noreply@, fallback., repos, stripe. or internal names", () => {
   const text =
     "Open Polsia and OpenPolsia's site https://openpolsia.com/dashboard, (openpolsia.com). Add: connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp. " +
     "Apps: acme.openpolsia.app, <em>name</em>.openpolsia.app, shop--acme.openpolsia.app, the openpolsia.app address. " +
-    "Kept: acme@openpolsia.app, noreply@openpolsia.com, fallback.openpolsia.com, acme-repos.openpolsia.com, stripe.openpolsia.com, openpolsia.json, x-openpolsia-busy, ui://openpolsia/overview.html, __openpolsia.js, _openpolsia_backups, github.com/janwilmake/openpolsia, openpolsia.company.";
+    "Mail: acme@openpolsia.app, <slug>@openpolsia.app. " +
+    "Kept: noreply@openpolsia.com, fallback.openpolsia.com, acme-repos.openpolsia.com, stripe.openpolsia.com, openpolsia.json, x-openpolsia-busy, ui://openpolsia/overview.html, __openpolsia.js, _openpolsia_backups, github.com/janwilmake/openpolsia, openpolsia.company, a@openpolsia.application.";
   assert.equal(brandText(text, BRANDS.openpolsia), text);
   assert.equal(
     brandText(text, BRANDS.firmkit),
     "Firmkit and Firmkit's site https://firmkit.cc/dashboard, (firmkit.cc). Add: connectorName=Firmkit&connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp. " +
       "Apps: acme.firmkit.cloud, <em>name</em>.firmkit.cloud, shop--acme.firmkit.cloud, the firmkit.cloud address. " +
-      "Kept: acme@openpolsia.app, noreply@openpolsia.com, fallback.openpolsia.com, acme-repos.openpolsia.com, stripe.openpolsia.com, openpolsia.json, x-openpolsia-busy, ui://openpolsia/overview.html, __openpolsia.js, _openpolsia_backups, github.com/janwilmake/openpolsia, openpolsia.company."
+      "Mail: acme@firmkit.cloud, <slug>@firmkit.cloud. " +
+      "Kept: noreply@openpolsia.com, fallback.openpolsia.com, acme-repos.openpolsia.com, stripe.openpolsia.com, openpolsia.json, x-openpolsia-busy, ui://openpolsia/overview.html, __openpolsia.js, _openpolsia_backups, github.com/janwilmake/openpolsia, openpolsia.company, a@openpolsia.application."
   );
   // Safe inside JSON
   const v = { a: 'say "OpenPolsia"', b: ["https://openpolsia.com/mcp"], n: 1 };
@@ -417,7 +422,8 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   const pricing = await r.text();
   assert.match(pricing, /<title>Pricing — Firmkit<\/title>/);
   assert.match(pricing, /<em>name<\/em>\.firmkit\.cloud/);
-  assert.match(pricing, /<em>name<\/em>@openpolsia\.app/, "email stays on openpolsia.app");
+  assert.match(pricing, /<em>name<\/em>@firmkit\.cloud/, "a Firmkit company's email on firmkit.cloud");
+  assert.doesNotMatch(pricing, /openpolsia\.app/);
   assert.doesNotMatch(pricing, /Open ?Polsia/);
   assert.equal((await get(env, "https://firmkit.cc/favicon.svg")).status, 200);
 });

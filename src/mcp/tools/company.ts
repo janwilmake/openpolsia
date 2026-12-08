@@ -11,7 +11,7 @@ import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { wrapUntrusted } from "../../platform/cards";
 import { MAIN_APP } from "../../capabilities/hosting/apps";
-import { PLATFORM_DOMAIN, SITES_DOMAIN, companyAddress } from "../../platform/hosts";
+import { PLATFORM_DOMAIN, SITES_DOMAIN } from "../../platform/hosts";
 import { websiteAddress } from "../../capabilities/hosting/app-address";
 import { chatAt } from "../../platform/chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
@@ -19,7 +19,7 @@ import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { clientOf } from "../../capabilities/payments/stripe-client-setup";
 import { billingUrl } from "../mcp-chatgpt";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
-import { sitesDomainOf, type ToolContext } from "./context";
+import { mailAddressOf, sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
 import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
@@ -496,7 +496,7 @@ export function whoamiTool(ctx: ToolContext) {
         ...(ctx.mcp && !ctx.mcp.chatgpt && !notOwner ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
         addresses: {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
-          email: ctx.mailFrom || companyAddress(ctx.companySlug)
+          email: await mailAddressOf(ctx)
         },
         appBudget: usage
           ? {

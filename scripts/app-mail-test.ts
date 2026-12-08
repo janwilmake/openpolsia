@@ -455,16 +455,18 @@ await test("end to end: the app's own fetch from a sign-up form, testAppWrite li
   }
 });
 
-await test("brand: a Firmkit company's app email goes from <slug>@openpolsia.app; a verified own domain is used when there is one", async () => {
+await test("brand: a Firmkit company's app email goes from <slug>@firmkit.cloud (its openpolsia.app address too when asked); a verified own domain is used when there is one", async () => {
   reset();
   const t = await withMailApp({ brand: "firmkit", live: true });
   try {
     await t.send(t.gateway("site", "production"), email({ from: undefined }));
-    assert.equal(lastCall().body.from, '"Acme Bookings" <acme@openpolsia.app>', "no from: the company's name");
+    assert.equal(lastCall().body.from, '"Acme Bookings" <acme@firmkit.cloud>', "no from: the company's name, on its brand's mail domain");
+    await t.send(t.gateway("site", "production"), email({ from: "Acme <acme@openpolsia.app>", to: "third@example.com" }));
+    assert.equal(lastCall().body.from, '"Acme" <acme@openpolsia.app>', "every brand's address of the company is its own");
     t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'hello', 'verified', 0, '2026-01-01')`).run();
     await t.send(t.gateway("site", "production"), email({ to: "second@example.com" }));
     assert.equal(lastCall().body.from, '"Acme" <hello@acme.com>');
-    assert.equal(lastCall().body.reply_to, "acme@openpolsia.app", "replies come back to the company inbox");
+    assert.equal(lastCall().body.reply_to, "acme@firmkit.cloud", "replies come back to the company inbox");
   } finally {
     t.c.cleanup();
   }
