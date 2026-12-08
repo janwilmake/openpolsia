@@ -65,16 +65,20 @@ Migration `0090_ads_landing_notice.sql`.
 - **Landing page** (`ads-landing.ts`):
   - When the founder clicks Confirm, the page's visible text is stored. A page that doesn't load (or isn't the company's own) blocks the approval, and the link stays unused.
   - While the campaign runs, the page is read hourly through the worker's own handler (`self-fetch.ts`: our hosts don't route back to us from a subrequest).
-  - It is paused (`landing`) when the text is less than 80% the same, when a redirect leaves the company's pages, or when the page answers 4xx. A 5xx or a timeout is read again an hour later.
+  - It is paused (`landing`) when fewer than 70% of its words are the same on two readings in a row, when a redirect leaves the company's pages, or when the page is gone (404, 410).
+  - A timeout, 408, 429 or 5xx is read again an hour later. A page with almost no text (drawn in the browser) is watched only for redirects and removal.
+  - Admin paths read no pages: only the cron, with the worker's handler, does.
   - Back as approved, the founder may resume it. Admin `landing-accept {id}` takes the new page as the approved one.
 - **Notices** (`ads-notice.ts`, `/report` on both brands, linked in the site footer):
   - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt and the admins an email with the campaigns that land on those hosts.
-  - Undecided after 24 hours, those campaigns are paused (`notice`; only support resumes) and the business is told.
-  - Admin `notice-decide {id, decision: pause|upheld|rejected, note}`: upheld stops them, rejected lets the founder resume. Both sides get the decision and why.
+  - The receipt has a link that confirms the notifier's address.
+  - Undecided after 24 hours, a confirmed notice pauses those campaigns (`notice`; only support resumes; a reason that already holds them stays) and the business is told. An unconfirmed one only reminds the admins, once (anyone can file one).
+  - While a notice waits, no new campaign launches to that page.
+  - Admin `notice-decide {id, decision: pause|upheld|rejected, note}`: upheld stops them; rejected restores the reason they had before (unless another report still holds them). Both sides get the decision and why, with support as the reply-to address.
   - Hosted pages themselves: an admin decides by hand.
   - Limits: 5 reports a day per IP, 200 a day in all, and a honeypot field.
 - **Reports**:
-  - `ads report` gives the numbers per network: network cost apart from our fee, impressions, clicks, the account id. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
+  - `ads report` gives the numbers per network: network cost, our fee (VAT apart), impressions, clicks, the account id. A month whose earlier row has no numbers (from before 8 Dec) names that campaign instead of counting it from zero. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
   - Days 2–10 of each month: an email to each company that ran ads, with last month per network and the link to Google's third-party policy (once: `ad_report`).
 - Snapchat: a total cap of at least $22, since Snap's lifetime cap is at least $20 at the network.
 

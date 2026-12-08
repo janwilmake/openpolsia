@@ -743,7 +743,7 @@ const worker = {
     if (url.pathname === "/about" || url.pathname === "/about.html") return Response.redirect(url.origin + "/", 301);
 
     // Reports about ads and hosted pages (DSA art. 16: ads-notice.ts), on both brands
-    if (url.pathname === NOTICE_PATH) return handleNotice(request, env, brandOfHost(hostname));
+    if (url.pathname === NOTICE_PATH || url.pathname === `${NOTICE_PATH}/confirm`) return handleNotice(request, env, brandOfHost(hostname));
 
     // The star count for the GitHub pill in the menu (github-stars.ts)
     if (url.pathname === GITHUB_STARS_PATH && request.method === "GET") return githubStarsResponse(url, (p) => ctx.waitUntil(p));

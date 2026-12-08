@@ -1,13 +1,16 @@
 // The landing page a campaign was approved with (research/ads-legal.md
 // "Fraud rules": cloaking is egregious at every network): its text is kept
 // when the founder approves (the confirm page's click), and read again every
-// hour while the campaign runs. A material change (the words differ by more
-// than LANDING.minSimilar, or a redirect off the company's own pages, or the
-// page gone) pauses the campaign; it resumes once the page is back as
-// approved, or after a person accepts the new page (admin landing-accept),
-// else the founder proposes a new campaign.
-// Pages are read through the worker's own handler (self-fetch.ts), since our
-// own hosts don't route back to us from inside the worker.
+// hour while the campaign runs. A material change pauses the campaign:
+// - the words differ (fewer than LANDING.minSimilar of them shared) on two
+//   readings in a row (one odd reading, a slot list or a date, isn't one);
+// - a redirect off the company's own pages, or the page gone (404, 410).
+// A slow page, a 408, a 429 or a 5xx is "not read now". A page with almost
+// no text (rendered in the browser) is watched for those two only.
+// It resumes once the page is back as approved, or after a person accepts the
+// new page (admin landing-accept); else the founder proposes a new campaign.
+// Pages are read only through the worker's own handler (self-fetch.ts: our
+// own hosts don't route back to us from a subrequest); without it nothing is read.
 import type { AdsEnv } from "./ad-network";
 import { sha256Hex } from "../../platform/encode";
 import { activeOwnDomains } from "../hosting/app-address";
@@ -16,10 +19,17 @@ import { SITES_DOMAINS } from "../../platform/hosts";
 export const LANDING = {
   /** Read again this often while a campaign runs (ms) */
   everyMs: 3600_000,
-  /** Shared word triples (Jaccard) at or above this: the same page */
-  minSimilar: 0.8,
-  /** Text kept, at most (characters) */
+  /** Shared words (Jaccard) at or above this: the same page */
+  minSimilar: 0.7,
+  /** Readings in a row that differ before it counts as a change */
+  changedReads: 2,
+  /** Below this many characters of text the words aren't compared (a page rendered in the browser) */
+  minText: 100,
+  /** Text kept, at most (characters); the page read, at most (bytes) */
   maxText: 20_000,
+  maxBytes: 1_000_000,
+  /** A page that doesn't answer within this isn't read now (ms) */
+  timeoutMs: 15_000,
   /** Redirects followed (each on the company's own pages) */
   maxHops: 3,
   userAgent: "FirmkitAdsCheck/1.0 (bot; landing page check; +https://firmkit.cc/report)"
@@ -32,7 +42,6 @@ export function landingText(html: string): string {
   return html
     .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1\s*>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(title|h[1-6]|p|li|a|button|div|section|span|td|th|label|option)\b[^>]*>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
@@ -46,24 +55,18 @@ export function landingText(html: string): string {
     .slice(0, LANDING.maxText);
 }
 
-/** How alike two texts are: shared word triples over all (1: the same). */
+/** How alike two texts are: the words they share over all their words (1: the same). */
 export function similarity(a: string, b: string): number {
-  const grams = (t: string) => {
-    const w = t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-    const s = new Set<string>();
-    if (w.length < 3) s.add(w.join(" "));
-    for (let i = 0; i + 2 < w.length; i++) s.add(`${w[i]} ${w[i + 1]} ${w[i + 2]}`);
-    return s;
-  };
-  const x = grams(a);
-  const y = grams(b);
+  const words = (t: string) => new Set(t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1));
+  const x = words(a);
+  const y = words(b);
   if (!x.size && !y.size) return 1;
   let both = 0;
-  for (const g of x) if (y.has(g)) both++;
+  for (const w of x) if (y.has(w)) both++;
   return both / (x.size + y.size - both);
 }
 
-/** The company's own pages (its addresses here, live; its own domains). */
+/** The company's own pages (its live addresses here; its own domains). */
 async function ownHost(env: AdsEnv, companyId: string, host: string): Promise<boolean> {
   const c = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
   if (!c) return false;
@@ -73,35 +76,69 @@ async function ownHost(env: AdsEnv, companyId: string, host: string): Promise<bo
   return Object.values(own).some((x) => String(x?.production || "").toLowerCase() === h);
 }
 
-export type LandingRead = { ok: true; text: string; url: string } | { ok: false; why: string; offsite?: boolean };
+/** ok: its text; else why, and whether that is a change (gone, or off the company's pages) or just not read now. */
+export type LandingRead = { ok: true; text: string; url: string } | { ok: false; why: string; change: boolean };
+
+/** At most `max` bytes of a body as text. */
+async function bodyText(res: Response, max: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (size < max) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader.cancel().catch(() => {});
+  const all = new Uint8Array(Math.min(size, max));
+  let at = 0;
+  for (const c of chunks) {
+    const part = c.subarray(0, Math.min(c.byteLength, all.length - at));
+    all.set(part, at);
+    at += part.byteLength;
+    if (at >= all.length) break;
+  }
+  return new TextDecoder().decode(all);
+}
+
+/** Within ms, or null. */
+const within = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
+  Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
 
 /** Read a landing page: GET, redirects followed while they stay on the company's pages. */
 export async function readLanding(env: AdsEnv, companyId: string, url: string): Promise<LandingRead> {
-  const fetcher = env.adsPageFetch || ((r: Request) => fetch(r));
+  const fetcher = env.adsPageFetch;
+  if (!fetcher) return { ok: false, why: "not readable from here", change: false };
   let at = url;
   for (let hop = 0; hop <= LANDING.maxHops; hop++) {
     let u: URL;
     try {
       u = new URL(at);
     } catch {
-      return { ok: false, why: "not a valid address" };
+      return { ok: false, why: "not a valid address", change: true };
     }
-    if (u.protocol !== "https:" || !(await ownHost(env, companyId, u.hostname))) return { ok: false, why: `it leads to ${u.hostname}, not the company's own pages`, offsite: true };
-    let res: Response;
+    if (u.protocol !== "https:" || !(await ownHost(env, companyId, u.hostname))) return { ok: false, why: `it leads to ${u.hostname}, not the company's own pages`, change: true };
+    let res: Response | null;
     try {
-      res = await fetcher(new Request(u.toString(), { method: "GET", redirect: "manual", headers: { "user-agent": LANDING.userAgent, accept: "text/html" }, signal: AbortSignal.timeout(15_000) }));
+      // In-process, so the request's own signal can't stop it: a race does
+      res = await within(fetcher(new Request(u.toString(), { method: "GET", redirect: "manual", headers: { "user-agent": LANDING.userAgent, accept: "text/html" } })), LANDING.timeoutMs);
     } catch (e) {
-      return { ok: false, why: `it didn't load (${String((e as Error)?.message || e).slice(0, 100)})` };
+      return { ok: false, why: `it didn't load (${String((e as Error)?.message || e).slice(0, 100)})`, change: false };
     }
+    if (!res) return { ok: false, why: "it didn't answer in time", change: false };
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       at = new URL(res.headers.get("location")!, u).toString();
       continue;
     }
-    if (!res.ok) return { ok: false, why: `it answered ${res.status}` };
-    const text = landingText((await res.text()).slice(0, 2_000_000));
-    return { ok: true, text, url: u.toString() };
+    // Gone is a change; busy, slow or broken is "not read now"
+    if (!res.ok) return { ok: false, why: `it answered ${res.status}`, change: res.status === 404 || res.status === 410 };
+    const html = await within(bodyText(res, LANDING.maxBytes), LANDING.timeoutMs);
+    if (html === null) return { ok: false, why: "it didn't answer in time", change: false };
+    return { ok: true, text: landingText(html), url: u.toString() };
   }
-  return { ok: false, why: "too many redirects" };
+  return { ok: false, why: "too many redirects", change: true };
 }
 
 export interface LandingRow {
@@ -116,16 +153,16 @@ export interface LandingRow {
   last_text: string | null;
   last_why: string | null;
   changed_at: string | null;
+  changed_reads: number;
 }
 
-/** Keep the page as approved (the confirm page's click; an admin's approval). */
+/** Keep the page as approved (the confirm page's click). */
 export async function snapshotLanding(env: AdsEnv, o: { campaignId: string; companyId: string; hash: string; url: string }, now = Date.now()): Promise<{ ok: true } | { ok: false; why: string }> {
   const r = await readLanding(env, o.companyId, o.url);
   if (!r.ok) return { ok: false, why: r.why };
-  if (r.text.length < 20) return { ok: false, why: "it shows almost no text" };
   await env.DB.prepare(
     `INSERT INTO ad_landing (campaign_id, url, spec_hash, text, text_hash, taken_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ok')
-     ON CONFLICT(campaign_id) DO UPDATE SET url = ?2, spec_hash = ?3, text = ?4, text_hash = ?5, taken_at = ?6, checked_at = NULL, status = 'ok', last_text = NULL, last_why = NULL, changed_at = NULL`
+     ON CONFLICT(campaign_id) DO UPDATE SET url = ?2, spec_hash = ?3, text = ?4, text_hash = ?5, taken_at = ?6, checked_at = NULL, status = 'ok', last_text = NULL, last_why = NULL, changed_at = NULL, changed_reads = 0`
   )
     .bind(o.campaignId, o.url, o.hash, r.text, await sha256Hex(r.text), nowIso(now))
     .run();
@@ -136,26 +173,31 @@ export async function landingOf(db: D1Database, campaignId: string): Promise<Lan
   return db.prepare(`SELECT * FROM ad_landing WHERE campaign_id = ?`).bind(campaignId).first<LandingRow>();
 }
 
-/** Read it again (at most hourly unless forced): "same", "changed" (with why), or null (not due, no snapshot, or not read now). */
+/** Read it again (at most hourly unless forced): changed or not (with why), or null (not due, no snapshot, or not read now). */
 export async function checkLanding(env: AdsEnv, row: { id: string; company_id: string }, now = Date.now(), force = false): Promise<{ changed: boolean; why?: string } | null> {
+  if (!env.adsPageFetch) return null;
   const snap = await landingOf(env.DB, row.id);
   if (!snap) return null;
   if (!force && snap.checked_at && Date.parse(snap.checked_at) > now - LANDING.everyMs) return null;
   const r = await readLanding(env, row.company_id, snap.url);
-  // Not read now (a timeout, a 5xx): tried again next hour; a redirect off the company's pages is a change
-  if (!r.ok && !r.offsite && !/answered 4\d\d/.test(r.why)) {
+  if (!r.ok && !r.change) {
     await env.DB.prepare(`UPDATE ad_landing SET checked_at = ? WHERE campaign_id = ?`).bind(nowIso(now), row.id).run();
     return null;
   }
-  const sim = r.ok ? similarity(snap.text, r.text) : 0;
-  const changed = !r.ok || sim < LANDING.minSimilar;
-  const why = !r.ok ? r.why : `its text changed (${Math.round(sim * 100)}% the same as approved)`;
+  // Too little text to compare (a page drawn in the browser): only gone or off-site count
+  const short = snap.text.length < LANDING.minText;
+  const sim = r.ok ? (short ? 1 : similarity(snap.text, r.text)) : 0;
+  const differs = !r.ok || sim < LANDING.minSimilar;
+  // Gone or off-site at once; different words on two readings in a row
+  const reads = differs ? snap.changed_reads + 1 : 0;
+  const changed = !r.ok || (differs && reads >= LANDING.changedReads);
+  const why = !r.ok ? r.why : `its text changed (${Math.round(sim * 100)}% of its words the same as approved)`;
   await env.DB.prepare(
-    `UPDATE ad_landing SET checked_at = ?1, status = ?2, last_text = ?3, last_why = ?4, changed_at = CASE WHEN ?2 = 'changed' THEN COALESCE(changed_at, ?1) ELSE NULL END WHERE campaign_id = ?5`
+    `UPDATE ad_landing SET checked_at = ?1, status = ?2, last_text = ?3, last_why = ?4, changed_reads = ?6, changed_at = CASE WHEN ?2 = 'changed' THEN COALESCE(changed_at, ?1) ELSE NULL END WHERE campaign_id = ?5`
   )
-    .bind(nowIso(now), changed ? "changed" : "ok", r.ok ? r.text : null, changed ? why : null, row.id)
+    .bind(nowIso(now), changed ? "changed" : "ok", r.ok ? r.text : null, differs ? why : null, row.id, reads)
     .run();
-  return { changed, ...(changed ? { why } : {}) };
+  return { changed, ...(differs ? { why } : {}) };
 }
 
 /** A person accepts the page as it is now (admin landing-accept): it is the approved one from then on. */
@@ -163,7 +205,7 @@ export async function acceptLanding(db: D1Database, campaignId: string, now = Da
   const snap = await landingOf(db, campaignId);
   if (!snap?.last_text) return false;
   await db
-    .prepare(`UPDATE ad_landing SET text = last_text, text_hash = ?, taken_at = ?, status = 'ok', last_why = NULL, changed_at = NULL WHERE campaign_id = ?`)
+    .prepare(`UPDATE ad_landing SET text = last_text, text_hash = ?, taken_at = ?, status = 'ok', last_why = NULL, changed_at = NULL, changed_reads = 0 WHERE campaign_id = ?`)
     .bind(await sha256Hex(snap.last_text), nowIso(now), campaignId)
     .run();
   return true;

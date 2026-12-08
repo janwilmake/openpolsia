@@ -1725,16 +1725,24 @@ await test("the landing page: its text kept at approval, read hourly while it ru
   pages["https://acme.openpolsia.app/invoices"] = () => page("Replica watches", "Buy cheap watches now, best replica prices online, limited stock, order today.");
   await adsTick(e, Date.now() + 10 * 60_000);
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active", "not due yet");
-  // An hour later: changed, paused; the founder can't resume while it differs
-  emails.length = 0;
+  // An hour later: different once (a passing change isn't one); a busy page (429) isn't read
   await adsTick(e, Date.now() + 61 * 60_000);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active", "one differing reading");
+  const changedPage = pages["https://acme.openpolsia.app/invoices"];
+  pages["https://acme.openpolsia.app/invoices"] = new Response("busy", { status: 429 });
+  await adsTick(e, Date.now() + 122 * 60_000);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active", "a 429 isn't a change");
+  // Different again on the next reading: changed, paused; the founder can't resume while it differs
+  pages["https://acme.openpolsia.app/invoices"] = changedPage;
+  emails.length = 0;
+  await adsTick(e, Date.now() + 183 * 60_000);
   let c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.deepEqual([c.status, c.pause_reason], ["paused", "landing"]);
   assert.ok(emails.some((m) => /paused/.test(m.subject)));
   assert.match(((await resumeCampaign(e, c)) as any).error, /still differs/);
   // Changed back: read again an hour later, then it may resume
   pages["https://acme.openpolsia.app/invoices"] = () => page("Acme invoices", copy);
-  await adsTick(e, Date.now() + 122 * 60_000);
+  await adsTick(e, Date.now() + 244 * 60_000);
   assert.equal((await landingOf(e.DB, row.id))!.status, "ok");
   assert.ok((await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!)).ok);
   // A redirect off the company's pages: a change (cloaking)
@@ -1746,8 +1754,11 @@ await test("the landing page: its text kept at approval, read hourly while it ru
   assert.deepEqual(await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true), { changed: false });
   // An admin accepts a new page: it is the approved one from then on
   pages["https://acme.openpolsia.app/invoices/"] = () => page("Acme invoicing", "A completely new page about our invoicing app with other words and other offers for small firms.");
+  assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, false, "the first differing reading");
   assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, true);
   assert.equal(await acceptLanding(e.DB, row.id), true);
+  // Without the worker's own handler (an admin's tick), nothing is read
+  assert.equal(await checkLanding({ ...e, adsPageFetch: undefined }, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true), null);
   assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, false);
   // A server error isn't a change (read again next hour)
   pages["https://acme.openpolsia.app/invoices/"] = new Response("down", { status: 503 });
@@ -1779,7 +1790,14 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   assert.match(await res.text(), /received your report \(#2\)/);
   assert.ok(emails.some((m) => m.to === "eve@example.com" || (Array.isArray(m.to) && m.to.includes("eve@example.com"))), "a receipt");
   assert.ok(emails.some((m) => /DSA notice #2/.test(m.subject) && /adc_/.test(m.html)), "the admins, with the campaigns it concerns");
-  // Within 24 hours: runs on; after, paused (only support resumes it), the business told
+  // The receipt's link confirms the notifier's address (a wrong token doesn't)
+  const receipt = emails.find((m) => /We received your report \(#2\)/.test(m.subject))!;
+  assert.equal(receipt.reply_to ?? receipt.replyTo ?? "support@firmkit.cc", "support@firmkit.cc");
+  const link = String(receipt.text).match(/https:\/\/firmkit\.cc\/report\/confirm\?n=2&t=[A-Za-z0-9_-]+/)![0];
+  assert.equal((await handleNotice(new Request(link.replace(/t=.*/, "t=wrong")), e, brand)).status, 400);
+  assert.equal((await handleNotice(new Request(link), e, brand)).status, 200);
+  // Within 24 hours: runs on; after, the confirmed one pauses it (only support resumes it), the business told;
+  // the unconfirmed (anonymous) one only reminds the admins, once
   await adsTick(e, Date.now() + 3600_000);
   assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "active");
   emails.length = 0;
@@ -1788,6 +1806,12 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   assert.deepEqual([c.status, c.pause_reason], ["paused", "notice"]);
   assert.match(((await resumeCampaign(e, c)) as any).error, /only support/);
   assert.ok(emails.some((m) => /A report about your ads/.test(m.subject)));
+  assert.ok(emails.some((m) => /DSA notice #1: undecided after 24 hours/.test(m.subject)));
+  assert.equal((d.db.prepare(`SELECT status FROM dsa_notice WHERE id = 1`).get() as any).status, "open");
+  // While a report about its page waits, a new campaign there doesn't launch
+  const r2 = await approved(e, { ...googleDraft, name: "Second" });
+  assert.match(((await approveCampaign(e, "c1", r2.id, r2.spec_hash)) as any).result, /report about its landing page \(#2\)/);
+  await stopCampaign(e, (await getCampaign(e.DB, "c1", r2.id))!, "founder");
   // Rejected: it may run again, both sides told why
   emails.length = 0;
   assert.deepEqual(await decideNotice(e, 2, "rejected", "Payment within two days is what the app offers.", "admin"), { ok: true, campaigns: 1 });
@@ -1815,16 +1839,23 @@ await test("reports per network: lifetime and per month (the month's end less th
   mk("g1", "google", 30_000_000, 33_000_000, 3000, 90);
   mk("m1", "meta", 10_000_000, 11_000_000, 5000, 40);
   // Month-end numbers: October (g1 20 spent, 2000 impressions, 60 clicks); November (g1 30, m1 10)
-  d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, spent_micros, charged_micros, impressions, clicks) VALUES
-    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90), ('m1', '2026-11', 10000000, 10000000, 11000000, 5000, 40)`);
+  // m1 was reserved with 21% VAT: its charge holds VAT, which isn't our fee
+  d.db.exec(`UPDATE ad_campaign SET vat_bps = 2100, charged_micros = 13310000 WHERE id = 'm1'`);
+  d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros, spent_micros, charged_micros, impressions, clicks, has_numbers) VALUES
+    ('g1', '2026-10', 20000000, 20000000, 22000000, 2000, 60, 1), ('g1', '2026-11', 30000000, 30000000, 33000000, 3000, 90, 1), ('m1', '2026-11', 10000000, 10000000, 13310000, 5000, 40, 1)`);
+  // A campaign whose October row is from before the numbers were kept: not in November's report, named
+  mk("g2", "google", 50_000_000, 55_000_000, 9000, 300);
+  d.db.exec(`INSERT INTO ad_campaign_period (campaign_id, period, billable_micros) VALUES ('g2', '2026-10', 40000000)`);
   const life = await adsReport(e, "c1");
   const g = life.byNetwork.find((x) => x.network === "google")!;
-  assert.deepEqual([g.networkCostUsd, g.feeUsd, g.impressions, g.clicks, g.accounts], [30, 3, 3000, 90, ["acct-google"]]);
-  assert.equal(life.totals.networkCostUsd, 40);
+  assert.deepEqual([g.networkCostUsd, g.feeUsd, g.impressions, g.clicks, g.accounts], [80, 8, 12000, 390, ["acct-google"]]);
+  assert.equal(life.byNetwork.find((x) => x.network === "meta")!.feeUsd, 1, "VAT apart from the fee");
+  assert.equal(life.totals.networkCostUsd, 90);
   const nov = await adsReport(e, "c1", undefined, "2026-11");
   const gn = nov.byNetwork.find((x) => x.network === "google")!;
   assert.deepEqual([gn.networkCostUsd, gn.feeUsd, gn.impressions, gn.clicks], [10, 1, 1000, 30], "November = its end less October's");
   assert.equal(nov.byNetwork.find((x) => x.network === "meta")!.networkCostUsd, 10);
+  assert.match(String(nov.notInThisMonth), /g2/);
   const oct = await adsReport(e, "c1", undefined, "2026-10");
   assert.deepEqual(oct.byNetwork.map((x) => x.network), ["google"]);
   // The monthly email (in the first days of the next month), once
