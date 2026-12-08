@@ -4,8 +4,8 @@
 // (renewals on their card) and the registration are the owner's.
 // Buying stays checkDomain (with a name) and the founder's click on the
 // page; connecting an app stays setupDomain / removeDomain.
-import { reserveDailyLimit } from "../platform/caps";
-import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
+import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../platform/caps";
+import { isPaidCompany, paidCeiling, payLifts } from "../platform/paid-limits";
 import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import type { McpState } from "./mcp-account";
@@ -89,7 +89,8 @@ export async function runDomainsTool(env: Env, state: McpState, a: Record<string
     case "updateRecord":
     case "deleteRecord": {
       if (a.action !== "addRecord" && (typeof a.id !== "string" || !a.id)) return fail("id: the record's id (dns lists them)");
-      if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, dailyLimit(200, await isPaidCompany(env.DB, company.id))))) return fail(`Limit: 200 DNS changes a day per company.${payLifts()}`);
+      const paid = await isPaidCompany(env.DB, company.id);
+      if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, paidCeiling(DNS_CHANGES_PER_DAY, paid)))) return fail(`Limit: ${paidCeiling(DNS_CHANGES_PER_DAY, paid)} DNS changes a day per company.${paid ? "" : payLifts(null, false, true)}`);
       const f = { type: a.type, name: a.name, content: a.content, priority: a.priority, proxied: a.proxied };
       if (a.action === "addRecord") {
         const r = await addRecord(env, row, f);

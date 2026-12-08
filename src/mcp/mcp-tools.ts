@@ -25,7 +25,7 @@ import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
 import { DELETE_LIMIT_MARK } from "../platform/trash";
-import { deletesUnlocked, makeDeleteUnlockLink, UNLOCK_MS } from "../platform/delete-unlock";
+import { deletesUnlocked, unlockAnswer } from "../platform/delete-unlock";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -346,11 +346,7 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     // the one-time unlock link for the founder (delete-unlock.ts)
     if (failed && ctx.mcp && !ctx.deletesUnlocked && DELETE_LIMIT_MARK.test(String((out as { error: string }).error))) {
       if (await deletesUnlocked(ctx.db, ctx.mcp.grantId, ctx.companyId)) return mcpRunTool({ ...ctx, deletesUnlocked: true }, name, args);
-      const link = await makeDeleteUnlockLink(ctx.db, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, origin: ctx.mcp.origin }).catch(() => ({ error: "No unlock link could be made now." }));
-      (out as Record<string, unknown>).unlock =
-        "url" in link
-          ? { link: link.url, expiresInMinutes: link.expiresInMinutes, note: `Give the founder this link: signed in as the company's owner or an admin, they confirm it, and this connection may delete for ${UNLOCK_MS / 60_000} minutes more (all to the 7-day trash). You can't open it yourself; call again once they confirmed.` }
-          : { error: link.error };
+      (out as Record<string, unknown>).unlock = await unlockAnswer(ctx.db, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, origin: ctx.mcp.origin });
     }
     const what = mcpWriteNote(name, input ?? {}, out, failed);
     if (what) mcpNote(ctx, what);

@@ -639,7 +639,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
       const paid = await isPaidAccount(db, userId);
       if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, dailyLimit(NEW_COMPANIES_PER_DAY, paid)))) {
-        return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.chatgpt ? null : state.origin)}`);
+        return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.origin, state.chatgpt)}`);
       }
       // Made over firmkit.cc: a Firmkit company, whatever host the founder
       // signed up on; over openpolsia.com: the founder's brand, as before

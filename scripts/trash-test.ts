@@ -26,7 +26,7 @@ import { readFileSync } from "node:fs";
 import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, inTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/platform/trash";
 import { companyTools } from "../src/mcp/tools";
 import { fileTrashHandler, trashFileKey, handleFilesApi, trashedFileName, FILES_API_PATH } from "../src/capabilities/files/files";
-import { repoTools, repoTrashHandler, trashRepo, createRepo, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/capabilities/git/repos";
+import { repoTools, repoTrashHandler, trashRepo, createRepo, reserveToday, LINKS_PER_DAY, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/capabilities/git/repos";
 import { appTools } from "../src/capabilities/hosting/apps";
 import { DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/platform/doc-store";
 import { CARD_TABLE_SQL, createCard } from "../src/platform/cards";
@@ -34,6 +34,8 @@ import { SECRET_TABLE_SQL } from "../src/platform/secrets";
 import { sqlShim, fakeCompany } from "./app-fakes";
 import { mcpRunTool } from "../src/mcp/mcp-tools";
 import { handleDeleteUnlockLink } from "../src/platform/delete-unlock";
+import { forgetPaidAccounts, PAID_CEILING } from "../src/platform/paid-limits";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 
 let passed = 0;
 let failed = 0;
@@ -838,7 +840,9 @@ await test("the delete limit's unlock link: blocked after 3, the owner's confirm
     // The owner: one line, then Confirm
     const page = await as("u1");
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /delete apps, repos, documents and files in Acme beyond its daily limit/);
+    const html = await page.text();
+    assert.match(html, /delete apps, repos, documents and files in Acme beyond its daily limit/);
+    assert.match(html, /Connection: Claude\./);
     assert.equal((await as("u1", "POST", "decision=confirm")).status, 200);
     assert.equal((await as("u1", "POST", "decision=confirm")).status, 410, "one use");
     assert.equal((await del("a4")).error, undefined, "unlocked: deleted");
@@ -859,6 +863,35 @@ await test("the delete limit's unlock link: blocked after 3, the owner's confirm
   } finally {
     c.cleanup();
   }
+});
+
+await test("repo commits and clone links: a paid company gets ten times the free limit, not unlimited (the platform-wide cap is shared); the pay line only for free ones", async () => {
+  const db = d1(
+    `CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT);
+     ${readFileSync("migrations/0013_daily_caps.sql", "utf8")}
+     CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, created_at TEXT NOT NULL);
+     INSERT INTO "company" (id, user_id, name) VALUES ('c1', 'u1', 'Acme');`
+  );
+  const { sql, ctx } = repoCompany("c1");
+  sql.exec(MAIL_QUOTA_TABLE_SQL);
+  const rctx = { ...ctx, db };
+  const used = (n: number) => sql.exec("INSERT OR REPLACE INTO mail_quota (day, kind, n) VALUES (?, 'repo_link', ?)", new Date().toISOString().slice(0, 10), n);
+  forgetPaidAccounts();
+  used(LINKS_PER_DAY);
+  const free = await reserveToday(rctx, "repo_link");
+  assert.match(String((free as any)?.error), new RegExp(`limit of ${LINKS_PER_DAY} clone links.*Paying \\(a wallet top-up or the plan\\) raises this limit 10×`));
+  db.raw.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'pi:p1', 'p1', '2026-12-08')`).run();
+  forgetPaidAccounts();
+  assert.equal(await reserveToday(rctx, "repo_link"), null, "paid: past the free limit");
+  used(LINKS_PER_DAY * PAID_CEILING);
+  const ceiling = await reserveToday(rctx, "repo_link");
+  assert.match(String((ceiling as any)?.error), new RegExp(`limit of ${LINKS_PER_DAY * PAID_CEILING} clone links`));
+  assert.doesNotMatch(String((ceiling as any)?.error), /Paying/);
+  // The platform-wide cap still applies to a paid company
+  used(0);
+  db.raw.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'repo_link', 1000)`).run(new Date().toISOString().slice(0, 10));
+  assert.match(String(((await reserveToday(rctx, "repo_link")) as any)?.error), /OpenPolsia reached today's limit/);
+  forgetPaidAccounts();
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

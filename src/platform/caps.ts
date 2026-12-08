@@ -84,6 +84,9 @@ export type CapKind = keyof typeof DAILY_CAPS;
  *  reserveDailyAmount under the key mcp_upload:<companyId>). One upload
  *  may be as large as this too. */
 export const MCP_UPLOAD_BYTES_PER_DAY = 50 * 1024 * 1024;
+/** DNS record changes a company makes a day (the domains tool and the
+ *  domain page alike, key domain_dns:<companyId>; ten times when paid) */
+export const DNS_CHANGES_PER_DAY = 200;
 
 /** Per grant and UTC day: earlier versions an outside agent's edits and
  *  uploads keep in the trash (key mcp_versions:<grantId>). Apart from the

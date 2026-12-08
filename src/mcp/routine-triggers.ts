@@ -532,7 +532,7 @@ export function routineTriggerTools(ctx: ToolContext) {
         const parsed = parseFireUrl(url);
         if ("error" in parsed) return parsed;
         if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, dailyLimit(SECRET_LINKS_PER_DAY, await isPaidAccount(ctx.db, ctx.mcp.userId))))) {
-          return { error: `This connection made ${SECRET_LINKS_PER_DAY} one-time links today, the most a day (UTC). Try again tomorrow.${payLifts(ctx.mcp.chatgpt ? null : ctx.mcp.origin)}` };
+          return { error: `This connection made ${SECRET_LINKS_PER_DAY} one-time links today, the most a day (UTC). Try again tomorrow.${payLifts(ctx.mcp.origin, ctx.mcp.chatgpt)}` };
         }
         const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: parsed.id, routineEvents: list });
         return {

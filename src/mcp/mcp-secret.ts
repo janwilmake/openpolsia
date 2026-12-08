@@ -177,7 +177,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       const linksPerDay = dailyLimit(SECRET_LINKS_PER_DAY, await isPaidAccount(ctx.db, ctx.mcp.userId));
       for (const w of wanted) {
         if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, linksPerDay))) {
-          if (!links.length) return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.${payLifts(ctx.mcp.chatgpt ? null : ctx.mcp.origin)}` };
+          if (!links.length) return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.${payLifts(ctx.mcp.origin, ctx.mcp.chatgpt)}` };
           break;
         }
         const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: w.name, replace: w.exists, level });

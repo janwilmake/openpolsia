@@ -60,7 +60,7 @@ import {
 import { cnamesToUs, findZone, hasTxt } from "./domain-dns";
 import { detectProvider, nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { sendPlatformEmail } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { ASSIGN_DAILY_LIMIT } from "../hosting/app-address";
@@ -519,8 +519,9 @@ export async function assignSubdomain(
   const counts = !(taken && taken.company_id === companyId);
   const capKey = "assign_domain:" + companyId;
   const day = new Date().toISOString().slice(0, 10);
-  if (counts && !(await reserveDailyLimit(env.DB, capKey, dailyLimit(ASSIGN_DAILY_LIMIT, await isPaidCompany(env.DB, companyId))))) {
-    return { ok: false, error: `That's ${ASSIGN_DAILY_LIMIT} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.${payLifts()}` };
+  const paid = counts && (await isPaidCompany(env.DB, companyId));
+  if (counts && !(await reserveDailyLimit(env.DB, capKey, paidCeiling(ASSIGN_DAILY_LIMIT, paid)))) {
+    return { ok: false, error: `That's ${paidCeiling(ASSIGN_DAILY_LIMIT, paid)} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.${paid ? "" : payLifts(null, false, true)}` };
   }
   const giveBack = () => env.DB.prepare(`UPDATE daily_cap SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0`).bind(day, capKey).run();
   const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }).catch(async (e) => {

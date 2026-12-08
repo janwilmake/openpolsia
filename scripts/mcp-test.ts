@@ -189,7 +189,7 @@ import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
 import { linkSite, BRANDS } from "../src/platform/brand";
 import { stopUrl } from "../src/platform/weekly-review";
-import { burstLimit, forgetPaidAccounts, PAID_BURST } from "../src/platform/paid-limits";
+import { burstLimit, forgetPaidAccounts, PAID_BURST, payLifts, withoutPayLines } from "../src/platform/paid-limits";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -265,6 +265,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 // migration's backfill INSERT reads revenue_event, not made here)
 for (const st of readFileSync(join(ROOT, "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) main.exec(st);
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0102_delete_unlock.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0091_mcp_call_error.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0075_mcp_refresh_grace.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
@@ -1920,8 +1921,21 @@ await test("documents an upload or writeFile changes keep their earlier version 
   // ... but replace moving documents away does
   const rep = await put(await uploadLink(build.access_token, { folder: "notes", replace: true }), tgz(tarEntry("plan.md", "v5")));
   assert.equal(rep.status, 400);
-  assert.match(((await rep.json()) as any).error, /may delete 0 more today.*Nothing was saved/);
+  const repBody = (await rep.json()) as any;
+  assert.match(repBody.error, /may delete 0 more today.*Nothing was saved.*unlock link/);
   assert.ok(c1Doc("notes/keep.md"), "nothing moved");
+  // ... with the founder's unlock link (delete-unlock.ts); once confirmed, a replace moves them
+  assert.match(repBody.unlock.link, /\/mcp\/unlock-deletes\/opdu_/);
+  assert.equal((await put(await uploadLink(build.access_token, { folder: "scratch" }), tgz(tarEntry("old.md", "o")))).status, 200);
+  main.prepare(`UPDATE delete_unlock SET used_at = ?1, unlocked_until = ?1 + 1800000 WHERE grant_id = ?2`).run(Date.now(), build.grant);
+  try {
+    const unlockedRep = await put(await uploadLink(build.access_token, { folder: "scratch", replace: true }), tgz(tarEntry("new.md", "n")));
+    assert.equal(unlockedRep.status, 200, await unlockedRep.clone().text());
+    assert.ok(!([...companies.c1.sql.exec("SELECT 1 FROM document WHERE title = 'scratch/old.md'")] as any[]).length, "moved to the trash");
+    assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 0, "not counted");
+  } finally {
+    main.prepare(`DELETE FROM delete_unlock WHERE grant_id = ?`).run(build.grant);
+  }
 
   // Their own cap: 1,000 a day per grant
   const day = new Date().toISOString().slice(0, 10);
@@ -3828,6 +3842,25 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.equal(freeMade.json.plan.next, undefined);
     assert.doesNotMatch(JSON.stringify(freeMade.json), MENTIONS);
     assert.ok(!JSON.stringify(freeMade.json).includes("/billing"));
+    // A free account's limit: no pay line on ChatGPT (paid-limits.ts), Claude's has one
+    main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_new_company:u4', 10)`).run(new Date().toISOString().slice(0, 10));
+    try {
+      const capped = await sessionTool(gptName.access_token, "", "createCompany", { method: "idea", text: "One more" });
+      assert.equal(capped.isError, true);
+      assert.equal(capped.json.error, "Limit: 10 new companies a day. Try again tomorrow (UTC).");
+    } finally {
+      main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_new_company:u4'`).run();
+    }
+    // ... nor where the refusal is made without knowing the client (files,
+    // repos, domains): mcp.ts takes the line out of a ChatGPT answer
+    assert.equal(payLifts(ORIGIN, true), "");
+    for (const line of [payLifts(), payLifts(ORIGIN), payLifts(null, false, true), payLifts(ORIGIN, false, true)]) {
+      assert.match(line, /^ Paying/);
+      const answer = { content: [{ type: "text", text: JSON.stringify({ error: `Limit: 200 DNS changes a day per company.${line}`, other: "kept" }) }], isError: true };
+      const out = withoutPayLines(answer);
+      assert.deepEqual(JSON.parse(out.content[0].text), { error: "Limit: 200 DNS changes a day per company.", other: "kept" }, line);
+      assert.doesNotMatch(JSON.stringify(out), /Paying|billing|plan/);
+    }
     main.prepare(`DELETE FROM "company" WHERE id = ?`).run(freeMade.json.company.id);
     // A company tool's plan answer (the company DO): u1 on the free plan
     const gpt1 = await rawConnect(founder, CHATGPT_CLIENT_ID);
@@ -6152,11 +6185,20 @@ await test("replace: begin moves the folder's documents to the trash once (one e
   companies.c1.sql.exec("UPDATE delete_budget SET documents = 0 WHERE id = ?", budgetId);
   const refused = await dzBegin(r2.token);
   assert.equal(refused.status, 400);
-  assert.match(((await refused.json()) as any).error, /may delete 0 more today.*Nothing was moved/);
+  const refusedBody = (await refused.json()) as any;
+  assert.match(refusedBody.error, /may delete 0 more today.*Nothing was moved/);
+  assert.match(refusedBody.unlock.link, /\/mcp\/unlock-deletes\/opdu_/, "the founder's unlock link");
   assert.ok(c1Doc("apps/rep/a.html"));
   assert.equal(dzRow(r2.token).begun_at, null, "not used up");
-  companies.c1.sql.exec("UPDATE delete_budget SET documents = ? WHERE id = ?", was, budgetId);
-  assert.equal((await dzBegin(r2.token)).status, 200);
+  // Unlocked by the founder: it moves them, without the count
+  main.prepare(`UPDATE delete_unlock SET used_at = ?1, unlocked_until = ?1 + 1800000 WHERE grant_id = ?2`).run(Date.now(), dz.grant);
+  try {
+    assert.equal((await dzBegin(r2.token)).status, 200);
+    assert.equal(([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents, 0, "not counted");
+  } finally {
+    main.prepare(`DELETE FROM delete_unlock WHERE grant_id = ?`).run(dz.grant);
+    companies.c1.sql.exec("UPDATE delete_budget SET documents = ? WHERE id = ?", was, budgetId);
+  }
 
   // A clearing that never finished (the request died between the claim
   // and its end): within CLEARING_STALE_MS files wait; after it, it counts

@@ -384,8 +384,9 @@ export class ScopedFiles {
 
   private async op(kind: "read" | "write") {
     const limit = FILE_DAILY_OPS[this.o.tier][kind];
-    if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, dailyLimit(limit, await isPaidCompany(this.o.db, this.o.companyId))))) {
-      throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.${payLifts()}`);
+    const paid = await isPaidCompany(this.o.db, this.o.companyId);
+    if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, dailyLimit(limit, paid)))) {
+      throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.${paid ? "" : payLifts()}`);
     }
   }
 

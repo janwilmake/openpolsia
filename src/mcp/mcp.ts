@@ -46,7 +46,7 @@
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "../platform/caps";
-import { burstLimit, dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
+import { burstLimit, dailyLimit, isPaidAccount, payLifts, withoutPayLines } from "../platform/paid-limits";
 import { EVAL_CLIENT_ID, grantForAccessToken, isEvalGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
@@ -597,7 +597,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       }
       const perDay = trial ? TRIAL_CALLS_PER_DAY : MCP_CALLS_PER_DAY;
       if (!(await reserveDailyLimit(env.DB, `mcp_day:${grant.id}`, dailyLimit(perDay, paid)))) {
-        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial ? "" : payLifts(chatgpt ? null : issuer)}` }], isError: true });
+        return done({ content: [{ type: "text", text: `Limit: ${perDay} calls a day for this connection. Try again tomorrow (UTC).${trial ? "" : payLifts(issuer, chatgpt)}` }], isError: true });
       }
       const started = Date.now();
       let answer: McpCallAnswer;
@@ -721,6 +721,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       } catch (e) {
         console.error("paywall hint failed", String((e as Error)?.message || e).slice(0, 200));
       }
+      // ChatGPT sees no pay text: a limit's "Paying lifts this limit" line
+      // made where the client isn't known goes (paid-limits.ts)
+      if (chatgpt) answer = withoutPayLines(answer);
       // Every company tool's answer names its company: an agent whose chat
       // meant another one sees it
       if (worked && !badRef && !lostRefused && (companyTool || name === "members")) answer = namedAnswer(answer, worked);

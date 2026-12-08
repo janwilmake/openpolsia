@@ -1,10 +1,13 @@
 // Daily count limits that only guard against free-account abuse, or whose
 // use is billed as usage or can be undone, are lifted for paid accounts and
 // their companies (Jan, 8 Dec 2026): new companies, MCP calls a day, secret
-// links, domain connects, subdomain assigns, DNS changes, uploaded bytes,
-// file reads and writes, repo commits and clone links. MCP's per-minute
-// burst limits are ten times higher for them. Free accounts keep the limits
-// as they are; their refusals say that paying lifts them (payLifts).
+// links, uploaded bytes, file reads and writes. Limits on something shared
+// are ten times higher instead (paidCeiling): repo commits and clone links
+// (the platform-wide DAILY_CAPS), domain connects, subdomain assigns and
+// DNS changes (Cloudflare's API, custom hostnames). MCP's per-minute burst
+// limits are ten times higher too. Free accounts keep the limits as they
+// are; their refusals say that paying lifts or raises them (payLifts; never
+// to ChatGPT).
 // Never lifted, for anyone: deletes (3 apps a day per connection; a
 // one-time unlock link lifts them for 30 minutes, delete-unlock.ts), email,
 // phone and SMS, ads, live Stripe, domain purchases, the platform-wide
@@ -30,11 +33,28 @@ const cache = new Map<string, { paid: boolean; until: number }>();
 export const dailyLimit = (limit: number, paid: boolean): number => (paid ? LIFTED : limit);
 /** A per-minute limit: ten times higher when paid. */
 export const burstLimit = (limit: number, paid: boolean): number => (paid ? limit * PAID_BURST : limit);
+/** Paid accounts' ceiling for a daily limit on something shared (the
+ *  platform-wide DAILY_CAPS, Cloudflare's API, custom hostnames): this
+ *  times the free limit, never lifted */
+export const PAID_CEILING = 10;
+export const paidCeiling = (limit: number, paid: boolean): number => (paid ? limit * PAID_CEILING : limit);
 
-/** The one line a free account's refusal ends with; the billing page's
- *  link when the caller's site is known. */
-export const payLifts = (origin?: string | null): string =>
-  origin ? ` Paying lifts this limit (a wallet top-up, topUpLink, or the billing page: ${billingUrl(origin)}).` : " Paying (a wallet top-up or the plan) lifts this limit.";
+/** The one line a free account's refusal ends with (`raises`: a limit
+ *  with a paid ceiling); the billing page's link when the caller's site is
+ *  known. None for ChatGPT, which sees no plan, upgrade or pay text
+ *  (mcp-chatgpt.ts). */
+export const payLifts = (origin?: string | null, chatgpt = false, raises = false): string => {
+  if (chatgpt) return "";
+  const does = raises ? `raises this limit ${PAID_CEILING}×` : "lifts this limit";
+  return origin ? ` Paying ${does} (a wallet top-up, topUpLink, or the billing page: ${billingUrl(origin)}).` : ` Paying (a wallet top-up or the plan) ${does}.`;
+};
+/** Any payLifts line, for a refusal made where the client isn't known:
+ *  withoutPayLines takes them out of a ChatGPT connection's answer (mcp.ts) */
+const PAY_LINE = / Paying (?:\(a wallet top-up or the plan\) )?(?:lifts this limit|raises this limit \d+×)(?: \(a wallet top-up, topUpLink, or the billing page: [^)\s"\\]*\))?\./g;
+export function withoutPayLines<T>(answer: T): T {
+  const text = JSON.stringify(answer);
+  return text.includes(" Paying ") ? (JSON.parse(text.replace(PAY_LINE, "")) as T) : answer;
+}
 
 const PAID_SUBSCRIPTION = `SELECT 1 FROM user_billing b WHERE b.user_id = ?1 AND b.subscription_status = 'active'
   AND (b.trial_ends_at IS NULL OR b.trial_ends_at <= ?2)

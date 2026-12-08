@@ -54,6 +54,21 @@ export async function makeDeleteUnlockLink(db: D1Database, o: { grantId: string;
   return { url: o.origin + UNLOCK_LINK_PATH + token, expiresInMinutes: LINK_TTL_MS / 60_000 };
 }
 
+/** What a delete limit's refusal carries for the agent: the link for the
+ *  founder, or why there is none (the tools, mcp-tools.ts; upload
+ *  replaces, mcp-upload.ts). */
+export async function unlockAnswer(db: D1Database, o: { grantId: string; companyId: string; origin?: string | null }): Promise<Record<string, unknown>> {
+  const link = o.origin
+    ? await makeDeleteUnlockLink(db, { grantId: o.grantId, companyId: o.companyId, origin: o.origin }).catch(() => ({ error: "No unlock link could be made now." }))
+    : { error: "No unlock link from here." };
+  if (!("url" in link)) return { error: link.error };
+  return {
+    link: link.url,
+    expiresInMinutes: link.expiresInMinutes,
+    note: `Give the founder this link: signed in as the company's owner or an admin, they confirm it, and this connection may delete for ${UNLOCK_MS / 60_000} minutes more (all to the 7-day trash). You can't open it yourself; call again once they confirmed.`
+  };
+}
+
 /** The daily cron: rows a day past their link's and their unlock's end go. */
 export async function pruneDeleteUnlocks(db: D1Database, now = Date.now()): Promise<void> {
   await db.prepare(`DELETE FROM delete_unlock WHERE expires_at < ?1 AND COALESCE(unlocked_until, 0) < ?1`).bind(now - 86400_000).run();
@@ -81,12 +96,13 @@ export async function handleDeleteUnlockLink(request: Request, env: Env, url: UR
   if (!row || !company) return pageOf("Unknown link", "This unlock link doesn't exist, or it is for a company you don't own or run.", 404);
   if (row.used_at) return pageOf("Link used", "This unlock link was used already: each works once.", 410);
   if (row.expires_at <= now) return pageOf("Link expired", `Unlock links work ${LINK_TTL_MS / 60_000} minutes. Ask your agent for a new one.`, 410);
-  if (!(await liveGrant(env.DB, row.grant_id))) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  const grant = await liveGrant(env.DB, row.grant_id);
+  if (!grant) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
   const minutes = UNLOCK_MS / 60_000;
   if (request.method === "GET") {
     const view = {
       title: `Let your agent delete more in ${company.name}?`,
-      lines: [`For ${minutes} minutes, this agent connection may delete apps, repos, documents and files in ${company.name} beyond its daily limit. Everything deleted stays in the trash for 7 days.`],
+      lines: [`For ${minutes} minutes, this agent connection may delete apps, repos, documents and files in ${company.name} beyond its daily limit. Everything deleted stays in the trash for 7 days.`, `Connection: ${grant.client_name}.`],
       confirm: `Unlock for ${minutes} minutes`
     };
     return new Response(walletConfirmPageHTML(view, url.pathname), { headers: CONSENT_HEADERS });
