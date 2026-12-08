@@ -30,8 +30,8 @@
 // or code used twice revokes its grant; everything stored as a SHA-256
 // hash. A grant ties the tokens to one user (mcp_grant); every use checks
 // that it isn't revoked, and every MCP request that the user still owns the
-// company it works on (mcp-account.ts). mcp_grant.company_id is the company
-// it last worked on (for requests without a session). At most 20 active
+// company it works on (mcp-account.ts). mcp_grant.company_id is the connection's
+// company (requests without a session, every chat on it). At most 20 active
 // grants per user.
 //
 // One access level, "full" (decision of 6 December 2026): a grant may do
@@ -529,7 +529,7 @@ async function authenticateClient(db: D1Database, request: Request, p: URLSearch
 export interface Grant {
   id: string;
   user_id: string;
-  /** The company it last worked on (requests without a session), or null.
+  /** The connection's company (requests without a session, every chat on it), or null.
    *  Not checked here: mcp-account.ts checks the owner on every request. */
   company_id: string | null;
   client_id: string;
@@ -574,13 +574,19 @@ export async function revokeGrant(db: D1Database, grantId: string, userId?: stri
   return !!row;
 }
 
+/** A stored company that is gone (LOST_COMPANY + its id): no company has
+ *  such an id, so the next request sees it lost (requestCompany: reads on
+ *  the default choice, writes without company refused until a new choice). */
+export const LOST_COMPANY = "lost:";
+
 /** A company is deleted or changes owner: grants and sessions that worked
- *  on it forget it (their next request picks another of the user's
- *  companies; the owner check of every request refuses it anyway). */
+ *  on it forget it, marked lost (not NULL: their chats meant that company,
+ *  so a write without company isn't made elsewhere unasked; the owner check
+ *  of every request refuses it anyway). */
 export async function forgetMcpCompany(db: D1Database, companyId: string): Promise<void> {
   await db.batch([
-    db.prepare(`UPDATE mcp_grant SET company_id = NULL WHERE company_id = ?`).bind(companyId),
-    db.prepare(`UPDATE mcp_session SET company_id = NULL WHERE company_id = ?`).bind(companyId)
+    db.prepare(`UPDATE mcp_grant SET company_id = ?1 || company_id WHERE company_id = ?2`).bind(LOST_COMPANY, companyId),
+    db.prepare(`UPDATE mcp_session SET company_id = ?1 || company_id WHERE company_id = ?2`).bind(LOST_COMPANY, companyId)
   ]);
 }
 

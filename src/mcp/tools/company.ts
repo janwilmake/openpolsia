@@ -511,7 +511,9 @@ export function whoamiTool(ctx: ToolContext) {
         connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
         workingOn: ctx.mcp?.companyArg
           ? `This call works on "${ctx.companyName}" (its company argument).`
-          : `This ${ctx.mcp?.inSession === false ? "connection (no MCP session)" : "session"} works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
+          : ctx.mcp?.inSession === false
+            ? `This connection (no MCP session) works on "${ctx.companyName}" for calls without company, in every chat on it. Another company: listCompanies, then pass its company to each call. A new one: createCompany.`
+            : `This session works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
         companyArgument: `Every company tool takes an optional company (slug "${ctx.companySlug}" or id): that call works on it, whatever this ${ctx.mcp?.inSession === false ? "connection" : "session"} works on. Pass it when other chats or scheduled tasks share this connection.`,
         documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
         ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})

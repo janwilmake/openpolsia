@@ -9,8 +9,16 @@
 // latest usable one, else none. "Used": company.last_used_at, set by the
 // dashboard and by MCP calls (markCompanyUsed). (Grants made before
 // sessions were revoked by migration 0042: their consent named one company.)
-// A request without a session id works on the grant's last company
-// (mcp_grant.company_id). A session id is no credential: the bearer token
+// switchCompany and createCompany change only the calling session's company
+// (a new session starts on the latest used: the company just made or
+// chosen). A request without a session (protocol 2026-07-28 has none:
+// Claude Code, claude.ai) works on the connection's company
+// (mcp_grant.company_id), which every chat on the connection shares: a
+// switch or a new company in one chat never moves it (only switchCompany
+// with connectionDefault, a connection without a company, or a lost company
+// does); such a chat passes company to each call instead. Every company
+// tool's answer names its company (mcp.ts: namedAnswer), so an agent sees a
+// mismatch. A session id is no credential: the bearer token
 // is checked first, and the session must belong to that grant. On every
 // request the user must still be in the company (its owner, an admin or a
 // member: members.ts); if not (deleted, removed), the session falls back to
@@ -106,6 +114,9 @@ export interface McpState {
   /** A ChatGPT connection (mcp-chatgpt.ts): no billing tool, plan answers
    *  point to the pricing page */
   chatgpt?: boolean;
+  /** The company stored for this session (or connection) is gone
+   *  (requestCompany): changes without company are refused */
+  lost?: boolean;
 }
 
 // ---------- Which company ----------
@@ -160,23 +171,19 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
 }
 
 /** initialize: a new session (null when the grant made too many today),
- *  and the company it starts on. The grant's last company follows, for
- *  requests without a session. */
+ *  and the company it starts on. The connection's company (requests
+ *  without a session) stays as it is: other chats may work on it, and it is
+ *  what a client without a session (over the day's limit) works on. */
 export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
+  if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null)).company };
   // An eval run's grant stays on its eval company (isEvalGrant)
   const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id);
   const now = new Date().toISOString();
-  let id: string | null = null;
-  if (await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY)) {
-    id = randomToken("mcps_");
-    await db
-      .prepare(`INSERT INTO mcp_session (id_hash, grant_id, company_id, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)`)
-      .bind(await hashOf("session", id), grant.id, company?.id ?? null, now, now)
-      .run();
-  }
-  if (company && company.id !== grant.company_id) {
-    await db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(company.id, grant.id).run();
-  }
+  const id = randomToken("mcps_");
+  await db
+    .prepare(`INSERT INTO mcp_session (id_hash, grant_id, company_id, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)`)
+    .bind(await hashOf("session", id), grant.id, company?.id ?? null, now, now)
+    .run();
   return { id, company };
 }
 
@@ -193,28 +200,54 @@ export async function findSession(db: D1Database, id: string, grantId: string): 
   return { hash, companyId: row.company_id };
 }
 
-/** The company this request works on, its owner checked now. A company
- *  the user no longer owns (deleted, another owner) falls back to the
- *  default choice, which the session (or the grant) then keeps. */
-export async function requestCompany(db: D1Database, grant: Grant, session: { hash: string; companyId: string | null } | null): Promise<McpCompany | null> {
+/** The company this request works on, its owner checked now. None stored
+ *  yet: the default choice, which the session (or, without one, the
+ *  connection) then keeps. A stored company the user is no longer in
+ *  (deleted, handed over, removed: forgetMcpCompany marks it lost) stays
+ *  stored, and lost says so: reads work on the default choice, and mcp.ts
+ *  refuses a write without company, in every chat that meant it, until a
+ *  new choice (switchCompany; connectionDefault for the connection). */
+export async function requestCompany(
+  db: D1Database,
+  grant: Grant,
+  session: { hash: string; companyId: string | null } | null
+): Promise<{ company: McpCompany | null; lost: boolean }> {
   // An eval run's grant: only its eval company, no fallback (isEvalGrant)
-  if (isEvalGrant(grant)) return companyAccess(db, grant.user_id, grant.company_id);
+  if (isEvalGrant(grant)) return { company: await companyAccess(db, grant.user_id, grant.company_id), lost: false };
   const want = session ? session.companyId : grant.company_id;
   const owned = await companyAccess(db, grant.user_id, want);
-  if (owned) return owned;
+  if (owned) return { company: owned, lost: false };
   const company = await defaultCompany(db, grant.user_id);
-  if ((company?.id ?? null) !== (want ?? null)) await setCompany(db, grant, session?.hash ?? null, company?.id ?? null);
-  return company;
+  if (want) return { company, lost: true };
+  if (company) {
+    if (session) await setSessionCompany(db, session.hash, company.id);
+    else await setConnectionCompany(db, grant, company.id);
+  }
+  return { company, lost: false };
 }
 
-/** The session (or, without one, the grant) works on this company from now
- *  on; the grant's last company follows (switchCompany, createCompany, or
- *  the company was lost). */
-async function setCompany(db: D1Database, grant: Grant, sessionHash: string | null, companyId: string | null): Promise<void> {
-  const list: D1PreparedStatement[] = [db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(companyId, grant.id)];
-  if (sessionHash) list.push(db.prepare(`UPDATE mcp_session SET company_id = ? WHERE id_hash = ?`).bind(companyId, sessionHash));
-  await db.batch(list);
+/** This session works on this company from now on (switchCompany,
+ *  createCompany, its company was lost). Only this session: other chats on
+ *  the connection keep theirs. */
+async function setSessionCompany(db: D1Database, sessionHash: string, companyId: string | null): Promise<void> {
+  await db.prepare(`UPDATE mcp_session SET company_id = ? WHERE id_hash = ?`).bind(companyId, sessionHash).run();
+}
+
+/** The connection's company: what requests without a session work on, in
+ *  every chat on the connection (switchCompany with connectionDefault, the
+ *  first company of a connection without one, or its company was lost). */
+async function setConnectionCompany(db: D1Database, grant: Grant, companyId: string | null): Promise<void> {
+  await db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(companyId, grant.id).run();
   grant.company_id = companyId;
+}
+
+/** Without a session: calls without company stay on the connection's
+ *  company (stays); this chat passes company for the one it asked for. */
+function sessionlessNote(c: Pick<McpCompany, "id" | "name">, stays: McpCompany, lost = false): string {
+  const now = lost
+    ? "The company this connection worked on is gone: changes without company are refused in every chat on it until switchCompany with connectionDefault: true"
+    : `Calls without company still work on "${stays.name}" (${stays.slug})`;
+  return `${now}: this chat has no MCP session (protocol 2026-07-28 has none), and every chat on this connection shares that company. Pass company "${c.id}" (its id, which stays when the slug changes) to every company tool call for "${c.name}".`;
 }
 
 // ---------- Tools ----------
@@ -229,13 +262,21 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "switchCompany",
     description:
-      "Work on another of the founder's companies from now on in this session: every company tool after this acts on it. company: its slug or id (listCompanies).",
-    inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
+      "Work on another of the founder's companies from now on in this MCP session: every company tool after this acts on it; other chats keep theirs. company: its slug or id (listCompanies). A chat without a session (protocol 2026-07-28) keeps the connection's company for calls without company: pass company to each call instead. connectionDefault: true also makes it the connection's company, for every chat on it without a session: only when the founder asks for that.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        company: { type: "string", description: "Slug or id" },
+        connectionDefault: { type: "boolean", description: "Also the connection's company, for every chat on it (only when the founder asks)" }
+      },
+      required: ["company"],
+      additionalProperties: false
+    }
   },
   {
     name: "createCompany",
     description:
-      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
+      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
     inputSchema: {
       type: "object",
       properties: {
@@ -495,17 +536,29 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "switchCompany": {
       const c = await findCompany(db, userId, a.company);
       if (!c) return notFound(a.company);
-      await setCompany(db, state.grant, state.sessionHash, c.id);
+      if (a.connectionDefault !== undefined && typeof a.connectionDefault !== "boolean") return fail("connectionDefault: true or false.");
+      const forConnection = a.connectionDefault === true;
+      // This session only; the connection's company only when asked, or
+      // when it has none (then no chat works on one)
+      if (state.sessionHash) await setSessionCompany(db, state.sessionHash, c.id);
+      if (forConnection || (!state.sessionHash && !state.company)) await setConnectionCompany(db, state.grant, c.id);
       await markCompanyUsed(db, c.id);
-      state.company = c;
+      // Without a session and without connectionDefault: calls without
+      // company stay where they were (on a lost company: refused for changes)
+      const stays = !state.sessionHash && !forConnection && state.company && (state.lost || state.company.id !== c.id) ? state.company : null;
+      if (!stays) state.company = c;
       const plan = await getPlan(env, c.owner_id || userId);
       return answer({
         company: companyView(c),
         ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role] } : {}),
-        workingOn: `From now on this ${state.sessionHash ? "session" : "connection"} works on "${c.name}".`,
+        workingOn: state.sessionHash
+          ? `From now on this session works on "${c.name}"; other chats keep their company.${forConnection ? ` Calls without company from chats on this connection without a session work on it too.` : ""}`
+          : stays
+            ? sessionlessNote(c, stays, state.lost)
+            : `Calls without company from every chat on this connection without a session work on "${c.name}" now.`,
         companyArgument: state.sessionHash
           ? "A company tool's company argument (slug or id) still picks another company for that call only."
-          : `Other chats and scheduled tasks on this connection without a session follow this switch too. To be sure, pass company "${c.slug}" to each company tool.`,
+          : `To be sure, pass company "${c.id}" (its id, which stays when the slug changes) to each company tool call.`,
         ...(isInactive(plan, c)
           ? {
               inactive:
@@ -537,12 +590,20 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active, role: "owner", owner_id: userId };
       // The first company the founder chose when they connected is made now
       await clearOnboarding(db, userId).catch((e) => console.error("onboarding not cleared", String(e).slice(0, 120)));
-      await setCompany(db, state.grant, state.sessionHash, c.id);
-      state.company = c;
+      // This session only (a new session starts on it: the latest made);
+      // without a session, the connection's company only when it had none
+      if (state.sessionHash) await setSessionCompany(db, state.sessionHash, c.id);
+      else if (!state.company) await setConnectionCompany(db, state.grant, c.id);
+      const stays = state.sessionHash ? null : state.company;
+      if (!stays) state.company = c;
       const plan = await getPlan(env, userId);
       return answer({
         company: companyView(c),
-        workingOn: `This ${state.sessionHash ? "session" : "connection"} works on it now.`,
+        workingOn: state.sessionHash
+          ? "This session works on it now; other chats keep their company."
+          : stays
+            ? sessionlessNote(c, stays, state.lost)
+            : "Calls without company from this connection work on it now (it had no company).",
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
         ...(isInactive(plan, c)
           ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
