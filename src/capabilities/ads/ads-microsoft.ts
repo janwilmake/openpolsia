@@ -116,6 +116,20 @@ const MAX_DOWNLOAD = 5 * 1024 * 1024;
 const MAX_REPORT_TEXT = 20 * 1024 * 1024;
 const MAX_GEO_LINE = 64 * 1024;
 
+/** The REST API names some derived types other than their SOAP classes: each try in turn while it says "Unsupported Type value". */
+async function typeFallback<T>(tries: (() => Promise<T>)[]): Promise<T> {
+  let last: unknown;
+  for (const t of tries) {
+    try {
+      return await t();
+    } catch (e) {
+      last = e;
+      if (!/Unsupported Type value/i.test(String((e as Error)?.message))) throw e;
+    }
+  }
+  throw last;
+}
+
 async function ms(env: AdsEnv, base: string, method: string, path: string, body?: unknown): Promise<any> {
   const j = await adFetch("Microsoft Advertising", `${base}${path}`, {
     method,
@@ -284,32 +298,42 @@ export const microsoftAds: AdNetwork = {
     let ext: AdExt = { ...ext0 };
     const aid = acct.external_id;
     const name = `fk:${c.companySlug} ${c.name} ${c.id}`.slice(0, 128);
+    const geo = !ext.campaign || !ext.targets ? await countryIds(env) : {};
+    const ids = c.spec.countries.map((cc) => geo[cc]);
+    if ((!ext.campaign || !ext.targets) && ids.some((x) => !x)) throw new Error("Microsoft Advertising: one of the countries isn't one Microsoft targets");
     if (!ext.campaign) {
-      const geo = await countryIds(env);
-      const ids = c.spec.countries.map((cc) => geo[cc]);
-      if (ids.some((x) => !x)) throw new Error("Microsoft Advertising: one of the countries isn't one Microsoft targets");
-      const r = await ms(env, CAMPAIGN_API, "POST", "/Campaigns", {
-        AccountId: aid,
-        Campaigns: [
-          {
-            Name: name,
-            CampaignType: "Search",
-            Status: "Paused",
-            BudgetType: "DailyBudgetStandard",
-            // In the account's currency, whole cents
-            DailyBudget: Math.max(1, Math.floor(c.dailyBudgetMicros / 10_000) / 100),
-            TimeZone: TIME_ZONE,
-            Languages: ["All"],
-            BiddingScheme: { Type: "MaxClicksBiddingScheme" }
-          }
-        ]
+      const campaign = (scheme: string) => ({
+        Name: name,
+        CampaignType: "Search",
+        Status: "Paused",
+        BudgetType: "DailyBudgetStandard",
+        // In the account's currency, whole cents
+        DailyBudget: Math.max(1, Math.floor(c.dailyBudgetMicros / 10_000) / 100),
+        TimeZone: TIME_ZONE,
+        Languages: ["All"],
+        BiddingScheme: { Type: scheme }
       });
+      // The REST API's name for the scheme ("MaxClicks"; the SOAP class name as a fallback)
+      const r = await typeFallback(["MaxClicks", "MaxClicksBiddingScheme"].map((s) => () => ms(env, CAMPAIGN_API, "POST", "/Campaigns", { AccountId: aid, Campaigns: [campaign(s)] })));
       ext = { ...ext, campaign: firstId(r?.CampaignIds, "campaign") };
       await save(ext);
-      await ms(env, CAMPAIGN_API, "POST", "/CampaignCriterions", {
+    }
+    // The countries, before anything else is made (a campaign without them would show everywhere: kept paused until they are set)
+    if (!ext.targets) {
+      const body = (crit: string, loc: string) => ({
         CriterionType: "Targets",
-        CampaignCriterions: ids.map((LocationId) => ({ Type: "BiddableCampaignCriterion", CampaignId: ext.campaign, Criterion: { Type: "LocationCriterion", LocationId }, CriterionBid: { Type: "BidMultiplier", Multiplier: 0 } }))
+        CampaignCriterions: ids.map((LocationId) => ({ Type: crit, CampaignId: ext.campaign, Criterion: { Type: loc, LocationId }, CriterionBid: { Type: "BidMultiplier", Multiplier: 0 } }))
       });
+      const r = await typeFallback(
+        [
+          ["BiddableCampaignCriterion", "LocationCriterion"],
+          ["BiddableCampaignCriterion", "Location"]
+        ].map(([crit, loc]) => () => ms(env, CAMPAIGN_API, "POST", "/CampaignCriterions", body(crit, loc)))
+      );
+      const errs = (r?.NestedPartialErrors || r?.PartialErrors || []).filter(Boolean);
+      if (errs.length) throw new Error(`Microsoft Advertising: the countries weren't set: ${JSON.stringify(errs).slice(0, 300)}`);
+      ext = { ...ext, targets: "1" };
+      await save(ext);
     }
     if (!ext.adGroup) {
       const r = await ms(env, CAMPAIGN_API, "POST", "/AdGroups", { CampaignId: ext.campaign, AdGroups: [{ Name: `${c.name} ${c.id}`.slice(0, 256), Status: "Active" }] });

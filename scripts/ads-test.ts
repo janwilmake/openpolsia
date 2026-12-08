@@ -925,9 +925,10 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
   assert.match((out as any).result, /reserved/, JSON.stringify(out));
   assert.deepEqual(ms.refreshes.slice(0, 1), ["ms-refresh-1"]);
   const c = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.deepEqual(JSON.parse(c.ext), { account: "189418403", campaign: "5551", adGroup: "5552", ad: "5553" });
+  assert.deepEqual(JSON.parse(c.ext), { account: "189418403", campaign: "5551", adGroup: "5552", ad: "5553", targets: "1" });
   const camp = ms.calls.find((x) => x.path.endsWith("/Campaigns") && x.method === "POST")!.body;
   assert.equal(camp.Campaigns[0].Status, "Paused");
+  assert.equal(camp.Campaigns[0].BiddingScheme.Type, "MaxClicks", "the REST name");
   assert.equal(camp.Campaigns[0].DailyBudget, 8, "$10 a day at 1.25 dollars a euro");
   assert.match(camp.Campaigns[0].Name, /^fk:acme /);
   const crit = ms.calls.find((x) => x.path.endsWith("/CampaignCriterions"))!.body;
