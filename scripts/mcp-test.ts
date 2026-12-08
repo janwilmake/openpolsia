@@ -2413,7 +2413,7 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
   for (const l of out.links) assert.match(l.url, new RegExp(`^${ORIGIN}/mcp/secret/opsl_[A-Za-z0-9_-]{43}$`));
   assert.equal(used(), before + 2, "each link counts");
   assert.equal(out.handoff.kit, `${ORIGIN}/move-kit.js`);
-  assert.match(out.handoff.token, /printf 'fkm1\.%s\.c1\.%s'/, "the token command has the company's id in it");
+  assert.match(out.handoff.token, /printf 'fkm1\.%s\.c1\.%s\.%s' .* 'OLD_HOST' /, "the token command has the company's id in it, and the old worker's host to fill in");
   assert.deepEqual(out.handoff.body, { secrets: out.links.map((l: any) => ({ env: l.name, url: l.url })) });
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["GOOD_ONE", "PATH"] })).result.content[0].text, /PATH: .*the shell uses itself/);
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: Array.from({ length: 21 }, (_, i) => `K_${i}`) })).result.content[0].text, /At most 20 names/);
@@ -2433,7 +2433,7 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
   const dir = mkdtempSync(join(tmpdir(), "op-kit-"));
   writeFileSync(join(dir, "firmkit-move.mjs"), source);
   const kit: any = await import(pathToFileURL(join(dir, "firmkit-move.mjs")).href);
-  const token = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.${"e".repeat(64)}`;
+  const token = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.old.example.workers.dev.${"e".repeat(64)}`;
   const oldEnv = { FIRMKIT_EXPORT_TOKEN: token, BATCH_A: SECRET_VALUE + "A", BATCH_B: SECRET_VALUE + "B" };
   const handoff = (auth: string, env: Record<string, string> = oldEnv) =>
     kit.firmkitRoute(new Request("https://old.example.workers.dev/__firmkit/secrets", { method: "POST", headers: { authorization: `Bearer ${auth}`, "content-type": "application/json" }, body: JSON.stringify(out.handoff.body) }), env);
@@ -2442,7 +2442,7 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
     assert.equal((await handoff("wrong")).status, 404);
     // A token of another company (a leaked one, pointed at someone else's
     // links): the links refuse the values and stay unused
-    const other = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c2.${"f".repeat(64)}`;
+    const other = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c2.old.example.workers.dev.${"f".repeat(64)}`;
     const foreign = JSON.parse(await (await handoff(other, { ...oldEnv, FIRMKIT_EXPORT_TOKEN: other })).text());
     secretAnswers.push(JSON.stringify(foreign));
     assert.ok(foreign.results.every((x: any) => x.status === "error" && /another company/.test(x.error)), JSON.stringify(foreign));

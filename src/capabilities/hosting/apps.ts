@@ -818,11 +818,6 @@ const APP_DO_IMPORT_SQL = `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (app, incarnation, env, cls, ref)
   );
-  CREATE TABLE IF NOT EXISTS app_do_import_token (
-    token_hash TEXT PRIMARY KEY,
-    host TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
 `;
 /** importAppData's input for from "durable-object" */
 type DoImportInput = { exportUrl?: string; objects?: string[]; ids?: string[]; list?: boolean; script?: string; onlyChanged?: boolean; replace?: boolean; tokenSecret?: string; accountId?: string; cursor?: string; origin?: string };
@@ -3326,7 +3321,6 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_cron_run");
     this.sql.exec("DELETE FROM app_object");
     this.sql.exec("DELETE FROM app_do_import");
-    this.sql.exec("DELETE FROM app_do_import_token");
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
     this.newsletter.destroy();
@@ -5569,7 +5563,7 @@ export class CompanyApps {
         ...head,
         setup: [
           `In the old worker's repo, next to its entry file: curl -sS -o firmkit-move.js ${input.origin ? kit : "<this connection's host>" + MOVE_KIT_PATH}. Wire it as its notes say: firmkitRoute(request, env) first in the worker's fetch; firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none).`,
-          `The token (this company's: its id is in it), made in your shell and never shown: ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and works with one old worker's host only.`,
+          `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only.`,
           "npx wrangler deploy (the old worker; its data stays where it is).",
           `importAppData {"from": "durable-object", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]}: the names the old code passes to idFromName. Names not known: "list": true (a Cloudflare token with Workers Scripts Read, accountId, script) gives the ids; import "ids" then.`,
           `The last changes: deploy the old worker with --var FIRMKIT_FREEZE:1 (writes get 503; skip its crons while set), importAppData again with "onlyChanged": true (only objects whose data changed are copied again), then put the domain on this app (setupDomain). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
@@ -5584,31 +5578,17 @@ export class CompanyApps {
     if (secretNameError(tokenName)) return { error: `tokenSecret ${JSON.stringify(tokenName).slice(0, 70)} isn't a secret name.` };
     const token = (await readSecret(tokenName)).trim();
     if (!token) return { error: `No secret ${tokenName}: make the move kit's token (${kit}, step 1) and set it there (wrangler secret put) and here (uploadSecretLink {"name": "${tokenName}"}), then call again.` };
-    // Only a kit token ever goes to the old worker (never another secret)
-    const bad = moveTokenError(token, companyId);
-    if (bad) return { error: `The secret ${tokenName} ${bad}.` };
-    const refs = objectRefs(input.objects, input.ids);
-    if ("error" in refs) return refs;
-    const host = new URL(base.base).host;
     // Not a company's app on its own domain here either
     try {
       const own = await this.o.env.DB?.prepare("SELECT 1 FROM custom_domain WHERE hostname = ?").bind(new URL(base.base).hostname).first();
       if (own) return { error: "exportUrl is the old worker's own address, not a domain of an app on this platform." };
     } catch {}
-    // A token goes to one host only: the first it was sent to (a leaked
-    // token and its secret here can't be pointed at another server)
-    const tokenHash = await sha256Hex(token);
-    const pinned = [...this.sql.exec("SELECT host FROM app_do_import_token WHERE token_hash = ?", tokenHash)][0] as { host: string } | undefined;
-    if (pinned && pinned.host !== host) return { error: `The token in ${tokenName} was sent to ${pinned.host} first, and goes there only. For another worker make a new token (the kit's step 1) and set it there and here.` };
-    // Pinned at the first answer that is the kit's (ok), so a typo in
-    // exportUrl doesn't pin it: read and written without an await between
-    let pinnedNow = !!pinned;
-    const pin = () => {
-      const p = [...this.sql.exec("SELECT host FROM app_do_import_token WHERE token_hash = ?", tokenHash)][0] as { host: string } | undefined;
-      if (p && p.host !== host) throw new ImportError(`The token in ${tokenName} was sent to ${p.host} first, and goes there only. For another worker make a new token (the kit's step 1) and set it there and here.`);
-      if (!p) this.sql.exec("INSERT INTO app_do_import_token (token_hash, host, created_at) VALUES (?, ?, ?)", tokenHash, host, new Date().toISOString());
-      pinnedNow = true;
-    };
+    // Only a kit token ever goes to the old worker (never another secret),
+    // and only to the host it was made for
+    const bad = moveTokenError(token, companyId, new URL(base.base).hostname);
+    if (bad) return { error: `The secret ${tokenName} ${bad}.` };
+    const refs = objectRefs(input.objects, input.ids);
+    if ("error" in refs) return refs;
     const tier = await this.tier();
     const incarnation = a.created_at;
     const row = (ref: SourceRef) =>
@@ -5624,11 +5604,7 @@ export class CompanyApps {
         newRun: () => crypto.randomUUID().replace(/-/g, "").slice(0, 16),
         port: {
           objectMax: APP_OBJECT_LIMITS[tier].soft,
-          remote: async (body) => {
-            const j = await exportRequest(base.base, token, { binding, ...body });
-            if (!pinnedNow && j && j.ok === true) pin();
-            return j;
-          },
+          remote: (body) => exportRequest(base.base, token, { binding, ...body }),
           local: async (target, body) => {
             if (!validObjectName(target)) return { error: `${JSON.stringify(target).slice(0, 80)} can't be an object's name here.` };
             const spec = await this.specFor(a, env, v, cls, target);
@@ -5697,6 +5673,9 @@ export class CompanyApps {
               new Date().toISOString()
             );
           },
+          // Never served here before this import: no record of the object
+          // (the import's first request makes it)
+          fresh: (target) => ![...this.sql.exec("SELECT 1 FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ? AND incarnation = ?", a.name, env, cls, target, incarnation)].length,
           wrote: (n) => {
             if (n > 0) this.usage.add(a.name, { rows_written: n });
           }

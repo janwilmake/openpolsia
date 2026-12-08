@@ -18,14 +18,18 @@
 //   says saved/missing/the link's error per name, never a value.
 //
 // The token (FIRMKIT_EXPORT_TOKEN, a wrangler secret there and a company
-// secret here) is "fkm1.<expiry, unix seconds>.<company id>.<64 hex>":
+// secret here) is "fkm1.<expiry, unix seconds>.<company id>.<the old
+// worker's host>.<64 hex>":
 // refused once expired or when it claims more than MOVE_TOKEN_MAX_DAYS;
 // compared in constant time; a wrong or missing token gets 404, as if the
 // route weren't there. The company id binds the secrets' handoff: the kit
 // sends it with each value (MOVE_COMPANY_HEADER) and a secret link of
 // another company refuses it (mcp-secret.ts), so a leaked token can't hand
-// the worker's secrets to someone else's links. importAppData pins each
-// token to the first host it was sent to. FIRMKIT_FREEZE ("1": writes, "all": every request) answers 503 to
+// the worker's secrets to someone else's links. The host binds the export:
+// importAppData sends a token only to the host it was made for (the agent
+// knows the old worker's host when it makes the token), so a leaked token
+// and its secret here can't be pointed at a collector. FIRMKIT_FREEZE ("1":
+// writes, "all": every request) answers 503 to
 // the worker's own traffic while the last changes are copied.
 //
 // The kit is plain JavaScript without imports (works in any worker, also
@@ -34,28 +38,33 @@
 
 export const MOVE_KIT_PATH = "/move-kit.js";
 /** The export token's format: kit version, expiry (unix seconds), the
- *  company's id, 32 random bytes */
-export const MOVE_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.[0-9a-f]{64}$/;
+ *  company's id, the old worker's host (lower case), 32 random bytes */
+export const MOVE_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)\.[0-9a-f]{64}$/;
 /** The header with which the kit says whose token sent a secret value */
 export const MOVE_COMPANY_HEADER = "x-firmkit-company";
 export const MOVE_TOKEN_MAX_DAYS = 7;
 /** The secret the kit reads there and importAppData reads here */
 export const MOVE_TOKEN_SECRET = "FIRMKIT_EXPORT_TOKEN";
 
-/** The token's own check (here: before it is sent anywhere). */
-export function moveTokenError(token: string, companyId: string, now = Date.now()): string | null {
+/** The token's own check (here: before it is sent anywhere): `host`, the
+ *  host it is about to be sent to, must be the one it was made for. */
+export function moveTokenError(token: string, companyId: string, host?: string, now = Date.now()): string | null {
   const m = MOVE_TOKEN.exec(token);
-  if (!m) return `isn't a move kit token ("fkm1.<expiry>.<company id>.<64 hex>", made with the command importAppData's steps give): only such a token is sent to an old worker`;
+  if (!m) return `isn't a move kit token ("fkm1.<expiry>.<company id>.<the old worker's host>.<64 hex>", made with the command importAppData's steps give): only such a token is sent to an old worker`;
   if (m[2] !== companyId) return "is a move token of another company: make one for this company (importAppData's steps)";
+  if (host !== undefined && m[3] !== host.toLowerCase().replace(/\.$/, "")) return `is made for ${m[3]}, and goes there only: exportUrl is that host, or make a token for ${host.slice(0, 100)} (importAppData's steps) and set it there and here`;
   const exp = Number(m[1]) * 1000;
   if (exp <= now) return "expired: make a new one (the kit's notes) and set it on both sides";
   if (exp > now + MOVE_TOKEN_MAX_DAYS * 86400_000) return `claims more than ${MOVE_TOKEN_MAX_DAYS} days: the kit refuses it`;
   return null;
 }
 
-/** The shell command that makes a token for a company (into a 0600 file). */
-export function moveTokenCommand(companyId: string): string {
-  return `umask 077; printf 'fkm1.%s.${companyId}.%s' "$(( $(date +%s) + 172800 ))" "$(openssl rand -hex 32)" > ~/.firmkit-move-token`;
+/** The shell command that makes a token for a company and an old
+ *  worker's host (into a 0600 file); without a host, OLD_HOST is a
+ *  placeholder the agent fills in. */
+export function moveTokenCommand(companyId: string, host?: string): string {
+  const h = host && /^[a-z0-9.-]{1,253}$/.test(host) ? host : "OLD_HOST";
+  return `umask 077; printf 'fkm1.%s.${companyId}.%s.%s' "$(( $(date +%s) + 172800 ))" '${h}' "$(openssl rand -hex 32)" > ~/.firmkit-move-token`;
 }
 
 /** The kit's text for one platform origin (secret links go only there). */
@@ -80,8 +89,10 @@ const KIT = `// firmkit-move.js: a TEMPORARY file for moving this Cloudflare Wor
 // Firmkit (__ORIGIN_TEXT__). Remove it, and the secret, after the switch.
 //
 // 1. The token, made and set without showing it (a 0600 file outside the repo):
-//      umask 077; printf 'fkm1.%s.<company id>.%s' "$(( $(date +%s) + 172800 ))" "$(openssl rand -hex 32)" > ~/.firmkit-move-token
-//    (importAppData's steps give it with the company's id filled in)
+//      umask 077; printf 'fkm1.%s.<company id>.%s.%s' "$(( $(date +%s) + 172800 ))" '<this worker's host>' "$(openssl rand -hex 32)" > ~/.firmkit-move-token
+//    (importAppData's steps give it with the company's id filled in; the
+//    host is the one importAppData's exportUrl will name, in lower case:
+//    the token is sent there only)
 //      npx wrangler secret put FIRMKIT_EXPORT_TOKEN < ~/.firmkit-move-token
 //    and the same value into Firmkit: uploadSecretLink {"name": "FIRMKIT_EXPORT_TOKEN"}, then
 //      curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'
@@ -109,7 +120,7 @@ const KIT = `// firmkit-move.js: a TEMPORARY file for moving this Cloudflare Wor
 // from uploadSecretLink names>"}]} with Authorization: Bearer <token>: each
 // value is sent from here straight to its link; the answer never has one.
 const FIRMKIT_ORIGIN = __FIRMKIT_ORIGIN__;
-const FIRMKIT_TOKEN = /^fkm1\\.(\\d{10})\\.([A-Za-z0-9_-]{1,64})\\.[0-9a-f]{64}$/;
+const FIRMKIT_TOKEN = /^fkm1\\.(\\d{10})\\.([A-Za-z0-9_-]{1,64})\\.([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)\\.[0-9a-f]{64}$/;
 const FIRMKIT_MAX_DAYS = 7;
 const FIRMKIT_ROWS = 500;
 

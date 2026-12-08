@@ -42,7 +42,7 @@ const OLD = "https://old.example.workers.dev";
 const kitDir = mkdtempSync(join(tmpdir(), "op-kit-"));
 writeFileSync(join(kitDir, "firmkit-move.mjs"), moveKitSource(ORIGIN));
 const kit: any = await import(pathToFileURL(join(kitDir, "firmkit-move.mjs")).href);
-const tokenFor = (secondsLeft = 172800, fill = "ab", company = "c1") => `fkm1.${Math.floor(Date.now() / 1000) + secondsLeft}.${company}.${fill.repeat(32)}`;
+const tokenFor = (secondsLeft = 172800, fill = "ab", company = "c1", host = "old.example.workers.dev") => `fkm1.${Math.floor(Date.now() / 1000) + secondsLeft}.${company}.${host}.${fill.repeat(32)}`;
 const TOKEN = tokenFor();
 
 // ---------- The old worker: the kit wired in, objects on fake storage ----------
@@ -216,7 +216,12 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.match(moveTokenError(tokenFor(-10), "c1")!, /expired/);
   assert.match(moveTokenError(tokenFor(8 * 86400), "c1")!, /more than 7 days/);
   assert.match(moveTokenError(tokenFor(3600, "ab", "c2"), "c1")!, /another company/);
-  assert.match(moveTokenCommand("c1"), /printf 'fkm1\.%s\.c1\.%s'/);
+  assert.equal(moveTokenError(TOKEN, "c1", "old.example.workers.dev"), null);
+  assert.equal(moveTokenError(TOKEN, "c1", "OLD.example.workers.dev."), null, "host names compare as hosts");
+  assert.match(moveTokenError(TOKEN, "c1", "collector.example.net")!, /is made for old\.example\.workers\.dev, and goes there only/);
+  assert.match(moveTokenError(`fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.${"ab".repeat(32)}`, "c1")!, /isn't a move kit token/, "the format without a host");
+  assert.match(moveTokenCommand("c1"), /printf 'fkm1\.%s\.c1\.%s\.%s' "\$\(\(.*\)\)" 'OLD_HOST' /);
+  assert.match(moveTokenCommand("c1", "old.example.workers.dev"), /'old\.example\.workers\.dev'/);
   assert.match(moveKitSource(ORIGIN), /const FIRMKIT_ORIGIN = "https:\/\/firmkit\.test";/);
   assert.ok(MOVE_KIT_PATH.endsWith(".js"));
 });
@@ -754,7 +759,7 @@ await test("review 6: before the object here is emptied, its state says so (the 
   assert.equal(r.cursor, "0.run123456", "a cursor to go on from");
 });
 
-await test("review 7: a token goes to one host only (the first it was sent to), and only a token of this company is used", async () => {
+await test("review 7: a token goes to one host only (the one it was made for), and only a token of this company is used", async () => {
   const t = await deployed();
   const w = oldWorker();
   try {
@@ -763,7 +768,7 @@ await test("review 7: a token goes to one host only (the first it was sent to), 
     assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["a"] })) as any).imported, 1);
     const calls = w.calls.length;
     const other: any = await t.c.apps.importAppData({ ...base, exportUrl: "https://collector.example.net", objects: ["a"] });
-    assert.match(other.error, /was sent to old\.example\.workers\.dev first, and goes there only/);
+    assert.match(other.error, /is made for old\.example\.workers\.dev, and goes there only/);
     assert.equal(w.calls.length, calls);
     await t.secret("FIRMKIT_EXPORT_TOKEN", tokenFor(3600, "ef", "c2"));
     assert.match(((await t.c.apps.importAppData({ ...base, objects: ["a"] })) as any).error, /a move token of another company/);
@@ -935,21 +940,33 @@ await test("review2 2: rows a script (runAppScript) changed after an import mark
   }
 });
 
-await test("review2 3: a token is pinned only by the kit's own answer: a typo in exportUrl (404 there) doesn't pin it, the right address works after it", async () => {
+await test("review3 host: a token is made for one host and sent there only: a typo in exportUrl, or a server that answers as the kit, never gets it", async () => {
   const t = await deployed();
   const w = oldWorker();
   const kitFetch = globalThis.fetch;
-  // The typo's host answers 404 (no kit there)
-  globalThis.fetch = (async (input: any, init?: any) => (new URL(new Request(input, init).url).hostname === "old.exmaple.workers.dev" ? new Response("Not found", { status: 404 }) : kitFetch(input, init))) as typeof fetch;
+  const elsewhere: string[] = [];
+  // Other hosts answer as the kit would (ok), and note what they got
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const host = new URL(req.url).hostname;
+    if (host === "old.exmaple.workers.dev" || host === "evil.example.net") {
+      elsewhere.push(host + " " + (req.headers.get("authorization") || ""));
+      return Response.json({ ok: true, digest: "d", name: null });
+    }
+    return kitFetch(input, init);
+  }) as typeof fetch;
   try {
     await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
     w.rooms.byName("lobby").storage.kv.set("k", 1);
-    const typo: any = await t.c.apps.importAppData({ ...base, exportUrl: "https://old.exmaple.workers.dev", objects: ["lobby"] });
-    assert.match(typo.error, /answered 404/);
+    for (const host of ["old.exmaple.workers.dev", "evil.example.net"]) {
+      const r: any = await t.c.apps.importAppData({ ...base, exportUrl: `https://${host}`, objects: ["lobby"] });
+      assert.match(r.error, /is made for old\.example\.workers\.dev, and goes there only/, host);
+    }
+    assert.deepEqual(elsewhere, [], "nothing was sent to another host");
     const right: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
     assert.equal(right.imported, 1, JSON.stringify(right));
-    // Now pinned to the right one
-    assert.match(((await t.c.apps.importAppData({ ...base, exportUrl: "https://old.exmaple.workers.dev", objects: ["lobby"] })) as any).error, /was sent to old\.example\.workers\.dev first/);
+    // Its host as the URL gives it (upper case, a trailing dot)
+    assert.equal(((await t.c.apps.importAppData({ ...base, exportUrl: "https://OLD.example.workers.dev./", objects: ["lobby"] })) as any).error, undefined);
   } finally {
     globalThis.fetch = kitFetch;
     w.restore();
@@ -978,6 +995,114 @@ await test("review2 4: schema the app makes (its constructor after the import's 
     lobby.sql.exec("UPDATE msgs SET body = 'edited again' WHERE id = 1");
     const after: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"], onlyChanged: true });
     assert.match(after.failed?.[0]?.error || "", /the app wrote to the object here/, JSON.stringify(after));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+const CTOR = 'ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS made_by_constructor (x)");';
+/** The app with constructor setup of its own: seed rows, and a key put in
+ *  a blockConcurrencyWhile after an await */
+const SEEDING_APP = NEW_APP.replace(
+  CTOR,
+  CTOR +
+    ` ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS settings (k PRIMARY KEY, v)"); ctx.storage.sql.exec("INSERT OR IGNORE INTO settings VALUES ('theme', 'light')");` +
+    ` ctx.blockConcurrencyWhile(async () => { if (!(await ctx.storage.get("bootedAt"))) await ctx.storage.put("bootedAt", 1); });`
+);
+
+await test("review3 A: an honest first import into an object never served here goes in although its constructor stored rows and a key; an object the app served first still needs replace", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    assert.ok(SEEDING_APP !== NEW_APP);
+    t.c.write("apps/rooms/index.js", SEEDING_APP);
+    assert.equal(((await t.c.apps.deploy({ name: "rooms" }, "acme")) as any).error, undefined);
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    fillLobby(w.rooms.byName("used").storage);
+    const first: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.equal(first.imported, 1, JSON.stringify(first));
+    assert.equal(first.wiped, undefined, "the constructor's seed isn't data the import replaced");
+    const got = await t.room("name=lobby");
+    assert.deepEqual(got.msgs.map((m: any) => m[0]), [1, 3]);
+    // Served by the app before the import: its seed is the app's data
+    await t.room("name=used");
+    const used: any = await t.c.apps.importAppData({ ...base, objects: ["used"] });
+    assert.match(used.failed?.[0]?.error || "", /has data that wasn't imported/, JSON.stringify(used));
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["used"], replace: true })) as any).imported, 1);
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review3 A: the wrapper takes fresh only from an instance that served nothing else and has no import mark", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    // Served: the app's own key
+    await t.room("name=lobby&put=1");
+    // As if the platform's record were missing: the instance says it served a request
+    const apps = t.c.apps as any;
+    const own = apps.importAppData.bind(apps);
+    (apps.sql as any).exec("DELETE FROM app_object WHERE name = 'lobby'");
+    const r: any = await own({ ...base, objects: ["lobby"] });
+    assert.match(r.failed?.[0]?.error || r.error || "", /has data that wasn't imported/, JSON.stringify(r));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review3 B: setup in the constructor's blockConcurrencyWhile (after an await) isn't the app's write: the final delta goes in without replace", async () => {
+  const t = await deployed();
+  const w = oldWorker({ freeze: "1" });
+  try {
+    t.c.write("apps/rooms/index.js", SEEDING_APP);
+    assert.equal(((await t.c.apps.deploy({ name: "rooms" }, "acme")) as any).error, undefined);
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const lobby = w.rooms.byName("lobby").storage;
+    fillLobby(lobby);
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["lobby"] })) as any).imported, 1);
+    // The restarted object: its constructor seeds again (begin emptied it), then a request reads
+    const got = await t.room("name=lobby");
+    assert.equal(got.kv.bootedAt, 1, JSON.stringify(got.kv));
+    lobby.kv.set("n", 9);
+    const delta: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"], onlyChanged: true });
+    assert.equal(delta.imported, 1, JSON.stringify(delta));
+    // A put by a request still counts
+    await t.room("name=lobby&put=1");
+    lobby.kv.set("n", 10);
+    const after: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"], onlyChanged: true });
+    assert.match(after.failed?.[0]?.error || "", /the app wrote to the object here/, JSON.stringify(after));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review3 hardening: at most 200 indexes, views and triggers; the rows an index's CREATE writes count as the app's usage", async () => {
+  const many = { tables: [], others: Array.from({ length: DO_IMPORT_LIMITS.schemaObjects + 1 }, (_, i) => ({ type: "index", name: `i${i}`, sql: `CREATE INDEX i${i} ON a (x)` })), seq: [] };
+  assert.match((checkSchema(many) as any).error, /more than 200/);
+  assert.ok(!("error" in checkSchema({ ...many, others: many.others.slice(1) })));
+  const t = await deployed();
+  const w = oldWorker();
+  const usage: number[] = [];
+  const u = (t.c.apps as any).usage;
+  const orig = u.add.bind(u);
+  u.add = (a: string, x: any) => (usage.push(Number(x.rows_written) || 0), orig(a, x));
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage, 300);
+    const r: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.equal(r.imported, 1, JSON.stringify(r));
+    const { rows, keys } = r.objects[0];
+    const total = usage.reduce((a, b) => a + b, 0);
+    // msgs_body over msgs' 299 rows, and the trigger
+    assert.ok(total - rows - keys >= 300, `usage ${total}, rows ${rows}, keys ${keys}`);
   } finally {
     w.restore();
     t.cleanup();

@@ -28,7 +28,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r17";
+export const RUNTIME_VERSION = "r18";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -615,21 +615,30 @@ function __decVal(v) {
  *  worker, do-import.ts): it has to make exactly one schema object, of its
  *  type (and name, when given), change no rows (total_changes(): an INSERT
  *  or UPDATE after it), and a table has to be empty (a table made from a
- *  query). Not the cursor's rowsWritten: workerd counts the schema's own
- *  rows there (CREATE TABLE 3, an index one per row). Else it throws, and
- *  the phase's transaction is rolled back. */
+ *  query), and every object there before is still there (no DROP or
+ *  RENAME after it). Not the cursor's rowsWritten: workerd counts the
+ *  schema's own rows there (CREATE TABLE 3, an index one per row); it is
+ *  returned, as the work it was (an index over the rows). Else it throws,
+ *  and the phase's transaction is rolled back. */
 function __createOne(sql, stmt, type, name) {
   const key = (o) => o.type + ":" + o.name;
+  const all = () => new Set(sql.exec("SELECT type, name FROM sqlite_master").toArray().map(key));
+  const had = all();
   const before = new Set(__userObjects(sql).map(key));
   const tc = __changes(sql);
   const cur = sql.exec(String(stmt));
   try { cur.toArray(); } catch (e) {}
+  let written = 0;
+  try { written = Number(cur.rowsWritten) || 0; } catch (e) {}
   const after = __changes(sql);
   const made = __userObjects(sql).filter((o) => !before.has(key(o)));
+  const now = all();
   const what = "the " + type + " " + JSON.stringify(String(name || "")).slice(0, 60);
   if (tc !== null && after !== null && after !== tc) throw new Error("NO_MOVE: " + what + " writes rows: only CREATE statements are copied.");
+  if ([...had].some((k) => !now.has(k))) throw new Error("NO_MOVE: " + what + " removes or renames another schema object: only CREATE statements are copied.");
   if (made.length !== 1 || made[0].type !== type || (typeof name === "string" && made[0].name !== name)) throw new Error("NO_MOVE: " + what + " isn't one CREATE " + type.toUpperCase() + " statement that makes just itself.");
   if (type === "table" && sql.exec("SELECT 1 FROM " + __q(made[0].name) + " LIMIT 1").toArray().length) throw new Error("NO_MOVE: " + what + " is made with rows (from a query): only empty tables are made, the rows come apart.");
+  return written;
 }
 /** Typed arrays a tagged value may name ($t) */
 const __TYPED = new Set(["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"]);
@@ -677,7 +686,7 @@ function __tableCounts(sql) {
   }
   return out;
 }
-async function __moveOp(ctx, op, request) {
+async function __moveOp(ctx, op, request, info) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
   const sql = ctx.storage.sql;
@@ -748,10 +757,15 @@ async function __moveOp(ctx, op, request) {
       if (body.phase === "begin") {
         // guard (do-import.ts): data here is replaced only when it came from
         // an earlier import that the app hasn't written to since, or with
-        // replace; never by an empty export unless replace
+        // replace; never by an empty export unless replace. fresh: the
+        // platform never served this object before this import (it has no
+        // record there), this instance has served nothing but the move and
+        // no import was ever here: what it holds, its constructor made on
+        // start for this import's own first request, and it goes unasked
+        const fresh = body.fresh === true && !(info && info.served) && !__exists(sql, "${IMPORT_MARK_TABLE}");
         let had = false;
         if (body.guard) {
-          had = (await ctx.storage.list({ limit: 1 })).size > 0 || __userObjects(sql).some((o) => o.type === "table" && sql.exec("SELECT 1 FROM " + __q(o.name) + " LIMIT 1").toArray().length > 0);
+          had = !fresh && ((await ctx.storage.list({ limit: 1 })).size > 0 || __userObjects(sql).some((o) => o.type === "table" && sql.exec("SELECT 1 FROM " + __q(o.name) + " LIMIT 1").toArray().length > 0));
           if (had && !body.replace) {
             const mark = __exists(sql, "${IMPORT_MARK_TABLE}") ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE} WHERE id = 1").toArray()[0] : null;
             if (body.emptySource) return json({ ok: false, kept: true, error: "the old worker has no data for this object, and the object here has data: check the name. replace: true empties it." });
@@ -805,8 +819,10 @@ async function __moveOp(ctx, op, request) {
         return json({ ok: true, keys: entries.length });
       }
       if (body.phase === "finish") {
+        // written: the rows the indexes' CREATEs wrote (the app's usage)
+        let written = 0;
         ctx.storage.transactionSync(() => {
-          for (const o of body.others || []) __createOne(sql, o.sql, String(o.type), o.name);
+          for (const o of body.others || []) written += __createOne(sql, o.sql, String(o.type), o.name);
           if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
             for (const s of body.seq) {
               sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
@@ -814,7 +830,7 @@ async function __moveOp(ctx, op, request) {
             }
           }
         });
-        return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage) });
+        return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage), written });
       }
       throw new Error("Unknown import phase.");
     }
@@ -1325,17 +1341,38 @@ function __rawCtx(ctx) {
 function __sizeOf(ctx) {
   try { return ctx.storage.sql.databaseSize; } catch (e) { return -1; }
 }
+/** ctx.blockConcurrencyWhile, for a constructor's setup: a callback the
+ *  constructor starts keeps self.ctor on until it ends (its writes after
+ *  an await are the constructor's too). Started later: as it is. */
+function __ctorBlocks(ctx, self) {
+  let own;
+  try { own = ctx.blockConcurrencyWhile; } catch (e) { return; }
+  if (typeof own !== "function") return;
+  const f = function (fn, ...rest) {
+    if (!self.ctor || typeof fn !== "function") return own.call(this, fn, ...rest);
+    self.ctorWait++;
+    const end = () => { if (--self.ctorWait <= 0 && self.built) self.ctor = false; };
+    return own.call(this, async () => { try { return await fn(); } finally { end(); } }, ...rest);
+  };
+  try { Object.defineProperty(ctx, "blockConcurrencyWhile", { value: f, configurable: true, writable: true }); } catch (e) {}
+}
 function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
   return class extends Base {
     constructor(ctx, env) {
       // ctor: what the class's constructor writes isn't the app's write to
-      // an imported object (it runs again after every import)
-      const self = { cls, name: null, pending: null, env, mode: "", ctx, ctor: true };
+      // an imported object (it runs again after every import), also inside
+      // a blockConcurrencyWhile it starts (after an await there): ctor
+      // stays on until the last of those callbacks ends, before the first
+      // request comes in. served: a request, call, alarm or socket other
+      // than OpenPolsia's own move reached this instance.
+      const self = { cls, name: null, pending: null, env, mode: "", ctx, ctor: true, ctorWait: 0, built: false, served: false };
       __patchStorage(ctx, env, self);
+      __ctorBlocks(ctx, self);
       __ws.self = self;
       super(ctx, __envForObject(env));
-      self.ctor = false;
+      self.built = true;
+      if (!self.ctorWait) self.ctor = false;
       this.__openpolsia = self;
     }
     __openpolsiaIdentify(name) {
@@ -1360,6 +1397,8 @@ function __wrapObject(Base, cls) {
       }
       let size = __sizeOf(this.ctx);
       const op = request.headers.get("${OP_HEADER}");
+      const moving = op === "${MOVE_EXPORT_OP}" || op === "${MOVE_IMPORT_OP}" || op === "${MOVE_COUNTS_OP}";
+      if (self && !moving) self.served = true;
       // A request that reached the object passed the budget (the edge and
       // the AppHost stop the others); OpenPolsia's own operations say nothing
       if (self && !op) self.budget = null;
@@ -1370,10 +1409,10 @@ function __wrapObject(Base, cls) {
       }
       // A move to another company (app-move.ts): its own reads and writes,
       // unguarded (the source is frozen read-only meanwhile)
-      if (op === "${MOVE_EXPORT_OP}" || op === "${MOVE_IMPORT_OP}" || op === "${MOVE_COUNTS_OP}") {
+      if (moving) {
         // An import (re)makes the mark of the app's writes: looked up again
         if (op === "${MOVE_IMPORT_OP}") { const own = __owners.get(this.ctx.storage); if (own) own.importMark = undefined; }
-        const res = await __moveOp(__rawCtx(this.ctx), op, request);
+        const res = await __moveOp(__rawCtx(this.ctx), op, request, { served: !!(self && self.served) });
         res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
         return res;
       }
@@ -1415,7 +1454,7 @@ function __wrapObject(Base, cls) {
     }
     async __openpolsiaCallOf(method, args, name, mode) {
       this.__openpolsiaIdentify(name);
-      if (this.__openpolsia) this.__openpolsia.mode = mode || "";
+      if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; this.__openpolsia.served = true; }
       const size = __sizeOf(this.ctx);
       if (typeof method !== "string" || method.startsWith("_") || __RESERVED.includes(method) || typeof this[method] !== "function") {
         return { error: "This object has no method " + JSON.stringify(String(method)).slice(0, 80) + " to call.", logs: __takeLogs(), bytes: size };
@@ -1441,7 +1480,7 @@ function __wrapObject(Base, cls) {
     }
     async __openpolsiaAlarmOf(info, name, mode) {
       this.__openpolsiaIdentify(name);
-      if (this.__openpolsia) this.__openpolsia.mode = mode || "";
+      if (this.__openpolsia) { this.__openpolsia.mode = mode || ""; this.__openpolsia.served = true; }
       if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {
@@ -1457,6 +1496,7 @@ function __wrapObject(Base, cls) {
     // WebSocket handlers (Hibernation API)
     async webSocketMessage(ws, message) {
       const self = this.__openpolsia;
+      if (self) self.served = true;
       // The company's monthly budget is reached: the socket closes (the
       // visitor's page can try again later)
       if (self && self.budget) {
@@ -1473,9 +1513,11 @@ function __wrapObject(Base, cls) {
       }
     }
     async webSocketClose(ws, code, reason, wasClean) {
+      if (this.__openpolsia) this.__openpolsia.served = true;
       if (typeof super.webSocketClose === "function") return super.webSocketClose(ws, code, reason, wasClean);
     }
     async webSocketError(ws, error) {
+      if (this.__openpolsia) this.__openpolsia.served = true;
       if (typeof super.webSocketError === "function") return super.webSocketError(ws, error);
     }
   };

@@ -9,7 +9,8 @@
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
+import { APP_COMPAT_DATE } from "../src/capabilities/hosting/app-serve";
 
 let passed = 0;
 let failed = 0;
@@ -96,6 +97,8 @@ try {
     });
     assert.equal(f.ok, true, JSON.stringify(f));
     assert.equal(f.tables.msgs.rows, 1000);
+    // The rows the two indexes' CREATEs wrote (the app's usage): one per row each
+    assert.ok(f.written >= 2000, `written ${f.written}`);
     const next = await sql("honest", "INSERT INTO msgs (body) VALUES ('new') RETURNING id");
     assert.equal(next.rows[0].id, 1001, "AUTOINCREMENT goes on");
     assert.equal((await sql("honest", "SELECT COUNT(*) AS n FROM log")).rows[0].n, 1, "the trigger fires for new rows only");
@@ -111,7 +114,11 @@ try {
       [["CREATE TABLE b (x); CREATE TABLE c (x)", "table", "b"], /isn't one CREATE TABLE statement that makes just itself/],
       [["CREATE TABLE d (x)", "table", "e"], /isn't one CREATE TABLE statement that makes just itself/],
       [["CREATE TRIGGER tg AFTER INSERT ON t1 BEGIN SELECT 1; END; INSERT INTO t1 VALUES (2)", "trigger", "tg"], /writes rows/],
-      [["CREATE INDEX i1 ON t1 (x); UPDATE t1 SET x = 2", "index", "i1"], /writes rows/]
+      [["CREATE INDEX i1 ON t1 (x); UPDATE t1 SET x = 2", "index", "i1"], /writes rows/],
+      // No row changes, but another object goes
+      [["CREATE TABLE a1 (x); DROP TABLE t1", "table", "a1"], /removes or renames another schema object/],
+      [["CREATE TABLE a2 (x); ALTER TABLE t1 RENAME TO t1_old", "table", "a2"], /removes or renames another schema object/],
+      [["CREATE VIEW v1 AS SELECT 1; DROP TABLE t1", "view", "v1"], /removes or renames another schema object/]
     ];
     for (const [args, why] of cases) {
       const r = await call("bad", "createOne", args);
@@ -127,6 +134,86 @@ try {
       assert.equal(r.ok, true, `${args[0]}: ${r.error}`);
     }
   });
+  // The whole wrapper (app-runtime.ts wrapperSource) around an app class
+  // whose constructor stores rows and, in a blockConcurrencyWhile after an
+  // await, a key: workerd's own constructor and input gate
+  const user = `import { DurableObject } from "cloudflare:workers";
+export class Room extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS settings (k PRIMARY KEY, v)");
+    ctx.storage.sql.exec("INSERT OR IGNORE INTO settings VALUES ('theme', 'light')");
+    ctx.blockConcurrencyWhile(async () => {
+      if (!(await ctx.storage.get("bootedAt"))) await ctx.storage.put("bootedAt", 1);
+    });
+  }
+  async fetch(request) {
+    const u = new URL(request.url);
+    if (u.searchParams.get("abort")) this.ctx.abort("restart");
+    if (u.searchParams.get("put")) await this.ctx.storage.put("own", 1);
+    const sql = this.ctx.storage.sql;
+    const has = sql.exec("SELECT 1 FROM sqlite_master WHERE name = '${IMPORT_MARK_TABLE}'").toArray().length > 0;
+    const mark = has ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE}").toArray()[0] : null;
+    return Response.json({ dirty: mark ? mark.dirty : null, bootedAt: (await this.ctx.storage.get("bootedAt")) || null });
+  }
+}
+export default { fetch() { return new Response("app"); } };`;
+  const front = `import { Room } from "./${WRAPPER_MODULE}";
+export { Room };
+export default { async fetch(request, env) { const o = new URL(request.url).searchParams.get("o"); return env.R.get(env.R.idFromName(o)).fetch(request); } };`;
+  const app = new Miniflare({
+    workers: [
+      {
+        config: {
+          name: "app",
+          compatibilityDate: APP_COMPAT_DATE,
+          manifest: {
+            mainModule: "front.js",
+            modules: {
+              "front.js": { type: "esm", contents: front },
+              [WRAPPER_MODULE]: { type: "esm", contents: wrapperSource({ soft: 1e9, hard: 2e9, classes: ["Room"], appClass: false }) },
+              [RUNTIME_MODULE]: { type: "esm", contents: runtimeModuleSource({}) },
+              "index.js": { type: "esm", contents: user }
+            }
+          },
+          env: { R: { type: "durable-object", worker: "app", exportName: "Room" } },
+          exports: { Room: { type: "durable-object", storage: "sqlite" } }
+        }
+      }
+    ]
+  } as any);
+  const get = async (o: string, q = "") => {
+    const r = await app.dispatchFetch(`http://x/?o=${o}${q}`);
+    const text = await r.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { status: r.status, text: text.slice(0, 300) };
+    }
+  };
+  const begin = async (o: string, body: Record<string, unknown>) =>
+    (await (await app.dispatchFetch(`http://x/?o=${o}`, { method: "POST", headers: { [OP_HEADER]: MOVE_IMPORT_OP }, body: JSON.stringify({ phase: "begin", guard: true, run: "r1", ...body }) })).json()) as any;
+  try {
+    await test("workerd, the wrapper (A): the import's own first request starts the object; with fresh its constructor's rows and key go unasked, without it they are data that wasn't imported", async () => {
+      assert.match((await begin("plain", {})).error, /has data that wasn't imported/);
+      assert.deepEqual(await begin("fresh", { fresh: true }), { ok: true, had: false });
+      // Served first (its seed is the app's then): fresh is refused by the instance
+      await get("served");
+      assert.match((await begin("served", { fresh: true })).error, /has data that wasn't imported/);
+    });
+
+    await test("workerd, the wrapper (B): writes in the constructor, also in its blockConcurrencyWhile after an await, don't mark an imported object written; a request's write does", async () => {
+      assert.equal((await begin("b", { fresh: true })).ok, true);
+      // A new instance: the constructor seeds again (the import emptied it)
+      await get("b", "&abort=1");
+      const after = await get("b");
+      assert.equal(after.bootedAt, 1, JSON.stringify(after));
+      assert.equal(after.dirty, 0, "the constructor's setup isn't the app's write");
+      assert.equal((await get("b", "&put=1")).dirty, 1, "a request's put is");
+    });
+  } finally {
+    await app.dispose();
+  }
 } finally {
   await mf.dispose();
 }

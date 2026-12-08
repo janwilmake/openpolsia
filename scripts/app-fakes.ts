@@ -350,8 +350,23 @@ export function fakeFacets() {
             const { mod, env } = await worker.ready;
             let storage = storages.get(name);
             if (!storage) storages.set(name, (storage = fakeStorage()));
-            const ctx = { storage: guarded(storage, life), id: { toString: () => "facet:" + name }, waitUntil() {}, abort() {}, blockConcurrencyWhile: (fn: () => any) => fn() };
-            return new mod[cls](ctx, env);
+            // blockConcurrencyWhile as workerd's: the callback starts at once;
+            // started by the constructor, no event comes in before it ends
+            const blocks: Promise<unknown>[] = [];
+            const ctx = {
+              storage: guarded(storage, life),
+              id: { toString: () => "facet:" + name },
+              waitUntil() {},
+              abort() {},
+              blockConcurrencyWhile: (fn: () => any) => {
+                const p = (async () => fn())();
+                blocks.push(p.catch(() => {}));
+                return p;
+              }
+            };
+            const obj = new mod[cls](ctx, env);
+            await Promise.all(blocks);
+            return obj;
           })();
           entry = { inst, life };
           running.set(name, entry);

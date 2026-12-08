@@ -157,7 +157,8 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
         ...(missing.length ? { notMade: missing, why: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC).` } : {}),
         handoff: {
           kit: `${ctx.mcp.origin}${MOVE_KIT_PATH}`,
-          // This company's token (its id in it): the kit sends that id with each value and links of another company refuse them
+          // This company's token (its id in it): the kit sends that id with each value and links of another company refuse them.
+          // OLD_HOST: the old worker's host (the same token moves its Durable Objects, sent there only)
           token: moveTokenCommand(ctx.companyId),
           body: { secrets: links.map((l) => ({ env: l.name, url: l.url })) },
           curl: `curl -sS -X POST 'https://<the old worker>/__firmkit/secrets' -H "Authorization: Bearer $(cat ~/.firmkit-move-token)" -H 'content-type: application/json' --data-binary @<a file with the body>`,

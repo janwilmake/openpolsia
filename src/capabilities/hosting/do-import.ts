@@ -48,6 +48,8 @@ import { isOpenPolsiaHost } from "../../platform/hosts";
 export const DO_IMPORT_LIMITS = {
   /** Objects named in one list (objects or ids) */
   listObjects: 200,
+  /** Indexes, views and triggers of one object */
+  schemaObjects: 200,
   /** Bytes of one export page (the kit caps at 8 MB) */
   pageBytes: 2_000_000,
   /** Bytes of one digest step */
@@ -149,6 +151,7 @@ export interface ExportSchema {
 /** The first export page's schema, or why it can't be written. */
 export function checkSchema(s: any): ExportSchema | { error: string } {
   if (!s || typeof s !== "object" || !Array.isArray(s.tables) || !Array.isArray(s.others)) return { error: "the old worker's answer has no schema (is it the move kit's?)." };
+  if (s.others.length > DO_IMPORT_LIMITS.schemaObjects) return { error: `it has ${s.others.length} indexes, views and triggers, more than ${DO_IMPORT_LIMITS.schemaObjects}.` };
   const names = new Set<string>();
   const sqlOk = (sql: unknown, kind: string) => typeof sql === "string" && sql.length <= 100_000 && KINDS[kind]?.test(sql) && !/_openpolsia_|\b_cf_/i.test(sql);
   for (const t of s.tables) {
@@ -283,6 +286,9 @@ export interface DoImportPort {
   state(ref: ObjectRef): { state: ObjectState | null; lastDigest: string | null; lastTarget: string | null };
   /** Saved for the next call; throws when the state is too large */
   save(ref: ObjectRef, s: ObjectState): void;
+  /** The object here was never served before (no record of it): what its
+   *  constructor makes on this import's first request goes unasked */
+  fresh?(target: string): boolean;
   /** Rows and keys written (the app's usage) */
   wrote(n: number): void;
   now?: () => number;
@@ -454,7 +460,11 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       save();
       // Nothing at all there (no table, no key): a name the old worker never had?
       const emptySource = schema.tables.length === 0 && a.hasKeys === false;
-      const b = await local({ phase: "begin", guard: true, replace: o.replace, emptySource, run });
+      // Looked up right before the object's first request here (which
+      // starts it, its constructor first); the wrapper also checks that the
+      // instance served nothing else meanwhile
+      const fresh = port.fresh ? port.fresh(target) : false;
+      const b = await local({ phase: "begin", guard: true, replace: o.replace, emptySource, run, fresh });
       if ("error" in b) return fail(b.error);
       if (b.answer?.had) o.wiped();
       const t = await local({ phase: "tables", tables: schema.tables.map((x) => ({ name: x.name, sql: x.sql })) });
@@ -494,6 +504,8 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       // Indexes, views, triggers, sqlite_sequence; the counts
       const f = await local({ phase: "finish", others: s.others || [], seq: s.seq || [] });
       if ("error" in f) return fail(f.error);
+      // The rows the indexes' CREATEs wrote (an index over every row)
+      port.wrote(Math.max(0, Number(f.answer?.written) || 0));
       const counts: Record<string, { rows: number }> = f.answer?.tables || {};
       const differ = Object.entries(s.expected || {})
         .filter(([t, n]) => (counts[t]?.rows ?? -1) !== n)
