@@ -24,10 +24,13 @@ import { liveGrant } from "../../mcp/mcp-oauth";
 import { linkSite } from "../../platform/brand";
 import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
 import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
-import { WALLET, companyCap, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
+import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
 import { pricingV3On } from "../../platform/pricing";
+import { changeMonthly, monthlyOf, monthlyView } from "./monthly-topup";
+import { MONTHLY } from "../../platform/pricing";
+import { expiryRule } from "./credit-lots";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
 import type { Env } from "../../platform/types";
 
@@ -42,9 +45,15 @@ const hashOf = (token: string) => sha256Hex("wallet-link:" + token);
 export const WALLET_TOOLS: McpToolDef[] = [
   {
     name: "wallet",
-    description:
-      "The founder's usage wallet: prepaid credit (USD, one for all their companies) that pays what apps use above the usage each paid company's plan includes (whoami appBudget.includedUsd). Balance, this month per company (included used, wallet used, wallet cap), auto-recharge, recent ledger.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    description: `The founder's usage wallet: prepaid credit (USD, one for all their companies) for usage above the free allowance. Shows the balance, this month per company, auto-recharge, the monthly top-up, credit expiring soon, recent ledger. monthlyTopUp: "propose" (amount: a link to the founder's billing page, their click starts or raises it), "lower" (amount), "pause", "stop" (at once).`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        monthlyTopUp: { type: "string", enum: ["propose", "lower", "pause", "stop"] },
+        amount: { type: "number", minimum: MONTHLY.min, maximum: MONTHLY.max, description: "USD a month (propose, lower)" }
+      },
+      additionalProperties: false
+    }
   },
   {
     name: "topUpLink",
@@ -130,8 +139,18 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
   const db = env.DB;
   switch (name) {
     case "wallet": {
-      const view = await walletView(db, c.userId, { allowed: await spendingOn(env) });
-      return answer({ ...view, ...(view.balanceUsd <= 0 ? { next: "topUpLink gives the founder a link to add credit." } : {}) });
+      if (a.monthlyTopUp !== undefined) return monthlyTool(env, c, a);
+      const [view, monthly, expiring] = await Promise.all([
+        walletView(db, c.userId, { allowed: await spendingOn(env) }),
+        monthlyView(db, c.userId, c.origin).catch(() => null),
+        expiringView(db, c.userId, env)
+      ]);
+      return answer({
+        ...view,
+        ...(monthly ? { monthlyTopUp: monthly } : {}),
+        ...(expiring ? { expiringSoon: { usd: expiring.usd, firstOn: expiring.firstOn, note: `Credit is valid ${expiring.validMonths} months; the oldest is used first.` } } : {}),
+        ...(view.balanceUsd <= 0 ? { next: "topUpLink gives the founder a link to add credit." } : {})
+      });
     }
 
     case "topUpLink": {
@@ -252,6 +271,33 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
     }
   }
   return null;
+}
+
+
+/** wallet monthlyTopUp (monthly-topup.ts): propose gives the founder's
+ *  billing page with the amount filled in (starting or raising it is their
+ *  click there); lower, pause and stop run at once. */
+async function monthlyTool(env: Env, c: WalletCaller, a: Record<string, any>): Promise<McpCallAnswer> {
+  const op = a.monthlyTopUp;
+  if (!["propose", "lower", "pause", "stop"].includes(op)) return fail('monthlyTopUp: "propose", "lower", "pause" or "stop".');
+  const cents = a.amount === undefined ? null : centsIn(a.amount, MONTHLY.min, MONTHLY.max);
+  if ((op === "propose" || op === "lower") && cents === null) return fail(`amount: USD a month, from ${MONTHLY.min} to ${MONTHLY.max}.`);
+  if (op === "propose") {
+    const had = await monthlyOf(env.DB, c.userId);
+    const live = !!had && ["trialing", "active", "paused", "past_due"].includes(had.status);
+    // Lower than now: at once (no click needed)
+    if (live && had!.status !== "paused" && cents! < had!.amount_cents) return monthlyTool(env, c, { monthlyTopUp: "lower", amount: a.amount });
+    const url = `${c.origin}/billing?monthly=${cents! / 100}`;
+    return answer({
+      url,
+      amountUsd: cents! / 100,
+      note: `Give the founder this link: their billing page with ${money(cents! / 100)} a month filled in. Nothing changes until they click there (signed in). ${live ? "It changes their monthly top-up from the next charge." : `It saves their card if needed (a $${MONTHLY.bonusUsd} bonus on their first card); the first charge comes ${MONTHLY.trialDays} days after the bonus, or when the bonus is used up.`} Credit stays valid ${expiryRule(env).validMonths} months; they can lower, pause or stop it any time.`
+    });
+  }
+  const out = await changeMonthly(env, c.userId, op === "lower" ? { lower: cents! } : op);
+  if (!out.ok) return fail(out.error);
+  const after = await monthlyView(env.DB, c.userId, c.origin);
+  return answer({ monthlyTopUp: after, note: out.text });
 }
 
 // ---------- The confirm link ----------

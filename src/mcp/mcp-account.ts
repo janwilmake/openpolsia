@@ -59,7 +59,9 @@ import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
 import { NO_SLOTS, activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
 import { CARD_HOW, autoChargeOf, pricingV3On } from "../platform/pricing";
-import { WALLET, allowanceOf, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
+import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
+import { changeMonthly, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
+import { MONTHLY } from "../platform/pricing";
 import { setWalletCapV3 } from "../capabilities/payments/wallet-tools";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
@@ -939,7 +941,9 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return billingPage("Signed out", "Sign in, then open billing again.", 401);
-    const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH;
+    // (the monthly top-up's amount, from the agent's propose or /pricing, survives the sign-in)
+    const monthly = Number(url.searchParams.get("monthly"));
+    const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH + (Number.isFinite(monthly) && monthly > 0 ? `?monthly=${Math.round(monthly)}` : "");
     return (await googleSignInRedirect(auth, request, back)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
   }
   const userId = session.user.id;
@@ -1005,7 +1009,31 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
         return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
       }
     }
-    if (op === "auto") {
+    if (op === "monthly") {
+      // The monthly top-up (monthly-topup.ts): start, change, resume (the
+      // founder's own click is what starts or raises it), pause, stop
+      const act = String(f?.get("act") || "set");
+      if (act === "pause" || act === "stop") {
+        const out = await changeMonthly(env, user.id, act).catch((e) => ({ ok: false as const, error: `Stripe isn't available right now (${String((e as Error)?.message || e).slice(0, 80)}).` }));
+        if (!out.ok) return billingPage("Billing", out.error, 400);
+        done = out.text;
+      } else {
+        if (!(await reserveDailyLimit(db, `billing_monthly:${user.id}`, 10))) return billingPage("Billing", "Limit: 10 changes a day. Try again tomorrow (UTC).", 429);
+        try {
+          const out = await setMonthlyByFounder(env, user, Math.round(num("amount") * 100), {
+            origin: url.origin,
+            brand,
+            customer: () => walletStripe.customer(env, user.id, user.email)
+          });
+          if (!out.ok) return billingPage("Billing", out.error, 400);
+          if (out.redirect) return toStripe(out.redirect);
+          done = out.text;
+        } catch (e) {
+          console.error("billing v3: monthly top-up failed", String((e as Error)?.message || e).slice(0, 200));
+          return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
+        }
+      }
+    } else if (op === "auto") {
       await setAutoRecharge(db, user.id, { on: f?.get("on") === "1" });
       done = f?.get("on") === "1" ? "Auto-recharge is on." : "Auto-recharge is off. Apps with code, phone and ads need it on.";
     } else if (op === "limits") {
@@ -1022,7 +1050,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
-  const [w, nums, allowance, limits, state, now, last, sub] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, sub, monthly, expiring] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1030,8 +1058,13 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     billingState(env, user.id),
     statementOf(db, user.id, new Date().toISOString().slice(0, 7)),
     statementOf(db, user.id, prevMonth()),
-    planState(db, user.id, null).catch(() => null)
+    planState(db, user.id, null).catch(() => null),
+    monthlyOf(db, user.id),
+    expiringView(db, user.id, env)
   ]);
+  const ask = Number(url.searchParams.get("monthly"));
+  const msg = url.searchParams.get("monthly");
+  if (!done && msg === "started") done = "Monthly top-up on: Stripe confirms it in a moment.";
   const html = billingV3HTML(
     {
       email: user.email,
@@ -1050,6 +1083,15 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       companies: now.companies,
       statement: last.companies.length || last.earnedUsd ? { month: prevMonth(), costUsd: last.costUsd, earnedUsd: last.earnedUsd, netUsd: last.netUsd } : null,
       subscribed: !!sub && sub.status !== "none" && !!sub.status,
+      monthly:
+        monthly && ["trialing", "active", "paused", "past_due"].includes(monthly.status)
+          ? { amountUsd: monthly.amount_cents / 100, status: monthly.status, nextChargeOn: monthly.next_charge_at ? monthly.next_charge_at.slice(0, 10) : null }
+          : null,
+      monthlyAsk: Number.isFinite(ask) && ask >= MONTHLY.min && ask <= MONTHLY.max ? Math.round(ask) : MONTHLY.defaultUsd,
+      monthlyMin: MONTHLY.min,
+      monthlyMax: MONTHLY.max,
+      bonusUsd: MONTHLY.bonusUsd,
+      expiring: expiring ? { usd: expiring.usd, firstOn: expiring.firstOn } : null,
       done
     },
     brand

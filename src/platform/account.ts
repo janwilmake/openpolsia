@@ -60,6 +60,7 @@ import { disconnectTheirAccounts } from "../capabilities/social/social";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
 import { getStripe } from "../capabilities/payments/stripe";
 import { MICROS, money, walletNumbers } from "../capabilities/payments/wallet";
+import { expiryRule, lotsOf, refundableOf } from "../capabilities/payments/credit-lots";
 
 export const EXPORT_PATH = "/account/export/";
 export const DELETE_PATH = "/account/delete/";
@@ -150,6 +151,12 @@ export const accountStripe = {
     const out: string[] = [];
     for (const s of subs.data) {
       if (s.status === "canceled" || s.status === "incomplete_expired") continue;
+      // The monthly top-up (monthly-topup.ts): stopped at once, never a
+      // blocker (an unpaid invoice of it is only credit not bought)
+      if (s.metadata?.op_kind === "wallet_monthly") {
+        await stripe.subscriptions.cancel(s.id, { invoice_now: false, prorate: false });
+        continue;
+      }
       if (s.status === "past_due" || s.status === "unpaid") throw new Error("A plan payment is due.");
       if (s.status === "active" || s.status === "trialing") {
         const u = s.cancel_at_period_end ? s : await stripe.subscriptions.update(s.id, { cancel_at_period_end: true });
@@ -234,7 +241,7 @@ export async function deletionPlan(env: Env, userId: string): Promise<DeletionPl
   const w = await walletNumbers(db, userId).catch(() => ({ balance: 0, reserved: 0, available: 0 }));
   if (w.balance < 0) blockers.push(`Your usage wallet is ${money(-w.balance / MICROS)} below zero: top it up first (ask your AI: topUpLink).`);
   else if (w.balance >= CENT) {
-    const back = (await walletRefundPlan(db, userId).catch(() => ({ micros: 0 }))).micros;
+    const back = (await walletRefundPlan(db, userId, env).catch(() => ({ micros: 0 }))).micros;
     notices.push(
       back >= CENT
         ? `Unused wallet credit you bought (now ${money(back / MICROS)}) goes back to your card within a few days. Credit we gave you isn't paid out.`
@@ -682,7 +689,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
 
   // The wallet's unused bought credit: refunded later (refundClosedWallets),
   // always scheduled: it reads the balance then (a top-up paid after this)
-  const refund = await walletRefundPlan(db, userId).catch(() => ({ micros: 0 }));
+  const refund = await walletRefundPlan(db, userId, env).catch(() => ({ micros: 0 }));
   const refundAfter = nowIso(now + WALLET_REFUND_DELAY_MS);
   const w = { balance: refund.micros };
   // An ad balance left (refunded by the ads' own rule once its ads closed)
@@ -720,36 +727,22 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
 // ---------- The wallet refund ----------
 
 /**
- * What of the wallet's balance is unused bought credit, per payment. Spending
- * (and expiry) takes the oldest credit first, so what is left is the newest
- * credit: walked newest first (top-ups and recharges less what was refunded
- * or disputed of them, and credit we gave) until it covers the available
- * balance; only the bought part is refundable. Never more of a payment than
- * is left of it.
+ * What of the wallet's balance is unused bought credit, per payment
+ * (credit-lots.ts): spending, expiry and open holds take the oldest credit
+ * first; what is left of each paid lot (top-ups, recharges, monthly
+ * top-ups, less what was refunded or disputed of them) and not expired is
+ * refundable, newest payment first. Credit we gave (the card bonus, the
+ * subscribers' credit, adjustments) and the earned builder share are
+ * never refunded to a card.
  */
-export async function walletRefundPlan(db: D1Database, userId: string): Promise<{ micros: number; payments: { stripe_id: string; credit: number; micros: number }[] }> {
-  const { balance, reserved } = await walletNumbers(db, userId);
-  let left = Math.min(balance - reserved, balance);
-  const payments: { stripe_id: string; credit: number; micros: number }[] = [];
-  let micros = 0;
-  if (left < CENT) return { micros, payments };
-  for (const c of await rows<{ kind: string; stripe_id: string | null; amount_micros: number }>(
-    db,
-    `SELECT kind, stripe_id, amount_micros FROM wallet_ledger WHERE user_id = ? AND ((kind IN ('topup', 'recharge') AND stripe_id IS NOT NULL) OR (kind = 'adjustment' AND amount_micros > 0)) ORDER BY id DESC`,
-    userId
-  )) {
-    if (left < CENT) break;
-    let net = Number(c.amount_micros) || 0;
-    if (c.kind !== "adjustment") {
-      net += Number((await one<{ n: number }>(db, `SELECT COALESCE(SUM(amount_micros), 0) AS n FROM wallet_ledger WHERE stripe_id = ? AND kind IN ('refund', 'dispute', 'dispute_won')`, c.stripe_id))?.n) || 0;
-    }
-    const take = Math.max(0, Math.min(net, left));
-    left -= take;
-    if (c.kind === "adjustment" || take < CENT) continue;
-    payments.push({ stripe_id: c.stripe_id!, credit: Number(c.amount_micros), micros: take });
-    micros += take;
-  }
-  return { micros, payments };
+export async function walletRefundPlan(
+  db: D1Database,
+  userId: string,
+  env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string },
+  now = Date.now()
+): Promise<{ micros: number; payments: { stripe_id: string; credit: number; micros: number }[] }> {
+  const payments = refundableOf(await lotsOf(db, userId, expiryRule(env, now)), now).filter((p) => p.micros >= CENT);
+  return { micros: payments.reduce((a, p) => a + p.micros, 0), payments };
 }
 
 /** The unused bought credit of a deleted account back to its payments
@@ -758,7 +751,7 @@ export async function walletRefundPlan(db: D1Database, userId: string): Promise<
  *  refunded. */
 export async function refundWallet(env: Env, userId: string): Promise<number> {
   let total = 0;
-  for (const p of (await walletRefundPlan(env.DB, userId)).payments) {
+  for (const p of (await walletRefundPlan(env.DB, userId, env)).payments) {
     const wantCents = Math.floor(p.micros / CENT);
     if (wantCents < 1) continue;
     const pay = await accountStripe.walletPayment(env, p.stripe_id);

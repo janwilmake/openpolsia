@@ -66,6 +66,15 @@ export interface BillingV3View {
   companies: { name: string; usd: number }[];
   statement: { month: string; costUsd: number; earnedUsd: number; netUsd: number } | null;
   subscribed: boolean;
+  /** The monthly top-up running (monthly-topup.ts), or null */
+  monthly?: { amountUsd: number; status: string; nextChargeOn: string | null } | null;
+  /** The amount filled in (the agent's propose, /pricing), USD */
+  monthlyAsk?: number;
+  monthlyMin?: number;
+  monthlyMax?: number;
+  bonusUsd?: number;
+  /** Credit expiring in the next 30 days */
+  expiring?: { usd: number; firstOn: string } | null;
   done?: string;
 }
 
@@ -82,10 +91,12 @@ export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): s
     `<h1>Billing</h1>
 <p class="muted">${escapeHtml(v.email)}</p>
 ${v.done ? `<p class="can">${escapeHtml(v.done)}</p>` : ""}${bad}
+${monthlyHTML(v)}
 <table>
 ${row("Card", v.card ? escapeHtml(v.card) : "none")}
 ${row("Auto-recharge", v.autoOn ? `on: below ${m(v.belowUsd)}, add ${m(v.amountUsd)}` : "off")}
 ${row("Wallet", m(v.balanceUsd))}
+${v.expiring ? row("Expires soon", `${m(v.expiring.usd)} on ${escapeHtml(v.expiring.firstOn)}`) : ""}
 ${row("Free this month", `${m(v.allowance.usedUsd)} of ${m(v.allowance.usd)}`)}
 ${row("Spent this month", `${m(v.spentUsd)} of ${m(v.monthlyLimitUsd)}`)}
 ${row("Your AI may buy", `up to ${m(v.purchaseLimitUsd)} at a time`)}
@@ -104,4 +115,33 @@ ${v.statement ? `<h2>${escapeHtml(v.statement.month)}</h2><table>${row("Cost", m
 ${v.subscribed ? `<form method="post" action="/billing"><input type="hidden" name="op" value="portal"><button type="submit">Old plan: invoices</button></form>` : ""}
 <p class="can"><a href="/pricing">Pricing</a></p>`
   );
+}
+
+/** The monthly top-up's part of /billing: what runs, or the form that
+ *  starts it (the amount the agent proposed filled in). */
+function monthlyHTML(v: BillingV3View): string {
+  const m = (n: number) => `$${n % 1 ? n.toFixed(2) : n}`;
+  const min = v.monthlyMin ?? 10;
+  const max = v.monthlyMax ?? 1000;
+  const mo = v.monthly;
+  const amount = (val: number, label: string) =>
+    `<label>${escapeHtml(label)} (USD a month) <input name="amount" type="number" min="${min}" max="${max}" step="1" value="${val}"></label>`;
+  const op = (act: string, text: string) => `<form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="${act}"><button type="submit">${escapeHtml(text)}</button></form>`;
+  if (!mo) {
+    const ask = v.monthlyAsk ?? 50;
+    return `<h2>Monthly top-up</h2>
+<form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="set">
+${amount(ask, "Add to your wallet each month")}
+<button type="submit">Start ${escapeHtml(m(ask))} a month</button></form>
+<p class="can">${v.card ? "On your saved card." : `Your card is saved on Stripe's page; $${v.bonusUsd ?? 5} bonus on your first card.`} Change, pause or stop any time.</p>`;
+  }
+  const state =
+    mo.status === "paused" ? "paused" : mo.status === "past_due" ? "last charge failed: update your card" : mo.nextChargeOn ? `next on ${escapeHtml(mo.nextChargeOn)}` : "on";
+  const ask = v.monthlyAsk && v.monthlyAsk !== mo.amountUsd ? v.monthlyAsk : mo.amountUsd;
+  return `<h2>Monthly top-up: ${escapeHtml(m(mo.amountUsd))} a month</h2>
+<p class="muted">${state}</p>
+<form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="set">
+${amount(ask, "Amount")}
+<button type="submit">${mo.status === "paused" ? "Resume" : "Change"}</button></form>
+${mo.status === "paused" ? "" : op("pause", "Pause")}${op("stop", "Stop")}`;
 }

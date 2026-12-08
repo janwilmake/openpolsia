@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pricing — Open Polsia</title>
-  <meta name="description" content="Open Polsia pricing: <!--if:plan-->start free, or {{PLAN_PRICE_META}} with a 3-day free trial.<!--/if:plan--><!--if:v3-->companies are free; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%.<!--/if:v3--><!--if:flat--> 10% of sales (at least €0.30 a payment), Stripe's fees included.<!--/if:flat-->" />
+  <meta name="description" content="Open Polsia pricing: <!--if:plan-->start free, or {{PLAN_PRICE_META}} with a 3-day free trial.<!--/if:plan--><!--if:v3-->companies are free; a monthly top-up of usage credit ($50 recommended, or any amount), or pay as you go at cost + 10%.<!--/if:v3--><!--if:flat--> 10% of sales (at least €0.30 a payment), Stripe's fees included.<!--/if:flat-->" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
@@ -116,6 +116,22 @@
     }
     .cta:hover { transform: translateY(-1px); }
     .featured .cta { color: var(--paper); background: var(--ink); }
+    .plans.three { grid-template-columns: repeat(3, 1fr); align-items: stretch; }
+    @media (min-width: 1000px) { .plans.three { margin-left: -70px; margin-right: -70px; } }
+    .plans.three .plan { position: relative; }
+    .plans.three .plan ul { flex: 0 0 auto; }
+    .plans.three .cta { margin-top: auto; }
+    .plans.three .plan > :nth-last-child(2) { margin-bottom: 18px; }
+    .plan.featured.rec { border-color: var(--forest); box-shadow: 0 0 0 1px var(--forest), 0 10px 30px rgba(47, 93, 70, 0.14); }
+    .featured.rec .cta { background: var(--forest); border-color: var(--forest); color: var(--paper); }
+    .badge { position: absolute; top: -12px; left: 22px; background: var(--forest); color: var(--paper); font-size: 12px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; border-radius: 999px; padding: 4px 10px; }
+    .covers { font-size: 14px; line-height: 1.5; border-top: 1px solid var(--leaf-line); margin-top: 14px; padding-top: 12px; }
+    .covers b { display: block; margin-bottom: 4px; }
+    .covers div { display: flex; justify-content: space-between; gap: 12px; }
+    .covers div span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .covers .left { font-weight: 700; color: var(--forest); }
+    .also { font-size: 14px; color: var(--muted); margin-top: 22px; max-width: none; }
+    .facts { font-size: 15px; }
 
     .faq dt { font-size: 18px; margin-top: 26px; margin-bottom: 6px; }
     .faq dd { font-size: 16px; line-height: 1.65; max-width: 40em; }
@@ -133,7 +149,7 @@
     @media (max-width: 640px) {
       .links { gap: 18px; }
       .gh-word { display: none; }
-      .plans { grid-template-columns: 1fr; }
+      .plans, .plans.three { grid-template-columns: 1fr; }
     }
     @media (max-width: 420px) {
       .brand { font-size: 19px; gap: 8px; white-space: nowrap; }
@@ -159,36 +175,54 @@
 
   <main class="wrap">
     <h1>Pricing</h1>
-    <!--if:plan--><p class="sub">Open Polsia works inside your own Claude. Start free; subscribe when your company needs apps with code and a database, its own domain or payments.</p><!--/if:plan--><!--if:v3--><p class="sub">Open Polsia works inside your own Claude. Companies are free. You pay for what they use, at cost + 10%, and a fee on sales.</p><!--/if:v3-->
+    <!--if:plan--><p class="sub">Open Polsia works inside your own Claude. Start free; subscribe when your company needs apps with code and a database, its own domain or payments.</p><!--/if:plan-->
 
-    <div class="plans">
+    <div class="plans<!--if:v3--> three<!--/if:v3-->">
       <!--if:v3--><div class="plan">
-        <h4>Without a card</h4>
+        <h4>Free</h4>
         <div class="price">$0</div>
         <div class="note">No card needed</div>
         <ul>
-          <li>As many companies as you like, each with a website at <em>name</em>.openpolsia.app and a sign-up form that saves sign-ups (up to 500, 50 a day)</li>
-          <li>One app besides the website, static (pages and files, no code on the server)</li>
-          <li>Your own domain on the website</li>
-          <li>A company email address, up to 20 emails a day</li>
-          <li>Documents, and 2 Git repos; 100 MB of files</li>
-          <li>{{FREE_ALLOWANCE_USD}} of usage a month, shared by all your companies</li>
+          <li>Every company free: website and sign-up form</li>
+          <li>One static app, your own domain on the website</li>
+          <li>20 emails a day</li>
+          <li>{{FREE_ALLOWANCE_USD}} of usage a month</li>
         </ul>
         <a class="cta" href="/">Add to Claude</a>
       </div>
-      <div class="plan featured">
-        <h4>With a card</h4>
-        <div class="price">+10% <small>on usage above {{FREE_ALLOWANCE_USD}} a month{{VAT_EXCL}}</small></div>
-        <div class="note">No monthly fee &middot; card saved once, with auto-recharge</div>
+      <div class="plan featured rec">
+        <span class="badge">Recommended</span>
+        <h4>Monthly top-up</h4>
+        <div class="price">$50 <small>a month{{VAT_EXCL}}</small></div>
+        <div class="note">or any amount &middot; change, pause or stop any time</div>
         <ul>
-          <li>Up to 10 apps per company, with code, a database and scheduled jobs; up to 5,000 sign-ups</li>
-          <li>Payments with Stripe in your apps<!--if:flat-->: 10% of each sale (at least €0.30), Stripe's fees included<!--/if:flat--></li>
-          <li>Email from your own domain, and more than 20 a day</li>
-          <li>A phone number, ads, and domains bought here (Cloudflare's price + 10%)</li>
-          <li>Your AI buys for you (a domain, a phone number) within your limits</li>
-          <li>25 Git repos; 1 GB of files</li>
+          <li>$50 of credit in your wallet every month</li>
+          <li>Hosting, apps with code, AI, email, phone and domains at cost + 10%</li>
+          <li>$5 bonus when you add your card</li>
+          <li>Credit stays valid {{CREDIT_MONTHS}} months</li>
+          <li>Ads run from their own ad balance</li>
         </ul>
-        <a class="cta" href="/">Add to Claude, then ask it to add your card</a>
+        <div class="covers">
+          <b>What $50 covers, for example</b>
+          <div><span>A site and 3 apps, 300,000 visits</span><span>under $2</span></div>
+          <div><span>A US phone number, 300 forwarded minutes</span><span>about $9</span></div>
+          <div><span>10,000 emails from your apps</span><span>$11</span></div>
+          <div><span>A .com domain</span><span>about $1</span></div>
+          <div class="left"><span>Left for AI and more</span><span>about $27</span></div>
+        </div>
+        <a class="cta" href="/billing?monthly=50">Start with $50 a month</a>
+      </div>
+      <div class="plan">
+        <h4>Pay as you go</h4>
+        <div class="price">$0 <small>a month</small></div>
+        <div class="note">Pay only for what you use</div>
+        <ul>
+          <li>Auto-recharge adds $20 from your card when your wallet is below $5</li>
+          <li>Hosting, apps with code, AI, email, phone and domains at cost + 10%</li>
+          <li>$5 bonus when you add your card</li>
+          <li>Ads run from their own ad balance</li>
+        </ul>
+        <a class="cta" href="/billing">Add a card</a>
       </div><!--/if:v3--><!--if:plan--><div class="plan">
         <h4>Free</h4>
         <div class="price">$0</div>
@@ -218,47 +252,36 @@
       </div><!--/if:plan-->
     </div>
 
+    <!--if:v3--><p class="also">Also: a fee on sales ({{FEE_SALES}}) &middot; domains at Cloudflare's price + 10% &middot; Claude itself is a separate plan from Anthropic.</p><!--/if:v3--><!--if:plan-->
     <h3>Every company gets</h3>
     <ul>
-      <li>A website at <em>name</em>.openpolsia.app with cookie-free visitor stats and a sign-up form that saves sign-ups, <!--if:plan-->also on the Free plan<!--/if:plan--><!--if:v3-->also without a card<!--/if:v3--></li>
+      <li>A website at <em>name</em>.openpolsia.app with cookie-free visitor stats and a sign-up form that saves sign-ups, also on the Free plan</li>
       <li>A company email address, <em>name</em>@openpolsia.app (up to 20 emails a day per company)</li>
       <li>Documents, apps, email and payments, all through Claude</li>
     </ul>
 
     <h3>What it runs on</h3>
-    <p>Your own Claude does the work: in the Claude app's Code tab, or in Claude Code. Claude itself is a separate plan from Anthropic. <!--if:plan-->When apps use their monthly amount, they pause until the next month; your website's pages and files stay online.<!--/if:plan--><!--if:v3-->Without a card, apps pause when the free {{FREE_ALLOWANCE_USD}} is used, until the next month; your website's pages and files stay online.<!--/if:v3--></p>
+    <p>Your own Claude does the work: in the Claude app's Code tab, or in Claude Code. Claude itself is a separate plan from Anthropic. When apps use their monthly amount, they pause until the next month; your website's pages and files stay online.</p>
 
     <h3>Usage wallet</h3>
-    <!--if:v3--><p>What your companies use (hosting, AI, email from apps, calls, phone) is counted at our providers' prices plus 10% (calls in apps already include theirs). Each account gets {{FREE_ALLOWANCE_USD}} of it free a month, shared by all its companies. Above that, your usage wallet pays: one balance for all your companies, topped up from your card ($10 to $1,000 at a time{{VAT_TOPUP}}). Auto-recharge adds $20 when the balance falls below $5; you can change both. Wallet money is for our own services only, can't be transferred or cashed out, is refunded when you close your account if you paid for it, and stays valid for 12 months (credit added before 1 February 2027: until 1 February 2028).</p>
-
-    <h3>Your card</h3>
-    <p>Your AI asks for a card once, at the first paid thing: an app with code, a phone number, ads, a domain, or email above the free limit. You save it on Stripe's page, with auto-recharge. A saved card costs nothing by itself.</p>
-
-    <h3>Your AI buys for you</h3>
-    <p>With a saved card, your AI can buy a domain or a phone number without a checkout link: up to $50 a purchase and $100 a month, unless you change these limits. Lowering a limit works at once; raising one needs your own click on a link. Every purchase gets a receipt by email. If the card is declined or needs your confirmation, you get a payment link instead.</p>
-
-    <h3>Who pays</h3>
-    <p>The owner of a company pays for it. Companies you build for others bill to your wallet; the dashboard shows the cost per company, and each month you get a statement by email. When you hand a company over, the new owner pays from then on: if it uses paid things, they add a card with auto-recharge when they accept, and until then you pay.</p>
-
-    <h3>Builder share</h3>
-    <p>Built a company and handed it over? For 12 months from the handover you get 50% of what we earn from it (our fee on its sales and our 10% on its usage and resold services, never the costs we pass on), added to your usage wallet each month.</p>
-
-    <h3>Limits and payment problems</h3>
-    <ul>
-      <li>We email you at your first paid thing, once a month with a statement, and at 80% of your monthly spending limit ($100 unless you change it) with a link to raise it.</li>
-      <li>At the limit, ads stop. Other use may go 10% over, then pauses as below until you raise the limit or the month ends. Ads also stop when their own prepaid ad balance runs out.</li>
-      <li>A declined card or failed recharge: an email at once, with a payment link. You then have 7 days. Everything keeps running, and the balance may go below zero, up to last month's usage and at most $50. You get a daily email.</li>
-      <li>After the 7 days, AI calls, outgoing calls and texts, and bulk email pause. Your website, sign-ups, incoming email and calls, and your customers' payments keep running. Nothing is deleted. Everything resumes when you pay.</li>
-      <li>Domains bought here cost Cloudflare's price + 10%. Each renewal is paid from your wallet about 35 days before the domain ends, within your limits. If the wallet can't pay it, we email you and try again; with 33 days left we turn auto-renew off, and you can still renew it by hand until it ends.</li>
+    <!--/if:plan--><!--if:v3--><h3>How it works</h3>
+    <ul class="facts">
+      <li>One wallet for all your companies. Usage is counted at our providers' prices + 10%; {{FREE_ALLOWANCE_USD}} a month is free.</li>
+      <li>Apps with code, a phone number, ads and more email need a saved card, once: with a monthly top-up or auto-recharge.</li>
+      <li>Your AI proposes the amount from your budget; you start or raise it with your own click. Auto-recharge can back it up for busy months.</li>
+      <li>Your AI can buy a domain or a phone number for you: up to $50 a purchase and $100 a month unless you change it, with a receipt each time.</li>
+      <li>The oldest credit is used first; credit stays valid {{CREDIT_MONTHS}} months (added before 1 February 2027: until 1 February 2028). Unused bought credit is refunded when you close your account; bonus credit isn't paid out.</li>
+      <li>A declined card: 7 days of grace, then AI, outgoing calls and bulk email pause. Your website, sign-ups and customers' payments keep running.</li>
+      <li>Built a company for someone? You get 50% of what we earn from it for 12 months after the handover.</li>
     </ul><!--/if:v3--><!--if:plan--><p><!--if:atcost-->What your apps use is charged at Cloudflare's list prices, with nothing added. Each company on the Company plan includes {{INCLUDED_USD}} of it a month. Above that, a prepaid wallet pays:<!--/if:atcost--><!--if:markup-->What your apps use is counted at Cloudflare's list prices. Each company on the Company plan includes {{INCLUDED_USD}} of it a month. Above that, use costs those prices plus 10% (calls already include theirs), and a prepaid wallet pays:<!--/if:markup--> one balance for all your companies, topped up with your card ($10 to $1,000 at a time{{VAT_TOPUP}}, or automatically when it runs low, off by default). You set the most it pays per company per month (default $50). When the cap is reached or the wallet is empty, that company's apps pause until the next month or a top-up. Wallet money is for our own services only, can't be transferred or cashed out, is refunded when you close your account and stays valid for 24 months.</p><!--/if:plan-->
 
     <h3>Questions</h3>
     <dl class="faq">
       <!--if:v3--><dt>Do I need a card?</dt>
-      <dd>Not for the website and its sign-up form, one static app, your own domain on the website and up to 20 emails a day. For apps with code, a phone number, ads, domains bought here and more email: yes, once.</dd>
+      <dd>Not for the website, its sign-up form and one static app. For apps with code, a phone number, ads and more email: yes, once.</dd>
 
-      <dt>Is there a monthly fee?</dt>
-      <dd>No. You pay for usage above the free {{FREE_ALLOWANCE_USD}} a month, for what you buy (domains, phone numbers, ads) and a fee on sales.</dd>
+      <dt>Is the $50 a fee?</dt>
+      <dd>No. It is credit in your wallet for your own usage. Pick any amount, or none and pay as you go.</dd>
 
       <dt>I have more than one company.</dt>
       <dd>They are all free. Their usage shares one wallet and the free {{FREE_ALLOWANCE_USD}}; the dashboard shows the cost per company.</dd>

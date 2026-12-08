@@ -50,6 +50,8 @@ import {
   walletNumbers,
   walletSettings
 } from "./wallet";
+import { expiryRule } from "./credit-lots";
+import { chargeWhenBonusUsed, grantCardBonus, handleMonthlyEvent } from "./monthly-topup";
 import type { Env } from "../../platform/types";
 
 /** metadata.op_kind of a top-up (Checkout Session and its PaymentIntent)
@@ -69,13 +71,13 @@ export interface WalletPayment {
   metadata: Record<string, string>;
   customer: string | null;
   setup_future_usage: string | null;
-  payment_method: { id: string; card?: { brand?: string; last4?: string } } | string | null;
+  payment_method: { id: string; card?: { brand?: string; last4?: string; fingerprint?: string } } | string | null;
 }
 
 /** A top-up's Checkout Session; with STRIPE_TAX on, VAT on top of the
  *  credit (an exclusive price with the SaaS tax code, stripe.ts
  *  checkoutTaxParams). Pure. */
-export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX">, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
+export function topUpSessionParams(env: Pick<Env, "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">>, o: { customer: string; cents: number; userId: string; saveCard: boolean; returnUrl: string; brand: Brand }) {
   const metadata = { op_kind: TOPUP_KIND, user_id: o.userId, credit_cents: String(o.cents) };
   const tax = stripeTaxOn(env);
   return {
@@ -182,7 +184,7 @@ async function paymentOf(env: WalletEnv, o: any, chargeId: unknown): Promise<str
   const named = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
   if (named) return named;
   if (typeof chargeId !== "string" || !chargeId.startsWith("ch_") || !env.STRIPE_SECRET_KEY) return null;
-  const any = await env.DB.prepare(`SELECT 1 FROM wallet_ledger WHERE kind IN ('topup', 'recharge') LIMIT 1`).first();
+  const any = await env.DB.prepare(`SELECT 1 FROM wallet_ledger WHERE kind IN ('topup', 'recharge', 'monthly') LIMIT 1`).first();
   if (!any) return null;
   // A Stripe error is thrown on: the webhook answers 500 and Stripe sends
   // the event again, so a refund or dispute is never skipped for it
@@ -234,6 +236,9 @@ export async function notifyCompanies(env: Pick<Env, "DB" | "COMPANY_DO">, userI
 export async function walletCheck(env: WalletEnv, userId: string, now = Date.now()): Promise<void> {
   const [nums, s] = await Promise.all([walletNumbers(env.DB, userId), walletSettings(env.DB, userId)]);
   if (!s.exists) return;
+  // The card-save bonus used up while the monthly top-up waits for its
+  // first charge: that charge now, instead of a recharge (monthly-topup.ts)
+  if (await chargeWhenBonusUsed(env, userId, nums.available, now).catch(() => false)) return;
   if (s.autoOn && nums.available < s.belowCents * 10_000) {
     const r = await rechargeNow(env, userId, now);
     if (r === "charged" || r === "pending") return;
@@ -430,16 +435,20 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
   // Pricing v3: paid, so the grace after a failed recharge ends here and everything resumes (billing-cycle.ts)
   if (pricingV3BillingOn(env)) await env.DB.prepare(`UPDATE wallet SET recharge_failed_at = NULL, updated_at = ? WHERE user_id = ? AND recharge_failed_at IS NOT NULL`).bind(new Date().toISOString(), userId).run();
   const pm = pi.payment_method;
+  let bonus = false;
   if (kind === "topup" && pi.setup_future_usage === "off_session" && pm) {
     const id = typeof pm === "string" ? pm : pm.id;
     const card = typeof pm === "object" && pm.card ? `${pm.card.brand || "card"} ${pm.card.last4 || ""}`.trim() : "card";
+    const before = await env.DB.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null }>();
     await env.DB.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ?`).bind(id, card.slice(0, 40), new Date().toISOString(), userId).run();
+    // The account's first card: the card-save bonus (once per account and card, monthly-topup.ts)
+    if (!before?.payment_method_id) bonus = await grantCardBonus(env, userId, typeof pm === "object" ? (pm.card?.fingerprint ?? null) : null);
   }
   // Only this recharge's own claim (its claim id, or its PaymentIntent once processing)
   if (kind === "recharge") {
     await env.DB.prepare(`UPDATE wallet SET recharge_inflight = NULL WHERE user_id = ? AND recharge_inflight IN (?, ?)`).bind(userId, pi.id, String(pi.metadata?.claim || pi.id)).run();
   }
-  if (credited) await notifyCompanies(env, userId);
+  if (credited || bonus) await notifyCompanies(env, userId);
   return credited;
 }
 
@@ -449,6 +458,9 @@ export async function settlePayment(env: WalletEnv, paymentIntent: string, known
  * let the subscription's handling go on.
  */
 export async function handleWalletEvent(env: WalletEnv, event: { type: string; data: { object: any } }): Promise<boolean> {
+  // The monthly top-up's subscription and invoices (monthly-topup.ts), before
+  // the Company plan's handling could take them for its own
+  if (await handleMonthlyEvent(env, event)) return true;
   const o = event.data.object || {};
   switch (event.type) {
     case "checkout.session.completed":

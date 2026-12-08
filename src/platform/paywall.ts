@@ -59,15 +59,15 @@ export type PaywallFeature = keyof typeof PAYWALL_WHY;
  *  can't do waits for a saved card with auto-recharge (the abuse gate).
  *  expandPaywall puts these in place of PAYWALL_WHY. */
 export const PAYWALL_WHY_V3: Record<PaywallFeature, string> = {
-  server_code: "Apps with code (index.js) need a saved card with auto-recharge on.",
-  database: "An app with its own database needs a saved card with auto-recharge on.",
-  payments: "Taking payments in an app needs a saved card with auto-recharge on.",
-  own_domain: "Your own domain needs a saved card with auto-recharge on.",
-  mail_domain: "Email on your own domain needs a saved card with auto-recharge on.",
-  more_apps: "More than one app besides the website needs a saved card with auto-recharge on.",
-  crons: "Scheduled jobs need a saved card with auto-recharge on.",
-  more_repos: "More than 2 Git repos need a saved card with auto-recharge on.",
-  storage: "More than 100 MB of files needs a saved card with auto-recharge on."
+  server_code: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.",
+  database: "An app with its own database needs a saved card with a monthly top-up or auto-recharge.",
+  payments: "Taking payments in an app needs a saved card with a monthly top-up or auto-recharge.",
+  own_domain: "Your own domain needs a saved card with a monthly top-up or auto-recharge.",
+  mail_domain: "Email on your own domain needs a saved card with a monthly top-up or auto-recharge.",
+  more_apps: "More than one app besides the website needs a saved card with a monthly top-up or auto-recharge.",
+  crons: "Scheduled jobs need a saved card with a monthly top-up or auto-recharge.",
+  more_repos: "More than 2 Git repos need a saved card with a monthly top-up or auto-recharge.",
+  storage: "More than 100 MB of files needs a saved card with a monthly top-up or auto-recharge."
 };
 export const PAYWALL_FEATURES = Object.keys(PAYWALL_WHY) as PaywallFeature[];
 export const isPaywallFeature = (v: unknown): v is PaywallFeature => typeof v === "string" && Object.prototype.hasOwnProperty.call(PAYWALL_WHY, v);
@@ -200,7 +200,7 @@ export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?:
       how: CARD_HOW,
       note: CARD_WHY
     },
-    offer: "Ask the founder once, in two lines: add a card with auto-recharge for this step (topUpLink with saveCard: true, then autoRecharge on: true). If they say no, go on with what works without a card (the static website and its sign-up form)."
+    offer: "Ask the founder once, in two lines: what they want done and their budget a month, then propose the monthly top-up that fits (wallet monthlyTopUp \"propose\"; $50 when they have no view). If they say no, go on with what works without a card (the static website and its sign-up form)."
   };
 }
 

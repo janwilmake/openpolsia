@@ -94,7 +94,7 @@ function freshDb() {
     INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status) VALUES ('u1', 'cus_ada', NULL), ('u2', 'cus_bob', 'active');
     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01');
   `);
-  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0094_pricing_v3.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  for (const f of ["0030_company_usage.sql", "0031_usage_reconcile.sql", "0055_wallet.sql", "0094_pricing_v3.sql", "0095_monthly_topup.sql"]) db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
   return { db, d1: fakeD1(db) };
 }
 const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
@@ -153,7 +153,7 @@ await test("the gate: a saved card with auto-recharge on, or a subscription stil
   assert.equal(await ownerGate(d1, "u1"), false);
   cardOn(db, "u1", 0);
   assert.equal(await ownerGate(d1, "u1"), false, "card, auto-recharge off");
-  assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: false, card: "visa 4242", autoRecharge: false });
+  assert.deepEqual(await autoChargeOf(d1, "u1"), { ready: false, card: "visa 4242", autoRecharge: false, monthly: false });
   cardOn(db, "u1", 1);
   assert.equal(await ownerGate(d1, "u1"), true);
   assert.equal((await autoChargeOf(d1, "u1")).ready, true);
@@ -449,9 +449,9 @@ await test("the paywall under v3: the card gate, no trial and no price; before v
   const v3 = await expandPaywall(answer, { db: {} as any, userId: "u1", companyId: "c1", origin: "https://openpolsia.com", v3: true });
   const j = JSON.parse(v3.answer.content[0].text);
   assert.equal(v3.feature, "server_code");
-  assert.match(j[PAYWALL_KEY].why, /saved card with auto-recharge/);
+  assert.match(j[PAYWALL_KEY].why, /saved card with a monthly top-up or auto-recharge/);
   assert.ok(j[PAYWALL_KEY].card && !j[PAYWALL_KEY].trial && !j[PAYWALL_KEY].subscribe);
-  assert.doesNotMatch(JSON.stringify(j), /trial|Company plan|\$20|\$50/);
+  assert.doesNotMatch(JSON.stringify(j), /trial|Company plan|\$20/);
 });
 
 await test("the handover under v3: no plan to move, nothing holds it back", async () => {

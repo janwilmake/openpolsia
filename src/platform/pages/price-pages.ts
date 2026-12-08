@@ -30,6 +30,7 @@ import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { includedForPrice, usageMarkupOn } from "../usage";
 import { FREE_ALLOWANCE_USD, pricingV3BillingOn, pricingV3On } from "../pricing";
+import { CREDIT_VALID } from "../../capabilities/payments/credit-lots";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";
@@ -43,7 +44,7 @@ export const COST_LINE_V3 =
 /** The markers of the public pages filled in. `planCents`: the plan's
  *  price a month per company as Stripe has it, null when unknown; `v3`:
  *  pricing v3 is on. */
-export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: boolean; v3?: boolean }): Record<string, string> {
+export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: boolean; v3?: boolean; billing?: boolean }): Record<string, string> {
   const p = o.planCents;
   return {
     // First: it holds markers of its own ({{PLAN_PRICE_TEXT}}, {{FREE_ALLOWANCE_USD}})
@@ -57,6 +58,8 @@ export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: b
     "{{INCLUDED_USD}}": p ? `$${includedForPrice(p)}` : "an amount",
     "{{INCLUDED_DOCS}}": p ? `the $${includedForPrice(p)} a month each paid company includes` : "what each paid company's plan includes",
     "{{FREE_ALLOWANCE_USD}}": `$${FREE_ALLOWANCE_USD}`,
+    // How long credit stays valid (credit-lots.ts): 12 months from the notice's date (v3's billing part), 24 before
+    "{{CREDIT_MONTHS}}": String(CREDIT_VALID.months),
     "{{FEE_SALES}}": o.flat ? FEE_SALES_FLAT : FEE_SALES_BRACKETS,
     "{{VAT_EXCL}}": o.tax ? ", excl. VAT" : "",
     "{{VAT_PLUS}}": o.tax ? " (plus VAT where applicable)" : "",
@@ -105,6 +108,6 @@ export async function renderPricePage(path: string, html: string, env: Env): Pro
   // Stripe's price only where the page still shows the plan's price
   const check = /\{\{(PLAN_PRICE_|INCLUDED)/.test(picked) || (!v3 && picked.includes("{{COST_LINE}}")) ? await planPriceCheck(env).catch(() => null) : null;
   const planCents = check?.monthlyUsdCents ?? null;
-  const out = fillMarkers(picked, priceTexts({ planCents, tax: stripeTaxOn(env), flat, v3 }));
+  const out = fillMarkers(picked, priceTexts({ planCents, tax: stripeTaxOn(env), flat, v3, billing: pricingV3BillingOn(env) }));
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

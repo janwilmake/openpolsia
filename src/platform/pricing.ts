@@ -55,8 +55,10 @@ export function pricingV3BillingStart(env: { PRICING_V3_FROM?: string; PRICING_V
 export const pricingV3BillingOn = (env: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string } | null | undefined, nowMs = Date.now()): boolean =>
   !!env && pricingV3BillingStart(env) <= nowMs;
 
-/** SQL: user ?u's saved card with auto-recharge on (the gate). */
-export const AUTO_CHARGE_READY_SQL = (u: string) => `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.auto_on = 1 AND w.payment_method_id IS NOT NULL)`;
+/** SQL: user ?u's saved card with auto-recharge on, or with a monthly top-up
+ *  that charges (trialing, active, past_due; not paused: nothing charges then; monthly-topup.ts): the gate. */
+export const AUTO_CHARGE_READY_SQL = (u: string) =>
+  `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.payment_method_id IS NOT NULL AND (w.auto_on = 1 OR EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = w.user_id AND m.status IN ('trialing', 'active', 'past_due'))))`;
 /** SQL: user ?u has an active subscription (trial or paid, as before). */
 export const SUBSCRIBED_SQL = (u: string) => `EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status = 'active')`;
 /** SQL: user ?u passes the v3 gate: a subscription still running, or auto-charge ready. */
@@ -67,6 +69,8 @@ export interface AutoCharge {
   ready: boolean;
   card: string | null;
   autoRecharge: boolean;
+  /** A monthly top-up runs (monthly-topup.ts): with the card, the gate too */
+  monthly: boolean;
 }
 
 /** Auto-charge state of a user (a failed read: not ready). */
@@ -74,9 +78,14 @@ export async function autoChargeOf(db: D1Database, userId: string): Promise<Auto
   try {
     const r = await db.prepare(`SELECT auto_on, payment_method_id, card_label FROM wallet WHERE user_id = ?`).bind(userId).first<{ auto_on: number; payment_method_id: string | null; card_label: string | null }>();
     const card = r?.payment_method_id ? r.card_label || "saved card" : null;
-    return { ready: r?.auto_on === 1 && !!r.payment_method_id, card, autoRecharge: r?.auto_on === 1 };
+    const monthly = !!(await db
+      .prepare(`SELECT 1 AS x FROM monthly_topup WHERE user_id = ? AND status IN ('trialing', 'active', 'past_due')`)
+      .bind(userId)
+      .first()
+      .catch(() => null));
+    return { ready: !!r?.payment_method_id && (r.auto_on === 1 || monthly), card, autoRecharge: r?.auto_on === 1, monthly };
   } catch {
-    return { ready: false, card: null, autoRecharge: false };
+    return { ready: false, card: null, autoRecharge: false, monthly: false };
   }
 }
 
@@ -92,11 +101,11 @@ export async function ownerGate(db: D1Database, userId: string): Promise<boolean
 
 /** How to pass the gate, in one line for the agent. */
 export const CARD_HOW =
-  "Add a card once: topUpLink with saveCard: true (the founder pays the top-up on Stripe's page and the card is saved), then autoRecharge on: true (the founder confirms it by a link). Nothing is charged for having a card; usage above the free allowance is paid from the wallet at cost + 10%.";
+  "Ask the founder once, briefly: what they want done (site, apps, phone number, ads, emails) and their budget a month. Then propose a monthly top-up that fits (wallet monthlyTopUp \"propose\" with amount; $50 when they have no view): their click on the link saves the card, adds a $5 bonus on their first card and the amount each month. Or: topUpLink with saveCard: true, then autoRecharge on: true. Usage above the free allowance is paid from the wallet at cost + 10%.";
 /** Why the gate exists, in one line. */
-export const CARD_WHY = "Companies are free; a saved card with auto-recharge keeps abuse out of what costs money or risks shared reputation.";
+export const CARD_WHY = "Companies are free; a saved card (with a monthly top-up or auto-recharge) keeps abuse out of what costs money or risks shared reputation.";
 /** The gate in words, inside a refusal ("Phone needs …"). */
-export const CARD_GATE = "a saved card with auto-recharge on (topUpLink with saveCard: true, then autoRecharge on: true)";
+export const CARD_GATE = "a saved card with a monthly top-up or auto-recharge (wallet monthlyTopUp \"propose\", or topUpLink with saveCard: true, then autoRecharge on: true)";
 
 /** What needs the gate, in words. */
 export const PAID_THINGS = "apps with code, a phone number, ads, a domain bought here or email on its own domain";
@@ -160,3 +169,18 @@ export function monthBounds(now = Date.now()): { month: string; last: string; ne
   const at = (m: number) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + m, 1)).toISOString();
   return { month: at(0), last: at(-1), next: at(1) };
 }
+
+/** The wallet's monthly top-up (monthly-topup.ts; Jan, 8 Dec 2026) */
+export const MONTHLY = {
+  /** USD a month */
+  min: 10,
+  max: 1000,
+  /** What the agent proposes when the founder has no view (the pricing page recommends it) */
+  defaultUsd: 50,
+  /** The card-save bonus (USD) */
+  bonusUsd: 5,
+  /** The first charge at most this long after the bonus */
+  trialDays: 3,
+  /** The bonus counts as used up below this available credit (USD) */
+  trialEndBelowUsd: 1
+} as const;
