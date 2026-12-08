@@ -82,7 +82,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "repoSource":
       return read(await repoMoveSource(await d.repoCtx(), s(a.name)));
     case "repoCopy":
-      return wrote(await copyRepoFrom(await d.repoCtx(), { name: s(a.name), folder: s(a.folder), public: a.public === true, empty: a.empty === true, remote: s(a.remote), secret: s(a.secret) }));
+      return wrote(await copyRepoFrom(await d.repoCtx(), { name: s(a.name), folder: s(a.folder), public: a.public === true, empty: a.empty === true, remote: s(a.remote), secret: s(a.secret), docsCommit: s(a.docsCommit) }));
     case "repoDone":
       return wrote(
         await repoMoveDone(await d.repoCtx(), {
