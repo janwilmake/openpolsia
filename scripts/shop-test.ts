@@ -35,7 +35,8 @@ const CONFIG = `export default {
   ],
   priceNote: "Prices include 21% VAT.",
   shipsIn: "We ship within 2 working days.",
-  legal: { terms: "https://klei.example/terms", refunds: "https://klei.example/refunds" }
+  legal: { "Terms": "https://klei.example/terms", "Returns and refunds": "https://klei.example/refunds", "Privacy": "https://klei.example/privacy", "Imprint": "" },
+  withdrawal: "Right of withdrawal: you can withdraw within 14 days of receiving the goods. Klei, Main St 2, Utrecht, hello@klei.example."
 };
 `;
 const files = () => ({ ...FILES, "config.js": CONFIG });
@@ -52,8 +53,13 @@ const stripeFn: StripeFake = (method, path, body) => {
     sessions.set(id, s);
     return s;
   }
-  const m = /^\/v1\/checkout\/sessions\/(cs_test_\d+)$/.exec(u.pathname);
+  const m = /^\/v1\/checkout\/sessions\/(cs_test_\d+)(\/expire)?$/.exec(u.pathname);
   const s = m && sessions.get(m[1]);
+  if (method === "POST" && s && m![2]) {
+    if (s.status !== "open") return { error: { message: `Only Checkout Sessions with a status of open can be expired (this one is ${s.status}).` }, status: 400 };
+    s.status = "expired";
+    return s;
+  }
   if (method === "GET" && s) {
     const out = structuredClone(s);
     if (u.searchParams.get("expand[]") === "shipping_cost.shipping_rate" && out.shipping_cost) out.shipping_cost.shipping_rate = { id: "shr_2", display_name: "Pick up" };
@@ -104,7 +110,7 @@ await test("shop: the page shows the products, prices, what is left, the shippin
   assert.match(html, /Shipping<\/b> to NL, BE/);
   assert.match(html, /Prices include 21% VAT\./);
   assert.match(html, /<button type="submit">Order and pay<\/button>/);
-  assert.match(html, /href="https:\/\/klei\.example\/refunds">Returns and refunds/);
+  assert.match(html, /<a href="https:\/\/klei\.example\/terms">Terms<\/a> &middot; <a href="https:\/\/klei\.example\/refunds">Returns and refunds<\/a> &middot; <a href="https:\/\/klei\.example\/privacy">Privacy<\/a><\/small>/);
   assert.doesNotMatch(html, /name="(amount|price)/);
 });
 
@@ -128,7 +134,8 @@ await test("shop: checkout uses config's prices (never the form's), the shipping
   assert.equal(b.get("shipping_options[1][shipping_rate_data][display_name]"), "Pick up");
   assert.equal(b.get("shipping_options[1][shipping_rate_data][delivery_estimate][minimum][unit]"), null);
   const exp = Number(b.get("expires_at")) - Date.now() / 1000;
-  assert.ok(exp > 1790 && exp <= 1800, String(exp));
+  assert.ok(exp > 1820 && exp <= 1830, String(exp));
+  assert.match(b.get("cancel_url")!, /\/\?cancel=[0-9a-f]{24}$/);
   assert.match(b.get("success_url")!, /\/thanks\?session_id=\{CHECKOUT_SESSION_ID\}$/);
   assert.ok(!b.has("application_fee_amount"));
   assert.match(await (await t.req("/")).text(), /24\.00 EUR &middot; 1 left/);
@@ -154,8 +161,11 @@ await test("shop: wrong orders come back: nothing chosen, a bad quantity, more t
   assert.match(await second.text(), /Only 0 of Vase &#60;b&#62; left/);
   assert.doesNotMatch(await (await t.req("/")).text(), /name="qty_vase"/, "sold out: no field");
   assert.equal((await order(t, { qty_print: "1" }, { origin: "https://evil.example" })).status, 403);
-  // 20 checkouts a visitor a day
-  for (let i = 0; i < 20; i++) assert.equal((await order(t, { qty_print: "1" }, { ip: "198.51.100.7" })).status, 303, `checkout ${i + 1}`);
+  // 20 checkouts a visitor a day (each given up: back from Stripe)
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await order(t, { qty_print: "1" }, { ip: "198.51.100.7" })).status, 303, `checkout ${i + 1}`);
+    await t.req("/?cancel=" + stripeCalls.at(-1)!.body.get("metadata[shop_cart]"));
+  }
   assert.equal((await order(t, { qty_print: "1" }, { ip: "198.51.100.7" })).status, 429);
   assert.doesNotMatch(JSON.stringify(await t.rows("SELECT * FROM shop_limit")), /198\.51/);
 });
@@ -191,7 +201,7 @@ await test("shop: a paid checkout becomes an order once, with the buyer's and th
   assert.equal(emails.length, 2);
   const buyer = emails.find((e) => e.to === "ada@example.com");
   assert.equal(buyer.subject, "Your order 1 at Klei & <Co>");
-  assert.match(buyer.text, /2 x Stoneware mug \(24\.00 EUR\)[\s\S]*Shipping \(Pick up\) 0\.00 EUR\nTotal 48\.00 EUR[\s\S]*Ada Lovelace\nMain St 1\n1011 AB Amsterdam\nNL[\s\S]*Returns: https:\/\/klei\.example\/refunds/);
+  assert.match(buyer.text, /2 x Stoneware mug \(24\.00 EUR\)[\s\S]*Shipping \(Pick up\) 0\.00 EUR\nTotal 48\.00 EUR[\s\S]*Ada Lovelace\nMain St 1\n1011 AB Amsterdam\nNL[\s\S]*Right of withdrawal: you can withdraw within 14 days of receiving the goods\. Klei, Main St 2, Utrecht/);
   const founder = emails.find((e) => e.to === "sam@klei.example");
   assert.equal(founder.subject, "New order 1: 48.00 EUR");
   assert.equal(founder.reply_to, "ada@example.com");
@@ -312,6 +322,64 @@ await test("shop: /admin is for the admins only; mark shipped with a tracking li
   assert.deepEqual(await t.rows("SELECT status FROM orders WHERE no = 2"), [{ status: "cancelled" }]);
   assert.equal((await order(t, { qty_vase: "1" })).status, 303, "the vase is back");
   assert.equal((await t.req("/admin/ship", { ...form({ no: "99" }), cookie })).status, 404);
+});
+
+await test("shop: back from Stripe frees the hold at once (the checkout expired at Stripe); each visitor holds at most 2 checkouts", async () => {
+  const t = await shop();
+  assert.equal((await order(t, { qty_vase: "1" }, { ip: "198.51.100.9" })).status, 303);
+  const cart = stripeCalls.at(-1)!.body.get("metadata[shop_cart]")!;
+  assert.equal((await order(t, { qty_vase: "1" })).status, 409);
+  await t.req("/?cancel=" + "f".repeat(24)); // not a cart: nothing happens
+  await t.req("/?cancel=nope");
+  assert.equal((await t.rows("SELECT COUNT(*) AS n FROM reserved"))[0].n, 1);
+  stripeCalls.length = 0;
+  assert.equal((await t.req("/?cancel=" + cart)).status, 200);
+  assert.equal(stripeCalls[0].path, `/v1/checkout/sessions/${lastId()}/expire`);
+  assert.equal(sessions.get(lastId()).status, "expired");
+  assert.equal((await order(t, { qty_vase: "1" })).status, 303, "the vase is free again");
+  const paidCart = stripeCalls.at(-1)!.body.get("metadata[shop_cart]")!;
+  // A paid checkout's link can't free anything
+  await t.webhook("checkout.session.completed", pay(lastId()));
+  stripeCalls.length = 0;
+  await t.req("/?cancel=" + paidCart);
+  assert.equal(stripeCalls.length, 0, "sold: nothing to expire");
+  assert.equal((await order(t, { qty_vase: "1" })).status, 409);
+  // Two open checkouts from one visitor, not three
+  assert.equal((await order(t, { qty_print: "1" }, { ip: "198.51.100.10" })).status, 303);
+  assert.equal((await order(t, { qty_print: "1" }, { ip: "198.51.100.10" })).status, 303);
+  const third = await order(t, { qty_print: "1" }, { ip: "198.51.100.10" });
+  assert.equal(third.status, 429);
+  assert.match(await third.text(), /You have checkouts open/);
+});
+
+await test("shop: a cancelled order stays cancelled when Stripe's events come late; a failed bank payment before its completed event makes no order", async () => {
+  const t = await shop();
+  await order(t, { qty_vase: "1" });
+  const bank = pay(lastId(), { payment_status: "unpaid" });
+  await t.webhook("checkout.session.completed", bank);
+  const cookie = await login(t, "sam@klei.example");
+  await t.req("/admin/cancel", { ...form({ no: "1" }), cookie });
+  emails.length = 0;
+  bank.payment_status = "paid";
+  await t.webhook("checkout.session.async_payment_succeeded", bank);
+  await t.webhook("checkout.session.completed", bank);
+  assert.deepEqual(await t.rows("SELECT status FROM orders"), [{ status: "cancelled" }]);
+  assert.equal(emails.length, 0);
+  assert.deepEqual(await t.rows("SELECT * FROM reserved"), [], "its stock stays free");
+  assert.match(await (await t.req(`/thanks?session_id=${lastId()}`)).text(), /This order was cancelled/);
+  // Out of order: the failure first, then completed (unpaid)
+  await order(t, { qty_mug: "1" });
+  const failing = pay(lastId(), { payment_status: "unpaid" });
+  await t.webhook("checkout.session.async_payment_failed", failing);
+  await t.webhook("checkout.session.completed", failing);
+  assert.equal((await t.rows("SELECT COUNT(*) AS n FROM orders"))[0].n, 1, "no second order");
+  assert.deepEqual(await t.rows("SELECT * FROM reserved"), []);
+  // Shipped orders can't be cancelled
+  await order(t, { qty_print: "1" });
+  await t.webhook("checkout.session.completed", pay(lastId()));
+  await t.req("/admin/ship", { ...form({ no: "2" }), cookie });
+  await t.req("/admin/cancel", { ...form({ no: "2" }), cookie });
+  assert.deepEqual(await t.rows("SELECT status FROM orders WHERE no = 2"), [{ status: "shipped" }]);
 });
 
 await test("shop: the reading queries of the skill run", async () => {
