@@ -20,6 +20,28 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] **By 20 Dec**: approve [ads-terms-draft.md](research/ads-terms-draft.md) and the 30-day notice (Jan); Jan's "Before the first real euro" list in [ads-legal.md](research/ads-legal.md) (KvK activity, W–BV agreement, Stripe Tax on the BV, Snap's written OK to resell); `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
 - [ ] **By 31 Dec**: `ADS` open to every paid company, low caps for new companies; TikTok as soon as access comes.
 
+## Capabilities to 100%
+
+Built and shown to work for founders in production. Next steps per capability; all steps, sizes and the evidence: [capabilities-100.md](research/capabilities-100.md).
+
+- [ ] **All**: an error text with each failed tool call and failures per tool in /admin/metrics (Claude); a GitHub Action that runs every check set on each PR (Claude); a weekly prod smoke run on Firmkit, one happy path per capability (Claude).
+- [ ] **1 Website + apps**: make the deployApp, queryAppDb and deleteApp errors say the fix (deployApp fails 12%) (Claude); rollback, DB restore and a cron in prod on Firmkit (Claude); Sign in with Google for apps ([#230](https://github.com/janwilmake/openpolsia/pull/230)): Jan checks both callback URIs are on the OAuth client (consent screen in production since 7 Dec), then Claude signs in on a Firmkit app. Then split `src/capabilities/hosting/apps.ts` (5,000+ lines) (Claude).
+- [ ] **2 Files, docs, repos**: the repo flow in prod on Firmkit: create, commit, clone on a laptop, restore (Claude).
+- [ ] **3 Payments**: a live-money approval end to end, none so far (Claude); an email when live onboarding is unfinished after 48 hours, 4 of 6 live accounts (Claude); the agency flow in live mode with a second Google account (Claude). Early January: the first real monthly fee check for December (cron, /admin/metrics) and a test dispute lost after its month ended ([fee-refund-test.md](research/fee-refund-test.md)) (Claude). Then VAT for founders' sales (Stripe Tax, OSS report) (Claude). Later: a sweep for lost disputes whose webhook never came.
+- [ ] **4 Plan, trial, wallet, billing**: the pricing switch and the combined notice (Jan, below); why 6 of 14 subscriptions are past due (Claude); day-1 trial emails: Jan OKs the texts ([#212](https://github.com/janwilmake/openpolsia/pull/212)), then Claude builds them.
+- [ ] **5 Own domain**: domain sales live ([#216](https://github.com/janwilmake/openpolsia/pull/216), [#223](https://github.com/janwilmake/openpolsia/pull/223); sandbox purchase works): remove `DOMAIN_SALES_SANDBOX`, buy one cheap real domain, check www + bare domain go live, the registrant email, the expiry; keep the "Firmkit AI" account free of our own zones (the registrar token edits all of them); optional: ask Cloudflare's registrar team whether reselling is covered (Jan). Two test subdomains stuck at SSL since 6 Dec (Claude).
+- [ ] **6 Email**: mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144), open): rebase, review, Email Routing and Resend for firmkit.cloud, deploy (Claude); Resend: set `RESEND_DOMAIN_LIMIT` to the plan's number, upgrade to Scale before announcing several domains per company ([#213](https://github.com/janwilmake/openpolsia/pull/213)) (Jan); weekly review: 0 of 594 companies ever sent an update, so Firmkit's own weekly routine sends one real update (Jan, with the routines test). Then newsletter sequences ([business-types.md](research/business-types.md)) (Claude).
+- [ ] **7 Ads**: the Ads section above.
+- [ ] **8 Social posts**: X images ([#217](https://github.com/janwilmake/openpolsia/pull/217)): check the X app is "Read and write" (for `media.write`), one test post with an image on X, LinkedIn and Bluesky (Jan); LinkedIn company pages ([#186](https://github.com/janwilmake/openpolsia/pull/186)): a second LinkedIn app, request the Community Management API, once granted secrets `LINKEDIN_PAGES_CLIENT_ID`/`_SECRET` and `LINKEDIN_PAGES` = `1` (Jan); one approved post per live network from Firmkit (Claude). Waiting: TikTok's posting review (then switch `TIKTOK_CLIENT_KEY`/`_SECRET` to production; confirm scheduled Direct Posts fit the audited UX), Meta app review (after the block) with the insights and delete scopes from [#192](https://github.com/janwilmake/openpolsia/pull/192), LinkedIn Community Management API.
+- [ ] **9 Meetings**: `add-meetings` in a real browser with a host and the waiting room (Claude); an eval scenario for add-meetings (Claude).
+- [ ] **10 Analytics**: one week of the Firmkit site's numbers against an independent count (Claude).
+- [ ] **11 Recipes / skills**: skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet) (Claude); eval scenarios for add-meetings, answer-email and run-ads (Claude).
+- [ ] **12 Phone**: in progress: e2e test + fixes.
+- [ ] **13 Team**: in progress: e2e test + fixes.
+- [ ] **14 Routines**: in progress: e2e test + fixes.
+- [ ] **15 Account**: Export data and Delete account signed in with a spare Google account (the download and the Delete click were checked live only up to the sign-in; the deletion itself ran live through the cron) (Claude); `phone_compliance` and ads rows deleted with a company ([promises-check.md](research/promises-check.md)) (Claude).
+- [ ] **16 Trust**: legal text: Jan OKs the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits; self-serve export and account deletion, live since 8 Dec but the pages still say "email support"), Claude puts it live with the notice; an outside check of `/status.json`, since /status runs in the worker it reports on (Claude); /dpa and /security to the BV with the move (Claude).
+
 ## Jan
 
 - [ ] **Combined notice by 22 Dec** ([notice-mailer.md](research/notice-mailer.md), the draft at the end: pricing + ads terms + the move to the BV): approve the combined notice text, then Claude sends it (dry-run first). Before that: the bracketed dates, and where the new terms text can be read (`[new terms link]`, published as version `2027-02-01`).
@@ -33,38 +55,22 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
   - [ ] Move date: `scripts/opadmin.sh post /admin/api/billing/plan-move '{}'` (dry run), then `"apply":true`.
   - [ ] Set `USAGE_MARKUP_FROM` = the email's [usage month], e.g. `2027-02-01T00:00:00Z` (deploy before that day: a month already started would be marked up whole; usage above the included amount at cost + 10% from then; texts switch by themselves).
   - [ ] Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`. Not before the $20 exclusive price.
-- [ ] **Domain sales** ([#216](https://github.com/janwilmake/openpolsia/pull/216), [#223](https://github.com/janwilmake/openpolsia/pull/223); sandbox purchase works): remove `DOMAIN_SALES_SANDBOX`, buy one cheap real domain, check www + bare domain go live, the registrant email, the expiry. Keep the "Firmkit AI" account free of our own zones (the registrar token edits all of them). Optional: ask Cloudflare's registrar team whether reselling is covered.
-- [ ] **Resend**: set `RESEND_DOMAIN_LIMIT` to the plan's number; upgrade to Scale before announcing several domains per company ([#213](https://github.com/janwilmake/openpolsia/pull/213)).
-- [ ] **Sign in with Google for apps** ([#230](https://github.com/janwilmake/openpolsia/pull/230)): check both callback URIs are listed on the OAuth client (the consent screen is in production since 7 Dec).
-- [ ] **Day-1 trial emails**: OK the texts ([#212](https://github.com/janwilmake/openpolsia/pull/212)), then Claude builds them.
-- [ ] **X images** ([#217](https://github.com/janwilmake/openpolsia/pull/217)): check the X app is "Read and write" (for `media.write`); one test post with an image on X, LinkedIn and Bluesky.
-- [ ] **LinkedIn company pages** ([#186](https://github.com/janwilmake/openpolsia/pull/186)): a second LinkedIn app, request the Community Management API; once granted, secrets `LINKEDIN_PAGES_CLIENT_ID`/`_SECRET` and `LINKEDIN_PAGES` = `1`.
 - [ ] **Google Business Profile API**: make sure the access request is sent; Claude builds it once granted.
 - [ ] **ChatGPT app**: OpenAI ID check (Organization settings → Verifications); a Google account for OpenAI's reviewers (send Claude the address).
-- [ ] **Legal text**: OK the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits; self-serve export and account deletion, live since 8 Dec but the pages still say "email support"); Claude puts it live with the notice.
 - [ ] **Stores, your login needed** (Claude has the values): Gemini Connected Apps form, Perplexity connector form, Meta Muse, ClawHub publish script, Kimi, Rakazo, n8n template. Later: Copilot Studio, awesome-copilot.
 - [ ] **Listings**: check the MCP Bundles page is published; tick "tested in Cline" ([cline#4515](https://github.com/cline/mcp-marketplace/issues/4515)); awesome-claude-code form opens 20 Dec ([distribution-plan.md](research/distribution-plan.md)).
 
 ## Claude
 
-- [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144), open): rebase, review, Email Routing and Resend for firmkit.cloud, deploy.
-- [ ] End-to-end tries: Google sign-in on a Firmkit app; the agency flow in live mode with a second Google account; `add-meetings` in a real browser with a host and the waiting room; Export data and Delete account signed in with a spare Google account (the download and the Delete click were checked live only up to the sign-in; the deletion itself ran live through the cron).
-- [ ] Skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet).
-- [ ] VAT for founders' sales (Stripe Tax, OSS report); newsletter sequences ([business-types.md](research/business-types.md)).
-- [ ] Early January: check the first real monthly fee check for December (cron, /admin/metrics), and a test dispute lost after its month ended ([fee-refund-test.md](research/fee-refund-test.md)).
-- [ ] Later: a sweep for lost disputes whose webhook never came.
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
-- [ ] Split `src/capabilities/hosting/apps.ts` (5,000+ lines).
-- [ ] Promises not backed by code ([promises-check.md](research/promises-check.md)): `phone_compliance` and ads rows on company deletion.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
 
 ## Waiting for others
 
-- [ ] TikTok: posting app review (then switch `TIKTOK_CLIENT_KEY`/`_SECRET` to production); confirm scheduled Direct Posts fit the audited UX; ads developer review.
+- [ ] TikTok ads developer review.
 - [ ] Google Ads Basic access; Google Business Profile API access.
-- [ ] LinkedIn Community Management API; Meta app review (after the block), with the insights and delete scopes from [#192](https://github.com/janwilmake/openpolsia/pull/192).
 - [ ] Store reviews: Claude directory (connector and plugin), Grok, Cursor, Vercel Connect, Composio, mcp.so, mcpservers.org, mcp.directory, MCP Pub, MCP Server Hub, MCP Server Spot, AIBase, e2b.
 - [ ] PRs and issues: Docker MCP Catalog, Raycast, GitHub MCP registry, ToolSDK, Kilo, punkpeye, agentic-awesome-skills, Warp, about 15 awesome lists.
 - [ ] Once the repo is older or has stars: VoltAgent and heilcheng skills lists, awesome-opencode, SkillsMP.
