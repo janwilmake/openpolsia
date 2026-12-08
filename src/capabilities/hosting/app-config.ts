@@ -367,6 +367,15 @@ export function parseQueues(raw: unknown, file: string): { value: QueuesConfig; 
       consumers[queue] = out;
     }
   }
+  // Dead-letter queues must end: a ring (a → b → a) would pass messages
+  // round for ever, each delivery billed
+  for (const start of Object.keys(consumers)) {
+    const path = [start];
+    for (let q = consumers[start].dlq; q; q = consumers[q]?.dlq) {
+      if (path.includes(q)) return { error: `The dead-letter queues in ${file} go round in a circle (${[...path.slice(path.indexOf(q)), q].join(" → ")}): the last queue of a chain needs no dead_letter_queue.` };
+      path.push(q);
+    }
+  }
   const all = new Set([...Object.values(producers).map((p) => p.queue), ...Object.keys(consumers), ...Object.values(consumers).flatMap((c) => (c.dlq ? [c.dlq] : []))]);
   if (all.size > L.perApp) return { error: `${file} uses ${all.size} queues; at most ${L.perApp} per app.` };
   const sent = new Set([...Object.values(producers).map((p) => p.queue), ...Object.values(consumers).flatMap((c) => (c.dlq ? [c.dlq] : []))]);

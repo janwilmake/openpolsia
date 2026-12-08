@@ -38,8 +38,9 @@ objects. Tests: `npm run check:app-queues` (scripts/app-queues-test.ts).
    `max_batch_timeout` after the first ready one, and in any case when the
    oldest message turns 4 days old. The object keeps the time it set in
    memory and only sets an earlier one (each set is a request).
-2. The alarm writes the batch's seqs into a one-row `lease` table and calls
-   the app's queue handler inside the same sandbox (the wrapper exports the
+2. The alarm writes the batch's seqs into a one-row `lease` table (and waits
+   for `storage.sync()`, so the lease is durable before any app code runs)
+   and calls the app's queue handler inside the same sandbox (the wrapper exports the
    queue class next to `user.default`) with the object's env. Up to 10
    batches (or 30 s) per alarm, then the next alarm.
 3. After the handler: each message's own `ack()`/`retry()` wins (the first
@@ -49,9 +50,21 @@ objects. Tests: `npm run check:app-queues` (scripts/app-queues-test.ts).
    (`retry`'s delaySeconds, else `retryAll`'s, else `retry_delay`). A
    message that failed `max_retries + 1` times goes to the
    `dead_letter_queue` (an RPC `send` to that queue's object, attempts from
-   0; when it can't take them they wait 5 minutes) or is dropped, with a
+   0, its first `enqueued_at` kept, so the 4 days count from the first
+   send; when it can't take them they wait 5 minutes) or is dropped, with a
    log line in appLogs either way. The handler's throw and a failed
    `waitUntil` are logged as exceptions.
+   Dead-letter queues that go round in a circle (a → b → a, or longer) are
+   refused at deploy: messages would pass round for ever, each delivery
+   billed.
+   The handler with its `waitUntil` work gets 5 minutes
+   (QUEUE_LIMITS.handlerMs; Cloudflare allows 15 minutes of wall time, but
+   an alarm here also does up to 30 s of other batches and must end within
+   the alarm's own 15). Past that the batch counts as a failed attempt:
+   what was acked before stays acked, the rest is retried, later
+   `ack()`/`retry()` calls do nothing, and appLogs says so. An alarm that
+   comes while a delivery still runs sets the alarm again a minute later
+   (QUEUE_LIMITS.busyRetryMs).
 4. A lease that is still there when the next alarm starts (the object was
    restarted mid-delivery: a deploy, the budget stop, an eviction) counts as
    a failed attempt for those messages.
@@ -98,7 +111,9 @@ messages wait (4 days).
 - Throughput: one object per queue (~1,000 requests a second) and its write
   rate (ROWS_PER_SECOND); one delivery at a time per queue.
 - Backlog: a queue's object is limited like any object (10 GB), and while
-  the company's objects are full sends throw (deliveries go on).
+  the company's objects are full sends throw (deliveries go on). A queue
+  object over the soft limit still runs its alarm (other objects' alarms
+  pause then): delivering and expiring is what shrinks it.
 - Paused like the app's other alarms: app turned off or the monthly budget
   reached (back an hour later), a move in progress (after it).
 

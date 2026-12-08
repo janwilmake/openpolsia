@@ -1338,7 +1338,8 @@ function __wrapObject(Base, cls) {
     async __openpolsiaAlarmOf(info, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
-      if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
+      // (A queue's alarm runs anyway: delivering and expiring shrink it)
+      if (__sizeOf(this.ctx) > LIMIT && cls !== "__Queue") return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {
         await this.alarm(info || { retryCount: 0, isRetry: false });
@@ -1683,9 +1684,13 @@ export const QUEUE_CLASS = "__Queue";
  *  message kept 4 days; max_batch_size 10 (at most 100), max_batch_timeout
  *  5 s (at most 60), max_retries 3 (at most 100). Here also: one delivery
  *  at a time per queue (max_concurrency 1), at most `rounds` batches and
- *  `runMs` per alarm, `noHandlerMs` between tries while the code has no
- *  queue handler, `deadLetterWaitMs` when the dead-letter queue can't take
- *  messages now, and `perApp` queues per app. */
+ *  `runMs` per alarm, `handlerMs` for one batch's handler with its
+ *  waitUntil work (Cloudflare allows 15 minutes of wall time; 5 keeps an
+ *  alarm, with its 30 s of rounds before it, well inside the alarm's own
+ *  15), `busyRetryMs` when an alarm finds a delivery still running,
+ *  `noHandlerMs` between tries while the code has no queue handler,
+ *  `deadLetterWaitMs` when the dead-letter queue can't take messages now,
+ *  and `perApp` queues per app. */
 export const QUEUE_LIMITS = {
   messageBytes: 128_000,
   batchMessages: 100,
@@ -1702,6 +1707,8 @@ export const QUEUE_LIMITS = {
   runMs: 30_000,
   noHandlerMs: 3_600_000,
   deadLetterWaitMs: 300_000,
+  handlerMs: 300_000,
+  busyRetryMs: 60_000,
   perApp: 20
 } as const;
 
@@ -1758,6 +1765,21 @@ function __qText(e) {
   try { text = __str(e); } catch (x) {}
   return text.length > 4000 ? text.slice(0, 4000) + "... (" + text.length + " characters)" : text;
 }
+/** Whether \`p\` is still running after \`ms\` (true) or ended (false).
+ *  Checked by the clock at least every second, so it ends on time. */
+function __qDeadline(p, ms) {
+  const end = Date.now() + ms;
+  return new Promise((resolve) => {
+    let timer = null;
+    const tick = () => {
+      if (Date.now() >= end) return resolve(true);
+      timer = setTimeout(tick, Math.min(1000, Math.max(1, end - Date.now())));
+    };
+    const done = () => { if (timer) clearTimeout(timer); resolve(false); };
+    Promise.resolve(p).then(done, done);
+    tick();
+  });
+}
 function __qDelayOf(o) {
   if (!o || o.delaySeconds === undefined || o.delaySeconds === null) return null;
   const d = Number(o.delaySeconds);
@@ -1799,7 +1821,11 @@ class __QueueStore extends __DO {
       const size = text ? new TextEncoder().encode(body).byteLength : body.byteLength;
       if (size > __QL.messageBytes) throw new Error("Queue send failed: the message is " + size + " bytes; at most " + __QL.messageBytes + ".");
       const delay = Math.min(Math.max(Math.floor(Number(m.delay) || 0), 0), __QL.maxDelaySeconds);
-      return [crypto.randomUUID().replace(/-/g, ""), text ? body : body.byteLength ? __qBlob(body) : "", type, now, now + delay * 1000];
+      // A dead letter keeps its first enqueued_at: the 4 days count from
+      // there (a chain of dead-letter queues ends then)
+      const at = Number(m.at);
+      const enqueued = Number.isFinite(at) && at > 0 && at <= now ? Math.floor(at) : now;
+      return [crypto.randomUUID().replace(/-/g, ""), text ? body : body.byteLength ? __qBlob(body) : "", type, enqueued, now + delay * 1000];
     });
     const sql = this.__init();
     this.ctx.storage.transactionSync(() => {
@@ -1848,7 +1874,11 @@ class __QueueStore extends __DO {
   }
   async alarm() {
     this.__alarmAt = null;
-    if (this.__running) return;
+    // A delivery still runs in this instance (it ends by handlerMs): again later
+    if (this.__running) {
+      await this.ctx.storage.setAlarm(Date.now() + __QL.busyRetryMs);
+      return;
+    }
     const sql = this.__has();
     if (!sql) return;
     this.__running = true;
@@ -1907,9 +1937,13 @@ class __QueueStore extends __DO {
   async __deliver(c, rows) {
     const name = this.__q();
     this.__x("INSERT OR REPLACE INTO lease (id, seqs, at) VALUES (1, ?, ?)", JSON.stringify(rows.map((m) => Number(m.seq))), Date.now());
+    // Durable before the app's code runs: a consumer that crashes the
+    // object at once still has its attempt counted (__recover)
+    try { if (typeof this.ctx.storage.sync === "function") await this.ctx.storage.sync(); } catch (e) {}
     // Each message's own decision (the first call wins), then the batch's
     const decided = new Map();
     let all = null;
+    let closed = false;
     const items = [];
     const broken = [];
     for (const row of rows) {
@@ -1921,31 +1955,38 @@ class __QueueStore extends __DO {
         timestamp: new Date(Number(row.enqueued_at)),
         body,
         attempts: Number(row.attempts) + 1,
-        ack() { if (!decided.has(seq)) decided.set(seq, { ack: true }); },
-        retry(o) { const delay = __qDelayOf(o); if (!decided.has(seq)) decided.set(seq, { ack: false, delay }); }
+        ack() { if (!closed && !decided.has(seq)) decided.set(seq, { ack: true }); },
+        retry(o) { const delay = __qDelayOf(o); if (!closed && !decided.has(seq)) decided.set(seq, { ack: false, delay }); }
       });
       items.push({ row, seq, message });
     }
     const batch = Object.freeze({
       queue: name,
       messages: Object.freeze(items.map((i) => i.message)),
-      ackAll() { if (!all) all = { ack: true }; },
-      retryAll(o) { const delay = __qDelayOf(o); if (!all) all = { ack: false, delay }; }
+      ackAll() { if (!closed && !all) all = { ack: true }; },
+      retryAll(o) { const delay = __qDelayOf(o); if (!closed && !all) all = { ack: false, delay }; }
     });
     let error = null;
     if (items.length) {
       const pending = [];
       const ctx = { waitUntil(p) { pending.push(Promise.resolve(p)); }, passThroughOnException() {}, props: {} };
-      try {
-        await this.__handler(batch, ctx);
-      } catch (e) {
-        error = e;
-      }
-      // Work handed to ctx.waitUntil ends within the delivery; a failure
-      // there is logged (the batch's outcome is the handler's, as on Cloudflare)
-      while (pending.length) {
-        for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") { try { __push("exception", "queue " + name + ": waitUntil: " + __qText(r.reason)); } catch (x) {} }
-      }
+      const work = (async () => {
+        try {
+          await this.__handler(batch, ctx);
+        } catch (e) {
+          error = e;
+        }
+        // Work handed to ctx.waitUntil ends within the delivery; a failure
+        // there is logged (the batch's outcome is the handler's, as on Cloudflare)
+        while (pending.length) {
+          for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") { try { __push("exception", "queue " + name + ": waitUntil: " + __qText(r.reason)); } catch (x) {} }
+        }
+      })();
+      // At most handlerMs: past it the batch counts as failed (what was
+      // acked before stays acked), and later ack()/retry() calls do nothing
+      const late = await __qDeadline(work, __QL.handlerMs);
+      closed = true;
+      if (late && !error) error = new Error("the queue handler (with its waitUntil work) didn't finish within " + __QL.handlerMs / 60000 + " minutes: the batch counts as a failed attempt.");
       if (error) { try { __push("exception", "queue " + name + ": " + __qText(error)); } catch (x) {} }
     }
     const now = Date.now();
@@ -1975,7 +2016,7 @@ class __QueueStore extends __DO {
       try {
         if (!b) throw new Error("no binding");
         for (let i = 0; i < rows.length; i += __QL.batchMessages) {
-          const part = rows.slice(i, i + __QL.batchMessages).map((m) => ({ body: m.body === null || m.body === undefined ? "" : m.body, type: String(m.type), delay: 0 }));
+          const part = rows.slice(i, i + __QL.batchMessages).map((m) => ({ body: m.body === null || m.body === undefined ? "" : m.body, type: String(m.type), delay: 0, at: Number(m.enqueued_at) }));
           await b.call(${JSON.stringify(QUEUE_CLASS)}, c.dlq, "send", [part]);
         }
       } catch (e) {
@@ -2025,6 +2066,8 @@ function __qEnc(v, seen) {
     return { $o: o };
   } finally { seen.delete(v); }
 }
+/** The typed arrays a "v8" body may hold (any other name: its bytes as an ArrayBuffer) */
+const __Q_VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
 function __qDec(v) {
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map(__qDec);
@@ -2034,7 +2077,7 @@ function __qDec(v) {
   if ("$i" in v) return BigInt(v.$i);
   if ("$d" in v) return new Date(v.$d);
   if ("$e" in v) { const C = { TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[v.$e[0]] || Error; const e = new C(v.$e[1]); try { e.stack = v.$e[2]; } catch (x) {} return e; }
-  if ("$t" in v) { const C = globalThis[v.$t]; const b = __b64d(v.$b).buffer; return typeof C === "function" && C !== DataView ? new C(b) : new DataView(b); }
+  if ("$t" in v) { const b = __b64d(v.$b).buffer; const C = __Q_VIEWS[v.$t]; if (v.$t === "DataView") return new DataView(b); return C ? new C(b) : b; }
   if ("$b" in v) return __b64d(v.$b).buffer;
   if ("$r" in v) return new RegExp(v.$r[0], v.$r[1]);
   if ("$m" in v) return new Map(v.$m.map(([k, x]) => [__qDec(k), __qDec(x)]));

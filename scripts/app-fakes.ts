@@ -287,6 +287,11 @@ export function fakeFacets() {
       delete: (...a: any[]) => (check(), b.delete(...a)),
       list: (...a: any[]) => (check(), b.list(...a)),
       deleteAll: () => (check(), b.deleteAll()),
+      // Waits until the writes so far are durable (counted, for tests)
+      sync: async () => {
+        check();
+        b.syncs = (b.syncs || 0) + 1;
+      },
       setAlarm: async () => {
         throw new Error("Facets currently cannot set alarms.");
       },

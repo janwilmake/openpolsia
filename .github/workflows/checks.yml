@@ -9,7 +9,7 @@
 #   its fixtures check (ai-recommend) runs here.
 # Sets that are part of a bigger one run once: social, social-team (in
 # mcp), seo (in app-edge), outreach (in app-mail), pricing (in wallet), payments-reminder (in
-# stripe).
+# stripe), app-queues (in app-wrangler).
 name: Checks
 
 on:
@@ -50,7 +50,7 @@ jobs:
             const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
             const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
             const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
-            const out = ["domains", "social", "social-team", "seo", "outreach", "payments-reminder", "pricing"];
+            const out = ["domains", "social", "social-team", "seo", "outreach", "payments-reminder", "pricing", "app-queues"];
             const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
             if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
           '

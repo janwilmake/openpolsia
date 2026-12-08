@@ -16,6 +16,7 @@ import { appConfigOf, hasQueueHandler, parseQueues } from "../src/capabilities/h
 import { QUEUE_CLASS, QUEUE_LIMITS } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { hostStub } from "../src/capabilities/hosting/app-host";
+import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
 
 let passed = 0;
 let failed = 0;
@@ -72,6 +73,7 @@ const WORKER = `function desc(v) {
   if (v instanceof ArrayBuffer) return { buf: [...new Uint8Array(v)] };
   if (v instanceof Uint8Array) return { u8: [...v] };
   if (v instanceof Error) return { error: v.message };
+  if (typeof v === "string" && v.length > 1000) return { long: v.length };
   if (Array.isArray(v)) return v.map(desc);
   if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = desc(v[k]); return o; }
   return v;
@@ -121,6 +123,7 @@ export default {
       if (mode === "retryAll") batch.retryAll();
       if (mode === "ackAll") batch.ackAll();
       if (mode === "later") ctx.waitUntil(Promise.reject(new Error("late work failed")));
+      if (mode === "hang") await new Promise(() => {});
     }
     if (fail) throw new Error("consumer failed on purpose");
   }
@@ -159,12 +162,19 @@ async function deployed(files: Files = { "wrangler.toml": TOML, "index.js": WORK
       return [];
     }
   };
+  /** A call to the queue's object as the producer's binding makes it */
+  const callQueue = async (q: string, method: string, args: unknown[]) => {
+    const apps = c.apps as any;
+    const a = apps.app(name);
+    const spec = await apps.specFor(a, "preview", apps.version(a.preview_version), QUEUE_CLASS, q);
+    return hostStub(c.workerEnv, spec, QUEUE_CLASS, q).call(spec, method, args);
+  };
   const logs = async () => {
     await c.hosts.settle();
     c.apps.flushLogs();
     return readAppLogs(c.sql as any, { app: name, env: "preview", limit: 200 }).map((r) => r.text);
   };
-  return { c, out, req, alarmOf, fire, rows, logs, cleanup: () => c.cleanup() };
+  return { c, out, req, alarmOf, fire, rows, logs, callQueue, cleanup: () => c.cleanup() };
 }
 
 // ---------- The config ----------
@@ -203,6 +213,10 @@ await test("parseQueues: producers and consumers with Cloudflare's defaults (bat
   assert.match(err({ producers: [{ binding: "J", queue: "a" }, { binding: "J", queue: "b" }] }), /two queue producers named J/);
   assert.match(err({ producers: Array.from({ length: 21 }, (_, i) => ({ binding: "Q" + i, queue: "q" + i })) }), /21 queues; at most 20/);
   assert.match(err([]), /producers and consumers/);
+  // Dead-letter queues in a ring never end: refused; a chain that ends is fine
+  assert.match(err({ consumers: [{ queue: "a", dead_letter_queue: "b" }, { queue: "b", dead_letter_queue: "a" }] }), /go round in a circle \(a → b → a\)/);
+  assert.match(err({ consumers: [{ queue: "x", dead_letter_queue: "a" }, { queue: "a", dead_letter_queue: "b" }, { queue: "b", dead_letter_queue: "c" }, { queue: "c", dead_letter_queue: "a" }] }), /circle \(a → b → c → a\)/);
+  assert.ok((parseQueues({ consumers: [{ queue: "a", dead_letter_queue: "b" }, { queue: "b", dead_letter_queue: "c" }, { queue: "c" }] }, "x") as any).value);
   // A producer without a consumer here, a consumer nothing here sends to: notes
   const n = (parseQueues({ producers: [{ binding: "J", queue: "out" }], consumers: [{ queue: "in" }] }, "wrangler.toml") as any).notes.join(" ");
   assert.match(n, /no consumer here for queue out/);
@@ -292,6 +306,12 @@ await test("content types: v8 (the default: Date, Map, Set, BigInt, undefined, b
     assert.deepEqual(seen[1], { j: [1, "two"] });
     assert.equal(seen[2], "plain");
     assert.deepEqual(seen[3], { buf: [9, 8] });
+    // A "v8" body names typed arrays from a list only (anything else: its bytes)
+    const forged = JSON.stringify({ $o: { a: { $t: "Function", $b: btoa("ab") }, f: { $t: "Float32Array", $b: btoa(String.fromCharCode(0, 0, 128, 63)) } } });
+    await t.callQueue("jobs", "send", [[{ body: forged, type: "v8", delay: 0 }]]);
+    later(2100);
+    await t.fire();
+    assert.deepEqual((await t.req("/seen")).json.at(-1).body, { a: { buf: [97, 98] }, f: { "0": 1 } });
   } finally {
     t.cleanup();
   }
@@ -348,6 +368,7 @@ await test("max_retries: after max_retries + 1 failed deliveries a message goes 
   const t = await deployed();
   try {
     await t.req('/send?body={"mode":"throw","k":"x"}');
+    const enqueued = t.rows()[0].enqueued_at;
     // A retry is ready at once (retry_delay 0), then batched again (max_batch_timeout 2 s)
     for (let i = 0; i < 2; i++) {
       later(2100);
@@ -358,6 +379,7 @@ await test("max_retries: after max_retries + 1 failed deliveries a message goes 
     await t.fire();
     assert.equal(t.rows().length, 0, "3 deliveries of max_retries 2: gone from jobs");
     assert.deepEqual(t.rows("jobs-dlq").map((r) => r.attempts), [0], "in the dead-letter queue, attempts from 0");
+    assert.equal(t.rows("jobs-dlq")[0].enqueued_at, enqueued, "the first enqueued_at: the 4 days count from there");
     assert.ok((await t.alarmOf("jobs-dlq")) <= Date.now() + 10, "max_batch_timeout 0: due at once");
     // The dead-letter queue's consumer fails too: 4 deliveries (its default 3 retries), then dropped
     for (let i = 0; i < 4; i++) {
@@ -513,6 +535,47 @@ await test("the company's objects full: sends are refused; deliveries and their 
     assert.equal(t.rows().length, 0);
     assert.deepEqual((await t.req("/seen")).json.map((s: any) => s.attempts), [2, 2]);
   } finally {
+    t.cleanup();
+  }
+});
+
+await test("a handler that never settles: the lease is written (and made durable) first; a second alarm meanwhile comes back in a minute; after 5 minutes the batch counts as failed, what was acked stays acked", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/modes?m=ack,hang");
+    later(2100);
+    const first = t.fire();
+    const st = t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)! as any;
+    for (let i = 0; i < 50 && !(await t.req("/seen")).json.length; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(JSON.parse(st.sql.exec("SELECT seqs FROM lease").toArray()[0].seqs).length, 2);
+    assert.ok(st.syncs >= 1, "storage.sync() before the handler");
+    await t.fire();
+    const at = await t.alarmOf("jobs");
+    assert.ok(at >= Date.now() + QUEUE_LIMITS.busyRetryMs - 1000 && at <= Date.now() + QUEUE_LIMITS.busyRetryMs, "the busy alarm comes back in a minute");
+    later(QUEUE_LIMITS.handlerMs + 1000);
+    await first;
+    const r = t.rows();
+    assert.deepEqual(r.map((x) => x.attempts), [1], "the acked one went; the hanging one failed once");
+    assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM lease").toArray()[0].n, 0);
+    assert.ok((await t.logs()).some((l) => /queue jobs: .*didn't finish within 5 minutes/.test(l)));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a queue object over its database's soft limit still delivers and expires (that shrinks it); sends to it are refused", async () => {
+  const soft = APP_OBJECT_LIMITS.paid.soft;
+  (APP_OBJECT_LIMITS.paid as any).soft = 64 * 1024;
+  const t = await deployed();
+  try {
+    assert.equal((await t.req("/big?n=100000")).json, "ok");
+    assert.match((await t.req("/big?n=10")).json.error, /full/);
+    later(2100);
+    await t.fire();
+    assert.equal(t.rows().length, 0, "delivered while over the limit");
+    assert.equal((await t.req("/seen")).json.length, 1);
+  } finally {
+    (APP_OBJECT_LIMITS.paid as any).soft = soft;
     t.cleanup();
   }
 });
