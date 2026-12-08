@@ -80,7 +80,8 @@ export interface QueueConsumer {
   dlq?: string;
   retryDelay?: number;
   /** max_concurrency: the most objects (shards) the queue spreads over
-   *  under load (QUEUE_LIMITS.maxShards when not set) */
+   *  under load (QUEUE_LIMITS.defaultShards when not set), at most
+   *  QUEUE_LIMITS.maxShards */
   concurrency?: number;
 }
 export interface QueuesConfig {
@@ -311,7 +312,7 @@ const QUEUE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
  *  max_batch_timeout, max_retries, dead_letter_queue, retry_delay}, with
  *  Cloudflare's defaults and limits (QUEUE_LIMITS). max_concurrency (1 to
  *  250, as on Cloudflare) is the most objects the queue spreads over under
- *  load, at most QUEUE_LIMITS.maxShards; a pull consumer (type
+ *  load (else QUEUE_LIMITS.defaultShards), at most QUEUE_LIMITS.maxShards; a pull consumer (type
  *  "http_pull") isn't set up (a note). */
 export function parseQueues(raw: unknown, file: string): { value: QueuesConfig; notes: string[] } | { error: string } {
   const L = QUEUE_LIMITS;

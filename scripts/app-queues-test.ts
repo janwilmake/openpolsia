@@ -6,10 +6,14 @@
 // max_batch_timeout, ack/retry/ackAll/retryAll and a throw, delays,
 // max_retries to the dead-letter queue (and dropped without one), a
 // delivery that never ended, 4 days' retention, no queue handler, the
-// object limits and metering; shards: a queue's width grows under a
-// backlog and shrinks when drained, nothing is lost across a shrink, dead
-// letters from a shard, deleting the app takes every shard, and a queue
-// stored before shards keeps working. The worker code really runs (Node imports the
+// object limits and metering; an object out of subrequests (not counted
+// at most twice, counted in a fresh object, restarted only when idle, its
+// alarm set again); shards: a queue's width grows under a backlog (at
+// most 8, not while few busy objects are free) and shrinks when drained,
+// nothing is lost across a shrink, a send is stored once, dead letters
+// from a shard, no rollback to a runtime before shards while they hold
+// messages, deleting the app takes every shard, and a queue stored before
+// shards keeps working. The worker code really runs (Node imports the
 // generated modules); the Worker Loader is a fake (scripts/app-fakes.ts).
 // Time moves by Date.now (the queue's code reads only that).
 // Run: npm run check:app-queues (scripts/check.mjs bundles this).
@@ -18,7 +22,7 @@ import { fakeCompany, deleteForGood } from "./app-fakes";
 import { appConfigOf, hasQueueHandler, parseQueues } from "../src/capabilities/hosting/app-config";
 import { QUEUE_CLASS, QUEUE_LIMITS } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
-import { hostStub } from "../src/capabilities/hosting/app-host";
+import { hostStub, HOST_LIMITS } from "../src/capabilities/hosting/app-host";
 import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
 
 let passed = 0;
@@ -127,11 +131,14 @@ export default {
       if (mode === "ackAll") batch.ackAll();
       if (mode === "later") ctx.waitUntil(Promise.reject(new Error("late work failed")));
       if (mode === "hang") await new Promise(() => {});
-      // As Cloudflare says it when an object made 1,000 subrequests (once)
-      if (mode === "spent" && !(await env.LOG.get("spent"))) {
+      // As Cloudflare says it when an object made 1,000 subrequests (once;
+      // heavy: every time, a batch that needs more than 1,000)
+      if ((mode === "spent" && !(await env.LOG.get("spent"))) || mode === "heavy") {
         await env.LOG.put("spent", "1");
         throw new Error("Too many subrequests by single Worker invocation. To configure this limit, refer to https://developers.cloudflare.com/workers/wrangler/configuration/#limits");
       }
+      // The app's own log line with those words: not the platform's error
+      if (mode === "says") console.log("the API said: Too many subrequests by single Worker invocation");
     }
     if (fail) throw new Error("consumer failed on purpose");
   }
@@ -614,21 +621,77 @@ await test("metering: sends and deliveries are the queue object's requests, rows
   }
 });
 
-await test("an object out of subrequests (on Cloudflare they add up over an instance's life): the batch isn't an attempt (what was acked stays acked), the alarm fails, and the AppHost restarts the object; Cloudflare's retry of the alarm delivers", async () => {
+/** The queue's AppHost (white box: its alarm storage, requests in progress) */
+const hostOf = (t: Awaited<ReturnType<typeof deployed>>, q = "jobs", env = "preview") => t.c.hosts.hosts.get(`c1:demo:${env}:${QUEUE_CLASS}:${q}`) as any;
+const hostAlarm = (t: Awaited<ReturnType<typeof deployed>>, q = "jobs") => t.c.hosts.storages.get(`c1:demo:preview:${QUEUE_CLASS}:${q}`)!;
+
+await test("an object out of subrequests after it delivered before (on Cloudflare they add up over an instance's life): the batch isn't an attempt (what was acked stays acked), the AppHost sets the alarm again and restarts the object once idle; then it delivers", async () => {
   const t = await deployed();
   try {
-    await t.req("/modes?m=ack,spent,ok");
+    // Delivered before in this instance; an app's own log line with
+    // Cloudflare's words restarts nothing
+    await t.req("/batch?n=3&mode=says");
     later(2100);
     t.c.facets.aborted.length = 0;
-    await assert.rejects(t.fire(), /Too many subrequests/);
+    await t.fire();
+    await t.c.hosts.settle();
+    assert.deepEqual(t.c.facets.aborted, [], "the app's log line isn't the platform's error");
+    await t.req("/modes?m=ack,spent,ok");
+    later(2100);
+    // (Cloudflare clears the alarm that fires)
+    await hostAlarm(t).deleteAlarm();
+    await t.fire();
     assert.deepEqual(t.rows().map((r) => r.attempts), [0, 0], "the acked one went; the other two weren't attempted");
     assert.equal(t.c.facets.storages.get(`demo:preview:${QUEUE_CLASS}:jobs`)!.sql.exec("SELECT COUNT(*) AS n FROM lease").toArray()[0].n, 0);
+    const at = await t.alarmOf("jobs");
+    assert.ok(at !== null && at <= Date.now() + HOST_LIMITS.spentAlarmMs, "the AppHost set the alarm (the object can't)");
     await t.c.hosts.settle();
     assert.deepEqual(t.c.facets.aborted, [`demo:preview:${QUEUE_CLASS}:jobs`], "restarted once idle");
+    later(HOST_LIMITS.spentAlarmMs);
     await t.fire();
     assert.equal(t.rows().length, 0);
     const seen = (await t.req("/seen")).json;
-    assert.deepEqual(seen.map((s: any) => `${s.body.mode}:${s.attempts}`), ["ack:1", "spent:1", "ok:1", "spent:1", "ok:1"]);
+    assert.deepEqual(seen.slice(3).map((s: any) => `${s.body.mode}:${s.attempts}`), ["ack:1", "spent:1", "ok:1", "spent:1", "ok:1"]);
+    assert.ok((await t.logs()).some((l) => /queue jobs: this object made its 1,000 subrequests .* isn't counted as an attempt/.test(l)));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a batch that needs more than 1,000 subrequests: never restarted under a request in progress; not counted at most twice in a row, then an attempt; in a fresh object each try counts, so it reaches max_retries and the dead-letter queue", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/batch?n=3");
+    later(2100);
+    await t.fire();
+    const h = hostOf(t);
+    // Another request in progress in the object
+    h.active++;
+    await t.req('/send?body={"mode":"heavy","k":"h"}');
+    t.c.facets.aborted.length = 0;
+    const tries: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      later(2100);
+      await t.fire();
+      tries.push(t.rows()[0].attempts);
+    }
+    assert.deepEqual(tries, [0, 0, 1], "2 tries not counted, then one counted");
+    await t.c.hosts.settle();
+    assert.deepEqual(t.c.facets.aborted, [], "not restarted while busy");
+    // Idle: restarted
+    h.end();
+    assert.deepEqual(t.c.facets.aborted, [`demo:preview:${QUEUE_CLASS}:jobs`]);
+    // A fresh object runs out too: an attempt each time (restarted after each)
+    later(2100);
+    await t.fire();
+    assert.equal(t.rows()[0].attempts, 2);
+    later(2100);
+    await t.fire();
+    assert.equal(t.rows().length, 0);
+    assert.equal(t.rows("jobs-dlq").length, 1, "max_retries 2: to the dead-letter queue");
+    const lines = await t.logs();
+    assert.ok(lines.some((l) => /queue jobs: the queue handler ran out of subrequests in a fresh object .* counts as a failed attempt/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /queue jobs: 1 message\(s\) failed 3 time\(s\) .*dead-letter queue jobs-dlq/.test(l)), lines.join("\n"));
   } finally {
     t.cleanup();
   }
@@ -809,6 +872,101 @@ await test("shards: deleting the app deletes every shard of its queues", async (
     for (let i = 0; i < 100 && shards().length; i++) await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(shards(), []);
     assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE app = 'demo'").toArray()[0].n, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("shards: at most 8 objects without max_concurrency; no growth while fewer than 50 of the company's 200 busy objects are free", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/send?body={}");
+    const ws: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      ws.push((await t.callQueue("jobs", "grow", [true])) as number);
+      later(QUEUE_LIMITS.growGapMs);
+    }
+    assert.deepEqual(ws, [2, 4, 8, 8]);
+  } finally {
+    t.cleanup();
+  }
+  const t2 = await deployed();
+  try {
+    t2.c.apps.busyObjectsMax = 40;
+    await t2.req("/send?body={}");
+    assert.equal(await t2.callQueue("jobs", "grow", [true]), 1, "few busy objects free: no growth");
+    assert.ok((await t2.logs()).some((l) => /queue jobs: a backlog, but only \d+ of the company's busy Durable Objects are free: it stays on 1 object\(s\) for now/.test(l)));
+    // More free (the lease is renewed within seconds): it grows
+    t2.c.apps.busyObjectsMax = 200;
+    later(6000);
+    assert.equal(await t2.callQueue("jobs", "grow", [true]), 2);
+  } finally {
+    t2.cleanup();
+  }
+});
+
+await test("shards: a send is stored once: a shard that refuses before the insert (busy) sends the producer to shard 0; an error after the insert (the alarm) doesn't fail the send", async () => {
+  const t = await deployed();
+  try {
+    await t.req("/send?body={}");
+    assert.equal(await t.callQueue("jobs", "grow", [true]), 2);
+    later(QUEUE_LIMITS.widthCacheMs);
+    await t.req("/send?body={}");
+    await at(0.99, () => t.req('/send?body={"k":1}'));
+    assert.equal(t.rows("jobs#1").length, 1);
+    // Busy: refused before anything was stored
+    const h = hostOf(t, "jobs#1");
+    h.inFlight = HOST_LIMITS.maxInFlight;
+    const before = t.rows("jobs").length;
+    assert.equal((await at(0.99, () => t.req('/send?body={"k":2}'))).json, "ok");
+    h.inFlight = 0;
+    assert.deepEqual([t.rows("jobs#1").length, t.rows("jobs").length], [1, before + 1], "on shard 0 instead");
+    // Delivered, so the next send sets the alarm; that fails after the insert
+    later(2100);
+    await t.fire("jobs#1");
+    assert.equal(t.rows("jobs#1").length, 0);
+    const alarmOp = h.alarmOp;
+    h.alarmOp = async () => {
+      throw new Error("boom");
+    };
+    const zero = t.rows("jobs").length;
+    assert.equal((await at(0.99, () => t.req('/send?body={"k":3}'))).json, "ok", "the send succeeded");
+    h.alarmOp = alarmOp;
+    assert.deepEqual([t.rows("jobs#1").length, t.rows("jobs").length], [1, zero], "stored once, on shard 1");
+    assert.ok((await t.logs()).some((l) => /queue jobs \(shard 1\): the alarm couldn't be set after a send \(.*boom/.test(l)));
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("shards: live doesn't go back to a runtime before shards (r19: rollback or promote) while a shard past the first holds messages; once they're delivered it does", async () => {
+  const t = await deployed();
+  try {
+    const apps = t.c.apps as any;
+    // Live on r19, then a new version on the current runtime goes live
+    assert.equal(apps.promote("demo", "acme").live, true);
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r19' WHERE env = 'production'");
+    t.c.write("apps/demo/index.js", WORKER + "\n// v2\n");
+    assert.equal(((await apps.deploy({ name: "demo" }, "acme")) as any).error, undefined);
+    assert.equal(apps.promote("demo", "acme").live, true);
+    assert.equal(await apps.shardsRefusal("demo", "rollback"), null, "no shards: nothing to check");
+    // A live shard with a message
+    const a = apps.app("demo");
+    const spec = await apps.specFor(a, "production", apps.version(a.production_version), QUEUE_CLASS, "jobs#1");
+    await hostStub(t.c.workerEnv, spec, QUEUE_CLASS, "jobs#1").call(spec, "send", [[{ body: "a", type: "text", delay: 0 }]]);
+    const r = await apps.shardsRefusal("demo", "rollback");
+    assert.match(r, /demo wasn't rolled back: that version runs on runtime r19, which delivers only each queue's first object, and these extra objects still hold messages: jobs#1 \(1\)/);
+    // A preview on r19: promote is refused the same way
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r19' WHERE env = 'preview'");
+    assert.match(await apps.shardsRefusal("demo", "promote"), /demo wasn't put live: .*jobs#1 \(1\)/);
+    // Delivered: it goes on
+    t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#1`)!.sql.exec("DELETE FROM msg");
+    assert.equal(await apps.shardsRefusal("demo", "rollback"), null);
+    assert.equal(apps.rollback("demo", "acme").error, undefined);
+    // Back to a version on r20 or later: never checked
+    t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#1`)!.sql.exec("INSERT INTO msg (id, body, type, enqueued_at, visible_at, attempts) VALUES ('x', 'a', 'text', 0, 0, 0)");
+    t.c.sql.exec("UPDATE app_version SET runtime = 'r20' WHERE env = 'preview'");
+    assert.equal(await apps.shardsRefusal("demo", "promote"), null);
   } finally {
     t.cleanup();
   }

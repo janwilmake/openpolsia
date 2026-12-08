@@ -25,7 +25,7 @@ check:app-queues` (scripts/app-queues-test.ts). Load test:
   100), `max_batch_timeout` (default 5 s, max 60 s), `max_retries` (default
   3, max 100), `dead_letter_queue`, `retry_delay`, `max_concurrency` (1 to
   250 as on Cloudflare: the most objects the queue spreads over, at most
-  100; default 100). A pull consumer (`type = "http_pull"`) isn't set up (a
+  32; default 8). A pull consumer (`type = "http_pull"`) isn't set up (a
   deploy note).
 - deployApp lists each producer under `config.env` and each consumer's
   settings under `config.queues`.
@@ -90,14 +90,21 @@ second per queue with up to 250 consumers. So a queue spreads:
    a send. Producers keep it 10 s per isolate (one send then asks shard 0
    again) and send each batch to a random shard below it: `jobs`,
    `jobs#1`, ... `jobs#<width-1>` (object names allow `#<n>` for this).
-   A send a shard refuses (busy, the company's object limit) goes to shard 0.
+   A send a shard refuses before storing it (busy, the company's busy
+   objects or object limit, the budget, the write rate) goes to shard 0.
+   Once stored, nothing fails the send (an alarm that can't be set is
+   logged and set by the next send or alarm), so a fallback never stores
+   a message twice.
 3. After each alarm a shard checks whether it is behind: 2 batches ready,
    or its oldest ready message waited 5 s past its batch timeout. Behind
    for longer than the batch timeout, it tells shard 0 (`grow`, at most
    every 5 s), with whether new messages came in meanwhile. Shard 0
    doubles the width only then (more objects only help new messages: a
    burst already stored drains where it is), at most every 10 s (what
-   producers need to notice), up to `max_concurrency` or 100.
+   producers need to notice), up to `max_concurrency` (at most 32) or 8.
+   Each busy shard takes one of the company's 200 busy objects, so the
+   width doesn't grow while fewer than 50 of those are free (the AppHost
+   passes the count from its lease to the object with each call).
 4. With no shard behind for 3 minutes, shard 0 halves the width (one step
    per 3 minutes). Shards past the width get no new messages once
    producers notice (10 s), deliver what they hold, and sit idle (an idle
@@ -108,6 +115,10 @@ second per queue with up to 250 consumers. So a queue spreads:
    ...`; `batch.queue` stays the queue's name.
 6. Shards are runtime r20: a version deployed before stays one object
    until it is deployed again or upgraded (opadmin.sh runtime-upgrade).
+   An older runtime delivers only shard 0, so promoteApp and rollbackApp
+   refuse to put a version on r19 or before live while a live shard past
+   the first holds messages (they say which; deployApp always gives the
+   current runtime).
 7. Deleting the app deletes every shard (they are the app's objects in
    `app_object`, swept like any other). Backlog per shard: queryAppDb
    className `__Queue`, objectName `jobs`, `jobs#1`, ...; the width:
@@ -151,17 +162,25 @@ messages wait (4 days).
   10,000 on the paid plan, none besides App "main" on the free plan, where
   worker apps don't run anyway).
 - Throughput: per object, one delivery at a time and its write rate
-  (ROWS_PER_SECOND 50,000: ~16,000 messages sent a second); up to 100
-  objects per queue (shards), and the company's 200 objects busy at once
-  (BUSY_OBJECTS_MAX) for all its apps.
+  (ROWS_PER_SECOND 50,000: ~16,000 messages sent a second); up to 8
+  objects per queue (shards; max_concurrency up to 32), and the company's
+  200 objects busy at once (BUSY_OBJECTS_MAX) for all its apps, 50 of them
+  kept free from queue growth.
 - Subrequests: Cloudflare counts a sandbox object's outgoing calls over
   the instance's whole life, not per call or alarm (measured: the 1,001st,
   across any number of calls and alarms, throws "Too many subrequests by
   single Worker invocation" until the instance is replaced). A queue
   stalled there every ~900 batches (one call by the handler, one alarm set
   per 10 batches) for ~30 s, and its batch counted as a failed attempt.
-  Now the AppHost restarts an object whose answer says so (once idle, or
-  before its next alarm), and the queue doesn't count that batch.
+  Now (r20) the object's answer says `spent` when its own code saw that
+  error (not the app's log lines) and it holds no WebSockets; the AppHost
+  restarts it once no request, call, alarm or cron is in progress, and for
+  a queue sets its alarm 2 s later (the object can't: setAlarm is a
+  subrequest). The batch that ran out isn't an attempt when the instance
+  had delivered before, at most twice in a row; in a fresh instance (or
+  the third time) it is, so a handler that needs over 1,000 calls per
+  batch reaches max_retries and the dead-letter queue. Only RPC calls and
+  alarms are watched, not fetch.
 - Backlog: a queue's object is limited like any object (10 GB), and while
   the company's objects are full sends throw (deliveries go on). A queue
   object over the soft limit still runs its alarm (other objects' alarms

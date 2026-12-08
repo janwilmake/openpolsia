@@ -242,7 +242,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./app-runtime";
-import { RUNTIMES, runtimeFor, type RuntimeRegistry } from "./runtimes/index";
+import { RUNTIMES, runtimeFor, runtimeOrder, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -349,6 +349,13 @@ const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
  *  open end of the budget's overshoot; this bounds it. */
 const BUSY_OBJECTS_MAX = 200;
 const BUSY_LEASE_MS = 5_000;
+/** The first runtime that knows a queue's shards ("jobs#1", ...): an older
+ *  one delivers only the queue's first object, so a shard's messages would
+ *  wait 4 days and go. Live doesn't go back to an older runtime while
+ *  shards hold messages (CompanyApps.shardsRefusal). */
+const QUEUE_SHARDS_RUNTIME = "r20";
+/** Shards checked before such a rollback or promote */
+const SHARDS_CHECKED = 100;
 /** Objects stopped at once when the budget is reached, and per invocation
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
@@ -1151,7 +1158,7 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
   ];
   const consumers = Object.entries(c.queues?.consumers || {}).map(
     ([q, s]) =>
-      `${q}: batches of up to ${s.batchSize} (or after ${s.timeout} s) to the queue handler, one batch at a time per object; ${s.retries} retries${s.retryDelay ? ` ${s.retryDelay} s apart` : ""}, then ${s.dlq ? `the dead-letter queue ${s.dlq}` : "dropped"} (appLogs says so). One Durable Object per queue, spread over up to ${Math.min(s.concurrency || QUEUE_LIMITS.maxShards, QUEUE_LIMITS.maxShards)} (${q}, ${q}#1, ${q}#2, ...) while it has a backlog (max_concurrency), billed as their requests, rows and storage; the backlog: queryAppDb className "${QUEUE_CLASS}", objectName "${q}" (then "${q}#1", ...), SELECT COUNT(*) FROM msg; the width: SELECT width FROM qmeta on "${q}"`
+      `${q}: batches of up to ${s.batchSize} (or after ${s.timeout} s) to the queue handler, one batch at a time per object; ${s.retries} retries${s.retryDelay ? ` ${s.retryDelay} s apart` : ""}, then ${s.dlq ? `the dead-letter queue ${s.dlq}` : "dropped"} (appLogs says so). One Durable Object per queue, spread over up to ${Math.min(s.concurrency || QUEUE_LIMITS.defaultShards, QUEUE_LIMITS.maxShards)} (${q}, ${q}#1, ${q}#2, ...) while it has a backlog (max_concurrency, at most ${QUEUE_LIMITS.maxShards}), billed as their requests, rows and storage; the backlog: queryAppDb className "${QUEUE_CLASS}", objectName "${q}" (then "${q}#1", ...), SELECT COUNT(*) FROM msg; the width: SELECT width FROM qmeta on "${q}"`
   );
   const assets = a
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
@@ -1829,22 +1836,22 @@ export class CompanyApps {
   busyObjectsMax = BUSY_OBJECTS_MAX;
 
   /** An AppHost's object is busy: a place among the company's busy
-   *  objects (BUSY_OBJECTS_MAX), for BUSY_LEASE_MS. */
-  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now()): { ok: true; ms: number } | { error: string } {
+   *  objects (BUSY_OBJECTS_MAX), for BUSY_LEASE_MS; `free`: how many places
+   *  are left after it (a queue grows only while enough are, app-runtime.ts
+   *  QUEUE_LIMITS.leaseReserve). */
+  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now()): { ok: true; ms: number; free: number } | { error: string } {
     const key = `${name}:${env}:${cls}:${objName}`;
     const held = this.leases.get(key);
-    if (held === undefined || held <= now) {
-      let busy = 0;
-      for (const [k, until] of this.leases) {
-        if (until <= now) this.leases.delete(k);
-        else busy++;
-      }
-      if (busy >= this.busyObjectsMax) {
-        return { error: `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.` };
-      }
+    let busy = 0;
+    for (const [k, until] of this.leases) {
+      if (until <= now) this.leases.delete(k);
+      else if (k !== key) busy++;
+    }
+    if ((held === undefined || held <= now) && busy >= this.busyObjectsMax) {
+      return { error: `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.` };
     }
     this.leases.set(key, now + BUSY_LEASE_MS);
-    return { ok: true, ms: BUSY_LEASE_MS };
+    return { ok: true, ms: BUSY_LEASE_MS, free: Math.max(0, this.busyObjectsMax - busy - 1) };
   }
 
   /** Whether the company has an app (the website counts): its upkeep in
@@ -3030,11 +3037,7 @@ export class CompanyApps {
     if (!a) return { error: noApp(name) };
     const cur = this.version(a.production_version);
     if (!cur) return { error: "This app isn't live, so there is nothing to roll back." };
-    const prev = [...this.sql.exec(
-      "SELECT * FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? ORDER BY created_at DESC LIMIT 1",
-      name,
-      cur.created_at
-    )][0] as VersionRow | undefined;
+    const prev = this.previousLive(name, cur);
     if (!prev) return { error: "There is no earlier live version to go back to." };
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", prev.id, name);
     this.invalidateSignups(name);
@@ -3048,6 +3051,59 @@ export class CompanyApps {
       replaced: { id: cur.id, created_at: cur.created_at },
       note: "The previous live version is back. Its database is the same live database (data isn't rolled back). Tell the founder what you did and why."
     };
+  }
+
+  /** The live version before `cur` (what rollback puts back). */
+  private previousLive(name: string, cur: VersionRow): VersionRow | undefined {
+    return [...this.sql.exec("SELECT * FROM app_version WHERE app = ? AND env = 'production' AND created_at < ? ORDER BY created_at DESC LIMIT 1", name, cur.created_at)][0] as VersionRow | undefined;
+  }
+
+  /** Before promote (the preview) or rollback (the previous live version)
+   *  puts a version on a runtime older than QUEUE_SHARDS_RUNTIME live: the
+   *  live queues' shards past the first (jobs#1, ...) must be empty, since
+   *  that runtime never delivers them (their messages would go after 4
+   *  days). The refusal, or null. promoteApp and rollbackApp ask it first;
+   *  deploys always get the current runtime. */
+  async shardsRefusal(name: string, action: "promote" | "rollback"): Promise<string | null> {
+    const a = this.app(name);
+    const live = a ? this.version(a.production_version) : null;
+    if (!a || !live) return null;
+    const target = action === "promote" ? this.version(a.preview_version) : this.previousLive(name, live);
+    if (!target) return null;
+    const rt = this.runtimeOf(target).id;
+    if (rt === QUEUE_SHARDS_RUNTIME || runtimeOrder([rt, QUEUE_SHARDS_RUNTIME])[0] !== rt) return null;
+    const shards = ([...this.sql.exec(
+      "SELECT name FROM app_object WHERE app = ? AND env = 'production' AND cls = ? AND incarnation = ? AND instr(name, '#') > 0 ORDER BY name LIMIT ?",
+      a.name,
+      QUEUE_CLASS,
+      a.created_at,
+      SHARDS_CHECKED
+    )] as { name: string }[]).map((r) => r.name);
+    if (!shards.length) return null;
+    const held: string[] = [];
+    for (const shard of shards) {
+      let n = 0;
+      try {
+        const req = new Request("https://openpolsia.internal/__openpolsia/query", {
+          method: "POST",
+          headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
+          body: JSON.stringify({ sql: "SELECT COUNT(*) AS n FROM msg", maxRows: 1, maxBytes: 1000 })
+        });
+        const res = await this.runWorker(a, "production", live, req, undefined, undefined, undefined, { cls: QUEUE_CLASS, name: shard });
+        const data = (await res.json().catch(() => null)) as { rows?: { n?: number }[]; error?: string } | null;
+        if (data?.error && /no such table/i.test(data.error)) continue;
+        if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data?.error || `answered ${res.status}`);
+        n = Number(data.rows[0]?.n) || 0;
+      } catch (e) {
+        return `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: the version it would put live runs on runtime ${rt}, which doesn't deliver a queue's extra objects (${shard}, ...), and ${shard} couldn't be checked (${String((e as Error)?.message || e).slice(0, 150)}). Try again in a minute.`;
+      }
+      if (n > 0) held.push(`${shard} (${n})`);
+    }
+    if (!held.length) return null;
+    return (
+      `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: that version runs on runtime ${rt}, which delivers only each queue's first object, and these extra objects still hold messages: ${held.join(", ")}. ` +
+      `Their messages would wait and be deleted after 4 days. Wait until they're delivered (queryAppDb className "${QUEUE_CLASS}", objectName "${shards[0]}": SELECT COUNT(*) FROM msg), or deploy the version again instead (deployApp gives it the current runtime), then promoteApp.`
+    );
   }
 
   /** deleteApp: the app goes to the trash (trash.ts), no card. It stops
@@ -6516,6 +6572,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
+        const shards = await apps.shardsRefusal(name, "promote");
+        if (shards) return { error: shards };
         // The owner's account secrets read now: promote checks the version's secrets
         await apps.accountSecrets();
         const out = apps.promote(name, slug());
@@ -6532,6 +6590,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
+        const shards = await apps.shardsRefusal(name, "rollback");
+        if (shards) return { error: shards };
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
         return out;

@@ -579,7 +579,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** An object's database size. */
   /** An object is busy: its place among the company's busy objects. */
-  async appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number } | { error: string }> {
+  async appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number; free: number } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name));
