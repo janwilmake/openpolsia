@@ -82,6 +82,22 @@ export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
 
 /** A company's active own domains (empty when D1 can't be read: the
  *  openpolsia.app addresses are used then). */
+/** The own domain of each live app, live or not yet (app -> hostname):
+ *  a live app whose domain isn't live yet isn't offered to search engines
+ *  on its openpolsia.app address (apps.ts promote). */
+export async function ownDomainHosts(db: D1Database | undefined, companyId: string): Promise<Record<string, string>> {
+  if (!db || !companyId) return {};
+  try {
+    const { results } = await db.prepare("SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' ORDER BY created_at").bind(companyId).all<DomainLike>();
+    const out: Record<string, string> = {};
+    for (const r of results || []) if ((r.env || "production") === "production") out[r.app_name || WEBSITE] ||= r.hostname;
+    return out;
+  } catch (e) {
+    console.error("own domain hosts not read", String(e).slice(0, 200));
+    return {};
+  }
+}
+
 export async function activeOwnDomains(db: D1Database | undefined, companyId: string): Promise<OwnDomains> {
   if (!db || !companyId) return {};
   try {

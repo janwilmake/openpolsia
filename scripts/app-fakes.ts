@@ -13,6 +13,7 @@ import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
 import { AppFiles } from "../src/capabilities/hosting/app-files";
+import { AppAssets } from "../src/capabilities/hosting/app-assets";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { SECRET_TABLE_SQL } from "../src/platform/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -374,7 +375,8 @@ export function hostControlOf(apps: CompanyApps) {
     appObjectRegister: async (app: string, env: any, cls: string, name: string, incarnation: string, internal?: boolean) => copy(await apps.registerObject(app, env, cls, name, incarnation, internal)),
     appObjectSize: async (app: string, env: any, cls: string, name: string, bytes: number) => apps.noteObjectSize(app, env, cls, name, bytes),
     appObjectLease: async (app: string, env: any, cls: string, name: string) => copy(apps.objectLease(app, env, cls, name)),
-    appEdgeReport: async (r: any) => copy(await apps.edgeReport(copy(r)))
+    appEdgeReport: async (r: any) => copy(await apps.edgeReport(copy(r))),
+    appEdgeFile: async (filesId: string, path: string) => apps.edgeFile(filesId, path)
   };
 }
 
@@ -403,6 +405,13 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
     AppFiles: (opts: { props: any }) => {
       const e = new (AppFiles as any)();
       e.ctx = { props: opts.props, waitUntil: (p: Promise<unknown>) => void pending.push(p) };
+      e.env = o.workerEnv;
+      return e;
+    },
+    // env.ASSETS (app-assets.ts): files through the company DO (COMPANY_DO)
+    AppAssets: (opts: { props: any }) => {
+      const e = new (AppAssets as any)();
+      e.ctx = { props: opts.props };
       e.env = o.workerEnv;
       return e;
     }

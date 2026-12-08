@@ -22,6 +22,7 @@ import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, O
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 import { FAVICON_SVG } from "../../platform/brand";
+import { findAsset, notFoundAsset, isNavigation, workerFirst, type AssetsBinding, type AppAssetsProps, type AssetsSetting } from "./app-assets";
 
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
@@ -239,7 +240,13 @@ export interface SandboxUses {
  *  (secrets, payment keys), and which platform bindings it asked for. The
  *  caller adds env.FILES, those bindings and the fetch gateway from its own
  *  ctx.exports (sandboxBindings). */
-export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule" | "modules"> & { env: Record<string, string>; uses?: SandboxUses };
+export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule" | "modules"> & {
+  /** Secrets and keys as strings, and the config's vars (any JSON value) */
+  env: Record<string, unknown>;
+  uses?: SandboxUses;
+  /** The assets binding (env.ASSETS or its own name; app-assets.ts) */
+  assets?: AssetsBinding;
+};
 
 /** ctx.exports of the worker or the company DO (enable_ctx_exports): the
  *  entrypoints a sandbox gets as bindings. */
@@ -254,6 +261,8 @@ export interface SandboxExports {
   AppMeet?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
   AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
+  /** The assets binding (app-assets.ts) */
+  AppAssets?: (opts: { props: AppAssetsProps }) => Fetcher;
 }
 
 // ---------- Durable Objects of apps (AppHost, app-host.ts) ----------
@@ -356,7 +365,8 @@ export function sandboxBindings(
   const platform = {
     ...(exports?.AppAI ? { AI: () => exports.AppAI!({ props: p }) } : {}),
     ...(exports?.AppBrowser ? { BROWSER: () => exports.AppBrowser!({ props: p }) } : {}),
-    ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {})
+    ...(exports?.AppMeet ? { MEET: () => exports.AppMeet!({ props: p }) } : {}),
+    ...(exports?.AppAssets ? { ASSETS: (a: AssetsBinding) => exports.AppAssets!({ props: { ...a, companyId: p.companyId } }) } : {})
   };
   return { files, gateway, platform, ...(tails ? { tails } : {}) };
 }
@@ -366,7 +376,7 @@ export interface SandboxBindings {
   files: { FILES?: Fetcher; __OBJECTS?: Fetcher };
   gateway: Fetcher | null;
   /** env.AI and env.BROWSER, made on demand */
-  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher };
+  platform?: { AI?: () => Fetcher; BROWSER?: () => Fetcher; MEET?: () => Fetcher; ASSETS?: (a: AssetsBinding) => Fetcher };
   tails?: Fetcher[];
 }
 
@@ -385,6 +395,9 @@ export function withBindings(code: SandboxCode, b: SandboxBindings): AppWorkerCo
   if (code.uses?.ai && b.platform?.AI) platform.AI = b.platform.AI();
   if (code.uses?.browser && b.platform?.BROWSER) platform.BROWSER = b.platform.BROWSER();
   if (code.uses?.meet && b.platform?.MEET) platform.MEET = b.platform.MEET();
+  // The assets binding under the name the config gave it (deploy keeps it
+  // apart from every other env name)
+  if (code.assets && b.platform?.ASSETS) platform[code.assets.binding] = b.platform.ASSETS(code.assets);
   return {
     compatibilityDate: code.compatibilityDate,
     mainModule: code.mainModule,
@@ -418,6 +431,11 @@ export interface RecordVersion {
   serverModules: string[];
   /** The "sitemap" paths of its openpolsia.json (app-seo.ts) */
   sitemap?: string[];
+  /** Its assets folder (app-assets.ts): files served before the code.
+   *  Then serverModules lists every file that isn't one of them. */
+  assets?: AssetsSetting;
+  /** openpolsia.json "redirect" (app-config.ts): every request goes there */
+  redirect?: string;
   /** The sandbox id (Worker Loader) of a worker on a paid plan, not turned
    *  off: company, app, environment, content hash, plan, runtime, and the
    *  dates of its secrets and payment key. Anything that changes the
@@ -704,14 +722,26 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
     return res;
   }
   let path: string;
+  const pathname = new URL(request.url).pathname;
   try {
-    path = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
+    path = decodeURIComponent(pathname).replace(/^\/+/, "");
   } catch {
     return page(400, "Bad request", "This address isn't valid.");
   }
-  const candidates = !path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
-  const servable = (p: string) => v.files.includes(p) && !isPrivateFile(p) && !(opts.filesOnly && v.serverModules.includes(p));
-  let file = candidates.find(servable) || null;
+  let file: string | null;
+  let status = 200;
+  if (v.assets) {
+    // The assets folder (app-assets.ts): its files, not_found_handling
+    const has = (p: string) => isAsset(v, p);
+    file = findAsset(pathname, v.assets, has);
+    const nf = file ? null : notFoundAsset(pathname, v.assets, has);
+    if (nf) [file, status] = [nf.path, nf.status];
+  } else {
+    const candidates = !path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
+    const servable = (p: string) => v.files.includes(p) && !isPrivateFile(p) && !(opts.filesOnly && v.serverModules.includes(p));
+    file = candidates.find(servable) || null;
+    if (!file && servable("404.html")) [file, status] = ["404.html", 404];
+  }
   // A form of the old website that sends with GET (no method): the email
   // would only end up in the address bar, so say it wasn't sent. The query
   // isn't logged or counted.
@@ -720,16 +750,32 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
     return res;
   }
-  let status = 200;
-  if (!file) {
-    file = servable("404.html") ? "404.html" : null;
-    status = 404;
-    if (!file) return page(404, "Page not found", "This page doesn't exist.");
+  if (!file) return page(404, "Page not found", "This page doesn't exist.");
+  return fileResponse(v, file, status, request.method, deps);
+}
+
+/** The answer of an app that redirects: 301 (308 for a method other than
+ *  GET and HEAD, so the method and body are kept) to the address with the
+ *  request's path and query; a redirect to the request's own host would
+ *  loop, so that is a page saying so. */
+function redirectResponse(to: string, request: Request): Response {
+  const url = new URL(request.url);
+  const target = new URL(to);
+  if (target.host === url.host) return page(508, "This address redirects to itself", "This app's redirect points at its own address.");
+  const location = to + (url.pathname === "/" && target.pathname !== "/" ? "" : url.pathname) + url.search;
+  const keep = request.method === "GET" || request.method === "HEAD";
+  return new Response(null, { status: keep ? 301 : 308, headers: { Location: location, "Cache-Control": "public, max-age=3600" } });
+}
+
+/** One file of a version as the answer (an image decoded). */
+async function fileResponse(v: RecordVersion, file: string, status: number, method: string, deps: ServeDeps): Promise<Response> {
+  if (isImageTitle(file)) {
+    const img = await imageOf(v, file, deps);
+    return status === 200 || !img.ok ? img : new Response(img.body, { status, headers: img.headers });
   }
-  if (isImageTitle(file)) return imageOf(v, file, deps);
   const content = await deps.file(v, file);
   if (content === null) return page(404, "Page not found", "This page doesn't exist.");
-  return new Response(request.method === "HEAD" ? null : content, {
+  return new Response(method === "HEAD" ? null : content, {
     status,
     headers: {
       "Content-Type": contentType(file),
@@ -737,6 +783,18 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
       "X-Content-Type-Options": "nosniff"
     }
   });
+}
+
+/** A file of a version with an assets folder that is served as a file
+ *  (its folder's, never the code: serverModules lists everything else). */
+function isAsset(v: RecordVersion, path: string): boolean {
+  return v.files.includes(path) && !v.serverModules.includes(path) && !isPrivateFile(path);
+}
+
+/** Whether a version has a file of its own at a root path (robots.txt,
+ *  favicon.ico): in its assets folder when it has one. */
+function hasOwnFile(v: RecordVersion, name: string): boolean {
+  return v.assets ? isAsset(v, v.assets.dir ? v.assets.dir + "/" + name : name) : v.files.includes(name);
 }
 
 /**
@@ -803,6 +861,9 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     };
   }
   const lines: CapturedLog[] = [];
+  // An app that only redirects (openpolsia.json "redirect"): every request
+  // on to that address, path and query kept
+  if (v.redirect) return { response: redirectResponse(v.redirect, request), kind: "static", lines };
   // Search engines (app-seo.ts): a noindex app's robots.txt says no, even
   // over its own; the key file; robots.txt and sitemap.xml when the app
   // has none (no such file; for a running worker, its answer is a 404)
@@ -820,14 +881,14 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   // Served from files (a static app, or the website without the plan) and
   // the version has no such file
   const fromFiles = v.kind === "static" || (rec.tier !== "paid" && rec.main && v.files.includes("index.html"));
-  if (ownFile && fromFiles && !v.files.includes(ownFile)) {
+  if (ownFile && fromFiles && !hasOwnFile(v, ownFile)) {
     const mine = made();
     if (mine) return { response: mine, kind: "static", lines };
   }
   // No favicon of its own: ours, so the tab has an icon and the browser's
   // request isn't a 404 in the app's error count
   const wantsFavicon = (request.method === "GET" || request.method === "HEAD") && new URL(request.url).pathname === FAVICON_PATH;
-  if (wantsFavicon && fromFiles && !v.files.includes("favicon.ico")) return { response: defaultFavicon(request.method), kind: "static", lines };
+  if (wantsFavicon && fromFiles && !hasOwnFile(v, "favicon.ico")) return { response: defaultFavicon(request.method), kind: "static", lines };
   // A sign-up form on a site served from files (a static app, or the
   // website without the plan): OpenPolsia saves it (static-signups.ts)
   if (deps.signup && isSignupRequest(request) && (v.kind === "static" || (rec.tier !== "paid" && rec.main))) {
@@ -837,8 +898,18 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   // that); errors while the app runs are the app's
   if (v.kind === "static") return { response: await serveFiles(v, request, deps, { main: rec.main }), kind: "static", lines };
   const read = request.method === "GET" || request.method === "HEAD";
-  // Images of a worker app are served as files, before the app runs
-  if (read && isImagePath(new URL(request.url).pathname)) {
+  const pathname = new URL(request.url).pathname;
+  // An assets folder (app-assets.ts): its files before the code, unless
+  // run_worker_first says the code goes first; a single-page app's page
+  // loads of other paths get its index.html
+  if (v.assets && read && !workerFirst(v.assets, pathname)) {
+    const has = (p: string) => isAsset(v, p);
+    const file = findAsset(pathname, v.assets, has) || (v.assets.notFound === "single-page-application" && isNavigation(request) ? notFoundAsset(pathname, v.assets, has)?.path : null);
+    if (file) return { response: await fileResponse(v, file, 200, request.method, deps), kind: "static", lines };
+  }
+  // Images of a worker app are served as files, before the app runs (with
+  // an assets folder, only its own, above)
+  if (read && !v.assets && isImagePath(pathname)) {
     const img = await imageFile(v, new URL(request.url).pathname, deps);
     if (img) return { response: img, kind: "worker", lines };
   }

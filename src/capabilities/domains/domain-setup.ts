@@ -939,6 +939,16 @@ export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
     if (fresh) return;
   }
   const preview = envOf(row) === "preview";
+  // The live app's pages, offered to search engines on this domain now
+  // (promote didn't while the domain wasn't live: apps.ts ownDomainLive)
+  if (!preview && env.COMPANY_DO) {
+    try {
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.company_id)) as unknown as { appDomainLive(app: string): Promise<number> };
+      await stub.appDomainLive(row.app_name || MAIN_APP);
+    } catch (e) {
+      console.log("indexnow on live domain failed", String(e).slice(0, 120));
+    }
+  }
   await emailOnce(env, row, "live_emailed_at", `${row.hostname} is live`, (name, company) =>
     [
       `Hi ${name},`,

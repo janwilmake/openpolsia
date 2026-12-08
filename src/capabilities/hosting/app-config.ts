@@ -1,0 +1,284 @@
+// A worker repo's own settings, read at deploy (apps.ts deploy) so the repo
+// runs as it does on Cloudflare: from wrangler.toml / wrangler.json(c) and
+// the same keys in openpolsia.json (which win):
+//
+// - assets (app-assets.ts): its folder's files are served before the code;
+//   directory, run_worker_first, not_found_handling, binding.
+// - durable_objects.bindings [{name, class_name}]: env.<name> is the
+//   class's namespace (the same as env.OBJECTS.<class_name>).
+//   openpolsia.json: "objects": {"COUNTER": "Counter"}.
+// - vars: plain env values (env.DOMAIN). Secrets stay secrets
+//   (uploadSecretLink, "secrets" in openpolsia.json).
+// - "redirect" (openpolsia.json only): an app that sends every request on
+//   to another address, path and query kept (301): an old domain put on
+//   it with setupDomain needs no redirect worker.
+//
+// The result is stored with the version (app_version.config): a version
+// deployed before this existed has none and is served as before. Other
+// bindings of the wrangler config (KV, D1, R2, queues, services) aren't set
+// up here: deployApp names them.
+
+import { parse as parseToml } from "smol-toml";
+import { parseJsonc } from "./app-build";
+import type { AssetsSetting, NotFoundHandling } from "./app-assets";
+
+export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
+
+/** What a version's settings add (stored as JSON with the version). */
+export interface AppConfig {
+  assets?: AssetsSetting;
+  /** env name -> Durable Object class */
+  objects?: Record<string, string>;
+  /** Plain env values */
+  vars?: Record<string, unknown>;
+  /** With assets: the code files the entry imports (app-build.ts
+   *  moduleGraph), never served and the only .js of the folder loaded */
+  server?: string[];
+  /** Every request goes on to this address (https://host[/path], no query) */
+  redirect?: string;
+}
+
+/** "redirect" of openpolsia.json: an https address to send every request
+ *  to, without a query or fragment (the request's path and query are added). */
+export function parseRedirect(raw: unknown, file: string): { value: string } | { error: string } {
+  const example = `{"redirect": "https://www.example.com"}`;
+  if (typeof raw !== "string") return { error: `"redirect" in ${file} is an address, like ${example}.` };
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return { error: `"redirect" in ${file} isn't an address; write it like ${example}.` };
+  }
+  if (u.protocol !== "https:" || !u.hostname.includes(".") || u.username || u.password) return { error: `"redirect" in ${file} must be an https address with a domain, like ${example}.` };
+  if (u.search || u.hash) return { error: `"redirect" in ${file} can't have a query or #: the request's own path and query are added to it.` };
+  return { value: u.origin + u.pathname.replace(/\/+$/, "") };
+}
+
+export const MAX_VARS = 64;
+/** Cloudflare's limit for one var */
+export const MAX_VAR_BYTES = 5 * 1024;
+const ENV_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+
+/** Bindings of a wrangler config that OpenPolsia doesn't set up: their key
+ *  and what they are, for deployApp's note. */
+const OTHER_BINDINGS: [string, string][] = [
+  ["kv_namespaces", "KV namespace"],
+  ["d1_databases", "D1 database"],
+  ["r2_buckets", "R2 bucket"],
+  ["queues.producers", "queue"],
+  ["services", "service"],
+  ["analytics_engine_datasets", "Analytics Engine dataset"],
+  ["hyperdrive", "Hyperdrive"],
+  ["vectorize", "Vectorize index"],
+  ["workflows", "workflow"],
+  ["send_email", "email binding"]
+];
+
+/** The wrangler config of an app folder: the first of wrangler.toml,
+ *  wrangler.json, wrangler.jsonc. null: none; error: it doesn't parse. */
+export function readWrangler(have: Map<string, string>): { file: string; data: Record<string, any> } | { file: string; error: string } | null {
+  for (const file of WRANGLER_FILES) {
+    const text = have.get(file);
+    if (text === undefined) continue;
+    try {
+      const data = file.endsWith(".toml") ? parseToml(text) : parseJsonc(text);
+      if (!data || typeof data !== "object" || Array.isArray(data)) return { file, error: `${file} isn't a table of settings.` };
+      return { file, data: data as Record<string, any> };
+    } catch (e) {
+      const why = String((e as Error)?.message || e).split("\n")[0].slice(0, 160);
+      return { file, error: `${file} doesn't parse (${why}).` };
+    }
+  }
+  return null;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A folder path of the app ("./public/" is "public", "." is ""), or null
+ *  when it leaves the folder. */
+function folderPath(raw: string): string | null {
+  const parts = raw.trim().replace(/\\/g, "/").split("/").filter((s) => s && s !== ".");
+  if (raw.trim().startsWith("/") || parts.some((s) => s === "..")) return null;
+  return parts.join("/");
+}
+
+/** "assets" of a wrangler config or openpolsia.json, checked. */
+export function parseAssets(raw: unknown, file: string): AssetsSetting | { error: string } {
+  const example = `"assets": {"directory": "./public"}`;
+  if (!isPlainObject(raw)) return { error: `"assets" in ${file} must be a table like ${example}.` };
+  if (typeof raw.directory !== "string" || !raw.directory.trim()) return { error: `"assets" in ${file} needs "directory": the folder with the files, like ${example}.` };
+  const dir = folderPath(raw.directory);
+  if (dir === null) return { error: `assets.directory "${raw.directory}" in ${file} must be a folder inside the app folder.` };
+  const out: AssetsSetting = { dir };
+  const nf = raw.not_found_handling;
+  if (nf !== undefined) {
+    if (nf !== "none" && nf !== "404-page" && nf !== "single-page-application") return { error: `assets.not_found_handling in ${file} is "none", "404-page" or "single-page-application".` };
+    if (nf !== "none") out.notFound = nf as NotFoundHandling;
+  }
+  const first = raw.run_worker_first;
+  if (first !== undefined) {
+    if (typeof first === "boolean") {
+      if (first) out.first = true;
+    } else if (Array.isArray(first) && first.every((p) => typeof p === "string" && /^!?\//.test(p))) {
+      if (first.length) out.first = first.slice(0, 100) as string[];
+    } else return { error: `assets.run_worker_first in ${file} is true, false or a list of paths like ["/api/*", "!/api/docs/*"].` };
+  }
+  if (raw.binding !== undefined) {
+    if (typeof raw.binding !== "string" || !ENV_NAME.test(raw.binding)) return { error: `assets.binding in ${file} must be a name for env, like "ASSETS".` };
+    out.binding = raw.binding;
+  }
+  return out;
+}
+
+/** Durable Object bindings: wrangler's [{name, class_name}] or
+ *  openpolsia.json's {"NAME": "Class"}. */
+export function parseObjects(raw: unknown, file: string, wrangler: boolean): { value: Record<string, string> } | { error: string } {
+  const out: Record<string, string> = {};
+  const add = (name: unknown, cls: unknown): string | null => {
+    if (typeof name !== "string" || !ENV_NAME.test(name)) return `A Durable Object binding name in ${file} must be a name for env, like "COUNTER".`;
+    if (typeof cls !== "string" || !CLASS_NAME.test(cls)) return `The Durable Object binding ${name} in ${file} needs the class it uses (class_name), like "Counter".`;
+    out[name] = cls;
+    return null;
+  };
+  if (wrangler) {
+    if (!Array.isArray(raw)) return { error: `durable_objects.bindings in ${file} must be a list of {name, class_name}.` };
+    for (const b of raw) {
+      if (!isPlainObject(b)) return { error: `durable_objects.bindings in ${file} must be a list of {name, class_name}.` };
+      if (typeof b.script_name === "string" && b.script_name) {
+        return { error: `The Durable Object binding ${String(b.name)} in ${file} uses a class of another worker (script_name "${b.script_name}"). Here an app's objects are its own classes: move ${String(b.class_name)} into this app and remove script_name.` };
+      }
+      const err = add(b.name, b.class_name);
+      if (err) return { error: err };
+    }
+  } else {
+    if (!isPlainObject(raw)) return { error: `"objects" in ${file} maps env names to Durable Object classes, like {"objects": {"COUNTER": "Counter"}}.` };
+    for (const [name, cls] of Object.entries(raw)) {
+      const err = add(name, cls);
+      if (err) return { error: err };
+    }
+  }
+  return { value: out };
+}
+
+/** vars: plain env values (text, numbers, true/false, JSON). */
+export function parseVars(raw: unknown, file: string): { value: Record<string, unknown> } | { error: string } {
+  if (!isPlainObject(raw)) return { error: `"vars" in ${file} must be a table of names and values, like {"vars": {"DOMAIN": "example.com"}}.` };
+  const out: Record<string, unknown> = {};
+  for (const [name, v] of Object.entries(raw)) {
+    if (!ENV_NAME.test(name)) return { error: `vars: ${JSON.stringify(name).slice(0, 70)} in ${file} isn't a name for env (letters, digits and _).` };
+    if (v === null || v === undefined) continue;
+    const json = JSON.stringify(v instanceof Date ? v.toISOString() : v);
+    if (json === undefined) return { error: `vars: ${name} in ${file} isn't a value env can hold.` };
+    if (new TextEncoder().encode(json).length > MAX_VAR_BYTES) return { error: `vars: ${name} in ${file} is over ${MAX_VAR_BYTES / 1024} KB. Put a large value in a file instead.` };
+    out[name] = JSON.parse(json);
+  }
+  if (Object.keys(out).length > MAX_VARS) return { error: `${file} has ${Object.keys(out).length} vars; at most ${MAX_VARS}.` };
+  return { value: out };
+}
+
+/** A dotted key of an object ("queues.producers"). */
+function at(o: Record<string, any>, key: string): unknown {
+  return key.split(".").reduce<any>((v, k) => (v && typeof v === "object" ? v[k] : undefined), o);
+}
+
+/** Everything the wrangler config and openpolsia.json say, merged
+ *  (openpolsia.json wins), without `server`, and the wrangler config's
+ *  settings that aren't used (notes for deployApp). `settings`: the parsed
+ *  openpolsia.json (checked by parseAppSettings), or null. */
+export function appConfigOf(
+  have: Map<string, string>,
+  settings: Record<string, unknown> | null,
+  opts: { worker: boolean }
+): { config: AppConfig; notes: string[]; file: string | null } | { error: string } {
+  const notes: string[] = [];
+  const config: AppConfig = {};
+  const w = readWrangler(have);
+  if (w && "error" in w) {
+    // A static site with a broken wrangler file stays a static site (findEntry)
+    if (!opts.worker && have.has("index.html")) return { config, notes: [`${w.error} It was left out.`], file: null };
+    return { error: w.error };
+  }
+  if (w) {
+    const d = w.data;
+    if (d.assets !== undefined) {
+      const a = parseAssets(d.assets, w.file);
+      if ("error" in a) return a;
+      config.assets = a;
+    }
+    const dob = at(d, "durable_objects.bindings");
+    if (dob !== undefined) {
+      const o = parseObjects(dob, w.file, true);
+      if ("error" in o) return o;
+      if (Object.keys(o.value).length) config.objects = o.value;
+    }
+    if (d.vars !== undefined) {
+      const v = parseVars(d.vars, w.file);
+      if ("error" in v) return v;
+      if (Object.keys(v.value).length) config.vars = v.value;
+    }
+    const other: string[] = [];
+    for (const [key, what] of OTHER_BINDINGS) {
+      const list = at(d, key);
+      for (const b of Array.isArray(list) ? list : []) other.push(`${what} ${String(b?.binding || b?.name || "?")}`);
+    }
+    for (const key of ["ai", "browser"]) if (isPlainObject(d[key]) && d[key].binding) other.push(`${key} ${String(d[key].binding)} (use "${key}": true in openpolsia.json: env.${key.toUpperCase()})`);
+    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. env.FILES (files), class App or env.OBJECTS (SQLite in Durable Objects) are the ways to keep data.`);
+    const crons = at(d, "triggers.crons");
+    if (Array.isArray(crons) && crons.length) notes.push(`${w.file} has cron triggers: list them in openpolsia.json "crons" ([{"name", "schedule"}]) to run them here.`);
+    if (isPlainObject(d.env) && Object.keys(d.env).length) notes.push(`${w.file}: only the top-level settings are read, not [env.${Object.keys(d.env)[0]}].`);
+  }
+  if (settings) {
+    if (settings.assets !== undefined) {
+      const a = parseAssets(settings.assets, "openpolsia.json");
+      if ("error" in a) return a;
+      config.assets = a;
+    }
+    if (settings.objects !== undefined) {
+      const o = parseObjects(settings.objects, "openpolsia.json", false);
+      if ("error" in o) return o;
+      config.objects = { ...config.objects, ...o.value };
+    }
+    if (settings.vars !== undefined) {
+      const v = parseVars(settings.vars, "openpolsia.json");
+      if ("error" in v) return v;
+      config.vars = { ...config.vars, ...v.value };
+    }
+    if (settings.redirect !== undefined) {
+      const r = parseRedirect(settings.redirect, "openpolsia.json");
+      if ("error" in r) return r;
+      config.redirect = r.value;
+    }
+  }
+  if (config.objects && !Object.keys(config.objects).length) delete config.objects;
+  if (config.vars && !Object.keys(config.vars).length) delete config.vars;
+  if (config.assets) {
+    const dir = config.assets.dir;
+    if (dir && ![...have.keys()].some((p) => p.startsWith(dir + "/"))) return { error: `assets.directory "${dir}" has no files in the app folder. Upload the folder's files too (the built ones, if a build makes them).` };
+  }
+  return { config, notes, file: w ? w.file : null };
+}
+
+/** A stored config (app_version.config), read leniently: null when there
+ *  is none or it doesn't parse. */
+export function storedConfig(text: string | null | undefined): AppConfig | null {
+  if (!text) return null;
+  try {
+    const c = JSON.parse(text);
+    return isPlainObject(c) ? (c as AppConfig) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a file of a version with assets may be served as one: under the
+ *  assets folder, or (the folder is the app folder itself) anything but
+ *  the code, the settings and the built modules. `isPrivate`: the
+ *  settings files (app-runtime.ts isPrivateFile). */
+export function isPublicAsset(path: string, c: Pick<AppConfig, "assets" | "server">, isPrivate: (p: string) => boolean): boolean {
+  const a = c.assets;
+  if (!a) return false;
+  if (path === ".assetsignore" || path.endsWith("/.assetsignore")) return false;
+  if (a.dir) return path.startsWith(a.dir + "/");
+  return !isPrivate(path) && !path.startsWith("__openpolsia") && !/\.(m?ts|tsx|jsx|cjs)$/i.test(path) && !(c.server || []).includes(path);
+}

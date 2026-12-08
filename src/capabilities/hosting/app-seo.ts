@@ -123,22 +123,26 @@ export function robotsResponse(seo: Pick<SeoContext, "origin" | "noindex">, meth
  *  "/about", blog/index.html "/blog/" (as serveFiles finds them). Not:
  *  404.html, the settings file, server modules, hidden paths (a part
  *  starting with "." or "_"). */
-export function htmlPages(v: Pick<RecordVersion, "files" | "serverModules">): { path: string; file: string }[] {
+export function htmlPages(v: Pick<RecordVersion, "files" | "serverModules" | "assets">): { path: string; file: string }[] {
   const out: { path: string; file: string }[] = [];
-  for (const f of v.files) {
-    if (!/\.html?$/i.test(f) || isPrivateFile(f) || v.serverModules.includes(f)) continue;
+  // With an assets folder (app-assets.ts), its pages, by their path in it
+  const dir = v.assets?.dir ? v.assets.dir + "/" : "";
+  for (const file of v.files) {
+    if (dir && !file.startsWith(dir)) continue;
+    const f = file.slice(dir.length);
+    if (!/\.html?$/i.test(f) || isPrivateFile(file) || v.serverModules.includes(file)) continue;
     const parts = f.split("/");
     if (parts.some((s) => s.startsWith(".") || s.startsWith("_"))) continue;
     const last = parts[parts.length - 1].toLowerCase();
     if (last === "404.html") continue;
     const path = last === "index.html" ? "/" + f.slice(0, -"index.html".length) : /\.html$/i.test(f) ? "/" + f.slice(0, -".html".length) : "/" + f;
-    out.push({ path, file: f });
+    out.push({ path, file });
   }
   return out;
 }
 
 /** The sitemap's paths: the HTML pages and the "sitemap" paths, "/" first. */
-export function sitemapPaths(v: Pick<RecordVersion, "files" | "serverModules" | "sitemap">): string[] {
+export function sitemapPaths(v: Pick<RecordVersion, "files" | "serverModules" | "sitemap" | "assets">): string[] {
   const set = new Set<string>(htmlPages(v).map((p) => p.path));
   for (const p of v.sitemap || []) set.add(p);
   return [...set].sort((a, b) => (a === "/" ? -1 : b === "/" ? 1 : a < b ? -1 : a > b ? 1 : 0)).slice(0, MAX_SITEMAP_URLS);
@@ -164,7 +168,7 @@ export function sitemapXml(origin: string, paths: string[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}${urls.length ? "\n" : ""}</urlset>\n`;
 }
 
-export function sitemapResponse(seo: Pick<SeoContext, "origin">, v: Pick<RecordVersion, "files" | "serverModules" | "sitemap">, method = "GET"): Response {
+export function sitemapResponse(seo: Pick<SeoContext, "origin">, v: Pick<RecordVersion, "files" | "serverModules" | "sitemap" | "assets">, method = "GET"): Response {
   return textFile(sitemapXml(seo.origin, sitemapPaths(v)), "application/xml;charset=utf-8", method, false);
 }
 

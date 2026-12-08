@@ -120,6 +120,8 @@ export { CompanyDO } from "./platform/company-do";
 export { AppGateway } from "./capabilities/hosting/apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
 export { AppFiles } from "./capabilities/hosting/app-files";
+// env.ASSETS of worker apps with a wrangler assets binding (app-assets.ts)
+export { AppAssets } from "./capabilities/hosting/app-assets";
 // env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps
 // that ask for them in openpolsia.json (via ctx.exports)
 export { AppAI } from "./capabilities/hosting/app-ai";

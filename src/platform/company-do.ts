@@ -223,6 +223,14 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
   }
 
+  /** An app's own domain went live (domain-setup.ts): its live pages
+   *  offered to search engines there (IndexNow). */
+  async appDomainLive(app: string): Promise<number> {
+    if (!this.hasApps()) return 0;
+    await this.ensureInit();
+    return this.apps.ownDomainLive(String(app));
+  }
+
   /** One file of a version, for the edge's file cache. */
   async appEdgeFile(filesId: string, path: string): Promise<string | null> {
     if (!this.hasApps()) return null;

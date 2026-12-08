@@ -2155,6 +2155,10 @@ await test("routing: by size before decoding; tar meta headers count toward the 
   const p3 = planEntry("i.png", "n/i.png", img(Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4) + 1)) as any;
   assert.equal(p3.to, "file");
   assert.match(p3.why, /as base64/);
+  // In an app folder such an image would be no file of the app: refused, with the limit
+  const big = planEntry("bro.png", "apps/x/bro.png", img(Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4) + 1)) as any;
+  assert.match(big.reason, /an image of an app can be at most \d+ KB, or its pages can't show it/);
+  assert.equal((planEntry("bro.png", "apps/x/bro.png", img(1000)) as any).to, "document");
   assert.match((planEntry("i.png", "n/i.png", enc("not a png")) as any).reason, /./);
   // 40 pax headers of 60 KB and no file: over a 2 MB limit
   const stream = (b: Uint8Array) => new Response(b).body!;
