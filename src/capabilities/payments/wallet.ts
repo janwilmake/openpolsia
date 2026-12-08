@@ -42,7 +42,7 @@
 // and the ones that hold stop at what they used).
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
 import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
-import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds, pricingV3BillingOn } from "../../platform/pricing";
+import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds } from "../../platform/pricing";
 import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryRule, lotsOf } from "./credit-lots";
 
 export const WALLET = {
@@ -472,17 +472,10 @@ export async function adjustWallet(db: D1Database, o: { userId: string; usd: num
  * credit first, and so do the holds companies have now (they are spending
  * that will be booked), so neither is counted against newer credit. Daily
  * (worker.ts cron); once a day per user (its ref has the day); only users
- * with something to expire. Under pricing v3's billing part (`env`,
- * credit-lots.ts): 12 months per lot, credit from before the notice's
- * date counted from it.
+ * with something to expire. Per lot (credit-lots.ts): a refund takes
+ * from its own payment's lot, bonus credit is spent like the rest.
  */
 export async function expireCredits(db: D1Database, now = Date.now(), env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): Promise<number> {
-  return expireLots(db, now, env);
-}
-
-/** Per lot (credit-lots.ts): what is left of lots past their validity,
- *  booked once a day per user. */
-async function expireLots(db: D1Database, now: number, env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): Promise<number> {
   const rule = expiryRule(env, now);
   // Lots added (or counted from) before this may have expired
   const d = new Date(now);
