@@ -62,7 +62,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 ## Claude
 
 - [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144), open): rebase, review, Email Routing and Resend for firmkit.cloud, deploy.
-- [ ] End-to-end tries: Google sign-in on a Firmkit app; the agency flow in live mode with a second Google account; `add-meetings` in a real browser with a host and the waiting room.
+- [ ] End-to-end tries: Google sign-in on a Firmkit app; the agency flow in live mode with a second Google account; `add-meetings` in a real browser with a host and the waiting room; Export data and Delete account signed in with a spare Google account (the download and the Delete click were checked live only up to the sign-in; the deletion itself ran live through the cron).
 - [ ] Skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet).
 - [ ] Delete the preview app `rcp-survey` in the Firmkit company (a batch A test app; `deleteApp` refused: 3 deletes per run).
 - [ ] Recipe batch B (customer list, shop, bookkeeping, brand kit) ([tools-roi.md](research/tools-roi.md)).

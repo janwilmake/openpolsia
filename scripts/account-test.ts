@@ -468,6 +468,7 @@ await test("the click: plan ended, companies deleted, teams left, connections an
   const bye = lastMailTo("olive@example.com");
   assert.match(bye.subject, /account was deleted/);
   assert.match(bye.text, /\(\$38\.00\) goes back to your card/);
+  assert.doesNotMatch(bye.text, /ad balance/i, "no ad balance: not mentioned");
   assert.equal((await tool(olive.token, "whoami").catch(() => ({ isError: true }))).isError, true, "the agent is out");
   assert.equal((await call(deleteLink, form(cookie, "confirm=olive%40example.com"))).status, 401, "signed out: the session went with the account");
   assert.equal(q(`SELECT used_at FROM account_delete_link`).length, 0, "the link's row went too");
