@@ -1034,17 +1034,27 @@ await test("metering: every visit and its CPU (a worker's run by its wall time, 
     for (let i = 0; i < 3; i++) await t.visit("api", "/x");
     for (let i = 0; i < 2; i++) await t.visit(MAIN_APP, "/");
     await t.settle();
-    const report = t.rpc.reports.at(-1)!;
-    assert.match(String(report.id), /^[0-9a-f-]{36}$/);
-    const byApp = Object.fromEntries((report.usage || []).map((u) => [u.app, u.m]));
+    // One batch, or more when the runner is slow (a batch goes flushMs after
+    // its first item): what they hold together
+    const reports = t.rpc.reports.slice();
+    assert.ok(reports.length >= 1, "sent in a batch");
+    const byApp: Record<string, Record<string, number>> = {};
+    for (const report of reports) {
+      assert.match(String(report.id), /^[0-9a-f-]{36}$/);
+      for (const u of report.usage || []) {
+        const m = (byApp[u.app] ||= {});
+        for (const [k, v] of Object.entries(u.m)) m[k] = (m[k] || 0) + v;
+      }
+    }
     assert.equal(byApp.api.requests, 3);
     assert.ok(byApp.api.cpu_ms >= 3 && byApp.api.cpu_ms <= 3 * CPU_CHARGE_MAX_MS, "a worker's wall time, capped per request");
     assert.deepEqual(byApp[MAIN_APP], { requests: 2, cpu_ms: 2 * EDGE_CPU_MS }, "the website's files: the estimate");
     assert.equal(usageOf(t, "api").requests, 3);
     assert.equal(usageOf(t, MAIN_APP).requests, 2);
-    // The same report again (a retry): counted once
-    await t.c.apps.edgeReport(JSON.parse(JSON.stringify(report)));
+    // The same reports again (a retry): counted once
+    for (const report of reports) await t.c.apps.edgeReport(JSON.parse(JSON.stringify(report)));
     assert.equal(usageOf(t, "api").requests, 3, "a report id counts once");
+    assert.equal(usageOf(t, MAIN_APP).requests, 2, "a report id counts once");
     const s = await t.c.apps.usageStatus(true);
     const want = 5 * USAGE_PRICES.requests + (byApp.api.cpu_ms + 2 * EDGE_CPU_MS) * USAGE_PRICES.cpu_ms;
     assert.ok(Math.abs(s.cost - want) < 1e-12, `cost ${s.cost} = ${want}`);

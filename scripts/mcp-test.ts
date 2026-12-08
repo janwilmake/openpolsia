@@ -2073,10 +2073,33 @@ await test("a refused upload doesn't use the link: one file without ?path=, a ba
   assert.equal(retried.status, 200);
   assert.equal((await put(capLink + "?path=capped2.txt", enc("x"))).status, 410);
 
-  // A refused and a good request at once: the good one is saved, the link used once
+  // A refused and a good request at once: the refused one is past the
+  // link's check (in the DO, reading its body) when the good one takes the
+  // link; its refusal doesn't give the link back. The refused one's body is
+  // held until then: which request goes first isn't left to the scheduler.
   const race = await uploadLink(build.access_token, { folder: "clips" });
-  const [bad, good] = await Promise.all([put(race, enc("no archive")), put(race + "?path=race.txt", enc("R"))]);
+  let inDo!: () => void;
+  const reading = new Promise<void>((r) => (inDo = r));
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  const held = new ReadableStream<Uint8Array>(
+    {
+      async pull(c) {
+        inDo();
+        await released;
+        c.enqueue(enc("no archive"));
+        c.close();
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  const badAnswer = call(race, { method: "PUT", body: held, duplex: "half" } as any);
+  await reading;
+  const good = await put(race + "?path=race.txt", enc("R"));
+  release();
+  const bad = await badAnswer;
   assert.deepEqual([bad.status, good.status], [400, 200]);
+  assert.equal(c1Doc("clips/race.txt").content, "R");
   assert.equal((await put(race + "?path=race2.txt", enc("R2"))).status, 410);
   // Two good requests at once: still one
   const twice = await uploadLink(build.access_token, { folder: "clips" });
