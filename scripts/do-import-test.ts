@@ -1,5 +1,5 @@
 // Tests for moving an old Cloudflare Worker's Durable Object data and
-// secrets here: the move kit (move-kit.ts) really runs as the old worker
+// secrets here: the move kit (packages/firmkit-move) really runs as the old worker
 // (its module imported in Node, its objects on fake storage like the apps'
 // own), and importAppData from "durable-object" (do-import.ts, apps.ts)
 // copies its objects into a deployed app's objects of the same binding:
@@ -12,12 +12,11 @@
 // Run: npm run check:do-import (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { fakeCompany, fakeStorage } from "./app-fakes";
-import { moveKitSource, moveTokenCommand, moveTokenError, MOVE_KIT_PATH } from "../src/capabilities/hosting/move-kit";
+import { moveKitVersionError, moveTokenCommand, moveTokenError, MOVE_COMPANY_HEADER, MOVE_KIT_VERSION_HEADER } from "../src/capabilities/hosting/move-kit";
+// The package as founders install it (npm i firmkit-move): a change here
+// that it doesn't follow (the token, the headers, the format) fails these tests
+import * as firmkitMove from "../packages/firmkit-move/index.js";
 import { DO_IMPORT_LIMITS, checkSchema, exportBaseError, importObjects, objectNameOf, objectRefs } from "../src/capabilities/hosting/do-import";
 import { ImportError } from "../src/capabilities/hosting/app-import";
 import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
@@ -37,11 +36,10 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 
-const ORIGIN = "https://firmkit.test";
+// Firmkit's own site: the kit sends secret values only there
+const ORIGIN = "https://firmkit.cc";
 const OLD = "https://old.example.workers.dev";
-const kitDir = mkdtempSync(join(tmpdir(), "op-kit-"));
-writeFileSync(join(kitDir, "firmkit-move.mjs"), moveKitSource(ORIGIN));
-const kit: any = await import(pathToFileURL(join(kitDir, "firmkit-move.mjs")).href);
+const kit: any = firmkitMove;
 const tokenFor = (secondsLeft = 172800, fill = "ab", company = "c1", host = "old.example.workers.dev") => `fkm1.${Math.floor(Date.now() / 1000) + secondsLeft}.${company}.${host}.${fill.repeat(32)}`;
 const TOKEN = tokenFor();
 
@@ -102,23 +100,31 @@ function oldWorker(o: { freeze?: string; token?: string; names?: boolean; nameOf
   const env: any = { FIRMKIT_EXPORT_TOKEN: o.token ?? TOKEN, API_SECRET: "s3cret-value-123", ...(o.freeze ? { FIRMKIT_FREEZE: o.freeze } : {}) };
   env.ROOMS = oldNamespace(env, o);
   const calls: string[] = [];
-  const links: { url: string; body: string }[] = [];
+  const links: { url: string; body: string; company: string | null; version: string | null }[] = [];
+  // version: the kit's answers say this format version instead
+  const state: { version?: string } = {};
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => {
     const req = new Request(input, init);
     const u = new URL(req.url);
     if (u.origin === OLD) {
       calls.push(`${req.method} ${u.pathname}`);
-      return (await kit.firmkitRoute(req, env)) || new Response("old app " + u.pathname);
+      const res: Response | null = await kit.firmkitRoute(req, env);
+      if (res && state.version !== undefined) {
+        const h = new Headers(res.headers);
+        h.set(MOVE_KIT_VERSION_HEADER, state.version);
+        return new Response(res.body, { status: res.status, headers: h });
+      }
+      return res || new Response("old app " + u.pathname);
     }
     // Firmkit's secret links, as the old worker calls them
     if (u.origin === ORIGIN && u.pathname.startsWith("/mcp/secret/")) {
-      links.push({ url: req.url, body: await req.text() });
+      links.push({ url: req.url, body: await req.text(), company: req.headers.get(MOVE_COMPANY_HEADER), version: req.headers.get(MOVE_KIT_VERSION_HEADER) });
       return Response.json({ ok: true, name: "SAVED" });
     }
     return real(input, init);
   }) as typeof fetch;
-  return { env, rooms: env.ROOMS as ReturnType<typeof oldNamespace>, calls, links, restore: () => (globalThis.fetch = real) };
+  return { env, rooms: env.ROOMS as ReturnType<typeof oldNamespace>, calls, links, state, restore: () => (globalThis.fetch = real) };
 }
 
 // ---------- The app here: the same binding, a class that reads its data ----------
@@ -222,8 +228,13 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.match(moveTokenError(`fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.${"ab".repeat(32)}`, "c1")!, /isn't a move kit token/, "the format without a host");
   assert.match(moveTokenCommand("c1"), /printf 'fkm1\.%s\.c1\.%s\.%s' "\$\(\(.*\)\)" 'OLD_HOST' /);
   assert.match(moveTokenCommand("c1", "old.example.workers.dev"), /'old\.example\.workers\.dev'/);
-  assert.match(moveKitSource(ORIGIN), /const FIRMKIT_ORIGIN = "https:\/\/firmkit\.test";/);
-  assert.ok(MOVE_KIT_PATH.endsWith(".js"));
+  // The package and the platform agree: its format is read here, its
+  // secret links are the platform's sites
+  assert.equal(moveKitVersionError(kit.FIRMKIT_MOVE_VERSION), null, `firmkit-move ${kit.FIRMKIT_MOVE_VERSION}: a format the platform reads`);
+  assert.equal(moveKitVersionError(null), null, "the kit served as /move-kit.js before the package (format 1)");
+  assert.match(moveKitVersionError("2.0.0")!, /a kit format this platform doesn't read \(it reads 1\.x\): install firmkit-move@1/);
+  assert.match(moveKitVersionError("banana")!, /doesn't read/);
+  assert.deepEqual([...kit.FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
 });
 
 // ---------- The kit on the old worker ----------
@@ -303,7 +314,7 @@ await test("the kit's secrets: each value PUT straight to its one-time link on F
       ["saved", "error", "error", "missing", "error"]
     );
     assert.match(out.results[1].error, /Only Firmkit's one-time secret links/);
-    assert.deepEqual(w.links, [{ url: link("a"), body: "s3cret-value-123" }], "only the Firmkit link got the value");
+    assert.deepEqual(w.links, [{ url: link("a"), body: "s3cret-value-123", company: "c1", version: kit.FIRMKIT_MOVE_VERSION }], "only the Firmkit link got the value, with the token's company and the kit's version");
     const denied = await fetch(OLD + "/__firmkit/secrets", { method: "POST", body: JSON.stringify({ secrets: [{ env: "API_SECRET", url: link("e") }] }) });
     assert.equal(denied.status, 404);
     assert.equal(w.links.length, 1);
@@ -320,7 +331,8 @@ await test("importAppData durable-object: without exportUrl the steps (the kit's
   try {
     const setup = (await t.c.apps.importAppData({ ...base, exportUrl: undefined })) as any;
     assert.equal(setup.class, "Room");
-    assert.match(setup.setup[0], new RegExp(`curl -sS -o firmkit-move\\.js ${ORIGIN}/move-kit\\.js`));
+    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
+    assert.match(setup.setup[0], /firmkitObject\(this\.ctx, this\.env, request\) first in the fetch of class Room/);
     assert.ok(setup.setup.some((s: string) => /FIRMKIT_FREEZE/.test(s) && /onlyChanged/.test(s)));
     assert.match(setup.secrets, /uploadSecretLink \{"names"/);
     assert.match((await t.c.apps.importAppData({ ...base, binding: "NOPE", objects: ["lobby"] })).error as string, /no Durable Object binding "NOPE".*ROOMS \(class Room\)/);
@@ -335,6 +347,10 @@ await test("importAppData durable-object: without exportUrl the steps (the kit's
     // A kit token that differs from the old worker's: 404 there
     await t.secret("FIRMKIT_EXPORT_TOKEN", tokenFor(172800, "cd"));
     assert.match((await t.c.apps.importAppData({ ...base, objects: ["lobby"] })).error as string, /answered 404: the move kit isn't deployed there, or its FIRMKIT_EXPORT_TOKEN isn't the one here/);
+    // A kit format this platform doesn't read: refused before anything is written
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    w.state.version = "2.0.0";
+    assert.match((await t.c.apps.importAppData({ ...base, objects: ["lobby"] })).error as string, /runs firmkit-move "2\.0\.0", a kit format this platform doesn't read \(it reads 1\.x\): install firmkit-move@1/);
   } finally {
     w.restore();
     t.cleanup();

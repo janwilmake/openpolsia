@@ -1,0 +1,41 @@
+{
+  "name": "firmkit-move",
+  "version": "1.0.0",
+  "description": "Move an old Cloudflare Worker's Durable Object data and secrets to Firmkit",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "durable-objects",
+    "firmkit",
+    "migration"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/janwilmake/openpolsia.git",
+    "directory": "packages/firmkit-move"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "miniflare": "^5.20261207.0"
+  },
+  "homepage": "https://github.com/janwilmake/openpolsia/tree/main/packages/firmkit-move#readme"
+}

@@ -11,7 +11,7 @@
 //     printf %s "$OPENAI_API_KEY" | curl -sS -X PUT --data-binary @- '<url>'
 //
 //   or an old Cloudflare Worker that moves here sends its own value, server
-//   to server, with the move kit (move-kit.ts: uploadSecretLink {names}
+//   to server, with the move kit (firmkit-move: uploadSecretLink {names}
 //   gives one link per name and the request for its /__firmkit/secrets).
 //
 // A link is for one level (secrets.ts): the company's (as before), one
@@ -71,7 +71,7 @@ import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML 
 import type { ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
-import { MOVE_COMPANY_HEADER, MOVE_KIT_PATH, moveTokenCommand } from "../capabilities/hosting/move-kit";
+import { MOVE_COMPANY_HEADER, MOVE_KIT_INSTALL, MOVE_KIT_VERSION_HEADER, moveKitVersionError, moveTokenCommand } from "../capabilities/hosting/move-kit";
 
 export const SECRET_LINK_PATH = "/mcp/secret/";
 export const SECRET_LINK_TTL_MS = 15 * 60_000;
@@ -121,7 +121,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       'level: "company" (default), "app" with app (only that app can get it), or "account" (the owner\'s own, for every company they own; the owner only). The same name may be on several levels: the most specific wins (app > company > account); moveSecret moves one later. ' +
       "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$OPENAI_API_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
       `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you. ` +
-      `names (up to ${SECRET_LINKS_PER_CALL}) gives one link per name, and the request with which an old Cloudflare Worker running the move kit (${MOVE_KIT_PATH}) sends its own secret values straight to them, server to server. For a third-party key (Stripe, OpenAI, ...) better make a new key at the provider for the app here and revoke the old one after the switch.`,
+      `names (up to ${SECRET_LINKS_PER_CALL}) gives one link per name, and the request with which an old Cloudflare Worker running the move kit (${MOVE_KIT_INSTALL}) sends its own secret values straight to them, server to server. For a third-party key (Stripe, OpenAI, ...) better make a new key at the provider for the app here and revoke the old one after the switch.`,
     inputSchema: z.object({
       name: z.string().optional().describe("Capital letters, digits and _, e.g. OPENAI_API_KEY"),
       names: z.array(z.string()).optional().describe(`Several names at once (one link each), at most ${SECRET_LINKS_PER_CALL}`),
@@ -200,7 +200,7 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
         expiresAt,
         ...(missing.length ? { notMade: missing, why: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC).` } : {}),
         handoff: {
-          kit: `${ctx.mcp.origin}${MOVE_KIT_PATH}`,
+          kit: MOVE_KIT_INSTALL,
           // This company's token (its id in it): the kit sends that id with each value and links of another company refuse them.
           // OLD_HOST: the old worker's host (the same token moves its Durable Objects, sent there only)
           token: moveTokenCommand(ctx.companyId),
@@ -353,6 +353,9 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     drop();
     return refuse(403, "Not allowed", "This link belongs to another company than the move kit's token: make the token and the links in the same company.");
   }
+  // ... and its format version: one this platform doesn't read is refused
+  const oldKit = moveKitVersionError(request.headers.get(MOVE_KIT_VERSION_HEADER));
+  if (oldKit) return refuse(400, "Not allowed", `Not saved: ${oldKit}`);
 
   // The page and its form: the owner, signed in
   if (page) {

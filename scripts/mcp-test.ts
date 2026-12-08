@@ -129,9 +129,7 @@
 // refused; a grant without one takes the first /mcp?ref=); Glama's
 // /.well-known/glama.json.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { parse as parseYaml } from "yaml";
@@ -167,6 +165,8 @@ import { revokeGrant } from "../src/mcp/mcp-oauth";
 import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp/mcp-chatgpt";
 import { b64url } from "../src/platform/encode";
 import { secretValues } from "../src/platform/secrets";
+// The move kit as founders install it (npm i firmkit-move)
+import * as firmkitMove from "../packages/firmkit-move/index.js";
 import { registerKey } from "../src/capabilities/payments/stripe-connect";
 import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
 import { makeFileLink } from "../src/mcp/mcp-files";
@@ -2399,7 +2399,7 @@ await test("curl: PUT with the value from stdin replaces it and answers {ok:true
   assert.deepEqual(toolJson(await callTool(build.access_token, "listSecrets")).secrets.map((x: any) => x.name), ["OTHER_KEY", "RESEND_KEY"]);
 });
 
-await test("uploadSecretLink names: one link per name, each counted; the move kit (/move-kit.js, with this origin in it) sends an old worker's own values straight to them, server to server", async () => {
+await test("uploadSecretLink names: one link per name, each counted; the move kit (the firmkit-move package; this origin is one of its own) sends an old worker's own values straight to them, server to server", async () => {
   freshMinute();
   const capKey = `mcp_secret_links:${build.grant}`;
   const day = new Date().toISOString().slice(0, 10);
@@ -2412,7 +2412,7 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
   assert.deepEqual(out.links.map((l: any) => [l.name, l.replaces]), [["BATCH_A", false], ["BATCH_B", false]]);
   for (const l of out.links) assert.match(l.url, new RegExp(`^${ORIGIN}/mcp/secret/opsl_[A-Za-z0-9_-]{43}$`));
   assert.equal(used(), before + 2, "each link counts");
-  assert.equal(out.handoff.kit, `${ORIGIN}/move-kit.js`);
+  assert.equal(out.handoff.kit, "npm i firmkit-move");
   assert.match(out.handoff.token, /printf 'fkm1\.%s\.c1\.%s\.%s' .* 'OLD_HOST' /, "the token command has the company's id in it, and the old worker's host to fill in");
   assert.deepEqual(out.handoff.body, { secrets: out.links.map((l: any) => ({ env: l.name, url: l.url })) });
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["GOOD_ONE", "PATH"] })).result.content[0].text, /PATH: .*the shell uses itself/);
@@ -2422,17 +2422,10 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
   unfillSecrets();
   assert.equal(used(), before + 2, "no link made for refused batches");
 
-  // The kit, as the old worker runs it
-  const kitRes = await call(`${ORIGIN}/move-kit.js`);
-  assert.equal(kitRes.status, 200);
-  assert.match(kitRes.headers.get("content-type") || "", /javascript/);
-  const source = await kitRes.text();
-  assert.ok(source.includes(`const FIRMKIT_ORIGIN = "${ORIGIN}";`));
-  // Whatever host serves it, the brand's own site is in it (never an app's host)
-  assert.ok((await (await call("https://firmkit.cc/move-kit.js")).text()).includes('const FIRMKIT_ORIGIN = "https://firmkit.cc";'));
-  const dir = mkdtempSync(join(tmpdir(), "op-kit-"));
-  writeFileSync(join(dir, "firmkit-move.mjs"), source);
-  const kit: any = await import(pathToFileURL(join(dir, "firmkit-move.mjs")).href);
+  // The kit, as the old worker runs it; the platform no longer serves it
+  assert.equal((await call(`${ORIGIN}/move-kit.js`)).status, 404);
+  const kit: any = firmkitMove;
+  assert.ok(kit.FIRMKIT_ORIGINS.includes(ORIGIN), "the platform's site is one the kit sends values to");
   const token = `fkm1.${Math.floor(Date.now() / 1000) + 3600}.c1.old.example.workers.dev.${"e".repeat(64)}`;
   const oldEnv = { FIRMKIT_EXPORT_TOKEN: token, BATCH_A: SECRET_VALUE + "A", BATCH_B: SECRET_VALUE + "B" };
   const handoff = (auth: string, env: Record<string, string> = oldEnv) =>
@@ -2446,6 +2439,11 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
     const foreign = JSON.parse(await (await handoff(other, { ...oldEnv, FIRMKIT_EXPORT_TOKEN: other })).text());
     secretAnswers.push(JSON.stringify(foreign));
     assert.ok(foreign.results.every((x: any) => x.status === "error" && /another company/.test(x.error)), JSON.stringify(foreign));
+    assert.ok(!(await c1Secret("BATCH_A")), "nothing saved");
+    // A kit format the platform doesn't read: refused, the link stays unused
+    const v2 = await call(out.links[0].url, { method: "PUT", headers: { "content-type": "text/plain", "x-firmkit-company": "c1", "x-firmkit-move-version": "2.0.0" }, body: SECRET_VALUE + "A" });
+    assert.equal(v2.status, 400);
+    assert.match(((await v2.json()) as any).error, /^Not saved: the old worker runs firmkit-move "2\.0\.0", a kit format this platform doesn't read \(it reads 1\.x\)/);
     assert.ok(!(await c1Secret("BATCH_A")), "nothing saved");
     const res = await handoff(token);
     const text = await res.text();
