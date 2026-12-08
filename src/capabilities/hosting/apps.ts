@@ -197,7 +197,7 @@ import {
   validClassName
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
-import { cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
+import { CRON_RUNNER, cronRunnerName, cronDuration, type CronJob, type CronReport } from "./app-cron-runner";
 import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import {
@@ -756,8 +756,10 @@ export function ensureAppTables(sql: any) {
     // The runtime (app-runtime.ts, runtimes/index.ts) it was deployed with
     // and runs on; NULL: deployed before runtimes were recorded (BASELINE_RUNTIME)
     ["app_version", "runtime", "TEXT"],
-    // The runner slot of a cron run (app-cron-runner.ts)
-    ["app_cron_run", "slot", "INTEGER"]
+    // The runner slot of a cron run (app-cron-runner.ts), and whether its
+    // runner's report came (its logs and metering are taken once)
+    ["app_cron_run", "slot", "INTEGER"],
+    ["app_cron_run", "reported", "INTEGER"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -1433,6 +1435,9 @@ export class CompanyApps {
   /** Cron runs handed to their runners, by run id: resolved with the
    *  result when the runner reports (runAppCron's answer, runDueCrons) */
   private cronWaiters = new Map<string, { promise: Promise<CronResult>; resolve: (r: CronResult) => void }>();
+  /** App environments (`app:env`) whose App "main" a late run left going
+   *  while another run still used it: stopped once no run uses it. */
+  private cronFacetOwed = new Set<string>();
   /** Apps with an importAppData from "durable-object" running (one at a time) */
   private doImportBusy = new Set<string>();
   /** The look at the due crons in progress (one at a time) */
@@ -3090,6 +3095,7 @@ export class CompanyApps {
   private takeOut(a: AppRow) {
     const name = a.name;
     this.flushLogs();
+    this.stopCronRuns("The app was deleted.", [a]);
     this.sql.exec("DELETE FROM app WHERE name = ?", name);
     // Its schedule (rebuilt from the live version by a restore)
     this.sql.exec("DELETE FROM app_cron WHERE app = ?", name);
@@ -3304,6 +3310,7 @@ export class CompanyApps {
       // runs missed while it was off)
       this.syncCrons(name, { restart: true });
     }
+    if (disabled && !a.disabled_at) this.stopCronRuns("The app was turned off.", [a]);
     // Turned off: its payment keys stop working (made again once it is on)
     this.syncStripeKeysLater(name);
     this.changed();
@@ -3350,6 +3357,7 @@ export class CompanyApps {
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
     this.recordsChanged();
+    this.stopCronRuns("The company was deleted.");
     for (const a of [...this.sql.exec("SELECT * FROM app")] as AppRow[]) this.removeAppData(a);
     this.sql.exec("DELETE FROM app_file");
     this.sql.exec("DELETE FROM app_version");
@@ -5353,6 +5361,35 @@ export class CompanyApps {
   private pauseCrons(reason: CronPause["reason"], now = Date.now()) {
     const value = JSON.stringify({ reason, day: new Date(now).toISOString().slice(0, 10) });
     this.sql.exec("INSERT INTO app_cron_state (key, value) VALUES ('pause', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", value);
+    // The plan paused: runs going stop too (the daily limit lets them end)
+    if (reason === "plan") this.stopCronRuns("The company's plan is paused.");
+  }
+
+  /** Runs going (of these apps, else all) are stopped by their runners
+   *  (AppCronRunner.abort), in the background: the app was deleted or
+   *  turned off, the company deleted, the plan paused. Each runner reports
+   *  its run as stopped (failed, without setting the app's error). */
+  private stopCronRuns(reason: string, apps?: AppRow[]) {
+    const ns = this.o.env?.APP_CRON;
+    if (!ns) return;
+    const list = apps || ([...this.sql.exec("SELECT * FROM app")] as AppRow[]);
+    const runs: { run: string; key: string; env: AppEnv; name: string; slot: number }[] = [];
+    for (const a of list) {
+      for (const r of [...this.sql.exec("SELECT id, env, name, slot FROM app_cron_run WHERE app = ? AND ok IS NULL AND slot IS NOT NULL", a.name)] as { id: string; env: AppEnv; name: string; slot: number }[]) {
+        runs.push({ run: r.id, key: a.facet_key || a.name, env: r.env, name: r.name, slot: Number(r.slot) });
+      }
+    }
+    if (!runs.length) return;
+    const p = (async () => {
+      const companyId = await this.o.companyId();
+      for (const r of runs) {
+        const stub = ns.get(ns.idFromName(cronRunnerName({ companyId, key: r.key, env: r.env }, r.name, r.slot))) as unknown as { abort(run: string, reason: string): Promise<boolean> };
+        await stub.abort(r.run, reason).catch((e) => console.error("apps: cron run not stopped", String(e).slice(0, 200)));
+      }
+    })().catch((e) => console.error("apps: cron runs not stopped", String(e).slice(0, 200)));
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
   }
 
   /** End a pause for the plan (the DO's /wake, a changed schedule, the
@@ -5536,6 +5573,13 @@ export class CompanyApps {
 
   /** Cron runs of one app environment (or of one of its crons) that have
    *  no result yet. */
+  /** Runs of an app environment with no result that may still be within
+   *  their deadline (their runner may start up to startLateMs late). */
+  private liveCronRuns(app: string, env: AppEnv): number {
+    const since = Date.now() - this.cronTimeoutMs - CRON_RUNNER.startLateMs - CRON_RUNNER.stopGraceMs;
+    return [...this.sql.exec("SELECT 1 FROM app_cron_run WHERE app = ? AND env = ? AND ok IS NULL AND started_at > ?", app, env, since)].length;
+  }
+
   private openCronRuns(app: string, env: AppEnv, name?: string): { id: string; slot: number | null }[] {
     return [...(name
       ? this.sql.exec("SELECT id, slot FROM app_cron_run WHERE app = ? AND env = ? AND name = ? AND ok IS NULL", app, env, name)
@@ -5545,8 +5589,11 @@ export class CompanyApps {
   /** Runs with no result CRON_LIMITS.graceMs after their deadline: their
    *  runner is gone (a restart that left no lease, a lost report), so they
    *  count as failed and their slots are free. Recorded synchronously (the
-   *  log line and the error follow in the background). */
+   *  log line and the error follow in the background; a class App's object
+   *  is stopped, as for a late run). Runs from before the runners (no slot:
+   *  the company DO restarted under them) are closed quietly. */
   private sweepCronRuns(now = Date.now()) {
+    this.sql.exec("UPDATE app_cron_run SET ok = 0, finished_at = ?, error = 'No result: it stopped when OpenPolsia restarted.' WHERE ok IS NULL AND slot IS NULL", now);
     const stale = [...this.sql.exec("SELECT id, app, env, name, started_at FROM app_cron_run WHERE ok IS NULL AND started_at < ?", now - this.cronTimeoutMs - CRON_LIMITS.graceMs)] as {
       id: string;
       app: string;
@@ -5556,9 +5603,11 @@ export class CompanyApps {
     }[];
     const error = `No result ${cronDuration(this.cronTimeoutMs + CRON_LIMITS.graceMs)} after it started: its runner stopped. It counts as failed.`;
     for (const r of stale) {
-      const report: CronReport = { run: r.id, app: r.app, env: r.env, name: r.name, ok: false, error, ms: now - Number(r.started_at), notRun: true, logs: [] };
+      const a = this.app(r.app);
+      const v = a ? this.version(r.env === "preview" ? a.preview_version : a.production_version) : undefined;
+      const report: CronReport = { run: r.id, app: r.app, env: r.env, name: r.name, ok: false, error, ms: now - Number(r.started_at), notRun: true, late: true, ...(v?.has_app_class ? { facet: true } : {}), logs: [] };
       const row = this.recordCronResult(report, error);
-      this.afterCronRun(report, row, error).catch((e) => console.error("apps: cron sweep", String(e).slice(0, 200)));
+      this.afterCronRun(report, row, error, false).catch((e) => console.error("apps: cron sweep", String(e).slice(0, 200)));
     }
   }
 
@@ -5620,11 +5669,13 @@ export class CompanyApps {
     const done = new Promise<CronResult>((r) => (resolve = r));
     this.cronWaiters.set(id, { promise: done, resolve });
     this.changed();
+    let job: CronJob;
+    let ns: DurableObjectNamespace;
     try {
-      const ns = this.o.env.APP_CRON;
-      if (!ns) throw new Error("Crons can't run here (no APP_CRON binding).");
+      if (!this.o.env.APP_CRON) throw new Error("Crons can't run here (no APP_CRON binding).");
+      ns = this.o.env.APP_CRON;
       const companyId = await this.o.companyId();
-      const job: CronJob = {
+      job = {
         run: id,
         companyId,
         app: a.name,
@@ -5638,13 +5689,37 @@ export class CompanyApps {
         dispatchedAt: now,
         target: await this.cronTarget(a, env, v, companyId)
       };
-      const stub = ns.get(ns.idFromName(cronRunnerName(job, spec.name, slot))) as unknown as { start(job: CronJob): Promise<{ ok: true } | { busy: string }> };
-      const r = await stub.start(job);
-      if ("busy" in r) throw new Error(r.busy);
     } catch (e) {
       await this.cronDone({ run: id, app: a.name, env, name: spec.name, ok: false, error: `The run couldn't start: ${String((e as Error)?.message || e).slice(0, 500)}`, ms: Date.now() - now, notRun: true, logs: [] });
+      return { run: id, done };
     }
-    return { run: id, done };
+    // A slot whose runner is still busy (a run whose start answer was lost,
+    // or one the sweep closed): the next free slot
+    const tried = new Set<number>();
+    for (;;) {
+      let r: { ok: true } | { busy: string };
+      try {
+        const stub = ns.get(ns.idFromName(cronRunnerName(job, spec.name, job.slot))) as unknown as { start(job: CronJob): Promise<{ ok: true } | { busy: string }> };
+        r = await stub.start(job);
+      } catch (e) {
+        // No answer: the runner may have it. Its report, or else the
+        // sweep, settles the run (its slot stays taken until then)
+        console.error("apps: cron start unanswered", a.name, spec.name, String(e).slice(0, 200));
+        return { run: id, done };
+      }
+      if (!("busy" in r)) return { run: id, done };
+      tried.add(job.slot);
+      const open = this.openCronRuns(a.name, env, spec.name);
+      const taken = new Set(open.filter((o) => o.id !== id).map((o) => Number(o.slot)));
+      let next = 0;
+      while (taken.has(next) || tried.has(next)) next++;
+      if (tried.size >= CRON_LIMITS.overlap * 2 || !open.some((o) => o.id === id)) {
+        await this.cronDone({ run: id, app: a.name, env, name: spec.name, ok: false, error: `The run couldn't start: ${r.busy}`, ms: Date.now() - now, notRun: true, logs: [] });
+        return { run: id, done };
+      }
+      this.sql.exec("UPDATE app_cron_run SET slot = ? WHERE id = ?", next, id);
+      job = { ...job, slot: next };
+    }
   }
 
   /** Where a run goes: App "main" of a class App (its spec), or the app's
@@ -5681,7 +5756,10 @@ export class CompanyApps {
     // The error is the app's own text: masked before it is kept
     const error = report.ok === true ? null : (await this.logMask())(String(report.error || "The cron run failed.")).slice(0, 2000);
     const row = this.recordCronResult(report, error);
-    await this.afterCronRun(report, row, error);
+    // A report sent again (a retry after a lost answer) or after the sweep
+    // closed the run: its logs and metering are taken the first time only
+    const first = [...this.sql.exec("UPDATE app_cron_run SET reported = 1 WHERE id = ? AND app = ? AND reported IS NULL RETURNING id", report.run, report.app)].length > 0;
+    await this.afterCronRun(report, row, error, first);
   }
 
   /** A run's result in its record, once (synchronous: its slot is free
@@ -5701,9 +5779,10 @@ export class CompanyApps {
     )][0] as { manual: number; scheduled_at: number } | undefined;
   }
 
-  /** What follows a run's result (cronDone): logs, metering, the facet
-   *  past its deadline, the app's error, and the answer to whoever waits. */
-  private async afterCronRun(report: CronReport, row: { manual: number; scheduled_at: number } | undefined, error: string | null): Promise<void> {
+  /** What follows a run's result (cronDone): logs and metering (`first`:
+   *  the runner's first report of it), the facet past its deadline, the
+   *  app's error, and the answer to whoever waits. */
+  private async afterCronRun(report: CronReport, row: { manual: number; scheduled_at: number } | undefined, error: string | null, first: boolean): Promise<void> {
     const env: AppEnv = report.env === "preview" ? "preview" : "production";
     const waiter = this.cronWaiters.get(report.run);
     this.cronWaiters.delete(report.run);
@@ -5714,19 +5793,27 @@ export class CompanyApps {
     const a = this.app(report.app);
     if (!a) return void answer(ok ? null : "The app is gone.");
     const tag = `cron ${report.name}: `;
-    const lines = (Array.isArray(report.logs) ? report.logs : []).slice(-EDGE_REPORT_LINES).filter((l) => l && EDGE_LOG_LEVELS.has(String(l.level)));
-    await this.recordLogs(
-      a.name,
-      env,
-      lines.map((l) => ({ at: Number(l.at) || Date.now(), level: l.level, text: tag + String(l.text ?? "").slice(0, 8000), status: l.status ?? null })),
-      logs
-    );
-    // Metered (usage.ts): a stateless app's run (a class App's is metered
-    // on its AppHost)
-    if (!report.facet && !report.notRun) this.usage.add(a.name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(ms, 1), CPU_CHARGE_MAX_MS) });
+    if (first) {
+      const lines = (Array.isArray(report.logs) ? report.logs : []).slice(-EDGE_REPORT_LINES).filter((l) => l && EDGE_LOG_LEVELS.has(String(l.level)));
+      await this.recordLogs(
+        a.name,
+        env,
+        lines.map((l) => ({ at: Number(l.at) || Date.now(), level: l.level, text: tag + String(l.text ?? "").slice(0, 8000), status: l.status ?? null })),
+        logs
+      );
+      // Metered (usage.ts): a stateless app's run (a class App's is metered
+      // on its AppHost)
+      if (!report.facet && !report.notRun) this.usage.add(a.name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(ms, 1), CPU_CHARGE_MAX_MS) });
+    }
     // A class App's object past its deadline: stopped (its next request
-    // starts it again), unless another run of its crons still uses it
-    if (report.late && report.facet && !this.openCronRuns(a.name, env).length) this.stopFacet(a, env);
+    // starts it again) once no run that may still be within its deadline
+    // uses it (one past it ends late too, and stops it then)
+    const owedKey = `${a.name}:${env}`;
+    if (report.late && report.facet) this.cronFacetOwed.add(owedKey);
+    if (this.cronFacetOwed.has(owedKey) && !this.liveCronRuns(a.name, env)) {
+      this.cronFacetOwed.delete(owedKey);
+      this.stopFacet(a, env);
+    }
     if (!row) return void answer(error);
     const manual = !!row.manual;
     const key = `${a.name}:${env}:${report.name}`;
@@ -5744,7 +5831,7 @@ export class CompanyApps {
       ? ([...this.sql.exec("SELECT ok FROM app_cron_run WHERE app = ? AND env = ? AND name = ? AND id != ? AND finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1", a.name, env, report.name, report.run)][0] as { ok: number } | undefined)
       : undefined;
     const lastErrorAt = this.cronErrorAt.get(key) || 0;
-    if (error && (!before || before.ok || Date.now() - lastErrorAt >= CRON_LIMITS.errorEveryMs)) {
+    if (error && !report.stopped && (!before || before.ok || Date.now() - lastErrorAt >= CRON_LIMITS.errorEveryMs)) {
       this.cronErrorAt.set(key, Date.now());
       await this.recordError(a.name, env, `cron ${report.name}: ${error}`);
     }

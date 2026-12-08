@@ -39,7 +39,11 @@
 // runner restarts in the middle of one (an OpenPolsia update, a crash), the
 // next alarm (Cloudflare's retry, or the watchdog alarm set at the start)
 // finds it "running" and reports the run as failed, like a queue's lease.
-// A report the company DO didn't take is kept and sent again.
+// A report the company DO didn't take is kept and sent again (the company
+// DO takes a run's logs and metering once). While a lease waits, start()
+// answers busy and the company DO tries another slot. abort() ends a run
+// early: the app was deleted or turned off, the company deleted, the plan
+// paused.
 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../../platform/types";
@@ -113,6 +117,9 @@ export interface CronReport {
   facet?: boolean;
   /** It never ran (no sandbox time to meter) */
   notRun?: boolean;
+  /** Stopped by OpenPolsia (abort: the app off or deleted, the plan
+   *  paused): failed, but not the app's error */
+  stopped?: boolean;
   logs: CapturedLog[];
 }
 
@@ -167,8 +174,11 @@ function checkJob(j: any): j is CronJob {
 export class AppCronRunner extends DurableObject<Env> {
   private st: RunnerState;
   private bindings: Env;
-  /** The run this instance is running now */
+  /** The run this instance is running now, and how to end it early */
   private current: string | null = null;
+  private cancel: ((error: string) => void) | null = null;
+  /** An abort that came before the run's call started */
+  private cancelled: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -193,14 +203,22 @@ export class AppCronRunner extends DurableObject<Env> {
   }
 
   /** The company DO hands over a run: kept, and the alarm set for now.
-   *  `busy` when this slot still runs one (the company DO then records the
-   *  new one as failed). A lease left by an earlier instance is reported
-   *  first (failed, or its kept result). */
+   *  `busy` when this slot still has one (running, waiting to start, or its
+   *  report not taken yet): the company DO tries another slot. A lease left
+   *  by an earlier instance is reported first (failed, or its kept result).
+   *  The same run again (a retry) is taken once. */
   async start(job: CronJob): Promise<{ ok: true } | { busy: string }> {
     if (!checkJob(job)) throw new Error("Bad cron job.");
-    if (this.current) return { busy: `The runner of slot ${job.slot} still runs an earlier run of ${job.name}.` };
     const old = this.lease();
-    if (old && old.run !== job.run) await this.settle(old);
+    if (old && old.run === job.run) return { ok: true };
+    if (this.current) return { busy: `The runner of slot ${job.slot} still runs an earlier run of ${job.name}.` };
+    if (old) {
+      if (old.state === "queued" && Date.now() - Number(old.job.dispatchedAt) <= CRON_RUNNER.startLateMs) {
+        return { busy: `The runner of slot ${job.slot} has an earlier run of ${job.name} waiting to start.` };
+      }
+      await this.settle(old);
+      if (this.lease()) return { busy: `The runner of slot ${job.slot} is still reporting an earlier run of ${job.name}.` };
+    }
     this.st.storage.sql.exec(
       "INSERT OR REPLACE INTO cron_lease (id, run, job, state, report, tries, at) VALUES (1, ?, ?, 'queued', NULL, 0, ?)",
       job.run,
@@ -212,7 +230,8 @@ export class AppCronRunner extends DurableObject<Env> {
   }
 
   /** A lease of an instance that is gone: its result if it has one, else
-   *  failed (it stopped, or never started). */
+   *  failed (it stopped, or never started). Kept as done and sent like any
+   *  report (sent again when the company DO doesn't take it). */
   private async settle(l: Lease) {
     const report =
       l.report ||
@@ -224,12 +243,25 @@ export class AppCronRunner extends DurableObject<Env> {
           : "The run never started (its runner didn't wake in time). It counts as failed.",
         l.state !== "running"
       );
-    try {
-      await this.control(l.job.companyId).appCronDone(report);
-    } catch (e) {
-      console.error("cron runner: report lost", String(e).slice(0, 200));
+    if (!l.report) this.st.storage.sql.exec("UPDATE cron_lease SET state = 'done', report = ? WHERE run = ?", JSON.stringify(report), l.run);
+    await this.send(l.job, report, l.tries);
+  }
+
+  /** End a run early (the app deleted or turned off, the company deleted,
+   *  the plan paused): a run going is stopped as at its deadline, one
+   *  waiting to start never starts. Its report says why. False when this
+   *  runner doesn't have it. */
+  async abort(run: string, reason: string): Promise<boolean> {
+    const why = `Stopped: ${String(reason || "OpenPolsia stopped it.").slice(0, 300)}`;
+    if (this.current === run) {
+      if (this.cancel) this.cancel(why);
+      else this.cancelled = why;
+      return true;
     }
-    this.st.storage.sql.exec("DELETE FROM cron_lease WHERE run = ?", l.run);
+    const l = this.lease();
+    if (!l || l.run !== run || l.state !== "queued") return false;
+    await this.settle({ ...l, report: { ...failed(l.job, 0, why, true), stopped: true } });
+    return true;
   }
 
   async alarm(): Promise<void> {
@@ -254,6 +286,8 @@ export class AppCronRunner extends DurableObject<Env> {
       report = await this.execute(job, alarmStart, grace);
     } finally {
       this.current = null;
+      this.cancel = null;
+      this.cancelled = null;
     }
     this.st.storage.sql.exec("UPDATE cron_lease SET state = 'done', report = ? WHERE run = ?", JSON.stringify(report), job.run);
     await this.send(job, report, 0);
@@ -303,10 +337,14 @@ export class AppCronRunner extends DurableObject<Env> {
     })();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stopped = new Promise<Record<string, any>>((resolve) => {
-      timer = setTimeout(() => {
-        resolve({ ok: false, late: true, error: `Stopped after ${cronDuration(deadline)} (the limit of one cron run).` });
-        stop.abort(new Error("The cron run passed its deadline."));
-      }, stopAt);
+      const end = (data: Record<string, any>) => {
+        clearTimeout(timer);
+        resolve(data);
+        stop.abort(new Error(String(data.error)));
+      };
+      timer = setTimeout(() => end({ ok: false, late: true, error: `Stopped after ${cronDuration(deadline)} (the limit of one cron run).` }), stopAt);
+      this.cancel = (error) => end({ ok: false, late: true, stopped: true, error });
+      if (this.cancelled) this.cancel(this.cancelled);
     });
     const data = await Promise.race([settled, stopped]);
     clearTimeout(timer);
@@ -320,6 +358,7 @@ export class AppCronRunner extends DurableObject<Env> {
       ...(ok ? {} : { error: String(data.error || "The cron run failed.").slice(0, 4000) }),
       ms: Date.now() - started,
       ...(data.late ? { late: true } : {}),
+      ...(data.stopped ? { stopped: true } : {}),
       ...(facet ? { facet: true } : {}),
       logs: lines.slice(-CRON_RUNNER.reportLines)
     };

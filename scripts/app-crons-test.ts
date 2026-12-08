@@ -27,6 +27,7 @@ import {
 import { appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
 import { saveSecret } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { CRON_RUNNER } from "../src/capabilities/hosting/app-cron-runner";
 import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
@@ -856,9 +857,93 @@ await test("a runner restarting midway (an update, a crash): its next alarm reco
   }
 });
 
+await test("a report sent twice (a retry after a lost answer) is billed and logged once", async () => {
+  const c = await setup({ index: LONG, crons: [{ name: "slow", schedule: "0 9 * * 1" }] });
+  try {
+    const out = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
+    assert.equal(out.ok, true);
+    const month = new Date().toISOString().slice(0, 7);
+    const usage = () => JSON.stringify(c.apps.usage.rows(month));
+    const before = usage();
+    const lines = c.logs().length;
+    const run = c.runs()[0];
+    await c.apps.cronDone({ run: run.id, app: "news", env: "production", name: "slow", ok: true, ms: 400, logs: [{ at: Date.now(), level: "log", text: "done slow" }] } as any);
+    assert.equal(usage(), before, "not billed again");
+    assert.equal(c.logs().length, lines, "not logged again");
+    assert.equal(c.runs()[0].ok, 1);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a busy runner (a run waiting there, or a lost start answer) doesn't fail the run: the next free slot takes it; a lost answer leaves the run to its report", async () => {
+  const c = await setup({ index: LONG, crons: [{ name: "slow", schedule: "0 9 * * 1" }] });
+  try {
+    const name0 = "c1:news:production:slow:0";
+    c.crons.ns.get(name0);
+    const waiting = { run: "other", companyId: "c1", app: "news", key: "news", env: "production", name: "slow", slot: 0, cron: "x", scheduledTime: 1, timeoutMs: 1000, dispatchedAt: Date.now(), target: { sandbox: {} } };
+    c.crons.storages.get(name0).sql.exec("INSERT INTO cron_lease (id, run, job, state, at) VALUES (1, 'other', ?, 'queued', ?)", JSON.stringify(waiting), Date.now());
+    const out = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
+    assert.equal(out.ok, true, String(out.error));
+    assert.equal(c.runs()[0].slot, 1);
+    assert.equal(c.crons.starts[c.crons.starts.length - 1].job.slot, 1);
+    c.crons.storages.get(name0).sql.exec("DELETE FROM cron_lease");
+    // The runner takes the run but its answer is lost: the run goes on
+    const r0 = c.crons.ns.get(name0);
+    const start = r0.start;
+    r0.start = async (job: any) => {
+      await start(job);
+      throw new Error("Network connection lost.");
+    };
+    const lost = await c.apps.runCronNow({ app: "news", name: "slow", env: "production" });
+    assert.equal(lost.ok, true, String(lost.error));
+    assert.equal(c.runs().filter((r) => r.ok === 1).length, 2);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a run going stops when its app is turned off: recorded failed (stopped), not the app's error, its object stopped", async () => {
+  const c = await setup({ index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }] });
+  try {
+    c.apps.cronTimeoutMs = 20_000;
+    c.apps.cronAnswerMs = 100;
+    const out = await c.apps.runCronNow({ app: "news", name: "hang", env: "production" });
+    assert.equal(out.running, true);
+    const name = "c1:news:production:hang:0";
+    await until(() => (c.crons.storages.get(name).sql.exec("SELECT state FROM cron_lease").toArray()[0] as any)?.state === "running");
+    const abortedBefore = c.facets.aborted.length;
+    assert.equal((c.apps.setDisabled("news", true, "test", "founder") as any).disabled, true);
+    await until(() => c.runs()[0].ok !== null);
+    assert.equal(c.runs()[0].ok, 0);
+    assert.match(c.runs()[0].error, /Stopped: The app was turned off\./);
+    assert.equal(c.lastError().last_error, null, "not the app's error");
+    await until(() => c.facets.aborted.length > abortedBefore);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("runs left open from before the runners (no slot) are closed quietly by the first sweep", async () => {
+  const c = await setup();
+  try {
+    c.sql.exec("INSERT INTO app_cron_run (id, app, env, name, cron, scheduled_at, started_at, manual) VALUES ('old0', 'news', 'production', 'newsletter', '0 9 * * 1', 1, 1, 0)");
+    const out = await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
+    assert.equal(out.ok, true);
+    const old = c.runs().find((r) => r.id === "old0");
+    assert.equal(old.ok, 0);
+    assert.ok(!c.logs().some((l) => /run old0/.test(l)), "no log line");
+    assert.equal(c.lastError().last_error, null, "not the app's error");
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("a run with no result long after its deadline counts as failed (its runner is gone): shown as unknown until then, its slot free again", async () => {
   const c = await setup();
   try {
+    // The grace covers all a runner may take after the deadline
+    assert.ok(CRON_LIMITS.graceMs >= CRON_RUNNER.startLateMs + CRON_RUNNER.stopGraceMs + CRON_RUNNER.watchdogMs + CRON_RUNNER.reportTries * CRON_RUNNER.reportRetryMs + 60_000);
     const old = Date.now() - CRON_LIMITS.timeoutMs - CRON_LIMITS.graceMs - 1000;
     for (const [i, id] of ["lost0", "lost1", "lost2"].entries()) {
       c.sql.exec("INSERT INTO app_cron_run (id, app, env, name, cron, scheduled_at, started_at, manual, slot) VALUES (?, 'news', 'production', 'newsletter', '0 9 * * 1', ?, ?, 0, ?)", id, old, old, i);
@@ -868,7 +953,7 @@ await test("a run with no result long after its deadline counts as failed (its r
     assert.equal(out.ok, true, "three lost runs don't hold its slots");
     for (const r of c.runs().filter((x) => x.id.startsWith("lost"))) {
       assert.equal(r.ok, 0);
-      assert.match(r.error, /No result 20 minutes after it started: its runner stopped/);
+      assert.match(r.error, /No result 30 minutes after it started: its runner stopped/);
     }
   } finally {
     c.cleanup();

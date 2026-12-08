@@ -61,8 +61,11 @@ export const CRON_LIMITS = {
    *  app-cron-runner.ts) */
   timeoutMs: 15 * 60_000,
   /** A run with no result this long after its deadline counts as failed
-   *  (its runner is gone): its slot is free again */
-  graceMs: 5 * 60_000,
+   *  (its runner is gone): its slot is free again. Longer than its runner
+   *  may take after the deadline (app-cron-runner.ts CRON_RUNNER: a start
+   *  up to 5 minutes late, the stop grace, the watchdog, 10 report tries
+   *  30 s apart), so a run that went fine is never swept */
+  graceMs: 15 * 60_000,
   /** runAppCron waits this long for the run's result, then answers that
    *  it goes on (listApps and appLogs show the result) */
   answerMs: 30_000,
