@@ -69,7 +69,7 @@ function moveSteps(v: ShareView, copy: string[]): string {
   const m = v.move!;
   const ready = `Padlock: ${m.certReady ? "ready" : "being made"}.${m.cloudflareDns ? "" : ` Address: ${m.hostReady ? "ready" : "waiting for the TXT record"}.`}`;
   return (
-    `<li>Add ${m.records.length > 1 ? "these records" : "this record"}. The site stays up.${records(v, copy, m.records)}<span class="muted">${escapeHtml(ready)}</span></li>` +
+    `<li>Add ${m.records.length > 1 ? "these records" : "this record"}. The site stays up.${m.records.length ? records(v, copy, m.records) : `<p class="muted">Cloudflare is preparing them: check again in a minute.</p>`}<span class="muted">${escapeHtml(ready)}</span></li>` +
     `<li>${m.step === "switch" ? "Now" : "Then"} change ${m.changes.length > 1 ? "these records" : "the record"}: live ${m.cloudflareDns ? "within seconds" : "at once"}.${records(v, copy, m.changes)}</li>`
   );
 }

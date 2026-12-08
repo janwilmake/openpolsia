@@ -182,6 +182,8 @@ export function moveText(hostname: string, m: MoveView, labels: { type: string; 
   const row = (r: RecordRow) => `   ${labels.type}: ${r.type} | ${labels.name}: ${r.name} | ${labels.value}: ${r.value}${proxy ? " | Proxy status: DNS only" : ""}`;
   const lines = [`Move ${hostname} without downtime`, "", "1. Add these records. The site keeps running where it is."];
   for (const r of m.records) lines.push(row(r) + (r.seen === true ? "  (seen)" : r.seen === false ? "  (not seen yet)" : ""));
+  // Just made: Cloudflare gives the records within a minute
+  if (!m.records.length) lines.push("   Cloudflare is preparing them: check again in a minute.");
   lines.push(`   Certificate: ${m.certReady ? "ready" : "being made"}.${m.cloudflareDns ? "" : ` Address: ${m.hostReady ? "ready" : "waiting for the TXT record"}.`}`);
   if (m.step === "records") lines.push("   Nothing to keep up? Skip to step 2.");
   lines.push("", `2. ${m.step === "switch" ? "Now" : "Then"} change ${m.changes.length > 1 ? "these records" : "the record"} to:`, ...m.changes.map(row), `   ${m.cloudflareDns ? "Live within seconds." : "Live at once."}`);
