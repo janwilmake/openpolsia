@@ -89,11 +89,12 @@ export const form = (fields: Record<string, string> | [string, string][]) => ({ 
 export const PREVIEW_HOST = (app: string) => `${app}--preview-abcd1234--acme.openpolsia.app`;
 export const WHSEC = "whsec_recipe_test_secret";
 
-/** The company's D1 stub, with daily_cap (the sign-in API's limits) on SQLite in front of it */
+/** The company's D1 stub, with daily_cap (the sign-in API's and the files' limits) and the files'
+ *  rows on SQLite in front of it */
 function capsD1(stub: any) {
   const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(join(ROOT, "migrations", "0013_daily_caps.sql"), "utf8"));
-  const local = (q: string) => /\bdaily_cap\b/.test(q);
+  for (const m of ["0013_daily_caps.sql", "0022_files.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
+  const local = (q: string) => /\b(daily_cap|file_object|file_cleanup)\b/.test(q);
   const stmt = (q: string, args: any[]) => ({
     first: async () => (local(q) ? ((db.prepare(q).get(...args) as any) ?? null) : stub.prepare(q).bind(...args).first()),
     run: async () => (local(q) ? db.prepare(q).run(...args) : stub.prepare(q).bind(...args).run()),
@@ -141,6 +142,7 @@ export async function setup(
   const c = fakeCompany();
   if (o.ai) c.hosts.exports.AppAI = () => ({ run: async (model: string, inputs: any) => o.ai!(model, inputs) });
   if (o.browser) (c.hosts.exports as any).AppBrowser = () => o.browser;
+  if (o.files || o.auth) c.workerEnv.DB = capsD1(c.workerEnv.DB);
   if (o.files) c.workerEnv.FILES = memoryR2();
   if (o.stripe) {
     // Payments as stripe-test.ts tests them; here only what the app gets
@@ -150,7 +152,6 @@ export async function setup(
     s.signature = async (_app: string, _env: string, payload: string) => stripeSignatureHeader(payload, WHSEC, Math.floor(Date.now() / 1000));
   }
   if (o.auth) {
-    c.workerEnv.DB = capsD1(c.workerEnv.DB);
     // The company DO's door for the sign-in API (single-use ids)
     c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
     gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app, tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;

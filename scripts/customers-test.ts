@@ -215,4 +215,21 @@ await test("customers: Forget deletes the person, notes and payments; Stripe and
   assert.deepEqual(await t.rows("SELECT * FROM forgotten"), []);
 });
 
+await test("customers: more payments than one run reads: the next run goes on where it stopped, so no buyer is skipped", async () => {
+  const t = await signedIn();
+  charges = Array.from({ length: 25 }, (_, i) => charge(`ch_m${String(i).padStart(2, "0")}`, { created: now - 3000 + i * 60, billing_details: { email: `buyer${i}@example.com`, name: null } }));
+  fakeStripe((method, path) => {
+    const u = new URL("https://x" + path);
+    let list = charges.filter((c) => c.created >= Number(u.searchParams.get("created[gte]") || 0)).sort((a, b) => b.created - a.created);
+    const after = u.searchParams.get("starting_after");
+    if (after) list = list.slice(list.findIndex((c) => c.id === after) + 1);
+    return { object: "list", data: list.slice(0, 2), has_more: list.length > 2 };
+  });
+  await t.cron("stripe"); // 10 pages of 2
+  assert.equal((await t.rows("SELECT COUNT(*) AS n FROM person"))[0].n, 20);
+  await t.cron("stripe");
+  assert.equal((await t.rows("SELECT COUNT(*) AS n FROM person"))[0].n, 25, "the oldest five too");
+  assert.deepEqual(await t.rows("SELECT key, value FROM customers_meta WHERE key IN ('resume', 'stripe_after') ORDER BY key"), [{ key: "resume", value: "" }, { key: "stripe_after", value: String(now - 3000 + 24 * 60) }]);
+});
+
 done();

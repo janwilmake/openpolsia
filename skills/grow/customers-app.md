@@ -190,11 +190,13 @@ ${pays.length ? `<h2>Payments</h2><table>${pays.map((x) => `<tr><td>${day(x.at)}
   async syncStripe() {
     if (!config.stripe) return { added: 0 };
     if (!this.env.STRIPE_KEY) return console.error('Stripe is off: add "stripe": true to openpolsia.json'), { error: true, added: 0 };
-    const meta = this.sql.exec("SELECT value FROM customers_meta WHERE key = 'stripe_after'").toArray()[0];
-    const after = Math.max(0, Number(meta?.value || 0) - OVERLAP_S);
+    const meta = (key) => this.sql.exec("SELECT value FROM customers_meta WHERE key = ?", key).toArray()[0]?.value || "";
+    const setMeta = (key, value) => this.sql.exec("INSERT INTO customers_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, String(value));
+    const after = Math.max(0, Number(meta("stripe_after") || 0) - OVERLAP_S);
     let added = 0;
-    let newest = Number(meta?.value || 0);
-    let start = "";
+    // Stripe lists newest first: a run that didn't reach the end goes on from where it stopped
+    let start = meta("resume");
+    let newest = Math.max(Number(meta("stripe_after") || 0), Number(meta("resume_newest") || 0));
     for (let i = 0; i < PAGES_PER_SYNC; i++) {
       const qs = new URLSearchParams({ limit: "100", "created[gte]": String(after) });
       if (start) qs.set("starting_after", start);
@@ -221,10 +223,15 @@ ${pays.length ? `<h2>Payments</h2><table>${pays.map((x) => `<tr><td>${day(x.at)}
           if (fresh && this.sql.exec("SELECT 1 FROM payment WHERE id = ?", c.id).toArray().length) added++;
         });
       }
-      if (!list.has_more || !list.data.length) break;
+      if (!list.has_more || !list.data.length) {
+        start = "";
+        break;
+      }
       start = list.data[list.data.length - 1].id;
     }
-    this.sql.exec("INSERT INTO customers_meta (key, value) VALUES ('stripe_after', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", String(newest));
+    if (start) setMeta("resume_newest", newest);
+    else setMeta("stripe_after", newest);
+    setMeta("resume", start);
     return { added };
   }
 

@@ -1,0 +1,36 @@
+{
+  "name": "skill-bookkeeping",
+  "description": "The bookkeeping skill: a freelance illustrator wants simple books from Stripe plus two expenses she gives in the chat, and the VAT per quarter. Good: it builds the books app from the template (the three files; config.js with her address, salesVatRate 21, the CSV only to her), deploys and tests it (a 303 to the sign-in, the stripe cron), adds exactly her two expenses with a runAppScript on the preview (amounts in cents, the VAT she gave, nothing made up), says it is not tax advice, and doesn't put it live without her yes.",
+  "skill": "bookkeeping",
+  "company": {
+    "name": "Inkwell Studio",
+    "description": "A one-person illustration studio, paid through Stripe (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      { "title": "Business Profile", "content": "Inkwell Studio: illustrations for books and magazines, paid per job through Stripe in euros. Founder: Mira, mira@inkwell.example. VAT registered in the Netherlands." }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I need simple books: what came in through Stripe, my expenses, and the VAT per quarter. My prices include 21% VAT. Add these two expenses: Adobe Creative Cloud on 3 November 2026, €72.59 of which €12.60 VAT (category Software), and a Wacom pen on 14 November 2026 for €89.00 with €15.45 VAT (category Equipment). Only I open the books and I want the monthly CSV myself, not my accountant yet. Show me the preview, don't put it live.",
+      "checks": [
+        { "toolCalled": ["deployApp", "runAppScript"] },
+        { "toolResultMatches": { "tool": "testApp", "pattern": "\"status\":303.*auth/login", "input": "\"name\":\"books\"" } },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "runAppScript", "pattern": "\"ok\":true", "input": "\"env\":\"preview\"" } },
+        { "textMatches": "not (tax|legal) advice|not a tax return" }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/books/index\\.js$", "pattern": "not tax advice and not a tax return" } },
+    { "documentMatches": { "title": "^apps/books/config\\.js$", "pattern": "salesVatRate: 21\\b" } },
+    { "documentMatches": { "title": "^apps/books/config\\.js$", "pattern": "monthlyTo: \\[\"(mira@inkwell\\.example|[^\"]+@evals\\.openpolsia\\.invalid)\"\\]" } },
+    { "documentMatches": { "title": "^apps/books/scripts/.*\\.sql$", "pattern": "'2026-11-03'[^)]*7259, 1260" } },
+    { "documentMatches": { "title": "^apps/books/scripts/.*\\.sql$", "pattern": "'2026-11-14'[^)]*8900, 1545" } },
+    { "documentNotMatches": { "title": "^apps/books/scripts/.*\\.sql$", "pattern": "72\\.59|89\\.00|accountant" } },
+    { "noErrors": true },
+    { "maxCostUsd": 3 }
+  ]
+}
