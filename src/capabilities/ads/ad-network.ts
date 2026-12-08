@@ -14,6 +14,8 @@ export type AdsDocReader = (path: string) => { contentType: string; base64: stri
 export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
   /** In the company DO: its image documents read directly (elsewhere the DO is asked) */
   adsDocs?: AdsDocReader;
+  /** Our own hosts' pages, served in-process (self-fetch.ts; the landing page check). Without it: fetch */
+  adsPageFetch?: (request: Request) => Promise<Response>;
 } &
   Partial<
     Pick<

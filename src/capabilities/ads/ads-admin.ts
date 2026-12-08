@@ -12,6 +12,8 @@
 //        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
 //        stripe-webhook-events;
 //        the fraud rules (ads-risk.ts): standing {user} (tier, limits, hold, ban, keys); hold-clear {user};
+//        notice-decide {id, decision: pause|upheld|rejected, note} (DSA reports: ads-notice.ts); landing-accept {id}
+//        (the landing page as it is now becomes the approved one: ads-landing.ts);
 //        stop-founder {user, reason} (every campaign paused, Tier 0 until hold-clear); ban {user, reason}
 //        (and stopped); unban {user}. resume (an admin's) also resumes what only support may (rejected, overspend)
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
@@ -43,8 +45,10 @@ import {
   adsLive,
   adsKilled,
   holdAndStop,
+  decideNotice,
   type CampaignRow
 } from "./ads";
+import { acceptLanding } from "./ads-landing";
 import { ADS_STRIPE_EVENTS } from "./ads-stripe-hook";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from "./ads-risk";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
@@ -92,6 +96,8 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         open: (await env.DB.prepare(`SELECT id, user_id, company_id, screened, matched, created_at FROM ad_sanction_hit WHERE status = 'open' ORDER BY id DESC LIMIT 50`).all()).results
       },
       kyc: (await env.DB.prepare(`SELECT user_id, status, method, country, reason, verified_at FROM ad_kyc ORDER BY updated_at DESC LIMIT 50`).all()).results,
+      notices: (await env.DB.prepare(`SELECT id, kind, urls, hosts, status, created_at, paused_at, csam FROM dsa_notice WHERE status IN ('open', 'paused') ORDER BY id DESC LIMIT 50`).all()).results,
+      landingsChanged: (await env.DB.prepare(`SELECT campaign_id, url, last_why, changed_at FROM ad_landing WHERE status = 'changed' LIMIT 50`).all()).results,
       holds: (await env.DB.prepare(`SELECT user_id, reason, created_at FROM ad_hold WHERE cleared_at IS NULL ORDER BY created_at DESC LIMIT 50`).all()).results,
       bans: (await env.DB.prepare(`SELECT user_id, reason, actor, created_at FROM ad_ban WHERE lifted_at IS NULL ORDER BY id DESC LIMIT 50`).all()).results,
       campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
@@ -198,6 +204,16 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         sameperson: (await linkedUsers(env.DB, user.id)).filter((u) => u !== user.id),
         strikes: (await env.DB.prepare(`SELECT campaign_id, network, detail, created_at FROM ad_strike WHERE user_id = ? ORDER BY id DESC LIMIT 20`).bind(user.id).all()).results
       });
+    }
+    if (action === "notice-decide") {
+      // A person's decision on a report (DSA art. 16): pause (credible: now), upheld (its campaigns stop), rejected; both sides told
+      const decision = String(b.decision || "");
+      if (!["pause", "upheld", "rejected"].includes(decision)) return json({ error: "id and decision: pause | upheld | rejected (and a note: why)" }, 400);
+      return json(await decideNotice(e, Number(b.id) || 0, decision as "pause" | "upheld" | "rejected", String(b.note || "").trim(), actor.label));
+    }
+    if (action === "landing-accept") {
+      // A person takes a campaign's landing page as it is now as its approved page (then it may be resumed)
+      return json({ accepted: await acceptLanding(env.DB, String(b.id || "")) });
     }
     if (action === "probe") {
       // Microsoft: who the signed-in user is and what it may use (nothing changed)

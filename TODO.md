@@ -10,14 +10,14 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 
 | Network | Have | Open |
 |---|---|---|
-| Google | MCC 634-655-5786, client 615-454-2647, adapter | billing on 615-454-2647 (Jan); Basic access (in review); client account per company after that |
-| Meta | system user + ad account act_377489783302502 in the portfolio "Code From Anywhere" (verified, but as W), adapter, live test passed | a new portfolio for the BV (decided 8 Dec): create it, Business Verification with the KvK extract, ad account, system user token, Page, billing (Jan + Claude); 2-tier + credit line later |
-| Snapchat | org, OAuth app and consent, adapter | payment method on the org (Jan); Public Profile allowlist (Ads Manager chat) |
-| Microsoft | account 189418403, developer token, Entra app, adapter ([#270](https://github.com/janwilmake/openpolsia/pull/270)) | the ads login is a Google account, the API needs a Microsoft one: invite karsens' Outlook account as Super Admin (Settings → User management, form filled in) and accept the email (Jan), then Claude retests; advertiser identity verification (Jan); Aggregator role later |
+| Google | MCC 634-655-5786, client 615-454-2647 with billing, adapter; paused live test passed 8 Dec | Basic access (in review); client account per company after that |
+| Meta | system user + ad account act_377489783302502 in the portfolio "Code From Anywhere" (verified, but as W), adapter, live test passed | a new portfolio "Wilmake B.V." for the BV (decided 8 Dec, being set up): Business Verification with the KvK extract, ad account, system user token, Page, billing (Jan + Claude); then swap `META_ADS_ACCOUNT_ID`, `META_ADS_SYSTEM_TOKEN`, `META_ADS_PAGE_ID` and admin `forget-account` for Firmkit's old Meta account (Claude); 2-tier + credit line later |
+| Snapchat | org with a card, OAuth app and consent, adapter; an ad account per company; paused live test passed 8 Dec (campaign and ad squad) | Public Profile allowlist (Ads Manager chat) |
+| Microsoft | account 189418403 (on hold), developer token, Entra app, adapter; API user karsens@outlook.com; paused live test passed 8 Dec | advertiser identity verification (Jan); Aggregator role later |
 | TikTok | Business Center | developer review (waiting); then the Marketing API app and adapter (Claude) |
 
-- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay); Meta Business Verification and the Page (Jan); the BV's VAT number (Jan). In the BV's Stripe (test and live): turn on iDEAL and bank transfers (Settings → Payment methods), then `scripts/opadmin.sh post /admin/api/ads/campaign '{"action":"stripe-webhook-events"}'` (Claude) so the webhook hears bank transfers and fraud warnings.
-- [ ] **By 20 Dec**: approve [ads-terms-draft.md](research/ads-terms-draft.md) and the 30-day notice (Jan); Jan's "Before the first real euro" list in [ads-legal.md](research/ads-legal.md) (KvK activity, W–BV agreement, Stripe Tax on the BV, Snap's written OK to resell); the landing snapshot, the DSA notice form and per-network reports (Claude, PR D part 2; tiers, funding rules, bans and automatic stops are built); `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
+- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay); Meta Business Verification and the Page (Jan); the BV's VAT number (Jan). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
+- [ ] **By 20 Dec**: approve [ads-terms-draft.md](research/ads-terms-draft.md) and the 30-day notice (Jan); Jan's "Before the first real euro" list in [ads-legal.md](research/ads-legal.md) (KvK activity, W–BV agreement, Stripe Tax on the BV, Snap's written OK to resell); `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
 - [ ] **By 31 Dec**: `ADS` open to every paid company, low caps for new companies; TikTok as soon as access comes.
 
 ## Jan

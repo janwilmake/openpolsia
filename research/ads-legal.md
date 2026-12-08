@@ -150,13 +150,13 @@ Code: `src/capabilities/ads/`, `src/mcp/pages/mcp-consent.ts` (`adsApprovalPageH
 - [x] **KYC before the first campaign:** reuse a verified Stripe Connect person, else Stripe Identity; 18+; name match.
 - [x] **Sanctions:** country blocks (billing, IP, identity) and list screening at first campaign, each launch and daily; a possible match pauses and goes to an admin.
 - [x] **Limits that rise with history** (tiers 0–3) on top of `ADS`; **funding rules:** only iDEAL, Wero and bank transfer money without limit; card-funded spend within the exposure cap; no SEPA Direct Debit or prepaid cards.
-- [ ] **Landing snapshot** at approval; a material change while running pauses the campaign.
+- [x] **Landing snapshot** at approval; a material change while running pauses the campaign.
 - [x] **Automatic stops** as listed, and the dispute handler (`charge.dispute.created` on the BV's account).
 - [x] **Suspended-person ban:** extend `ad_suspension` from company and owner (#269) to the person's ID, card fingerprints and email.
 - [x] **Shared accounts only for Firmkit:** done (#269); keep founders off them until each network gives per-company accounts.
 - [x] **Banned list** in `notRestricted`'s message extended; `ageMin` forced to 18 for job, housing and credit ads.
-- [ ] **Notice channel** for ads and hosted pages (a form with DSA art. 16(2)'s fields), with a pause within 24 hours and a decision to both sides.
-- [ ] **Reports:** network cost apart from the fee, per network (Google, Meta); customer or account id on request.
+- [x] **Notice channel** for ads and hosted pages (a form with DSA art. 16(2)'s fields), with a pause within 24 hours and a decision to both sides.
+- [x] **Reports:** network cost apart from the fee, per network (Google, Meta); customer or account id on request.
 
 ## Open risks
 
