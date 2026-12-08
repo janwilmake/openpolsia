@@ -38,6 +38,7 @@ const TESTS = {
   meet: ["meet-test"], // calls in apps: env.MEET (a proxy to RealtimeKit, faked), its webhooks, metering, files, notes, delivery to apps
   mcp: ["mcp-test", "paywall-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test", "social-posts-test", "social-team-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
+  "move-company": ["company-move-test"], // the move tool (mcp-move.ts): an app between two fake companies of one owner (data, KV, files, secrets, crons, the freeze, a failure), the domain kind in domain-sales, the repo kind in repos
   newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, the first slice, batches, caps, breaker
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],

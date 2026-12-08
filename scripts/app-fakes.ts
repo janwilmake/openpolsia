@@ -47,7 +47,9 @@ export function rpcArgument<T>(value: T): T {
  *  statements at once without arguments, columnNames and rowsWritten. */
 export function sqlShim(db: DatabaseSync) {
   return {
-    exec(q: string, ...args: any[]) {
+    exec(q: string, ...given: any[]) {
+      // A BLOB as workerd takes it (an ArrayBuffer), as Node's SQLite takes it
+      const args = given.map((a) => (a instanceof ArrayBuffer ? new Uint8Array(a) : a));
       const trimmed = q.trim();
       const many = !args.length && trimmed.replace(/;\s*$/, "").includes(";");
       if (many) {

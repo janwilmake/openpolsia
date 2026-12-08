@@ -86,7 +86,7 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
+import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER, MOVE_COUNTS_OP, MOVE_EXPORT_OP } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
 import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
 
@@ -216,6 +216,8 @@ export interface AppHostStub {
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
   destroy(incarnation: string): Promise<boolean>;
+  freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }>;
+  unfreeze(): Promise<void>;
 }
 
 /** A request with the spec header added (and any internal header a
@@ -297,6 +299,12 @@ const IDENTITY_SQL = `CREATE TABLE IF NOT EXISTS host_identity (
   mapped_at TEXT
 )`;
 
+/** A move's write freeze (see AppHost.freeze). */
+const FREEZE_SQL = "CREATE TABLE IF NOT EXISTS host_freeze (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL)";
+/** The longest freeze a move may ask for, and how long it waits for the
+ *  requests in progress to end. */
+export const FREEZE_LIMITS = { maxMs: 15 * 60_000, drainMs: 15_000 };
+
 export class AppHost extends DurableObject<Env> {
   private host: HostState;
   private bindings: Env;
@@ -330,6 +338,10 @@ export class AppHost extends DurableObject<Env> {
   private leasing: Promise<string | null> | null = null;
   /** This object's id is in D1 (app_host_object), checked once per instance */
   private mapped = false;
+  /** A move to another company copies this object's data (app-move.ts):
+   *  until then (ms) every request, call and cron gets mode "ro" and alarms
+   *  wait. Kept in host_freeze too, so an eviction doesn't lift it. */
+  private frozenUntil: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -337,6 +349,7 @@ export class AppHost extends DurableObject<Env> {
     this.bindings = env;
     const sql = this.host.storage.sql;
     sql.exec(IDENTITY_SQL);
+    sql.exec(FREEZE_SQL);
     try {
       sql.exec("SELECT mapped_at FROM host_identity LIMIT 1").toArray?.();
     } catch {
@@ -374,6 +387,44 @@ export class AppHost extends DurableObject<Env> {
     try {
       this.host.waitUntil?.(q);
     } catch {}
+  }
+
+  /** Frozen for a move now (frozenUntil, read once from host_freeze). */
+  private frozen(): boolean {
+    if (this.frozenUntil === null) {
+      const row = [...this.host.storage.sql.exec("SELECT until FROM host_freeze WHERE id = 1")][0] as { until: number } | undefined;
+      this.frozenUntil = row ? Number(row.until) || 0 : 0;
+    }
+    return this.frozenUntil > Date.now();
+  }
+
+  /** How the object may write now: read-only while frozen, else modeOf. */
+  private modeFor(spec: HostSpec): "" | "full" | "ro" {
+    return this.frozen() ? "ro" : modeOf(spec);
+  }
+
+  /** A move to another company (app-move.ts) is about to copy this
+   *  object: from now on, for `ms`, it only reads (every request, method
+   *  call and cron gets mode "ro"; alarms wait until after), and this
+   *  waits until the requests in progress ended (at most drainMs; else an
+   *  error, and the move stops). Only for the incarnation asked (an object
+   *  of a newer app of the same name is never frozen). */
+  async freeze(incarnation: string, ms: number): Promise<{ ok: true; waitedMs: number } | { error: string }> {
+    const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as { incarnation: string } | undefined;
+    if (row && row.incarnation !== incarnation) return { error: "This object belongs to another app of the same name." };
+    const until = Date.now() + Math.min(Math.max(Number(ms) || 0, 1000), FREEZE_LIMITS.maxMs);
+    this.host.storage.sql.exec("INSERT OR REPLACE INTO host_freeze (id, until) VALUES (1, ?)", until);
+    this.frozenUntil = until;
+    const start = Date.now();
+    while (this.active > 0 && Date.now() - start < FREEZE_LIMITS.drainMs) await new Promise((r) => setTimeout(r, 25));
+    if (this.active > 0) return { error: `The object is still busy with ${this.active} request${this.active === 1 ? "" : "s"} after ${FREEZE_LIMITS.drainMs / 1000} seconds.` };
+    return { ok: true, waitedMs: Date.now() - start };
+  }
+
+  /** The move is over (or stopped): writes work again. */
+  async unfreeze(): Promise<void> {
+    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.frozenUntil = 0;
   }
 
   /** A visit (from the edge) or a request through env.OBJECTS: the spec is
@@ -420,7 +471,7 @@ export class AppHost extends DurableObject<Env> {
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
       try {
-        out = await facet.__openpolsiaCall(method, args, s.name, modeOf(s));
+        out = await facet.__openpolsiaCall(method, args, s.name, this.modeFor(s));
       } catch (e) {
         out = { error: String((e as Error)?.message || e).slice(0, 3000) };
       }
@@ -478,6 +529,12 @@ export class AppHost extends DurableObject<Env> {
       return;
     }
     const spec = got.spec;
+    // Frozen for a move: the alarm runs after it (on the new company's
+    // object once the app moved: this one is gone then)
+    if (this.frozen()) {
+      await this.host.storage.setAlarm(this.frozenUntil! + 1000);
+      return;
+    }
     // Too many of the company's objects busy: the alarm comes back in a minute
     if (await this.lease(spec)) {
       await this.host.storage.setAlarm(Date.now() + 60_000);
@@ -487,7 +544,7 @@ export class AppHost extends DurableObject<Env> {
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
       if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
-      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, modeOf(spec));
+      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, this.modeFor(spec));
       this.count(spec, usageOfAnswer(out?.usage));
       this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
@@ -532,6 +589,8 @@ export class AppHost extends DurableObject<Env> {
     this.codes.clear();
     this.reportedBytes = -1;
     this.host.storage.sql.exec("DELETE FROM host_identity");
+    this.host.storage.sql.exec("DELETE FROM host_freeze");
+    this.frozenUntil = 0;
   }
 
   /** Who this AppHost is, checked against the spec; registered with the
@@ -660,7 +719,7 @@ export class AppHost extends DurableObject<Env> {
       // An object besides App "main" on the free plan (after a downgrade):
       // kept, read-only
       const op = request.headers.get(OP_HEADER);
-      const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === "counts" || op === "export";
+      const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === MOVE_COUNTS_OP || op === MOVE_EXPORT_OP;
       if (spec.tier !== "paid" && !(spec.cls === MAIN_CLASS && spec.name === MAIN_OBJECT) && !reads) {
         return new Response(JSON.stringify({ error: "This object is read-only on the free plan (Durable Objects besides the app's main one need the trial or subscription)." }), {
           status: 403,
@@ -673,7 +732,7 @@ export class AppHost extends DurableObject<Env> {
       // how it may write now
       const headers = new Headers(request.headers);
       headers.set(OBJECT_HEADER, spec.name);
-      headers.set(OBJECT_MODE_HEADER, modeOf(spec));
+      headers.set(OBJECT_MODE_HEADER, this.modeFor(spec));
       const inner = new Request(request, { headers });
       const call = async () => {
         try {

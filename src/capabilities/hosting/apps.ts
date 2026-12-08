@@ -192,6 +192,7 @@ import {
   validClassName
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
+import { MoveIn, MoveOut, type MovePort } from "./app-move";
 import { activeOwnDomains, appAddress, ownDomainHosts, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import {
   COMPANY_SEO_COLUMNS,
@@ -824,6 +825,9 @@ interface AppRow {
   auth_epoch_preview?: number;
   auth_epoch_production?: number;
 }
+/** An app that is moving to another company right now (app-move.ts). */
+const MOVING_ERROR = (name: string) => `${name} is moving to another company right now: try again in a few minutes (then in the company it moved to).`;
+
 /** An app name that isn't one of the company's: where to find the names. */
 function noApp(name: unknown): string {
   return `No app named ${JSON.stringify(String(name ?? "").slice(0, 40))}. listApps shows the company's apps (the website is "site").`;
@@ -1387,6 +1391,11 @@ export class CompanyApps {
   /** Payment keys of the apps and the AI (stripe-apps.ts) */
   readonly stripe: CompanyStripe;
 
+  /** A move to another company (app-move.ts, mcp-move.ts): this company's
+   *  half when an app leaves, and when one comes in */
+  readonly moveOut: MoveOut;
+  readonly moveIn: MoveIn;
+
   /** What the apps cost this month, and the budget (usage.ts) */
   readonly usage: CompanyUsage;
   /** The founder's wallet above the included amount (wallet.ts) */
@@ -1402,6 +1411,9 @@ export class CompanyApps {
 
   constructor(private o: AppsHostOptions) {
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
+    const port = this.movePort();
+    this.moveOut = new MoveOut(port);
+    this.moveIn = new MoveIn(port);
     this.usage = new CompanyUsage(o.sql);
     // Usage above the included amount at cost + 10% from USAGE_MARKUP_FROM on
     this.usage.markupFrom = usageMarkupStart(o.env);
@@ -2373,6 +2385,7 @@ export class CompanyApps {
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
     }
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     if (input.goLive) {
       const locked = await this.liveLocked();
       if (locked) return { error: locked };
@@ -2812,6 +2825,7 @@ export class CompanyApps {
   /** Put the current preview live, right away (the AI decides; it asks the
    *  founder first for big changes). */
   promote(name: string, slug: string): Record<string, unknown> {
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
     if (a.disabled_at) return { error: `${offLine(a)}, so it can't go live.` };
@@ -2912,6 +2926,7 @@ export class CompanyApps {
   /** Put the live version before the current one back (immediately: it was
    *  live before). The AI (rollbackApp) and the founder (dashboard) use it. */
   rollback(name: string, slug: string): Record<string, unknown> {
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: noApp(name) };
     const cur = this.version(a.production_version);
@@ -2943,6 +2958,7 @@ export class CompanyApps {
    *  domain or live payments are named. */
   async deleteApp(name: string, slug: string, by = "ai"): Promise<Record<string, unknown>> {
     if (name === MAIN_APP) return { error: "The website can't be deleted. Deploy new files to change it." };
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) {
       const t = validAppName(name) ? inTrash(this.sql, "app", name) : undefined;
@@ -3072,8 +3088,12 @@ export class CompanyApps {
       }
     }
     const have = new Set<string>(this.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
-    const cols = Object.keys(row).filter((c) => have.has(c));
-    this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row as any)[c] ?? null));
+    // Moved to another company (the move tool): it comes back turned off,
+    // so it never runs (crons, email) next to the copy there
+    const movedTo = typeof data?.movedTo === "string" ? data.movedTo : null;
+    const back: Record<string, unknown> = movedTo ? { ...row, disabled_at: new Date().toISOString(), disabled_reason: `Moved to ${movedTo}; restored turned off`, disabled_by: "founder" } : { ...row };
+    const cols = Object.keys(back).filter((c) => have.has(c));
+    this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (back as any)[c] ?? null));
     if (trashId) this.sql.exec("DELETE FROM trash WHERE id = ? AND kind = 'app'", trashId);
     // The rest can't undo that, and a failure doesn't fail the restore
     for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
@@ -3088,7 +3108,9 @@ export class CompanyApps {
       restored: `app ${name}`,
       ...(a.production_version ? { liveUrl: this.address(name, slug, "production") } : {}),
       ...(domains.length ? { domains } : {}),
-      note: `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`
+      note: movedTo
+        ? `The copy from before its move to ${movedTo} is back, turned off (the app runs in ${movedTo}): setAppEnabled turns it on. Tell the founder.`
+        : `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`
     };
   }
 
@@ -3187,6 +3209,7 @@ export class CompanyApps {
 
   /** Admin kill switch: a turned-off app answers 503 on both addresses. */
   setDisabled(name: string, disabled: boolean, reason?: string, by: "openpolsia" | "founder" = "openpolsia"): Record<string, unknown> {
+    if (by === "founder" && this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = this.app(name);
     if (!a) return { error: noApp(name) };
     // The founder turns off and on only their own: an app OpenPolsia turned
@@ -3598,6 +3621,62 @@ export class CompanyApps {
     return this.sandboxCode(name, env, v, await this.o.companyId());
   }
 
+  /** A domain's move (mcp-move.ts): which of these apps exist here and
+   *  which environments serve now (a version, not turned off). */
+  moveTargets(names: string[]): Record<string, { preview: boolean; production: boolean; off: boolean } | null> {
+    const out: Record<string, { preview: boolean; production: boolean; off: boolean } | null> = {};
+    for (const name of names.slice(0, 50)) {
+      const a = validAppName(name) ? this.app(name) : undefined;
+      out[name] = a ? { preview: !!a.preview_version, production: !!a.production_version, off: !!a.disabled_at } : null;
+    }
+    return out;
+  }
+
+  /** What a move (app-move.ts) uses of this class. */
+  private movePort(): MovePort {
+    return {
+      sql: this.o.sql,
+      env: this.o.env,
+      companyId: () => this.o.companyId(),
+      authSecret: () => String(this.o.env?.BETTER_AUTH_SECRET || ""),
+      tier: () => this.tier(),
+      app: (name) => this.app(name) as any,
+      version: (id) => this.version(id) as any,
+      classesOf: (v) => this.metaOf(v as unknown as VersionRow).classes,
+      secretsOf: (v) => this.secretsOf(v as unknown as VersionRow),
+      cronsOf: (v) => this.cronsOf(v as unknown as VersionRow).map((c) => c.name),
+      settingsOf: (v) => ({
+        payments: !!this.stripeOf(v as unknown as VersionRow),
+        email: this.emailOf(v as unknown as VersionRow),
+        auth: !!this.authOf(v as unknown as VersionRow)
+      }),
+      specFor: (a, env, v, cls, name) => this.specFor(a as unknown as AppRow, env, v as unknown as VersionRow, cls, name),
+      codeFor: async (a, env, v) => this.sandboxCode(a.name, env, v as unknown as VersionRow, await this.o.companyId()),
+      host: (a, env, companyId, cls, name) => this.host(a as unknown as AppRow, env, companyId, cls, name),
+      maxApps: (tier) => (tier === "paid" ? (pricingV3On(this.o.env as { PRICING_V3_FROM?: string }) ? MAX_APPS_V3 : MAX_APPS_PAID) : MAX_APPS_FREE),
+      freeFacetKey: (name) => this.freeFacetKey(name),
+      objectsFull: (tier) => this.objectsFull(tier),
+      objectLimit: (tier) => APP_OBJECT_LIMITS[tier].objects,
+      takeOut: (a) => this.takeOut(a as unknown as AppRow),
+      removeAppData: (a) => {
+        this.removeAppData(a as unknown as AppRow);
+        this.changed();
+      },
+      afterEnable: (name) => {
+        for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
+          try {
+            step();
+          } catch (e) {
+            console.error("apps: after move", String(e).slice(0, 200));
+          }
+        }
+      },
+      scriptBusy: (name) => [...this.scriptBusy.keys()].some((k) => k.startsWith(name + ":")),
+      filesCleanupPending: async (name) => filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name),
+      mainApp: MAIN_APP
+    };
+  }
+
   // ----- Durable Objects of apps (AppHost, app-host.ts) -----
 
   /** Where an app environment's objects live (the AppHost names). */
@@ -3678,6 +3757,8 @@ export class CompanyApps {
     if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
     const have = [...this.sql.exec("SELECT incarnation FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string } | undefined;
     if (have && have.incarnation === incarnation) return { ok: true };
+    // Its objects are being copied to another company: no new one now
+    if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     if (!(cls === MAIN_CLASS && objName === MAIN_OBJECT)) {
       const tier = await this.tier();
       const limit = APP_OBJECT_LIMITS[tier].objects;
@@ -4435,6 +4516,7 @@ export class CompanyApps {
    *  needs a successful preview run of the same content, and gets a
    *  restore point first (unless withoutUndo). `who`: the chat or task. */
   async runScript(input: { app: string; script: string; env: string; withoutUndo?: boolean; className?: string; objectName?: string }, who: string, slug = ""): Promise<Record<string, unknown>> {
+    if (this.moveOut.isMoving(String(input.app || ""))) return { error: MOVING_ERROR(String(input.app)) };
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = this.app(String(input.app || ""));
@@ -5092,6 +5174,12 @@ export class CompanyApps {
       const app = apps.get(c.app);
       const spec = app?.specs.get(c.name);
       if (!app || !spec) continue;
+      // Moving to another company (its data is frozen): this run is left
+      // out, the new company's schedule goes on from there
+      if (this.moveOut.isMoving(c.app)) {
+        await this.recordLogs(c.app, "production", [{ at: now, level: "warn", text: `cron ${c.name}: skipped, the app is moving to another company`, status: null }]);
+        continue;
+      }
       const key = `${c.app}:production:${c.name}`;
       // Its run of an earlier minute is still waiting for a place: this
       // minute's is left out (they never pile up)

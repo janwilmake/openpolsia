@@ -62,6 +62,7 @@ import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { argsSummary } from "../src/mcp/mcp";
 import { handleDomainsAdmin } from "../src/capabilities/domains/domain-admin";
 import { DOMAINS_TOOL, runDomainsTool } from "../src/mcp/mcp-domains";
+import { runMoveTool } from "../src/mcp/mcp-move";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { TOOL_ROLES } from "../src/platform/members";
 import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
@@ -2580,18 +2581,116 @@ await test("domains tool: auto-renew off is the cancel (any time, not when this 
   assert.equal((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "1" }, "u2"))!.status, 404);
 });
 
-await test("domains tool: move to another company of the founder's: only once nothing of the old company runs on it; never to someone else's; with app, put on it there", async () => {
+/** The company DOs a move asks (mcp-move.ts): which apps serve in each
+ *  company (appsState), and the notes in their chats. */
+function moveDOs(apps: Record<string, Record<string, { preview: boolean; production: boolean; off: boolean }>>, notes: string[] = []) {
+  return {
+    idFromName: (n: string) => n,
+    get: (id: string) => ({
+      moveStep: async (companyId: string, step: string, a: any) => {
+        assert.equal(companyId, id, "each step to its own company");
+        assert.equal(step, "appsState", "a domain's move asks only which apps serve");
+        return Object.fromEntries((a.names as string[]).map((n) => [n, apps[id]?.[n] ?? null]));
+      },
+      mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`)
+    })
+  };
+}
+const LIVE = { preview: true, production: true, off: false };
+
+await test("move kind domain: every address on a bought domain points at the other company's app at once (same Cloudflare hostname: no downtime), with its redirect, history and registration; the app there must serve; mail or \"*\" on it refuse with what to do; dryRun; owner only; recorded in both", async () => {
   resetCf();
   const { db, d1 } = freshDb();
-  const env = envOf(d1);
   db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  const notes: string[] = [];
+  const apps: Record<string, any> = { c1: { site: LIVE }, c3: {} };
+  const env = envOf(d1, { COMPANY_DO: moveDOs(apps, notes) });
   await registered(db, env, "mybakery.com", 200);
-  const busy = await tool({ action: "move", domain: "mybakery.com", company: "side" }, "u1", env);
-  assert.ok(busy.error);
-  assert.ok(busy.body.inUse.some((x: string) => /www\.mybakery\.com \(app site: removeDomain\)/.test(x)));
-  assert.equal(reg(db, "mybakery.com")!.company_id, "c1");
-  // Someone else's company: not found for this founder
-  assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "free" }, "u1", env)).error);
+  const www = () => db.prepare(`SELECT company_id, app_name, cf_id FROM custom_domain WHERE hostname = 'www.mybakery.com'`).get() as any;
+  const before = www();
+  assert.equal(before.company_id, "c1");
+  db.prepare(`UPDATE custom_domain SET status = 'active' WHERE hostname = 'www.mybakery.com'`).run();
+  const cfBefore = cf.calls.length;
+  const move = (a: Record<string, unknown>, user = "u1") => runMoveTool(env, founder(user), { kind: "domain", name: "mybakery.com", from: "acme", to: "side", ...a }).then((r) => ({ error: !!r.isError, body: JSON.parse((r as any).content[0].text) }));
+  // No site in Side: refused, nothing changed
+  const none = await move({});
+  assert.ok(none.error);
+  assert.match(none.body.error, /side has no app "site" for www\.mybakery\.com/);
+  // Side's site only on preview: not live yet
+  apps.c3.site = { preview: true, production: false, off: false };
+  assert.match((await move({})).body.error, /site in side isn't live yet: promoteApp/);
+  apps.c3.site = LIVE;
+  // Someone else's company, and not the owner of it
+  assert.ok((await move({ to: "free" })).error);
+  assert.ok((await move({}, "u2")).error);
+  // Email on it: refused, with each address's own move
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, status, created_at) VALUES ('c1', 'mybakery.com', 'verified', '2026-01-01')`).run();
+  const mail = await move({});
+  assert.ok(mail.error);
+  assert.match(mail.body.error, /Email of acme runs on mybakery\.com/);
+  assert.match(mail.body.error, /move \{kind: "domain", name: "www\.mybakery\.com", from: "acme", to: "side"\}/);
+  db.exec(`DELETE FROM mail_domain`);
+  // "*" on it: refused too
+  db.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('mybakery.com', 'c1', 't', '2026-01-01', '2026-01-01')`).run();
+  assert.match((await move({})).body.error, /"\*\.mybakery\.com" of acme runs on mybakery\.com/);
+  db.exec(`DELETE FROM domain_wildcard`);
+  assert.equal(www().company_id, "c1");
+  // dryRun: what moves, nothing changed, nothing recorded
+  const dry = await move({ dryRun: true });
+  assert.equal(dry.error, false, JSON.stringify(dry.body));
+  assert.equal(dry.body.dryRun, true);
+  assert.ok(dry.body.moves.some((m: string) => /^the registration of mybakery\.com/.test(m)));
+  assert.ok(dry.body.moves.some((m: string) => /^www\.mybakery\.com: site in acme -> site in side$/.test(m)), JSON.stringify(dry.body.moves));
+  assert.equal(www().company_id, "c1");
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE ok = 1`).get() as any).n, 0, "a dry run is not recorded");
+  assert.ok(q(db, `SELECT detail FROM company_audit WHERE ok = 0`).every((r) => /\(failed\)$/.test(r.detail)), "refusals are, as failed");
+  // The move
+  const moved = await move({});
+  assert.equal(moved.error, false, JSON.stringify(moved.body));
+  const after = www();
+  assert.equal(after.company_id, "c3");
+  assert.equal(after.app_name, "site");
+  assert.equal(after.cf_id, before.cf_id, "the same Cloudflare hostname and certificate");
+  assert.ok(!cf.calls.slice(cfBefore).some((c) => c.path.includes("custom_hostnames") && c.method !== "GET"), "nothing made or deleted at Cloudflare");
+  assert.ok(q(db, `SELECT company_id FROM domain_alias WHERE hostname = 'mybakery.com'`).every((r) => r.company_id === "c3"), "the bare domain's redirect too");
+  const row = reg(db, "mybakery.com")!;
+  assert.equal(row.company_id, "c3");
+  assert.equal(row.user_id, "u1");
+  assert.equal(row.payment_method_id, "pm_card", "the owner's card stays");
+  assert.ok(row.connected_at, "still connected (its address moved with it)");
+  assert.ok(q(db, `SELECT last_company_id FROM domain_history WHERE hostname = 'www.mybakery.com'`).every((r) => r.last_company_id === "c3"));
+  const audit = q(db, `SELECT company_id, action, ok, detail FROM company_audit WHERE ok = 1 ORDER BY company_id`);
+  assert.deepEqual(
+    audit.map((a) => [a.company_id, a.action, a.ok]),
+    [
+      ["c1", "move", 1],
+      ["c3", "move", 1]
+    ]
+  );
+  assert.match(audit[0].detail, /domain mybakery\.com: acme -> side/);
+  assert.equal(notes.length, 2);
+  // The same company, and gone from acme now: refused
+  assert.ok((await move({ from: "side" })).error);
+  assert.match((await move({})).body.error, /isn't a domain or an app address of acme/);
+  // One address back, to another app: only that address moves; the registration stays in Side
+  apps.c1.shop = LIVE;
+  const back = await runMoveTool(env, founder(), { kind: "domain", name: "www.mybakery.com", from: "side", to: "acme", app: "shop" });
+  assert.equal(back.isError, false, (back as any).content[0].text);
+  assert.deepEqual({ ...www(), cf_id: undefined }, { company_id: "c1", app_name: "shop", cf_id: undefined });
+  assert.equal(reg(db, "mybakery.com")!.company_id, "c3");
+  // A taken slot: acme's shop has an address already
+  apps.c3.blog = LIVE;
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, created_at, updated_at) VALUES ('blog.example.org', 'c3', 'blog', 'production', 'active', 't', '2026-01-01', '2026-01-01')`).run();
+  const taken = await runMoveTool(env, founder(), { kind: "domain", name: "blog.example.org", from: "side", to: "acme", app: "shop" });
+  assert.match((taken as any).content[0].text, /shop in acme already has the address www\.mybakery\.com/);
+});
+
+await test("move kind domain: a bought domain with nothing on it moves alone; with app it is put on that app there (as after a purchase)", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  const env = envOf(d1, { COMPANY_DO: moveDOs({ c3: { site: LIVE } }) });
+  await registered(db, env, "mybakery.com", 200);
   // Freed (what removeDomain does: the addresses go)
   db.exec(`DELETE FROM custom_domain WHERE company_id = 'c1'; DELETE FROM domain_alias WHERE company_id = 'c1';`);
   const moved = await tool({ action: "move", domain: "mybakery.com", company: "side", app: "site" }, "u1", env);
@@ -2601,8 +2700,9 @@ await test("domains tool: move to another company of the founder's: only once no
   assert.equal(row.user_id, "u1");
   assert.equal(row.payment_method_id, "pm_card", "the owner's card stays");
   assert.ok(row.connected_at, row.connect_error || "put on Side's website");
-  assert.equal(db.prepare(`SELECT company_id FROM custom_domain WHERE hostname = 'www.mybakery.com'`).get()!.company_id, "c3");
-  // The same company: refused
+  assert.equal((db.prepare(`SELECT company_id FROM custom_domain WHERE hostname = 'www.mybakery.com'`).get() as any).company_id, "c3");
+  // Someone else's company: not found for this founder; the same company: refused
+  assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "free" }, "u1", env)).error);
   assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "side" }, "u1", env)).error);
 });
 

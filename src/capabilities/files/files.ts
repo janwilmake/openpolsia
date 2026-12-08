@@ -1037,3 +1037,51 @@ export async function reconcileFileUsage(env: FilesBindings, opts: { companies?:
   }
   return out;
 }
+
+// ---------- A move to another company (app-move.ts, mcp-move.ts) ----------
+
+/** What an app's files (both environments, its R2 buckets too) hold now. */
+export async function appFilesSize(env: FilesBindings, companyId: string, app: string): Promise<{ files: number; bytes: number }> {
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM file_object WHERE key >= ? AND key < ?")
+    .bind(cleanupPrefix(companyId, app), cleanupPrefix(companyId, app).slice(0, -1) + "0")
+    .first<{ n: number; b: number }>();
+  return { files: Number(row?.n) || 0, bytes: Number(row?.b) || 0 };
+}
+
+/** One page of an app's files copied to the same app in another company
+ *  (same paths, type and bytes; the usage row counts for the new company).
+ *  onlyChanged: a later pass copies only what is missing there or newer
+ *  here (written during the copy). The old company's files stay (its trash
+ *  deletes them after 7 days). Bypasses the daily limits: a move is one
+ *  operation of the platform, checked against the quota before it starts. */
+export async function copyAppFilesPage(
+  env: FilesBindings,
+  o: { from: string; to: string; app: string; cursor?: string | null; onlyChanged?: boolean; limit?: number }
+): Promise<{ copied: number; bytes: number; cursor: string | null }> {
+  if (!env.FILES) return { copied: 0, bytes: 0, cursor: null };
+  const fromPrefix = cleanupPrefix(o.from, o.app);
+  const toPrefix = cleanupPrefix(o.to, o.app);
+  const list = await env.FILES.list({ prefix: fromPrefix, limit: Math.min(o.limit || 100, 500), ...(o.cursor ? { cursor: o.cursor } : {}) });
+  let copied = 0;
+  let bytes = 0;
+  for (const head of list.objects) {
+    const key = toPrefix + head.key.slice(fromPrefix.length);
+    if (o.onlyChanged) {
+      const there = await env.FILES.head(key);
+      // Copied already, or written there since (never overwritten by an older one)
+      if (there && there.uploaded.getTime() >= head.uploaded.getTime()) continue;
+    }
+    const obj = await env.FILES.get(head.key);
+    if (!obj) continue;
+    await env.FILES.put(key, obj.body, { httpMetadata: obj.httpMetadata });
+    await env.DB.prepare(
+      `INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET company_id = excluded.company_id, size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at`
+    )
+      .bind(key, o.to, obj.size, newVer(), new Date().toISOString())
+      .run();
+    copied++;
+    bytes += obj.size;
+  }
+  return { copied, bytes, cursor: list.truncated ? list.cursor : null };
+}

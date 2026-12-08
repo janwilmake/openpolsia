@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { TRASH_SQL } from "../src/platform/trash";
@@ -550,6 +550,90 @@ await test("importRepo holds the repo's lock: a commit at the same time waits fo
   assert.ok(!isErr(imp), JSON.stringify(imp));
   // The commit ran after the import and refused to undo it
   assert.ok(isErr(commit) && /restoreFromRepo/.test(commit.error), JSON.stringify(commit));
+});
+
+// ---------- The move tool's repo kind (mcp-move.ts: repoMoveSource, copyRepoFrom, repoMoveDone) ----------
+
+await test("move: a repo goes to another company with every branch and tag and its public flag, checked ref by ref; the old one to the trash, its read token revoked", async () => {
+  const a = company();
+  const b = company();
+  assert.ok(!isErr(await importRepo(a.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  a.sql.exec("UPDATE repo SET public = 1 WHERE name = 'shop'");
+  const src = await repoMoveSource(a.ctx, "shop");
+  assert.ok(!isErr(src), JSON.stringify(src));
+  assert.equal(src.public, true);
+  assert.equal(src.empty, false);
+  const copied = await copyRepoFrom(b.ctx, src);
+  assert.ok(!isErr(copied), JSON.stringify(copied));
+  assert.deepEqual([copied.branches, copied.tags, copied.commits], [2, 2, 5]);
+  const from = artDir(a.companyId, "shop");
+  const to = artDir(b.companyId, "shop");
+  const refs = (dir: string) => out(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+  assert.equal(refs(to), refs(from), "every ref at the same commit");
+  assert.equal(out(to, ["rev-list", "--all", "--count"]), out(from, ["rev-list", "--all", "--count"]));
+  assert.equal(rowOf(b.sql, "shop").public, 1, "public stays public");
+  assert.equal(rowOf(b.sql, "shop").folder, "repos/shop");
+  assert.equal(Object.keys(copied.refs).length, 4);
+  const done = await repoMoveDone(a.ctx, { name: src.name, tokenId: src.tokenId, artifactName: src.artifactName, trash: true, refs: copied.refs, remote: src.remote, secret: src.secret });
+  assert.ok(!isErr(done) && done.trashId, JSON.stringify(done));
+  assert.equal(rowOf(a.sql, "shop"), undefined, "out of the old company");
+  assert.ok([...a.sql.exec("SELECT 1 FROM trash WHERE kind = 'repo' AND name = 'shop'")].length, "into its trash");
+  assert.ok(ART.repos.has(`${a.companyId}--shop`), "its history is kept until the trash is purged");
+  assert.ok(ART.repos.get(`${a.companyId}--shop`)!.tokens.every((t) => t.state !== "active"), "the move's read token is revoked");
+});
+
+await test("move: a repo with the same name there is refused (never renamed); a push that fails leaves nothing there and the old repo as it was", async () => {
+  const a = company();
+  const b = company();
+  assert.ok(!isErr(await importRepo(a.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  assert.ok(!isErr(await importRepo(b.ctx, { name: "shop", url: "https://git.example.com/acme/old" })));
+  const src = await repoMoveSource(a.ctx, "shop");
+  assert.ok(!isErr(src));
+  const clash = await copyRepoFrom(b.ctx, src);
+  assert.ok(isErr(clash));
+  const c = company();
+  refuseReceive = true;
+  try {
+    assert.ok(isErr(await copyRepoFrom(c.ctx, src)));
+  } finally {
+    refuseReceive = false;
+  }
+  assert.equal(rowOf(c.sql, "shop"), undefined);
+  assert.ok(!ART.repos.has(`${c.companyId}--shop`));
+  assert.ok(!isErr(await repoMoveDone(a.ctx, { name: src.name, tokenId: src.tokenId, artifactName: src.artifactName, trash: false })));
+  assert.ok(rowOf(a.sql, "shop"), "the old repo stays");
+  assert.match((await repoMoveSource(a.ctx, "nope") as any).error, /No repo named "nope"/);
+});
+
+await test("move: a push to the original during the copy: the original isn't put in the trash (the move takes its copy back), the read token is revoked", async () => {
+  const a = company();
+  const b = company();
+  assert.ok(!isErr(await importRepo(a.ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  const src = await repoMoveSource(a.ctx, "shop");
+  assert.ok(!isErr(src));
+  const copied = await copyRepoFrom(b.ctx, src);
+  assert.ok(!isErr(copied));
+  // A push lands meanwhile
+  const dir = artDir(a.companyId, "shop");
+  git(dir, ["update-ref", "refs/heads/late", out(dir, ["rev-parse", "refs/heads/main"])]);
+  const done = await repoMoveDone(a.ctx, { name: src.name, tokenId: src.tokenId, artifactName: src.artifactName, trash: true, refs: copied.refs, remote: src.remote, secret: src.secret });
+  assert.ok(isErr(done) && (done as any).changed, JSON.stringify(done));
+  assert.ok(rowOf(a.sql, "shop"), "the original stays");
+  assert.ok(ART.repos.get(`${a.companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
+  assert.ok(!isErr(await dropRepoCopy(b.ctx, "shop")));
+  assert.equal(rowOf(b.sql, "shop"), undefined);
+  assert.ok(!ART.repos.has(`${b.companyId}--shop`), "the copy's storage goes");
+});
+
+await test("move: an empty repo moves as an empty repo", async () => {
+  const a = company();
+  const b = company();
+  assert.ok(!isErr(await createRepo(a.ctx, { name: "blank" })));
+  const src = await repoMoveSource(a.ctx, "blank");
+  assert.ok(!isErr(src) && src.empty, JSON.stringify(src));
+  const copied = await copyRepoFrom(b.ctx, src);
+  assert.ok(!isErr(copied), JSON.stringify(copied));
+  assert.ok(rowOf(b.sql, "blank"));
 });
 
 globalThis.fetch = realFetch;

@@ -9,9 +9,10 @@
 //   (the page's "Add a card for renewals"; never a card saved for something
 //   else) and time for the charge (RENEW_DAYS before the end; later, the
 //   renewal is paid by hand on the page, which turns it on).
-// - moveDomain: to another company of the same owner (the card and the
-//   registrant stay: they are the owner's). Only once no app address or
-//   email of the old company runs on it.
+// - planDomainMove / applyDomainMove: to another company of the same owner
+//   (the move tool, mcp-move.ts; the card and the registrant stay: they
+//   are the owner's), with the addresses on it, no downtime. Not while the
+//   old company's email or "*" runs on it.
 // Owner only: the caller must own the company the domain is in (and the
 // target company).
 import type { Env } from "../../platform/types";
@@ -140,45 +141,263 @@ export async function setDomainAutoRenew(env: Env, row: RegRow, on: boolean, ori
   };
 }
 
-/** What of the company still runs on the domain: app addresses, the bare
- *  domain, "*", email. */
-async function usesIn(db: D1Database, companyId: string, domain: string): Promise<string[]> {
-  const like = "%." + domain;
-  const list = async (sql: string, f: (r: any) => string) => ((await db.prepare(sql).bind(companyId, domain, like).all<any>().catch(() => null))?.results || []).map(f);
-  return [
-    ...(await list(`SELECT hostname, app_name FROM custom_domain WHERE company_id = ?1 AND (hostname = ?2 OR hostname LIKE ?3)`, (r) => `${r.hostname} (app ${r.app_name || MAIN_APP}: removeDomain)`)),
-    ...(await list(`SELECT hostname FROM domain_alias WHERE company_id = ?1 AND (hostname = ?2 OR hostname LIKE ?3)`, (r) => `${r.hostname} (bare domain: removeDomain)`)),
-    ...(await list(`SELECT zone FROM domain_wildcard WHERE company_id = ?1 AND (zone = ?2 OR zone LIKE ?3)`, (r) => `*.${r.zone} (removeDomain)`)),
-    ...(await list(`SELECT domain FROM mail_domain WHERE company_id = ?1 AND (domain = ?2 OR domain LIKE ?3) AND status != 'failed'`, (r) => `email on ${r.domain} (removeMailDomain)`))
-  ];
+// ---------- Moving a domain to another company (the move tool, mcp-move.ts) ----------
+//
+// Our own routing rows are pointed at the other company: the address keeps
+// its Cloudflare hostname, certificate and DNS (nothing is deleted and made
+// again), and the worker reads custom_domain on every request, so it serves
+// the new company's app from the next request on. That is why the app it
+// goes to must serve already (a live version for a live address): no
+// downtime. A domain bought here moves with every address on it; a mail
+// domain or a "*" on it stops that (they are per company), with what to do
+// instead.
+
+/** One address (custom_domain) that moves, and the app it goes to. */
+export interface HostnameMove {
+  hostname: string;
+  env: "production" | "preview";
+  fromApp: string;
+  toApp: string;
+  live: boolean;
 }
 
-/** The domain to another company of the same owner; with app, put on that
- *  app there (as after a purchase: www and the bare domain). */
-export async function moveDomain(env: Env, o: { userId: string; row: RegRow; to: { id: string; slug: string; owner_id: string }; app?: string | null }, now = Date.now()): Promise<ManageResult> {
-  const { row, to } = o;
-  if (row.state !== "registered") return { ok: false, error: `${row.domain} isn't registered yet (${row.state}).` };
-  if (to.owner_id !== o.userId) return { ok: false, error: "Only to a company the founder owns. Handing a company (with its domains) to someone else: members invite with role owner." };
-  if (to.id === row.company_id) return { ok: false, error: `${row.domain} is in that company already.` };
-  // The card and the registrant are the domain's payer's: the same person only
-  if (row.user_id !== o.userId) return { ok: false, error: "This domain's renewals are paid by someone else: it can't move between companies here." };
+export interface DomainMovePlan {
+  name: string;
+  hostnames: HostnameMove[];
+  /** Bare domains that redirect to a moving address (domain_alias) */
+  aliases: string[];
+  /** The registration (bought or moved here), when the name is one */
+  registration: RegRow | null;
+  /** What stays in the old company, said to the founder */
+  stays: string[];
+}
+
+/** A host name as typed: lower case, no scheme, path or final dot (www
+ *  stays: www.example.com and example.com are different addresses). */
+export function moveHostname(raw: unknown): string {
+  return String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .split(/[/?#]/)[0]
+    .replace(/\.$/, "");
+}
+
+const HOSTNAME_RE = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+
+/** What moving `name` from one company to the other would do, or why it
+ *  can't. targetApps: the target company's apps (which environments serve);
+ *  "pending" for an app that will serve by the switch (an app moving with
+ *  its domains). */
+export async function planDomainMove(
+  db: D1Database,
+  o: {
+    userId: string;
+    from: { id: string; slug: string };
+    to: { id: string; slug: string };
+    name: string;
+    app?: string | null;
+    targetApps: (names: string[]) => Promise<Record<string, { preview: boolean; production: boolean; off: boolean } | "pending" | null>>;
+    /** Only the addresses of this app (an app's move withDomains) */
+    ofApp?: string;
+  }
+): Promise<DomainMovePlan | { error: string }> {
+  const name = moveHostname(o.name);
+  if (!HOSTNAME_RE.test(name)) return { error: `"${String(o.name).slice(0, 80)}" isn't a domain or address (e.g. example.com or app.example.com).` };
   const app = o.app ? String(o.app).trim().toLowerCase() : null;
-  if (app !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)) return { ok: false, error: "Unknown app name." };
-  const uses = await usesIn(env.DB, row.company_id, row.domain);
-  if (uses.length) return { ok: false, error: `${row.domain} is still in use by its company: ${uses.join("; ")}. Remove those there first (switchCompany to it), then move it.`, inUse: uses };
-  const moved = await env.DB.prepare(
-    `UPDATE domain_registration SET company_id = ?1, app_name = ?2, connected_at = NULL, connect_error = NULL, updated_at = ?3 WHERE id = ?4 AND company_id = ?5 AND state = 'registered' RETURNING *`
-  )
-    .bind(to.id, app || MAIN_APP, nowIso(now), row.id, row.company_id)
-    .first<RegRow>();
-  if (!moved) return { ok: false, error: "It changed meanwhile: try again." };
-  let connected: { ok: true } | { ok: false; error: string } | null = null;
-  if (app && !moved.sandbox) connected = await connectBought(env, moved);
-  return {
-    ok: true,
-    domain: row.domain,
-    from: row.company_id,
-    to: to.slug,
-    ...(connected ? (connected.ok ? { app: `being put on ${app}: live within minutes (checkDomain)` } : { appNotConnected: connected.error }) : { app: "none: setupDomain in that company connects it (or move again with app)" })
-  };
+  if (app !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)) return { error: "Unknown app name." };
+  const all = async <T>(sql: string, ...args: unknown[]) => ((await db.prepare(sql).bind(...args).all<T>()).results || []) as T[];
+  const stays: string[] = [];
+  let rows: { hostname: string; app_name: string | null; env: string | null; status: string | null; move: string | null }[] = [];
+  let registration: RegRow | null = null;
+
+  if (o.ofApp) {
+    rows = await all(`SELECT hostname, app_name, env, status, move FROM custom_domain WHERE company_id = ? AND app_name = ? ORDER BY hostname`, o.from.id, o.ofApp);
+  } else {
+    registration =
+      (await db
+        .prepare(`SELECT * FROM domain_registration WHERE domain = ? AND company_id = ? AND state IN ('paid', 'registering', 'registered') LIMIT 1`)
+        .bind(name, o.from.id)
+        .first<RegRow>()) || null;
+    if (registration) {
+      if (registration.state !== "registered") return { error: `${name} isn't registered yet (${registration.state}): move it once it is.` };
+      // The card and the registrant are the payer's: the same person only
+      if (registration.user_id !== o.userId) return { error: `${name}'s renewals are paid by someone else: it can't move between companies here.` };
+      const like = "%." + name;
+      const mail = await all<{ domain: string }>(`SELECT domain FROM mail_domain WHERE company_id = ? AND (domain = ? OR domain LIKE ?) AND status != 'failed'`, o.from.id, name, like);
+      rows = await all(`SELECT hostname, app_name, env, status, move FROM custom_domain WHERE company_id = ? AND (hostname = ? OR hostname LIKE ?) ORDER BY hostname`, o.from.id, name, like);
+      const byAddress = rows.map((r) => `move {kind: "domain", name: "${r.hostname}", from: "${o.from.slug}", to: "${o.to.slug}"}`);
+      if (mail.length) {
+        return {
+          error:
+            `Email of ${o.from.slug} runs on ${mail.map((m) => m.domain).join(", ")}: the company's email moves with its own setup, so ${name} can't move while it is there. ` +
+            (rows.length ? `Keep the registration in ${o.from.slug} and move only its addresses (no downtime): ${byAddress.join("; ")}. ` : "") +
+            `Or remove the email in ${o.from.slug} first (removeMailDomain), move ${name}, then setupMailDomain in ${o.to.slug}.`
+        };
+      }
+      const wild = await all<{ zone: string }>(`SELECT zone FROM domain_wildcard WHERE company_id = ? AND (zone = ? OR zone LIKE ?)`, o.from.id, name, like);
+      if (wild.length) {
+        return {
+          error:
+            `"*.${wild[0].zone}" of ${o.from.slug} runs on ${name} (every app address under it): "*" belongs to one company, so ${name} can't move with it. ` +
+            (rows.length ? `Move single addresses instead: ${byAddress.join("; ")}. ` : "") +
+            `Or remove *.${wild[0].zone} in ${o.from.slug} first (removeDomain), move ${name}, and add "*" again in ${o.to.slug}.`
+        };
+      }
+    } else {
+      const row = await db.prepare(`SELECT hostname, app_name, env, status, move FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(name, o.from.id).first<(typeof rows)[number]>();
+      if (row) rows = [row];
+      else {
+        // A bare domain that redirects to an address: that address moves (with it)
+        const alias = await db.prepare(`SELECT primary_hostname FROM domain_alias WHERE hostname = ? AND company_id = ?`).bind(name, o.from.id).first<{ primary_hostname: string }>();
+        const primary = alias
+          ? await db.prepare(`SELECT hostname, app_name, env, status, move FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(alias.primary_hostname, o.from.id).first<(typeof rows)[number]>()
+          : null;
+        if (primary) {
+          rows = [primary];
+          stays.push(`${name} redirects to ${primary.hostname}: both move together.`);
+        }
+      }
+      if (!rows.length) {
+        const there = await db.prepare(`SELECT 1 AS x FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(name, o.to.id).first();
+        if (there) return { error: `${name} is in ${o.to.slug} already.` };
+        return { error: `${name} isn't a domain or an app address of ${o.from.slug} (domains list shows the domains bought here; listApps each app's address).` };
+      }
+      const mail = await db.prepare(`SELECT domain FROM mail_domain WHERE company_id = ? AND domain = ? AND status != 'failed'`).bind(o.from.id, name).first<{ domain: string }>();
+      if (mail) stays.push(`Email on ${name} stays with ${o.from.slug} (its own records; only the web address moves).`);
+    }
+  }
+  for (const r of rows) if (r.move && r.move !== "done") return { error: `${r.hostname} is in the middle of a move to another app (setupDomain): move it once that is done.` };
+
+  const hostnames: HostnameMove[] = rows.map((r) => ({
+    hostname: r.hostname,
+    env: r.env === "preview" ? "preview" : "production",
+    fromApp: r.app_name || MAIN_APP,
+    toApp: app || r.app_name || MAIN_APP,
+    live: r.status === "active"
+  }));
+  // One address per app and environment (custom_domain_app)
+  const slots = new Map<string, string>();
+  for (const h of hostnames) {
+    const key = `${h.toApp}:${h.env}`;
+    if (slots.has(key)) {
+      return {
+        error: `${slots.get(key)} and ${h.hostname} would both go to ${h.toApp}${h.env === "preview" ? " (preview)" : ""}, and an app has one address per environment. Move them one at a time, each with its own app.`
+      };
+    }
+    slots.set(key, h.hostname);
+  }
+  if (hostnames.length) {
+    const taken = await all<{ hostname: string; app_name: string; env: string }>(
+      `SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND app_name IN (${[...new Set(hostnames.map((h) => h.toApp))].map(() => "?").join(", ")})`,
+      o.to.id,
+      ...new Set(hostnames.map((h) => h.toApp))
+    );
+    for (const h of hostnames) {
+      const t = taken.find((x) => x.app_name === h.toApp && (x.env || "production") === h.env);
+      if (t) return { error: `${h.toApp}${h.env === "preview" ? " (preview)" : ""} in ${o.to.slug} already has the address ${t.hostname}. Remove it there first (removeDomain), or move ${h.hostname} to another app with app.` };
+    }
+    const apps = await o.targetApps([...new Set(hostnames.map((h) => h.toApp))]);
+    for (const h of hostnames) {
+      const t = apps[h.toApp];
+      if (t === "pending") continue;
+      if (!t) {
+        return {
+          error:
+            `${o.to.slug} has no app "${h.toApp}" for ${h.hostname}. ` +
+            (app ? "Pick an app that exists there (listApps), " : `Give app (an app of ${o.to.slug} that serves), `) +
+            `or deploy it there first${h.env === "production" ? " and put it live (deployApp, then promoteApp)" : " (deployApp)"}: the address moves only to an app that serves, so it never shows an empty page.`
+        };
+      }
+      if (t.off) return { error: `${h.toApp} in ${o.to.slug} is turned off: turn it on there first (setAppEnabled), then move ${h.hostname}.` };
+      if (h.env === "production" ? !t.production : !t.preview) {
+        return {
+          error: `${h.toApp} in ${o.to.slug} isn't ${h.env === "production" ? "live" : "deployed"} yet: ${h.env === "production" ? `promoteApp {name: "${h.toApp}"} there first` : `deployApp {name: "${h.toApp}"} there first`}, so ${h.hostname} never shows an empty page.`
+        };
+      }
+    }
+  }
+  const aliases = hostnames.length
+    ? (
+        await all<{ hostname: string }>(
+          `SELECT hostname FROM domain_alias WHERE company_id = ? AND primary_hostname IN (${hostnames.map(() => "?").join(", ")})`,
+          o.from.id,
+          ...hostnames.map((h) => h.hostname)
+        )
+      ).map((a) => a.hostname)
+    : [];
+  return { name, hostnames, aliases, registration, stays };
+}
+
+/** The same addresses back where they were (a move that couldn't finish). */
+export function reverseDomainMove(plan: DomainMovePlan): DomainMovePlan {
+  return { ...plan, hostnames: plan.hostnames.map((h) => ({ ...h, fromApp: h.toApp, toApp: h.fromApp })), registration: null };
+}
+
+/** The plan carried out: every routing row (address, bare-domain
+ *  redirect, history, registration) points at the new company in one D1
+ *  batch, checked; put back when one of them changed meanwhile. With
+ *  connectApp and nothing on the domain: put on that app there, as after a
+ *  purchase. */
+export async function applyDomainMove(
+  env: Env,
+  plan: DomainMovePlan,
+  from: { id: string },
+  to: { id: string },
+  connectApp?: string | null,
+  now = Date.now()
+): Promise<{ ok: true; connected?: string; connectError?: string } | { ok: false; error: string }> {
+  const db = env.DB;
+  const at = nowIso(now);
+  const forward: D1PreparedStatement[] = [];
+  const back: D1PreparedStatement[] = [];
+  for (const h of plan.hostnames) {
+    forward.push(db.prepare(`UPDATE custom_domain SET company_id = ?, app_name = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(to.id, h.toApp, at, h.hostname, from.id));
+    back.push(db.prepare(`UPDATE custom_domain SET company_id = ?, app_name = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(from.id, h.fromApp, at, h.hostname, to.id));
+  }
+  for (const a of plan.aliases) {
+    forward.push(db.prepare(`UPDATE domain_alias SET company_id = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(to.id, at, a, from.id));
+    back.push(db.prepare(`UPDATE domain_alias SET company_id = ?, updated_at = ? WHERE hostname = ? AND company_id = ?`).bind(from.id, at, a, to.id));
+  }
+  const reg = plan.registration;
+  const regApp = plan.hostnames[0]?.toApp || (connectApp ? String(connectApp).trim().toLowerCase() : MAIN_APP);
+  if (reg) {
+    // With its addresses it stays connected; alone, setupDomain (or app) connects it there
+    forward.push(
+      plan.hostnames.length
+        ? db.prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, updated_at = ? WHERE id = ? AND company_id = ? AND state = 'registered'`).bind(to.id, regApp, at, reg.id, from.id)
+        : db
+            .prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, connected_at = NULL, connect_error = NULL, updated_at = ? WHERE id = ? AND company_id = ? AND state = 'registered'`)
+            .bind(to.id, regApp, at, reg.id, from.id)
+    );
+    back.push(
+      db
+        .prepare(`UPDATE domain_registration SET company_id = ?, app_name = ?, connected_at = ?, connect_error = ?, updated_at = ? WHERE id = ? AND company_id = ?`)
+        .bind(from.id, reg.app_name, reg.connected_at ?? null, reg.connect_error ?? null, at, reg.id, to.id)
+    );
+  }
+  if (!forward.length) return { ok: false, error: "Nothing to move." };
+  const results = await db.batch(forward);
+  if (results.some((r) => (r.meta?.changes ?? 1) !== 1)) {
+    await db.batch(back).catch((e) => console.log("domain move put back failed", String(e).slice(0, 200)));
+    return { ok: false, error: "It changed meanwhile (an address was removed or moved): nothing moved. Try again." };
+  }
+  // Where each address was last connected: the new company (no TXT proof
+  // asked when it comes back to it later)
+  const names = [...plan.hostnames.map((h) => h.hostname), ...plan.aliases];
+  if (names.length) {
+    await db
+      .prepare(`UPDATE domain_history SET last_company_id = ? WHERE hostname IN (${names.map(() => "?").join(", ")})`)
+      .bind(to.id, ...names)
+      .run()
+      .catch((e) => console.log("domain history not updated", String(e).slice(0, 200)));
+  }
+  if (reg && !plan.hostnames.length && connectApp && !reg.sandbox) {
+    const moved = await db.prepare(`SELECT * FROM domain_registration WHERE id = ?`).bind(reg.id).first<RegRow>();
+    if (moved) {
+      const c = await connectBought(env, moved);
+      return c.ok ? { ok: true, connected: regApp } : { ok: true, connectError: c.error };
+    }
+  }
+  return { ok: true };
 }

@@ -190,7 +190,7 @@ export function sourceUrl(raw: string): string | { error: string } {
  *  the pack may use offset deltas (the receiving server's ofs-delta
  *  capability; Artifacts has it). A redirect (a renamed GitHub repo) is
  *  followed once, to another public https address. */
-export async function remoteSource(base: string, opts: { fetch: typeof fetch; ofsDelta: boolean }): Promise<ImportSource> {
+export async function remoteSource(base: string, opts: { fetch: typeof fetch; ofsDelta: boolean; refsOnly?: boolean }): Promise<ImportSource> {
   const headers = { "User-Agent": "git/2.47.0 (firmkit-import)" };
   const signal = AbortSignal.timeout(IMPORT_LIMITS.timeoutMs);
   let res: Response;
@@ -253,6 +253,8 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
       .catch(() => {});
   }
   const wanted = checkRefs(refs);
+  // Only what it points at now (a move's last check): no pack
+  if (opts.refsOnly) return { refs: wanted, head, pack: new ReadableStream<Uint8Array>({ start: (c) => c.close() }) };
 
   // One request: every ref's object, no haves, done
   const want = [...new Set(wanted.map((r) => r.sha))];

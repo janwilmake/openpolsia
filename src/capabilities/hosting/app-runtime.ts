@@ -28,7 +28,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r14";
+export const RUNTIME_VERSION = "r15";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -510,6 +510,257 @@ async function __scriptOp(ctx, env, op, request) {
     try { __push("error", "Script failed (rolled back): " + text.slice(0, 1500)); } catch (x) {}
   }
   return json(out);
+}
+`;
+
+/** Internal operations of a move to another company (OP_HEADER values; see
+ *  app-move.ts): "export" reads one page of an object's data (reads only,
+ *  so it also works while the object is frozen read-only), "import" writes
+ *  one page into the new object, "counts" says what the object holds (the
+ *  check after the copy). */
+export const MOVE_EXPORT_OP = "export";
+export const MOVE_IMPORT_OP = "import";
+export const MOVE_COUNTS_OP = "counts";
+
+/**
+ * A move's copy of one object (class App or any other Durable Object class,
+ * also a KV namespace's), in pages:
+ *
+ * - export, no cursor: the schema (user objects of sqlite_master, as for
+ *   restore points; restore points themselves stay behind), each table's
+ *   stored columns, rows and bytes, sqlite_sequence, and the first cursor.
+ *   Then the rows, table by table (by rowid, or by OFFSET for a WITHOUT
+ *   ROWID table: the object is frozen, nothing changes in between), then
+ *   the key-value API's keys (storage.list), each value in a tagged form
+ *   that keeps what structured clone keeps (Date, Map, Set, bytes, BigInt,
+ *   undefined). A value that can't be kept that way (a class instance, a
+ *   cycle) or a virtual table (full-text search) refuses the move:
+ *   "NO_MOVE: ...". BLOBs as base64.
+ * - import "begin": the new object is emptied (what its constructor made
+ *   on start: tables, keys); "tables": the source's tables made; "rows":
+ *   one page inserted in one transaction (rowid kept); "kv": keys put;
+ *   "finish": indexes, views and triggers made (after the rows, so no
+ *   trigger fires for them), sqlite_sequence set, and the counts.
+ * - counts: each table's rows and bytes, and the number of keys.
+ * Writes use the unguarded storage (__rawCtx), as app scripts do.
+ */
+const MOVE_OPS_JS = `const __MOVE_ROWS = 500;
+function __b64e(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
+function __b64d(s) { const b = atob(String(s)); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function __cellOut(v) { return v instanceof ArrayBuffer ? { $b: __b64e(v) } : ArrayBuffer.isView(v) ? { $b: __b64e(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) } : v; }
+function __cellIn(v) { return v && typeof v === "object" && typeof v.$b === "string" ? __b64d(v.$b).buffer : v; }
+function __encVal(v, key, seen) {
+  if (v === null || typeof v === "boolean" || typeof v === "string") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? v : { $n: String(v) };
+  if (v === undefined) return { $u: 1 };
+  if (typeof v === "bigint") return { $i: v.toString() };
+  if (typeof v !== "object") throw new Error("NO_MOVE: the key " + JSON.stringify(key).slice(0, 80) + " holds a " + typeof v + ", which can't be copied.");
+  if (seen.has(v)) throw new Error("NO_MOVE: the key " + JSON.stringify(key).slice(0, 80) + " holds a value that refers to itself, which can't be copied.");
+  seen.add(v);
+  try {
+    if (v instanceof Date) return { $d: v.getTime() };
+    if (v instanceof ArrayBuffer) return { $b: __b64e(v) };
+    if (ArrayBuffer.isView(v)) return { $t: v.constructor.name, $b: __b64e(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) };
+    if (v instanceof RegExp) return { $r: [v.source, v.flags] };
+    if (Array.isArray(v)) return v.map((x) => __encVal(x, key, seen));
+    if (v instanceof Map) return { $m: [...v].map(([k, x]) => [__encVal(k, key, seen), __encVal(x, key, seen)]) };
+    if (v instanceof Set) return { $s: [...v].map((x) => __encVal(x, key, seen)) };
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) throw new Error("NO_MOVE: the key " + JSON.stringify(key).slice(0, 80) + " holds a " + ((v.constructor && v.constructor.name) || "class instance") + ", which can't be copied.");
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = __encVal(v[k], key, seen);
+    return { $o: o };
+  } finally { seen.delete(v); }
+}
+function __decVal(v) {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map(__decVal);
+  if ("$o" in v) { const o = {}; for (const k of Object.keys(v.$o)) o[k] = __decVal(v.$o[k]); return o; }
+  if ("$n" in v) return Number(v.$n);
+  if ("$u" in v) return undefined;
+  if ("$i" in v) return BigInt(v.$i);
+  if ("$d" in v) return new Date(v.$d);
+  if ("$t" in v) { const C = globalThis[v.$t]; const b = __b64d(v.$b).buffer; return typeof C === "function" && C !== DataView ? new C(b) : new DataView(b); }
+  if ("$b" in v) return __b64d(v.$b).buffer;
+  if ("$r" in v) return new RegExp(v.$r[0], v.$r[1]);
+  if ("$m" in v) return new Map(v.$m.map(([k, x]) => [__decVal(k), __decVal(x)]));
+  if ("$s" in v) return new Set(v.$s.map(__decVal));
+  return v;
+}
+function __hasRowid(o) { return !/\\bWITHOUT\\s+ROWID\\b/i.test(String(o.sql || "")); }
+/** Tables with the ones they refer to (foreign keys) first. */
+function __tableOrder(sql, tables) {
+  const names = new Set(tables.map((t) => t.name));
+  const deps = new Map();
+  for (const t of tables) {
+    let fk = [];
+    try { fk = sql.exec("PRAGMA foreign_key_list(" + __q(t.name) + ")").toArray(); } catch (e) {}
+    deps.set(t.name, fk.map((f) => String(f.table)).filter((n) => n !== t.name && names.has(n)));
+  }
+  const out = [], done = new Set(), busy = new Set();
+  const visit = (t) => {
+    if (done.has(t.name) || busy.has(t.name)) return;
+    busy.add(t.name);
+    for (const d of deps.get(t.name) || []) { const x = tables.find((y) => y.name === d); if (x) visit(x); }
+    busy.delete(t.name);
+    done.add(t.name);
+    out.push(t);
+  };
+  tables.forEach(visit);
+  return out;
+}
+function __kvCount(storage) {
+  return (async () => {
+    let n = 0, after;
+    for (;;) {
+      const page = await storage.list(after === undefined ? { limit: 1000 } : { startAfter: after, limit: 1000 });
+      if (!page.size) break;
+      n += page.size;
+      for (const k of page.keys()) after = k;
+      if (page.size < 1000) break;
+    }
+    return n;
+  })();
+}
+function __tableCounts(sql) {
+  const out = {};
+  for (const o of __userObjects(sql)) {
+    if (o.type !== "table") continue;
+    const cols = __columns(sql, o.name);
+    out[o.name] = { rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
+  }
+  return out;
+}
+async function __moveOp(ctx, op, request) {
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const sql = ctx.storage.sql;
+  try {
+    if (op === "${MOVE_COUNTS_OP}") return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage) });
+    if (op === "${MOVE_EXPORT_OP}") {
+      const maxBytes = Math.min(Math.max(Number(body.maxBytes) || 2000000, 10000), 8000000);
+      let cur = body.cursor || null;
+      const out = { ok: true };
+      if (!cur) {
+        const objs = __userObjects(sql);
+        if (objs.some((o) => /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql))) throw new Error("NO_MOVE: this database has a virtual table (full-text search), which a move can't copy yet.");
+        const tables = __tableOrder(sql, objs.filter((o) => o.type === "table")).map((o) => {
+          const cols = __columns(sql, o.name);
+          return { name: o.name, sql: o.sql, cols, rowid: __hasRowid(o), rows: __count(sql, o.name), bytes: __dataBytes(sql, o.name, cols) };
+        });
+        let seq = [];
+        try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
+        out.schema = { tables, others: objs.filter((o) => o.type !== "table").map((o) => ({ type: o.type, name: o.name, sql: o.sql })), seq };
+        out.cursor = { t: 0, after: null, kv: null, phase: tables.length ? "rows" : "kv", tables: tables.map((t) => ({ name: t.name, cols: t.cols, rowid: t.rowid })) };
+        return json(out);
+      }
+      let bytes = 0;
+      out.rows = [];
+      out.kv = [];
+      while (cur.phase !== "done" && bytes < maxBytes) {
+        if (cur.phase === "rows") {
+          const t = cur.tables[cur.t];
+          if (!t) { cur.phase = "kv"; continue; }
+          const cols = t.cols.map(__q).join(", ");
+          let list;
+          if (t.rowid) {
+            list = sql.exec("SELECT rowid AS _openpolsia_rid" + (cols ? ", " + cols : "") + " FROM " + __q(t.name) + (cur.after === null ? "" : " WHERE rowid > ?") + " ORDER BY rowid LIMIT " + __MOVE_ROWS, ...(cur.after === null ? [] : [cur.after])).toArray();
+          } else {
+            list = sql.exec("SELECT " + (cols || "*") + " FROM " + __q(t.name) + " LIMIT " + __MOVE_ROWS + " OFFSET " + Number(cur.after || 0)).toArray();
+          }
+          const page = { table: t.name, cols: t.cols, rowid: t.rowid, rows: [] };
+          for (const r of list) {
+            const row = t.rowid ? [r._openpolsia_rid] : [];
+            for (const c of t.cols) row.push(__cellOut(r[c]));
+            page.rows.push(row);
+            bytes += JSON.stringify(row).length;
+            if (t.rowid) cur.after = r._openpolsia_rid;
+            else cur.after = Number(cur.after || 0) + 1;
+            if (bytes >= maxBytes) break;
+          }
+          if (page.rows.length) out.rows.push(page);
+          if (list.length < __MOVE_ROWS && page.rows.length === list.length) { cur.t++; cur.after = null; }
+          continue;
+        }
+        if (cur.phase === "kv") {
+          const page = await ctx.storage.list(cur.kv === null ? { limit: 128 } : { startAfter: cur.kv, limit: 128 });
+          for (const [k, v] of page) {
+            const e = [k, __encVal(v, k, new Set())];
+            out.kv.push(e);
+            bytes += JSON.stringify(e).length;
+            cur.kv = k;
+          }
+          if (page.size < 128) cur.phase = "done";
+          continue;
+        }
+        cur.phase = "done";
+      }
+      out.cursor = cur.phase === "done" ? null : cur;
+      return json(out);
+    }
+    if (op === "${MOVE_IMPORT_OP}") {
+      if (body.phase === "begin") {
+        // A new object: what its class's constructor made on start goes
+        ctx.storage.transactionSync(() => {
+          try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
+          const now = __userObjects(sql);
+          for (const o of now) if (o.type === "trigger") sql.exec("DROP TRIGGER IF EXISTS " + __q(o.name));
+          for (const o of now) if (o.type === "view") sql.exec("DROP VIEW IF EXISTS " + __q(o.name));
+          for (const o of now) if (o.type === "table") sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
+          try { if (__exists(sql, "sqlite_sequence")) sql.exec("DELETE FROM sqlite_sequence"); } catch (e) {}
+        });
+        for (;;) {
+          const page = await ctx.storage.list({ limit: 128 });
+          if (!page.size) break;
+          await ctx.storage.delete([...page.keys()]);
+        }
+        return json({ ok: true });
+      }
+      if (body.phase === "tables") {
+        ctx.storage.transactionSync(() => { for (const t of body.tables || []) sql.exec(String(t.sql)); });
+        return json({ ok: true });
+      }
+      if (body.phase === "rows") {
+        let n = 0;
+        ctx.storage.transactionSync(() => {
+          try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
+          for (const page of body.rows || []) {
+            const cols = (page.rowid ? ["rowid"] : []).concat(page.cols.map(String));
+            const q = "INSERT INTO " + __q(page.table) + " (" + cols.map((c) => (c === "rowid" ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
+            for (const row of page.rows) { sql.exec(q, ...row.map(__cellIn)); n++; }
+          }
+        });
+        return json({ ok: true, rows: n });
+      }
+      if (body.phase === "kv") {
+        const entries = body.kv || [];
+        for (let i = 0; i < entries.length; i += 128) {
+          const o = {};
+          for (const [k, v] of entries.slice(i, i + 128)) o[k] = __decVal(v);
+          await ctx.storage.put(o);
+        }
+        return json({ ok: true, keys: entries.length });
+      }
+      if (body.phase === "finish") {
+        ctx.storage.transactionSync(() => {
+          for (const o of body.others || []) sql.exec(String(o.sql));
+          if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
+            for (const s of body.seq) {
+              sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
+              sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
+            }
+          }
+        });
+        return json({ ok: true, tables: __tableCounts(sql), kv: await __kvCount(ctx.storage) });
+      }
+      throw new Error("Unknown import phase.");
+    }
+    throw new Error("Unknown operation.");
+  } catch (e) {
+    let text = "Error";
+    try { text = String((e && e.message) || e); } catch (x) {}
+    return json({ ok: false, error: text.slice(0, 1000) });
+  }
 }
 `;
 
@@ -1007,6 +1258,13 @@ function __wrapObject(Base, cls) {
         const res = await readOnlyQuery(this.ctx, request);
         res.headers.set("${DB_BYTES_HEADER}", String(size));
         return __withUsage(res);
+      }
+      // A move to another company (app-move.ts): its own reads and writes,
+      // unguarded (the source is frozen read-only meanwhile)
+      if (op === "${MOVE_EXPORT_OP}" || op === "${MOVE_IMPORT_OP}" || op === "${MOVE_COUNTS_OP}") {
+        const res = await __moveOp(__rawCtx(this.ctx), op, request);
+        res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
+        return res;
       }
       // App scripts and restores (runAppScript, restoreAppDb): also when the
       // database is full, so data can be deleted; their own calls unguarded
@@ -1573,6 +1831,7 @@ ${Object.keys(r2).length ? R2_JS : ""}
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
 ${SCRIPT_OPS_JS}
+${MOVE_OPS_JS}
 const LIMIT = ${o.soft}, HARD = ${o.hard};
 const ROLLBACK = new Error("rollback");
 function json(data, status) {

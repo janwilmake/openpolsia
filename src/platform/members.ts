@@ -140,6 +140,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   members: "member",
   // Only the domains of companies the caller owns (mcp-domains.ts)
   domains: "self",
+  // Only between companies the caller owns (mcp-move.ts)
+  move: "self",
   // Reads
   whoami: "member",
   readFile: "member",

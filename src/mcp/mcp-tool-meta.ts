@@ -67,6 +67,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // Domains bought or moved here (mcp-domains.ts): DNS records, auto-renew
   // (off: the domain ends), moves between companies, transfer out
   domains: destructive("Domains", false, true),
+  // One domain, app or repo to another company of the founder's (mcp-move.ts)
+  move: destructive("Move", false, true),
 
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too
@@ -235,6 +237,7 @@ export function withToolMeta(tool: McpToolDef): McpToolDef {
 export function isAuditedCall(name: string, args: Record<string, unknown> = {}): boolean {
   if (name === "members") return args.action !== "list" && args.action !== "activity";
   if (name === "domains") return args.action !== "list" && args.action !== "dns";
+  if (name === "move") return args.dryRun !== true;
   const meta = Object.prototype.hasOwnProperty.call(TOOL_META, name) ? TOOL_META[name] : null;
   return !meta?.annotations.readOnlyHint;
 }

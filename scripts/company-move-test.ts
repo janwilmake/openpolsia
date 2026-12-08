@@ -1,0 +1,552 @@
+// Checks for the move tool's app and its company halves (src/mcp/mcp-move.ts,
+// src/capabilities/hosting/app-move.ts, src/platform/move-steps.ts, the
+// wrapper's move operations in app-runtime.ts, AppHost's freeze):
+// node scripts/check.mjs move-company. Two fake companies of one owner (the
+// real CompanyApps, AppHosts and wrapper in Node, D1 on SQLite with every
+// migration, an in-memory R2 bucket); each company DO's moveStep is the
+// real runMoveStep, its arguments and answers copied as RPC copies them.
+// Covered: an app with versions (rollback history), documents, a Durable
+// Object's SQL rows (BLOBs too) and keys (a Date, a Map), a KV namespace,
+// files (env.FILES), a secret (copied sealed; its value never in an
+// answer), a cron, sign-ups; dryRun; name clashes; owner only; its own
+// domain (refused without withDomains, moved with it); a failure on the way
+// (the target's copy goes, the source runs and writes as before); the
+// freeze (reads work, writes fail, then work again); the old copy in the
+// source's trash; recorded in both companies' activity. The domain kind:
+// scripts/domain-sales-test.ts; the repo kind: scripts/repo-import-test.ts.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fakeCompany } from "./app-fakes";
+import { runMoveTool } from "../src/mcp/mcp-move";
+import { runMoveStep } from "../src/platform/move-steps";
+import { saveSecret } from "../src/platform/secrets";
+import { CompanyTrash } from "../src/platform/trash";
+import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite (every migration), R2 in memory ----------
+
+function fakeD1(db: DatabaseSync) {
+  const exec = (sql: string, args: any[]) => {
+    const r = db.prepare(sql).run(...args);
+    return { success: true, results: [], meta: { changes: Number(r.changes) } };
+  };
+  const conv = (a: unknown) => (a === undefined ? null : typeof a === "boolean" ? (a ? 1 : 0) : a);
+  const stmt = (sql: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(sql, a.map(conv)),
+    first: async (col?: string) => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? (col ? r[col] : { ...r }) : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => exec(sql, args),
+    runNow: () => exec(sql, args)
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => list.map((s) => s.runNow()), exec: async (q: string) => db.exec(q) } as unknown as D1Database;
+}
+
+function memoryR2() {
+  const objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date }>();
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) => ({
+    key,
+    size: o.bytes.byteLength,
+    uploaded: o.uploaded,
+    etag: String(o.bytes.byteLength),
+    httpEtag: `"${o.bytes.byteLength}"`,
+    version: "v",
+    httpMetadata: { contentType: o.contentType },
+    customMetadata: {},
+    writeHttpMetadata: (h: Headers) => o.contentType && h.set("content-type", o.contentType)
+  });
+  let tick = 0;
+  return {
+    objects,
+    async head(key: string) {
+      const o = objects.get(key);
+      return o ? meta(key, o) : null;
+    },
+    async get(key: string) {
+      const o = objects.get(key);
+      if (!o) return null;
+      const bytes = o.bytes.slice();
+      return { ...meta(key, o), body: new Response(bytes).body, text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.buffer };
+    },
+    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string } }) {
+      const bytes = value instanceof Uint8Array ? value.slice() : typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(await new Response(value).arrayBuffer());
+      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType, uploaded: new Date(Date.now() + ++tick) });
+      return meta(key, objects.get(key)!);
+    },
+    async list(o: { prefix?: string; cursor?: string; limit?: number; delimiter?: string } = {}) {
+      const keys = [...objects.keys()].filter((k) => k.startsWith(o.prefix || "")).sort();
+      const out: any[] = [];
+      for (const k of keys) {
+        if (o.cursor && k <= o.cursor) continue;
+        if (out.length >= (o.limit || 1000)) return { objects: out, truncated: true, cursor: out[out.length - 1].key, delimitedPrefixes: [] };
+        out.push(meta(k, objects.get(k)!));
+      }
+      return { objects: out, truncated: false, delimitedPrefixes: [] };
+    },
+    async delete(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
+    }
+  };
+}
+
+// ---------- Two companies of one owner ----------
+
+const SECRET_VALUE = "s3cret-value-0123456789";
+const APP_JS = (version: string) => `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS note (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, data BLOB)");
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS note_text ON note (text)");
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    const t = url.searchParams.get("t") || "";
+    const sql = this.ctx.storage.sql;
+    try {
+      if (url.pathname === "/add") {
+        sql.exec("INSERT INTO note (text, data) VALUES (?, ?)", t, new Uint8Array([1, 2, 3, t.length]));
+        await this.ctx.storage.put("k:" + t, { at: new Date(0), m: new Map([["n", t.length]]) });
+        await this.env.CACHE.put("c:" + t, "cached " + t);
+        await this.env.FILES.put("f/" + t + ".txt", "file " + t);
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/alarm") {
+        await this.ctx.storage.setAlarm(Number(url.searchParams.get("at")));
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === "/getalarm") return Response.json({ at: await this.ctx.storage.getAlarm() });
+      if (url.pathname === "/list") {
+        const k = await this.ctx.storage.get("k:a");
+        const f = await this.env.FILES.get("f/a.txt");
+        return Response.json({
+          version: "${version}",
+          notes: sql.exec("SELECT id, text, hex(data) AS d FROM note ORDER BY id").toArray(),
+          keys: [...(await this.ctx.storage.list({ prefix: "k:" })).keys()],
+          kDate: k ? k.at instanceof Date && k.at.getTime() === 0 : null,
+          kMap: k ? k.m instanceof Map && k.m.get("n") : null,
+          cache: await this.env.CACHE.get("c:a"),
+          file: f ? await new Response(f.body).text() : null,
+          secret: this.env.API_KEY === ${JSON.stringify(SECRET_VALUE)}
+        });
+      }
+    } catch (e) {
+      return Response.json({ error: String((e && e.message) || e) }, { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  }
+  async scheduled() {
+    this.ctx.storage.sql.exec("INSERT INTO note (text) VALUES ('cron')");
+  }
+}
+export default { fetch: (request, env) => env.APP.get(env.APP.idFromName("main")).fetch(request) };
+`;
+const ALARM_AT = Date.now() + 3 * 3600_000;
+const SETTINGS = JSON.stringify({ secrets: ["API_KEY"], kv: ["CACHE"], crons: [{ name: "tick", schedule: "0 * * * *" }] });
+
+function world() {
+  const db = new DatabaseSync(":memory:");
+  const dir = join(ROOT, "migrations");
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
+  const now = new Date().toISOString();
+  db.exec(`
+    INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Ada', 'ada@acme.example', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@other.example', 1, '${now}', '${now}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u1', 'Beta', 'beta', 'manual', '${now}', 1), ('c3', 'u2', 'Other', 'other', 'manual', '${now}', 1);
+  `);
+  const d1 = fakeD1(db);
+  const r2 = memoryR2();
+  const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
+  for (const id of ["c1", "c2"]) {
+    const c = fakeCompany({ companyId: id });
+    c.workerEnv.DB = d1;
+    c.workerEnv.FILES = r2;
+    companies[id] = c;
+  }
+  const copy = <T>(x: T): T => (x === undefined ? x : structuredClone(x));
+  const notes: string[] = [];
+  const steps: string[] = [];
+  /** A step that fails (the failure tests): step name -> how often */
+  const failing = new Map<string, number>();
+  /** Steps answered by the test (the repo steps: repos.ts has its own checks) */
+  const stubs = new Map<string, (id: string, a: any) => unknown>();
+  const COMPANY_DO = {
+    idFromName: (n: string) => n,
+    get: (id: string) => ({
+      moveStep: async (companyId: string, step: string, a: any) => {
+        steps.push(`${id}:${step}`);
+        if (companyId !== id) return { error: "This step is for another company." };
+        const stub = stubs.get(step);
+        if (stub) return copy(await stub(id, copy(a)));
+        const n = failing.get(step) || 0;
+        if (n > 0) {
+          failing.set(step, n - 1);
+          return { error: `step ${step} failed (test)` };
+        }
+        const c = companies[id];
+        const { out } = await runMoveStep(
+          {
+            apps: c.apps,
+            env: c.workerEnv,
+            companyId: id,
+            repoCtx: async () => {
+              throw new Error("no repos here");
+            }
+          },
+          step,
+          copy(a)
+        );
+        return copy(out);
+      },
+      mcpAccountNote: async (what: string) => void notes.push(`${id}: ${what}`)
+    })
+  };
+  const env = { DB: d1, FILES: r2, COMPANY_DO, BETTER_AUTH_SECRET: "test-auth-secret" } as any;
+  const founder = (userId = "u1") => ({ grant: { id: "g1", user_id: userId, client_name: "Claude Code" }, sessionHash: null, company: null, origin: "https://openpolsia.com" }) as any;
+  const move = async (a: Record<string, unknown>, userId = "u1") => {
+    const r = await runMoveTool(env, founder(userId), { kind: "app", from: "acme", to: "beta", ...a });
+    const text = (r as any).content[0].text as string;
+    return { error: !!r.isError, body: JSON.parse(text), text };
+  };
+  const req = async (id: string, app: string, path: string, appEnv: "production" | "preview" = "production") => {
+    const r = await companies[id].apps.serve(app, appEnv, new Request(`https://${app}--${id}.openpolsia.app${path}`));
+    const text = await r.response.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: r.response.status, json, text, error: r.error };
+  };
+  const q = (sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
+  const cleanup = () => {
+    for (const c of Object.values(companies)) c.cleanup();
+  };
+  return { db, d1, r2, companies, env, move, req, q, notes, steps, failing, stubs, cleanup };
+}
+
+/** The notes app in c1: two versions live (one to roll back to), a secret,
+ *  data in its object, its KV and its files, a sign-up row. */
+async function notesApp(w: ReturnType<typeof world>, name = "notes") {
+  const c1 = w.companies.c1;
+  const saved = await saveSecret(c1.sql, "test-auth-secret", "c1", { name: "API_KEY", value: SECRET_VALUE });
+  assert.ok(!("error" in saved), JSON.stringify(saved));
+  c1.write(`apps/${name}/openpolsia.json`, SETTINGS);
+  c1.write(`apps/${name}/index.js`, APP_JS("v1"));
+  const v1 = await c1.apps.deploy({ name, goLive: true }, "acme");
+  assert.equal(v1.error, undefined, String(v1.error));
+  c1.write(`apps/${name}/index.js`, APP_JS("v2"));
+  const v2 = await c1.apps.deploy({ name, goLive: true }, "acme");
+  assert.equal(v2.error, undefined, String(v2.error));
+  for (const t of ["a", "bb"]) assert.deepEqual((await w.req("c1", name, `/add?t=${t}`)).json, { ok: true });
+  assert.deepEqual((await w.req("c1", name, `/alarm?at=${ALARM_AT}`)).json, { ok: true });
+  const listed = await w.req("c1", name, "/list");
+  const before = listed.json;
+  assert.ok(before, listed.status + " " + listed.text.slice(0, 300) + " " + listed.error);
+  assert.equal(before.version, "v2", JSON.stringify(before));
+  assert.equal(before.notes.length, 2);
+  assert.equal(before.secret, true);
+  assert.equal(before.cache, "cached a");
+  assert.equal(before.file, "file a");
+  for (const s of STATIC_SIGNUP_SQL) c1.sql.exec(s);
+  c1.sql.exec("INSERT INTO static_signup (app, env, email, created_at) VALUES (?, 'production', 'x@example.com', ?)", name, new Date().toISOString());
+  return before;
+}
+
+await test("an app moves with everything: versions, documents, its object's rows and keys, KV, files, the secret (sealed, never shown), the cron, sign-ups; the old copy in the source's trash; both companies record it", async () => {
+  const w = world();
+  try {
+    const before = await notesApp(w);
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    const versions = [...c1.sql.exec("SELECT id FROM app_version WHERE app = 'notes'")].length;
+    // dryRun: what moves and what stays; nothing changes
+    const dry = await w.move({ name: "notes", dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(dry.body.dryRun, true);
+    const moves = dry.body.moves.join("\n");
+    assert.match(moves, new RegExp(`notes \\(live\\) with ${versions} versions`));
+    assert.match(moves, /documents in apps\/notes\//);
+    assert.match(moves, /its data: \d+ Durable Objects?/);
+    assert.match(moves, /files? \(/);
+    assert.match(moves, /secrets API_KEY \(copied; values never shown\)/);
+    assert.match(moves, /crons tick/);
+    assert.match(moves, /1 sign-up/);
+    assert.ok(c1.apps.list("acme").some((a: any) => a.name === "notes"));
+    assert.equal(w.q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n, 0, "a dry run isn't recorded");
+    // The move
+    const out = await w.move({ name: "notes" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(out.body.moved, true);
+    assert.ok(!out.text.includes(SECRET_VALUE), "a secret's value is never in an answer");
+    assert.equal(typeof out.body.readOnlySeconds, "number");
+    assert.match(out.body.oldCopy, /In acme's trash for 7 days \(trash id /);
+    // In beta: the same data, version and secret
+    const after = (await w.req("c2", "notes", "/list")).json;
+    assert.deepEqual(after, before);
+    assert.equal([...c2.sql.exec("SELECT id FROM app_version WHERE app = 'notes'")].length, versions, "every version (rollback history)");
+    assert.ok([...c2.sql.exec("SELECT 1 FROM company_secret WHERE name = 'API_KEY'")].length);
+    assert.equal(([...c2.sql.exec("SELECT COUNT(*) AS n FROM static_signup WHERE app = 'notes'")][0] as any).n, 1);
+    assert.ok([...c2.sql.exec("SELECT 1 FROM document WHERE title = 'apps/notes/index.js'")].length, "its folder's documents");
+    const row = [...c2.sql.exec("SELECT disabled_at, disabled_by FROM app WHERE name = 'notes'")][0] as any;
+    assert.deepEqual({ ...row }, { disabled_at: null, disabled_by: null }, "turned on there");
+    assert.ok(w.r2.objects.has("c2/apps/notes/production/f/a.txt"), [...w.r2.objects.keys()].join(", "));
+    // The cron runs there, writing to the moved data
+    const cron = [...c2.sql.exec("SELECT next_at FROM app_cron WHERE app = 'notes'")][0] as any;
+    assert.ok(cron, "the cron is set up there");
+    await c2.apps.runDueCrons(async () => true, Number(cron.next_at) + 500);
+    await c2.hosts.settle();
+    const notesThere = (await w.req("c2", "notes", "/list")).json.notes.map((n: any) => n.text);
+    assert.deepEqual(notesThere, ["a", "bb", "cron"]);
+    // New writes there work; the alarm is set there
+    assert.deepEqual((await w.req("c2", "notes", "/add?t=c")).json, { ok: true });
+    assert.deepEqual((await w.req("c2", "notes", "/getalarm")).json, { at: ALARM_AT });
+    // Gone from acme, into its trash; its files stay until the trash is purged
+    assert.ok(!c1.apps.list("acme").some((a: any) => a.name === "notes"));
+    const trash = [...c1.sql.exec("SELECT kind, name, data FROM trash")] as any[];
+    assert.ok(trash.some((t) => t.kind === "app" && t.name === "notes" && JSON.parse(t.data).movedTo === "beta"), JSON.stringify(trash));
+    assert.ok(w.r2.objects.has("c1/apps/notes/production/f/a.txt"));
+    // Both companies record it
+    const audit = w.q(`SELECT company_id, action, ok, detail, via FROM company_audit ORDER BY company_id`);
+    assert.deepEqual(
+      audit.map((a) => [a.company_id, a.action, a.ok, a.via]),
+      [
+        ["c1", "move", 1, "Claude Code"],
+        ["c2", "move", 1, "Claude Code"]
+      ]
+    );
+    assert.match(audit[0].detail, /^app notes: acme -> beta$/);
+    assert.deepEqual(w.notes, ["c1: moved app notes to Beta", "c2: moved app notes here from Acme"]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("refused: the same name in the target (never renamed), a company the founder doesn't own, the same company, the website, an app that isn't there", async () => {
+  const w = world();
+  try {
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    for (const c of [c1, c2]) {
+      c.write("apps/dup/index.html", "<h1>dup</h1>");
+      assert.equal((await c.apps.deploy({ name: "dup" }, "x")).error, undefined);
+    }
+    const dup = await w.move({ name: "dup" });
+    assert.ok(dup.error);
+    assert.match(dup.body.error, /beta already has an app named "dup"|already/);
+    assert.ok(c1.apps.list("acme").some((a: any) => a.name === "dup"), "the source keeps it");
+    assert.ok((await w.move({ name: "dup", to: "other" })).error, "someone else's company");
+    assert.ok((await w.move({ name: "dup" }, "u2")).error, "not the founder's");
+    assert.match((await w.move({ name: "dup", to: "acme" })).body.error, /same company/);
+    assert.match((await w.move({ name: "site" })).body.error, /company's website: it can't move/);
+    assert.match((await w.move({ name: "nope" })).body.error, /No app named "nope"/);
+    assert.match((await w.move({ name: "dup", withDomains: "yes", app: "x" })).body.error, /app is for kind "domain" only/);
+    assert.match(JSON.parse((await runMoveTool(w.env, { grant: { user_id: "u1" } } as any, { kind: "file", name: "x", from: "acme", to: "beta" }) as any).content[0].text).error, /kind: "domain", "app", "repo"/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a failure on the way: the target's copy is deleted again (app, documents, secrets, files), the source runs and writes as before", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    // The object's copy fails after its rows were copied
+    w.failing.set("inEnable", 1);
+    const out = await w.move({ name: "notes" });
+    assert.ok(out.error);
+    assert.match(out.body.error, /^Not moved: step inEnable failed \(test\) acme's notes is as it was \(writes work again\), and nothing of it is left in beta\.$/);
+    assert.equal(w.steps.filter((s) => s === "c2:inAbort").length, 1);
+    assert.ok(w.steps.includes("c1:outUnfreeze"));
+    assert.ok(!c2.apps.list("beta").some((a: any) => a.name === "notes"));
+    assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'notes'")].length, 0);
+    assert.equal([...c2.sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/notes/%'")].length, 0, "its documents there go");
+    assert.equal([...c2.sql.exec("SELECT 1 FROM company_secret WHERE name = 'API_KEY'")].length, 0, "the secret it added there goes");
+    assert.ok(![...w.r2.objects.keys()].some((k) => k.startsWith("c2/apps/notes/")), "its files there are deleted");
+    assert.ok(w.r2.objects.has("c1/apps/notes/production/f/a.txt"), "the source's stay");
+    // The source as before: reads and writes
+    assert.ok(c1.apps.list("acme").some((a: any) => a.name === "notes"));
+    assert.deepEqual((await w.req("c1", "notes", "/add?t=ccc")).json, { ok: true });
+    assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 3);
+    assert.equal(w.q(`SELECT ok FROM company_audit WHERE company_id = 'c1'`)[0].ok, 0, "recorded as failed");
+    // Once it works, it moves (the old files there replaced)
+    w.failing.clear();
+    const again = await w.move({ name: "notes" });
+    assert.equal(again.error, false, again.text);
+    assert.equal((await w.req("c2", "notes", "/list")).json.notes.length, 3);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("the switch fails (the old copy can't be put away): its domains point back at the old copy, the new one (turned on already) is deleted there, the old one writes again", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    const now = new Date().toISOString();
+    w.db
+      .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('notes.example.org', 'c1', 'notes', 'production', 'active', 't', 'cf_1', ?, ?)`)
+      .run(now, now);
+    w.failing.set("outFinish", 1);
+    const out = await w.move({ name: "notes", withDomains: true });
+    assert.ok(out.error);
+    assert.match(out.body.error, /^Not moved: the old copy couldn't be put away \(step outFinish failed \(test\)\)\. acme's notes is as it was \(writes work again\), and nothing of it is left in beta\.$/);
+    assert.deepEqual(w.q(`SELECT company_id, app_name FROM custom_domain WHERE hostname = 'notes.example.org'`), [{ company_id: "c1", app_name: "notes" }]);
+    assert.equal([...c2.sql.exec("SELECT 1 FROM app WHERE name = 'notes'")].length, 0, "the copy there, turned on already, is gone");
+    assert.equal([...c2.sql.exec("SELECT 1 FROM app_cron WHERE app = 'notes'")].length, 0, "and its crons");
+    assert.ok(c1.apps.list("acme").some((a: any) => a.name === "notes"));
+    assert.deepEqual((await w.req("c1", "notes", "/add?t=ccc")).json, { ok: true });
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("a restore from the trash of a moved app brings the old copy back turned off (it never runs next to the new one)", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const out = await w.move({ name: "notes" });
+    assert.equal(out.error, false, out.text);
+    const id = String(out.body.oldCopy.match(/trash id ([^,)]+)/)[1]);
+    const r = (await new CompanyTrash(c1.sql, { app: c1.apps.trashHandler(() => "acme") }).restore(id)) as any;
+    assert.ok(!r.error, JSON.stringify(r));
+    assert.match(r.note, /turned off \(the app runs in beta\)/);
+    const row = [...c1.sql.exec("SELECT disabled_at, disabled_by FROM app WHERE name = 'notes'")][0] as any;
+    assert.ok(row.disabled_at);
+    assert.equal(row.disabled_by, "founder");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("the freeze: while its data is copied the app reads but can't write; after, it writes again; deploys of a moving app wait", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const a = [...c1.sql.exec("SELECT created_at FROM app WHERE name = 'notes'")][0] as any;
+    const plan = c1.apps.moveOut.plan("notes") as any;
+    assert.match(String((c1.apps.moveOut as any).hold("notes", a.created_at, "other").error), /changed since the plan/);
+    assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /isn't held/);
+    assert.ok(!("error" in c1.apps.moveOut.hold("notes", a.created_at, plan.fingerprint)));
+    // Held: no deploys (from the start of the copy)
+    assert.match(String((await c1.apps.deploy({ name: "notes", goLive: true }, "acme")).error), /moving/i);
+    const fz = await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint);
+    assert.ok(!("error" in fz), JSON.stringify(fz));
+    assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 2, "reads work");
+    const write = await w.req("c1", "notes", "/add?t=zz");
+    assert.equal(write.status, 500);
+    assert.match(write.json.error, /read-only|read only|write/i);
+    assert.match(String((await c1.apps.deploy({ name: "notes", goLive: true }, "acme")).error), /moving/i);
+    await c1.apps.moveOut.unfreeze("notes");
+    assert.deepEqual((await w.req("c1", "notes", "/add?t=zz")).json, { ok: true });
+    assert.equal((await w.req("c1", "notes", "/list")).json.notes.length, 3);
+    // A document edited during the copy: the freeze (and the switch) see it
+    assert.ok(!("error" in c1.apps.moveOut.hold("notes", a.created_at, plan.fingerprint)));
+    c1.write("apps/notes/README.md", "edited during the copy");
+    assert.match(String((await c1.apps.moveOut.freeze("notes", a.created_at, plan.fingerprint) as any).error), /changed during the copy/);
+    assert.deepEqual((await w.req("c1", "notes", "/add?t=yy")).json, { ok: true }, "unfrozen again");
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("its own domain: refused without withDomains (with the exact calls); with it, the address points at the new company at the switch", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const now = new Date().toISOString();
+    w.db
+      .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, cf_id, created_at, updated_at) VALUES ('notes.example.org', 'c1', 'notes', 'production', 'active', 't', 'cf_1', ?, ?)`)
+      .run(now, now);
+    const no = await w.move({ name: "notes" });
+    assert.ok(no.error);
+    assert.match(no.body.error, /notes serves notes\.example\.org in acme\. Move it with its domains: the same call with withDomains: true/);
+    assert.deepEqual(no.body.domains, ["notes.example.org"]);
+    const dry = await w.move({ name: "notes", withDomains: true, dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.ok(dry.body.moves.some((m: string) => /^notes\.example\.org \(switches with the app\)$/.test(m)));
+    const out = await w.move({ name: "notes", withDomains: true });
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual(w.q(`SELECT company_id, app_name, cf_id FROM custom_domain WHERE hostname = 'notes.example.org'`), [{ company_id: "c2", app_name: "notes", cf_id: "cf_1" }]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+await test("kind repo: copied, then the old one to its trash (its read token revoked either way); a name there, a dry run or a failed copy leave the old one as it was; the answer has both page addresses and the new clone address", async () => {
+  const w = world();
+  try {
+    const done: any[] = [];
+    let copies = 0;
+    let copyFails = false;
+    w.stubs.set("repoSource", (id, a) => (id === "c1" && a.name === "shop" ? { name: "shop", folder: "repos/shop", public: true, empty: false, remote: "https://art.example/x.git", secret: "tok-secret", tokenId: "t1", artifactName: "c1--shop" } : { error: `No repo named "${a.name}" here (listRepos).` }));
+    w.stubs.set("repoCopy", (id, a) => {
+      assert.equal(id, "c2");
+      assert.equal(a.public, true);
+      copies++;
+      return copyFails ? { error: "The copy didn't match." } : { repo: { name: "shop" }, branches: 2, tags: 1, commits: 7 };
+    });
+    w.stubs.set("repoDone", (id, a) => {
+      assert.equal(id, "c1");
+      done.push(a);
+      return a.trash ? { trashId: "tr1" } : {};
+    });
+    const repo = (a: Record<string, unknown> = {}) => w.move({ kind: "repo", name: "shop", ...a });
+    const dry = await repo({ dryRun: true });
+    assert.equal(dry.error, false, dry.text);
+    assert.equal(copies, 0);
+    assert.deepEqual(done.map((d) => d.trash), [false], "the read token is revoked after a dry run too");
+    assert.ok(!dry.text.includes("tok-secret"), "the token never shows");
+    w.db.prepare(`INSERT INTO company_repo (company_id, name) VALUES ('c2', 'shop')`).run();
+    const clash = await repo();
+    assert.match(clash.body.error, /beta already has a repo named "shop"\. Moves never rename/);
+    w.db.exec(`DELETE FROM company_repo`);
+    copyFails = true;
+    const bad = await repo();
+    assert.match(bad.body.error, /^Not moved: The copy didn't match\. acme's repo is unchanged\.$/);
+    copyFails = false;
+    const out = await repo();
+    assert.equal(out.error, false, out.text);
+    assert.deepEqual([out.body.branches, out.body.tags, out.body.commits], [2, 1, 7]);
+    assert.deepEqual(out.body.addresses, { before: "https://openpolsia.com/repo/acme/shop", after: "https://openpolsia.com/repo/beta/shop" });
+    assert.match(out.body.note, /git remote set-url origin https:\/\/openpolsia\.com\/repo\/beta\/shop\.git/);
+    assert.match(out.body.oldCopy, /trash id tr1/);
+    assert.deepEqual(done.map((d) => d.trash), [false, false, false, true]);
+    assert.ok(!out.text.includes("tok-secret"));
+    assert.match((await repo({ name: "nope" })).body.error, /No repo named "nope"/);
+    // The original changed during the copy: the copy there goes, the original stays
+    const drops: string[] = [];
+    w.stubs.set("repoDone", (_id, a) => (a.trash ? { error: "It changed during the copy (a push or a commit), or couldn't be checked.", changed: true } : {}));
+    w.stubs.set("repoDrop", (id, a) => (drops.push(`${id}:${a.name}`), { ok: true }));
+    const changed = await repo();
+    assert.match(changed.body.error, /^Not moved: It changed during the copy .*acme's repo is unchanged\. Try again\.$/);
+    assert.deepEqual(drops, ["c2:shop"]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
