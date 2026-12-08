@@ -11,7 +11,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 | Network | Have | Open |
 |---|---|---|
 | Google | MCC 634-655-5786, client 615-454-2647, adapter | billing on 615-454-2647 (Jan); Basic access (in review); client account per company after that |
-| Meta | system user, act_377489783302502, adapter | Business Verification of the BV, a Page (`META_ADS_PAGE_ID`), billing (Jan); 2-tier + credit line later |
+| Meta | system user + ad account act_377489783302502 in the portfolio "Code From Anywhere" (verified, but as W), adapter, live test passed | a new portfolio for the BV (decided 8 Dec): create it, Business Verification with the KvK extract, ad account, system user token, Page, billing (Jan + Claude); 2-tier + credit line later |
 | Snapchat | org, OAuth app and consent, adapter | payment method on the org (Jan); Public Profile allowlist (Ads Manager chat) |
 | Microsoft | account 189418403, developer token, Entra app, adapter ([#270](https://github.com/janwilmake/openpolsia/pull/270)) | the ads login is a Google account, the API needs a Microsoft one: invite karsens' Outlook account as Super Admin (Settings → User management, form filled in) and accept the email (Jan), then Claude retests; advertiser identity verification (Jan); Aggregator role later |
 | TikTok | Business Center | developer review (waiting); then the Marketing API app and adapter (Claude) |
@@ -24,7 +24,6 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 
 - [ ] **Combined notice by 22 Dec** ([notice-mailer.md](research/notice-mailer.md), the draft at the end: pricing + ads terms + the move to the BV): approve the combined notice text, then Claude sends it (dry-run first). Before that: the bracketed dates, and where the new terms text can be read (`[new terms link]`, published as version `2027-02-01`).
 - [ ] **Move W to the BV** by 1 Feb 2027 ([move-to-bv.md](research/move-to-bv.md)): this week, say whether W has other activity, book a tax adviser, send Stripe the entity-change question (Claude drafts); voorovereenkomst signed before 31 Dec.
-- [ ] **Meta block**: your Facebook account can't link the Firmkit app to the business portfolio. Confirm your ID in Accounts Center, request review in Business Support Home → Account Quality, or add a second admin with an older account. Blocks Instagram/Facebook posting ([#181](https://github.com/janwilmake/openpolsia/pull/181)) and Meta app review.
 - [ ] **Pricing switch** ([#221](https://github.com/janwilmake/openpolsia/pull/221), merged, inert until these steps; email: [pricing-change-email.md](research/pricing-change-email.md)), in order:
   - [ ] Stripe restricted live key: add **Prices: Read**.
   - [ ] Company plan product: new price USD 20/month, tax_behavior exclusive, tax code `txcd_10103001` (live and test); secret `STRIPE_PRICE_COMPANY` = its id; `PLAN_PRICE_CENTS` = `2000`.
@@ -33,31 +32,18 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
   - [ ] Deploy with `FEE_FLAT_FROM` = that minute (Claude also updates README, POSITIONING and store texts in `research/`).
   - [ ] Move date: `scripts/opadmin.sh post /admin/api/billing/plan-move '{}'` (dry run), then `"apply":true`.
   - [ ] Set `USAGE_MARKUP_FROM` = the email's [usage month], e.g. `2027-02-01T00:00:00Z` (deploy before that day: a month already started would be marked up whole; usage above the included amount at cost + 10% from then; texts switch by themselves).
-  - [ ] Decide ([#275](https://github.com/janwilmake/openpolsia/pull/275)): the markup also on app email ($1.00 per 1,000 is already above Resend's $0.90)? Calls are exempt in proportion to the month's cost; OK?
   - [ ] Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`. Not before the $20 exclusive price.
 - [ ] **Domain sales** ([#216](https://github.com/janwilmake/openpolsia/pull/216), [#223](https://github.com/janwilmake/openpolsia/pull/223); sandbox purchase works): remove `DOMAIN_SALES_SANDBOX`, buy one cheap real domain, check www + bare domain go live, the registrant email, the expiry. Keep the "Firmkit AI" account free of our own zones (the registrar token edits all of them). Optional: ask Cloudflare's registrar team whether reselling is covered.
 - [ ] **Resend**: set `RESEND_DOMAIN_LIMIT` to the plan's number; upgrade to Scale before announcing several domains per company ([#213](https://github.com/janwilmake/openpolsia/pull/213)).
-- [x] Decided 8 Dec (Jan): refused sender names and forward rules as built (#213); outreach rules as built (#218); the Stripe-link email is enough proof of the client, said in the terms (#237). Delete this line once the PRs' texts say so.
 - [ ] **Sign in with Google for apps** ([#230](https://github.com/janwilmake/openpolsia/pull/230)): check both callback URIs are listed on the OAuth client (the consent screen is in production since 7 Dec).
 - [ ] **Day-1 trial emails**: OK the texts ([#212](https://github.com/janwilmake/openpolsia/pull/212)), then Claude builds them.
 - [ ] **X images** ([#217](https://github.com/janwilmake/openpolsia/pull/217)): check the X app is "Read and write" (for `media.write`); one test post with an image on X, LinkedIn and Bluesky.
 - [ ] **LinkedIn company pages** ([#186](https://github.com/janwilmake/openpolsia/pull/186)): a second LinkedIn app, request the Community Management API; once granted, secrets `LINKEDIN_PAGES_CLIENT_ID`/`_SECRET` and `LINKEDIN_PAGES` = `1`.
-- [ ] **YouTube** ([#191](https://github.com/janwilmake/openpolsia/pull/191), keys set): Google verification of the sensitive scopes and the YouTube API Services audit (uploads stay private until then).
-- [ ] **Reddit** and **Pinterest** posting ([#191](https://github.com/janwilmake/openpolsia/pull/191)): request API access, create the apps, set the secrets named in the PR.
 - [ ] **Google Business Profile API**: make sure the access request is sent; Claude builds it once granted.
-- [ ] **AI recommendation tracker**: repo secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY`; Settings → Actions → "Allow GitHub Actions to create and approve pull requests". The scheduled run fails until then.
 - [ ] **ChatGPT app**: OpenAI ID check (Organization settings → Verifications); a Google account for OpenAI's reviewers (send Claude the address).
-- [ ] **Newsletter**: optional Turnstile widget (`TURNSTILE_SITE_KEY`, secret `TURNSTILE_SECRET_KEY`); check 20,000 emails a day fits the Resend plan.
-- [ ] **Frontier models in apps**: optional daily spend cap on the gateway; top up the AI Gateway credits before they run out.
-- [ ] **Agent trial**: decide worker apps for trials and a fourth tier ([agent-first-trial.md](research/agent-first-trial.md)). File the Public Suffix List entry ([psl-submission.md](research/psl-submission.md)).
 - [ ] **Legal text**: OK the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits; self-serve export and account deletion, live since 8 Dec but the pages still say "email support"); Claude puts it live with the notice.
-- [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, `testRoutineTrigger`; check it has the Firmkit tools.
 - [ ] **Stores, your login needed** (Claude has the values): Gemini Connected Apps form, Perplexity connector form, Meta Muse, ClawHub publish script, Kimi, Rakazo, n8n template. Later: Copilot Studio, awesome-copilot.
 - [ ] **Listings**: check the MCP Bundles page is published; tick "tested in Cline" ([cline#4515](https://github.com/cline/mcp-marketplace/issues/4515)); awesome-claude-code form opens 20 Dec ([distribution-plan.md](research/distribution-plan.md)).
-- [ ] **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
-- [ ] **Team approvals** (multiplayer step 3, [multiplayer-and-team.md](research/multiplayer-and-team.md)), built conservatively, decide: admins approve live payments and ad campaigns up to a per-member limit (doc: e.g. €500; now the owner only)? Members decide posts and email replies (doc's table; now admins)? A colleague's DMARC-passed email starts the founder_email routine (now internal mail, no routine)?
-- [ ] **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
-- [ ] OFAC: EU/UN/UK required, OFAC best-effort via push (decided by Claude as interim) — confirm, or pick a relay/paid API. OFAC's servers refuse Cloudflare (525); `node scripts/ofac-push.mjs` pushes it from a laptop or CI; a daily "OFAC list stale" email after 7 days.
 
 ## Claude
 
@@ -88,6 +74,15 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 Founders get stuck at traffic, getting paid and delivering; we get them past it with about 15 minutes a day. North star: weekly active founders (WAF, `/admin/metrics`).
 Goals: 10 WAF two weeks running by 31 Dec 2026; 10 paying companies and a first outside founder with live sales in January; Q1 2027: 50 WAF, 30 paying, about $1k MRR, 30% week-4 retention.
 
+- Jan, when there's time: **YouTube** ([#191](https://github.com/janwilmake/openpolsia/pull/191), keys set): Google verification of the sensitive scopes and the YouTube API Services audit (uploads stay private until then).
+- Jan, when there's time: **Reddit** and **Pinterest** posting ([#191](https://github.com/janwilmake/openpolsia/pull/191)): request API access, create the apps, set the secrets named in the PR.
+- Jan, when there's time: **AI recommendation tracker**: repo secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY`; Settings → Actions → "Allow GitHub Actions to create and approve pull requests". The scheduled run fails until then.
+- Jan, when there's time: **Newsletter**: optional Turnstile widget (`TURNSTILE_SITE_KEY`, secret `TURNSTILE_SECRET_KEY`); check 20,000 emails a day fits the Resend plan.
+- Jan, when there's time: **Frontier models in apps**: optional daily spend cap on the gateway; top up the AI Gateway credits before they run out.
+- Jan, when there's time: **Agent trial**: decide worker apps for trials and a fourth tier ([agent-first-trial.md](research/agent-first-trial.md)). File the Public Suffix List entry ([psl-submission.md](research/psl-submission.md)).
+- Jan, when there's time: **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, `testRoutineTrigger`; check it has the Firmkit tools.
+- Jan, when there's time: **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
+- Jan, when there's time: **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
 - Ads at scale: a client account per company, credit lines, Meta 2-tier, Microsoft Aggregator, Paved ([ads.md](research/ads.md)).
 - App platform, in order: Vectorize, Queues and Workflows, page content and scraping, apps calling each other (the customer list imports sign-ups with `runAppScript` until then), KV and Cache, Turnstile per app (the survey, waitlist and support recipes use a hidden field and limits until then), contact-form messages as customer email in the company inbox (so `draftReply` and the email routine work for them), Analytics Engine, Email Routing per app, TCP and Hyperdrive, Containers, EU data residency, document processing.
 - Developer workflow: Git as source of truth, a preview per branch, checks in `openpolsia.json`, PRs as cards, merge = live, issues, GitHub sync.
