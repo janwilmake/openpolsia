@@ -236,6 +236,12 @@ export interface AccountSecrets {
   others: number;
   /** The owner turned account secrets on for this company */
   enabled: boolean;
+  /** Someone besides the owner is or was in it, or it changed owner (a
+   *  handover, a claimed trial): their account secrets reach it only when
+   *  the owner turned them on here */
+  shared: boolean;
+  /** D1 couldn't be read: nothing reaches the company (on: false) */
+  failed?: boolean;
   /** The owner's account secrets reach this company's apps */
   on: boolean;
   /** The owner's account secrets (encrypted), also when they don't reach
@@ -247,18 +253,46 @@ export interface AccountSecrets {
   version: string;
 }
 
-export const NO_ACCOUNT_SECRETS: AccountSecrets = { ownerId: null, others: 0, enabled: false, on: false, rows: [], retired: [], version: "" };
+export const NO_ACCOUNT_SECRETS: AccountSecrets = { ownerId: null, others: 0, enabled: false, shared: true, on: false, rows: [], retired: [], version: "" };
 
 const ENABLED_KEY = "account_secrets_for";
+/** Set for good once someone besides the owner was in the company or it
+ *  changed owner */
+const SHARED_KEY = "account_secrets_shared";
+/** The owner this company last saw (an owner change: the old owner's
+ *  account values stay masked, ownerSeen) */
+const OWNER_KEY = "account_secrets_owner";
+/** company_secret_retired's app for an old owner's account values, sealed
+ *  for the company (no app name has a colon) */
+const OLD_OWNER_APP = ":account";
+
+function settingOf(sql: any, key: string): string | null {
+  try {
+    return String(([...sql.exec("SELECT value FROM secret_setting WHERE key = ?", key)][0] as any)?.value ?? "") || null;
+  } catch {
+    return null;
+  }
+}
+function putSetting(sql: any, key: string, value: string): void {
+  try {
+    sql.exec("INSERT INTO secret_setting (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+  } catch (e) {
+    console.error("secrets: setting not kept", String((e as Error)?.message || e).slice(0, 200));
+  }
+}
+
+/** The company changed owner (a handover, a claimed trial): account
+ *  secrets reach it only when the new owner turns them on, also after a
+ *  round trip back to an earlier owner. */
+export function accountOwnerChanged(sql: any): void {
+  setAccountSecretsFor(sql, null);
+  putSetting(sql, SHARED_KEY, "1");
+}
 
 /** Whom the owner turned account secrets on for in this company (the
  *  owner's id then; a later owner isn't them, so it is off for them). */
 function enabledFor(sql: any): string | null {
-  try {
-    return String(([...sql.exec("SELECT value FROM secret_setting WHERE key = ?", ENABLED_KEY)][0] as any)?.value ?? "") || null;
-  } catch {
-    return null;
-  }
+  return settingOf(sql, ENABLED_KEY);
 }
 
 /** The owner turns account secrets on (their id) or off (null) for this
@@ -269,8 +303,10 @@ export function setAccountSecretsFor(sql: any, ownerId: string | null): void {
 }
 
 /** The owner's account secrets for this company, from D1 now: who owns it,
- *  whether anyone else is in it, the owner's setting here, and the rows. A
- *  failed read never lets them through (on: false). */
+ *  whether anyone else is or was in it, the owner's setting here, and the
+ *  rows. They reach the company by themselves only in one its owner made
+ *  and has had alone all along; else when the owner turned them on here. A
+ *  failed read never lets them through (on: false, failed). */
 export async function accountSecretsFor(db: D1Database | undefined, sql: any, companyId: string): Promise<AccountSecrets> {
   if (!db || !companyId) return NO_ACCOUNT_SECRETS;
   let ownerId: string | null = null;
@@ -278,6 +314,7 @@ export async function accountSecretsFor(db: D1Database | undefined, sql: any, co
     ownerId = (await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id || null;
   } catch (e) {
     console.error("secrets: owner not read", String((e as Error)?.message || e).slice(0, 200));
+    return { ...NO_ACCOUNT_SECRETS, failed: true };
   }
   if (!ownerId) return NO_ACCOUNT_SECRETS;
   let others = 0;
@@ -291,6 +328,26 @@ export async function accountSecretsFor(db: D1Database | undefined, sql: any, co
       console.error("secrets: members not read", String((e as Error)?.message || e).slice(0, 200));
     }
   }
+  // Ever someone else: an accepted invite (a member, an admin, an owner
+  // invite) or an agent's trial (a founder claimed it)
+  let history = false;
+  for (const q of [
+    `SELECT 1 AS x FROM company_invite WHERE company_id = ? AND accepted_at IS NOT NULL LIMIT 1`,
+    `SELECT 1 AS x FROM agent_trial WHERE company_id = ? LIMIT 1`
+  ]) {
+    if (history) break;
+    try {
+      history = !!(await db.prepare(q).bind(companyId).first());
+    } catch (e) {
+      if (!/no such table/i.test(String((e as Error)?.message ?? e))) {
+        known = false;
+        console.error("secrets: history not read", String((e as Error)?.message || e).slice(0, 200));
+      }
+    }
+  }
+  const seen = settingOf(sql, OWNER_KEY);
+  const shared = settingOf(sql, SHARED_KEY) === "1" || others > 0 || history || (!!seen && seen !== ownerId);
+  if (shared && known && settingOf(sql, SHARED_KEY) !== "1") putSetting(sql, SHARED_KEY, "1");
   let rows: SecretRow[] = [];
   let retired: AccountSecrets["retired"] = [];
   try {
@@ -305,9 +362,70 @@ export async function accountSecretsFor(db: D1Database | undefined, sql: any, co
     }
   }
   const enabled = enabledFor(sql) === ownerId;
-  const on = known && (others === 0 || enabled);
+  const on = known && (enabled || !shared);
   const version = [ownerId, on ? 1 : 0, rows.map((r) => `${r.name}@${r.updated_at}`).join(","), retired.length, retired[0]?.retired_at || ""].join("|");
-  return { ownerId, others, enabled, on, rows, retired, version };
+  return { ownerId, others, enabled, shared, on, rows, retired, version, ...(known ? {} : { failed: true }) };
+}
+
+/** The owner a read found (CompanyApps after each good read): when it
+ *  isn't the one seen before, the switch is off and the company shared
+ *  (accountOwnerChanged), and that earlier owner's account values (and
+ *  those replaced lately) are copied into company_secret_retired, sealed
+ *  for the company, so they stay masked for RETIRED_MASK_DAYS: apps had
+ *  them and may have kept or logged them. Recorded before the copy, so it
+ *  runs once. */
+export async function ownerSeen(db: D1Database | undefined, sql: any, authSecret: string, companyId: string, ownerId: string): Promise<void> {
+  const before = settingOf(sql, OWNER_KEY);
+  if (before === ownerId) return;
+  putSetting(sql, OWNER_KEY, ownerId);
+  if (!before) return;
+  accountOwnerChanged(sql);
+  if (!db || !authSecret) return;
+  try {
+    const since = new Date(Date.now() - RETIRED_MASK_DAYS * 86400000).toISOString();
+    const now = new Date().toISOString();
+    const rows = [
+      ...((await db.prepare(`SELECT name, value_enc FROM account_secret WHERE user_id = ?`).bind(before).all<{ name: string; value_enc: string }>()).results || []),
+      ...((await db.prepare(`SELECT name, value_enc FROM account_secret_retired WHERE user_id = ? AND retired_at >= ?`).bind(before, since).all<{ name: string; value_enc: string }>()).results || [])
+    ];
+    for (const r of rows) {
+      const v = await openAt(authSecret, "account", companyId, before, String(r.name), String(r.value_enc));
+      const sealed = v === null ? null : await sealAt(authSecret, "company", companyId, null, String(r.name), v);
+      if (sealed) sql.exec("INSERT INTO company_secret_retired (name, value_enc, retired_at, app) VALUES (?, ?, ?, ?)", String(r.name), sealed, now, OLD_OWNER_APP);
+    }
+    sql.exec("DELETE FROM company_secret_retired WHERE retired_at < ?", since);
+  } catch (e) {
+    if (!/no such table/i.test(String((e as Error)?.message ?? e))) console.error("secrets: the old owner's values not kept for masking", String((e as Error)?.message || e).slice(0, 200));
+  }
+}
+
+/** An app is gone for good (purged, or moved to another company): its own
+ *  secrets go, kept masked (company_secret_retired) for RETIRED_MASK_DAYS,
+ *  so a later app of that name never gets them. */
+export function forgetAppSecrets(sql: any, app: string): void {
+  const now = new Date().toISOString();
+  for (const r of rowsOf(sql, "SELECT name FROM app_secret WHERE app = ?", app)) retire(sql, String(r.name), now, app);
+  try {
+    sql.exec("DELETE FROM app_secret WHERE app = ?", app);
+  } catch {}
+}
+
+/** A member adds new secrets only: never one that would change what an app
+ *  gets. Refused: a name an app that lists it gets already, from any level
+ *  (a new one at a more specific level would shadow it), the owner's
+ *  account secret of that name while it reaches the company, a name the
+ *  app gets already (level app), and an app that doesn't exist. */
+export function memberAddError(sql: any, account: AccountSecrets | null, name: string, level: SecretLevel): string | null {
+  if (level === "account") return null;
+  if (level !== "company" && !rowsOf(sql, "SELECT 1 AS x FROM app WHERE name = ?", appOfLevel(level)).length) {
+    return `There is no app ${appOfLevel(level)}: a member adds secrets for an existing app only.`;
+  }
+  const used = appSecretLevels(sql, account).filter((a) => a.secrets[name]);
+  const target = level === "company" ? null : appOfLevel(level);
+  if (used.length || resolveSecrets(sql, account, target, [name]).has(name)) {
+    return `${name} reaches ${used.length ? "an app (" + used.map((a) => a.app).join(", ") + ")" : "this company"} already: a new value at another level would replace it there, which needs an admin or the owner. A member adds new secrets only.`;
+  }
+  return null;
 }
 
 // ---------- The resolution ----------
@@ -727,6 +845,10 @@ export async function maskValues(sql: any, authSecret: string, companyId: string
   };
   for (const r of rowsOf(sql, "SELECT name, value_enc, app FROM company_secret_retired WHERE retired_at >= ? ORDER BY retired_at DESC, rowid DESC", since)) {
     const app = String(r.app || "");
+    if (app === OLD_OWNER_APP) {
+      old(`${r.name} (account)`, await openAt(authSecret, "company", companyId, null, String(r.name), String(r.value_enc)));
+      continue;
+    }
     old(app ? `${r.name} (app ${app})` : String(r.name), await openAt(authSecret, app ? appLevel(app) : "company", companyId, null, String(r.name), String(r.value_enc)));
   }
   for (const r of account?.retired || []) old(`${r.name} (account)`, await openAt(authSecret, "account", companyId, userId, r.name, r.value_enc));

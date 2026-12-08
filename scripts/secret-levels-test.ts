@@ -34,7 +34,7 @@ import { receiveSecret } from "../src/mcp/mcp-secret";
 import { companyInfoTools, deleteSecretTool, moveSecretTool } from "../src/mcp/tools/company";
 import { toolRole } from "../src/platform/members";
 import { companyPageHTML } from "../src/platform/pages/account-pages";
-import { fakeCompany } from "./app-fakes";
+import { deleteForGood, fakeCompany } from "./app-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -268,7 +268,7 @@ await test("a handover cuts the old owner's account secrets off (the new owner's
     c.main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
     c.main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
     member(c, "u1", "admin");
-    c.apps.accountSecretsChanged(); // CompanyDO.teamOwner does this
+    await c.apps.ownerChanged(); // CompanyDO.teamOwner does this
     same(await which(c, "shop"), "none", "the old owner's KEY no longer reaches it, and the new owner's isn't on");
     const state = await c.apps.accountSecrets(true);
     assert.equal(state.ownerId, "u2");
@@ -462,7 +462,7 @@ await test("an app's move: its own secrets stay its own, the company's go to the
 // ---------- The dashboard's card ----------
 
 await test("the company page's Secrets card: each secret's level and Move to…; the account level and its switch for the owner only; no value", () => {
-  const view = { secrets: [{ name: "KEY", level: "account", apps: ["shop"] }, { name: "R", level: "app:shop", apps: [] }], apps: ["shop"], owner: true, accountOn: false, others: 1 };
+  const view = { secrets: [{ name: "KEY", level: "account", apps: ["shop"] }, { name: "R", level: "app:shop", apps: [] }], apps: ["shop"], owner: true, accountOn: false, shared: true };
   const company = { id: "c1", name: "Acme", slug: "acme", role: "owner" as const, appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app", domains: [], parked: [], repos: [], people: [] };
   const page = (v: typeof view, role: "owner" | "admin" | "member") => companyPageHTML({ email: "x@example.com", company: { ...company, role }, secrets: v });
   const owner = page(view, "owner");
@@ -476,6 +476,191 @@ await test("the company page's Secrets card: each secret's level and Move to…;
   assert.doesNotMatch(admin, /Account secrets here/);
   const card = (h: string) => h.slice(h.indexOf('<div class="card" id="secrets"'), h.indexOf("</ul></div>", h.indexOf('id="secrets"')));
   assert.doesNotMatch(card(owner) + card(admin), /<p/, "no paragraphs");
+});
+
+
+// ---------- The security review's findings (each a proof of concept first) ----------
+
+/** members.ts handOver: the new owner, the old one an admin; then what
+ *  CompanyDO.teamOwner does (told: true), or nothing told at all */
+async function handOver(c: Setup, from: string, to: string, told = true) {
+  c.main.prepare(`UPDATE "company" SET user_id = ? WHERE id = 'c1'`).run(to);
+  c.main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = ?`).run(to);
+  member(c, from, "admin");
+  if (told) await c.apps.ownerChanged();
+  else c.apps.accountSecretsChanged();
+}
+const linkDeps = (c: Setup) => ({ sql: c.sql, db: c.db, env: { BETTER_AUTH_SECRET: AUTH } as any, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true });
+
+await test("review 1: after a handover the builder leaves: the new owner's account secrets still don't reach the builder's code until they turn them on", async () => {
+  for (const told of [true, false]) {
+    const c = setup();
+    try {
+      await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+      assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+      await saveAccountSecret(c.db, AUTH, "u2", { name: "KEY", value: V.member });
+      await handOver(c, "u1", "u2", told);
+      same(await which(c, "shop"), "none", "the old owner an admin: off");
+      // The builder leaves; nothing tells the company
+      c.main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u1'`).run();
+      c.apps.accountSecretsChanged();
+      const st = await c.apps.accountSecrets(true);
+      assert.equal(st.others, 0);
+      assert.ok(st.shared && !st.on, "alone now, but it had others and changed owner");
+      same(await which(c, "shop"), "none", `the new owner's KEY doesn't reach code another wrote (told: ${told})`);
+      assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// v2")).error), /don't exist: KEY.*others are or were in it/);
+      // The new owner turns them on: then it reaches
+      setAccountSecretsFor(c.sql, "u2");
+      c.apps.accountSecretsChanged();
+      same(await which(c, "shop"), "member", "turned on by the new owner");
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+await test("review 1: a company that ever had someone else (an accepted invite) or was an agent's trial never gets account secrets by itself", async () => {
+  const c = setup();
+  try {
+    await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+    c.main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('inv_1', 'h1', 'c1', 'x@example.com', 'member', 'u1', '2026-01-01', 0, 1, 'u5')`).run();
+    assert.match(String((await deployApp(c, "shop", ["KEY"])).error), /don't exist: KEY/);
+    assert.equal((await c.apps.accountSecrets(true)).shared, true);
+    // The invite gone (a company that forgot it): still shared, for good
+    c.main.prepare(`DELETE FROM company_invite`).run();
+    assert.equal((await c.apps.accountSecrets(true)).on, false);
+    const d = setup();
+    try {
+      await saveAccountSecret(d.db, AUTH, "u1", { name: "KEY", value: V.account });
+      d.main.exec(`CREATE TABLE agent_trial (id TEXT PRIMARY KEY, user_id TEXT, company_id TEXT)`);
+      d.main.prepare(`INSERT INTO agent_trial (id, user_id, company_id) VALUES ('t1', 'u9', 'c1')`).run();
+      assert.match(String((await deployApp(d, "shop", ["KEY"])).error), /don't exist: KEY/, "a claimed trial: the founder turns them on first");
+    } finally {
+      d.cleanup();
+    }
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("review 2: after a handover the old owner's account values stay masked (as account, old)", async () => {
+  for (const told of [true, false]) {
+    const c = setup();
+    try {
+      await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+      assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+      same(await which(c, "shop"), "account", "reached while u1 owned it alone");
+      assert.ok(!(await c.apps.masker())("x " + V.account).includes(V.account), "masked before");
+      await handOver(c, "u1", "u2", told);
+      await c.apps.accountSecrets(true);
+      const m = await c.apps.masker();
+      const t = m("x " + V.account);
+      assert.ok(!t.includes(V.account), `the old owner's value still masked (told: ${told})`);
+      assert.ok(t.includes("[secret KEY (account, old)]"), "with its level");
+      // Kept sealed for the company, once
+      assert.equal(Number((c.sql.exec("SELECT COUNT(*) AS n FROM company_secret_retired WHERE app = ':account'").toArray()[0] as any).n), 1);
+      await c.apps.accountSecrets(true);
+      assert.equal(Number((c.sql.exec("SELECT COUNT(*) AS n FROM company_secret_retired WHERE app = ':account'").toArray()[0] as any).n), 1, "not copied again");
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+await test("review 3: a member never changes what an app gets: not at the app level over the company's, not at the company level over the owner's account, not for an app that doesn't exist", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY", "ACCT"])).error || true);
+    await saveAccountSecret(c.db, AUTH, "u1", { name: "ACCT", value: V.account });
+    assert.ok(!(await deployApp(c, "shop", ["KEY", "ACCT"])).error);
+    member(c);
+    setAccountSecretsFor(c.sql, "u1");
+    c.apps.accountSecretsChanged();
+    const deps = linkDeps(c);
+    assert.ok(!(await receiveSecret(deps as any, "KEY", V.member, true, undefined, "u2")).ok, "company level: exists");
+    const atApp = await receiveSecret(deps as any, "KEY", V.member, true, "app:shop", "u2");
+    assert.ok(!atApp.ok && /reaches an app \(shop\) already/.test((atApp as any).error), "app level over the company's");
+    const overAccount = await receiveSecret(deps as any, "ACCT", V.member, true, undefined, "u2");
+    assert.ok(!overAccount.ok, "company level over the owner's account secret");
+    const noApp = await receiveSecret(deps as any, "NEWKEY", V.member, true, "app:ghost", "u2");
+    assert.ok(!noApp.ok && /no app ghost/.test((noApp as any).error), "an app that doesn't exist");
+    c.apps.accountSecretsChanged();
+    same(await which(c, "shop"), "company", "shop still gets the company's KEY");
+    // A new name, for an app that exists: fine
+    assert.ok((await receiveSecret(deps as any, "NEWKEY", V.member, true, "app:shop", "u2")).ok);
+    // An admin's link (onlyNew false) may replace
+    assert.ok((await receiveSecret(deps as any, "KEY", V.app, false, "app:shop", "u3")).ok);
+    // The tool refuses the link too, for a member
+    const ctx = { sql: c.sql, db: c.db, companyId: "c1", apps: c.apps, mcp: { grantId: "g1", userId: "u2", origin: "https://openpolsia.com", role: "member" as const, ownerId: "u1" } };
+    const { uploadSecretLinkTool } = await import("../src/mcp/mcp-secret");
+    const link = (await (uploadSecretLinkTool(ctx as any) as any).execute({ name: "ACCT" }, {})) as any;
+    assert.match(String(link.error), /reaches an app \(shop\) already/);
+    const ghost = (await (uploadSecretLinkTool(ctx as any) as any).execute({ name: "OTHERKEY", level: "app", app: "ghost" }, {})) as any;
+    assert.match(String(ghost.error), /no app ghost/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("review 4: an app's own secrets go when it is purged: a new app of that name doesn't get them; the old values stay masked", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.app }, "app:shop");
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    await deleteForGood(c, "shop");
+    assert.equal(Number((c.sql.exec("SELECT COUNT(*) AS n FROM app_secret WHERE app = 'shop'").toArray()[0] as any).n), 0, "its rows go");
+    assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// new app")).error), /don't exist: KEY/, "a new shop doesn't get the old value");
+    const t = (await c.apps.masker())("x " + V.app);
+    assert.ok(!t.includes(V.app) && t.includes("[secret KEY (app shop, old)]"), "still masked");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("review 5: an owner change turns the switch off, also after a round trip (u1 -> u2 -> u1)", async () => {
+  const c = setup();
+  try {
+    await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    member(c, "u3", "admin");
+    setAccountSecretsFor(c.sql, "u1");
+    await handOver(c, "u1", "u2");
+    await handOver(c, "u2", "u1");
+    const st = await c.apps.accountSecrets(true);
+    assert.equal(st.enabled, false, "the switch is reset by an owner change");
+    assert.equal(st.on, false);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("review 6: a failed D1 read keeps the last account values masked, and lets none through", async () => {
+  const c = setup();
+  try {
+    await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    assert.ok(!(await c.apps.masker())(V.account).includes(V.account));
+    const realPrepare = c.db.prepare.bind(c.db);
+    (c.db as any).prepare = (q: string) =>
+      /SELECT user_id FROM "company"/.test(q)
+        ? {
+            bind: () => ({
+              first: async () => {
+                throw new Error("D1 overloaded");
+              }
+            })
+          }
+        : realPrepare(q);
+    c.apps.accountSecretsChanged();
+    const t = (await c.apps.masker())("x " + V.account);
+    assert.ok(!t.includes(V.account), "the last known values stay masked");
+    const st = await c.apps.accountSecrets(true);
+    assert.ok(st.failed && !st.on, "nothing reaches the apps");
+    same(await which(c, "shop"), "none", "the env doesn't get it");
+  } finally {
+    c.cleanup();
+  }
 });
 
 console.log(`${passed} passed, ${failed} failed`);

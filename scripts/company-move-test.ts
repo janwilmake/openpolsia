@@ -349,6 +349,23 @@ await test("an app moves with everything: versions, documents, its object's rows
   }
 });
 
+await test("an app's own secret moves as the app's own, and leaves the old company (kept masked there): a later app of that name there doesn't get it", async () => {
+  const w = world();
+  try {
+    await notesApp(w);
+    const c1 = w.companies.c1;
+    const c2 = w.companies.c2;
+    assert.ok(!("error" in (await saveSecret(c1.sql, "test-auth-secret", "c1", { name: "API_KEY", value: SECRET_VALUE }, "app:notes"))));
+    const out = await w.move({ name: "notes" });
+    assert.equal(out.error, false, out.text);
+    assert.equal(([...c2.sql.exec("SELECT COUNT(*) AS n FROM app_secret WHERE app = 'notes' AND name = 'API_KEY'")][0] as any).n, 1, "the app's own there");
+    assert.equal(([...c1.sql.exec("SELECT COUNT(*) AS n FROM app_secret WHERE app = 'notes'")][0] as any).n, 0, "gone here");
+    assert.equal(([...c1.sql.exec("SELECT COUNT(*) AS n FROM company_secret_retired WHERE app = 'notes'")][0] as any).n, 1, "kept masked here");
+  } finally {
+    w.cleanup();
+  }
+});
+
 await test("refused: the same name in the target (never renamed), a company the founder doesn't own, the same company, the website, an app that isn't there", async () => {
   const w = world();
   try {

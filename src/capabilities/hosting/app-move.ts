@@ -30,7 +30,7 @@ import { MAIN_CLASS, MAIN_OBJECT, type AppEnv, type HostSpec, type SandboxCode, 
 import type { AppHostStub } from "./app-host";
 import { hostOp } from "./app-host";
 import { MOVE_COUNTS_OP, MOVE_EXPORT_OP, MOVE_IMPORT_OP, OP_HEADER } from "./app-runtime";
-import { appLevel, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS, type AccountSecrets } from "../../platform/secrets";
+import { appLevel, forgetAppSecrets, openAt, resolveSecrets, sealAt, secretCount, MAX_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { addTrash, inTrash, trashDocuments } from "../../platform/trash";
 import { ensureAnalytics } from "../analytics/analytics";
 import { STATIC_SIGNUP_SQL } from "./static-signups";
@@ -449,6 +449,8 @@ export class MoveOut {
     if (this.fingerprint(a) !== fingerprint) return err(`${name} changed during the copy (a document was edited).`);
     const plan = this.plan(name);
     this.p.takeOut(a);
+    // Its own secrets are the new company's now (kept masked here a while)
+    forgetAppSecrets(this.p.sql, name);
     const item = addTrash(this.p.sql, { kind: "app", name, data: { row: a, liveUrl: null, movedTo: to.slug }, by: "move" });
     // Sign-ups saved after its rows were copied (none come after this: the
     // app is out), for the new company too

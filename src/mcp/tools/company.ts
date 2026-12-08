@@ -73,8 +73,8 @@ export function companyInfoTools(ctx: ToolContext) {
           secrets: secrets.map((s) => ({ name: s.name, level: s.level, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}) })),
           ...(apps.length ? { apps: apps.map((a) => ({ app: a.app, secrets: Object.fromEntries(Object.entries(a.secrets).map(([n, l]) => [n, l ?? "missing"])) })) } : {}),
           accountSecrets: account.on
-            ? `on: the owner's account secrets reach this company's apps${account.others ? " (the owner turned them on here)" : " (nobody else is in it)"}`
-            : `off: others are in this company, so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with moveSecret' : ""}`,
+            ? `on: the owner's account secrets reach this company's apps${account.shared ? " (the owner turned them on here)" : " (the owner made it and nobody else was ever in it)"}`
+            : `off: others are or were in this company (or it changed owner), so the owner's account secrets don't reach its apps${owner ? '. Turn them on here with updateCompany {"accountSecrets": true} (then everyone who can deploy here can read the ones an app lists), or copy one here with moveSecret' : ""}`,
           howTo: 'In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
           note: "A key that isn't here: uploadSecretLink (a one-time link where the founder pastes it). Never ask for a key in the chat, never print or store one."
         };
@@ -277,7 +277,7 @@ export function companyInfoTools(ctx: ToolContext) {
         accountSecrets: z
           .boolean()
           .optional()
-          .describe("The owner only, given alone: true lets the owner's account secrets reach this company's apps although others are in it (everyone who can deploy here can then read the ones an app lists); false: only while nobody else is in it")
+          .describe("The owner only, given alone: true lets the owner's account secrets reach this company's apps although others are or were in it, or it changed owner (everyone who can deploy here can then read the ones an app lists); false: only in a company the owner made and always had alone")
       }),
       execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear, accountSecrets }) => {
         if (accountSecrets !== undefined) {
@@ -291,9 +291,9 @@ export function companyInfoTools(ctx: ToolContext) {
             updated: true,
             accountSecrets: accountSecrets
               ? "on: your account secrets reach this company's apps that list them, also while others are in it"
-              : account.others
-                ? "off: others are in this company, so your account secrets don't reach its apps"
-                : "off once someone else joins; while nobody else is in it they reach its apps"
+              : account.shared
+                ? "off: others are or were in this company (or it changed owner), so your account secrets don't reach its apps"
+                : "off once someone else joins; while you made it and nobody else was ever in it they reach its apps"
           };
         }
         if (!name && !slug && !description && !postalAddress && !identity && !clear) {
@@ -683,7 +683,7 @@ export function moveSecretTool(ctx: ToolContext) {
         console.error("secret change hook failed", String((e as Error)?.message || e).slice(0, 200));
       }
       ctx.onDataChange?.("secrets");
-      const reach = to === "account" && !account.on ? " Account secrets don't reach this company's apps while others are in it (updateCompany accountSecrets turns them on)." : "";
+      const reach = to === "account" && !account.on ? " Account secrets don't reach this company's apps until the owner turns them on here (updateCompany accountSecrets)." : "";
       return {
         ...out,
         note: `${out.name} is ${out.copied ? "also" : "now"} at ${levelText(to)}${out.alreadyThere ? " (it was there already, with the same value)" : ""}${out.copied ? `, and still at ${levelText(from)}` : ""}. Apps that list it get it from the most specific level that has it; those whose level changed start again with it.${reach}`

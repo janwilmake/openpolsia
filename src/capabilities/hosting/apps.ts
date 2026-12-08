@@ -147,7 +147,7 @@ import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
 import { appPhoneSecret, phoneHookSignature } from "../phone/twilio";
-import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
+import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
@@ -2612,7 +2612,7 @@ export class CompanyApps {
         const offHere = missing.filter((n) => !account.on && account.rows.some((r) => r.name === n));
         return {
           error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again. Existing secrets: ${have.join(", ") || "none"}.${
-            offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others can deploy here); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with moveSecret.` : ""
+            offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others are or were in it, or it changed owner); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with moveSecret.` : ""
           }`
         };
       }
@@ -3227,6 +3227,9 @@ export class CompanyApps {
     this.destroyHosts(a);
     this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
     this.sql.exec("DELETE FROM app_do_import WHERE app = ?", name);
+    // Its own secrets (kept masked a while): a later app of the name never gets them
+    forgetAppSecrets(this.sql, name);
+    this.maskCache = null;
     try {
       this.usage.noteStorage("sqlite", name, 0);
     } catch {}
@@ -4080,11 +4083,23 @@ export class CompanyApps {
    *  ACCOUNT_SECRETS_TTL_MS for sandbox ids, records and masks; fresh: read
    *  D1 now (a sandbox's env and deployApp's check always are, so a member
    *  who just joined never gets them from an older read). A change builds
-   *  the records again. */
+   *  the records again. A failed read: nothing reaches the apps, and the
+   *  last rows read stay masked (lastAccount). */
   private accountCache: { state: AccountSecrets; at: number } | null = null;
+  private lastAccount: AccountSecrets | null = null;
   async accountSecrets(fresh = false): Promise<AccountSecrets> {
     if (!fresh && this.accountCache && Date.now() - this.accountCache.at < ACCOUNT_SECRETS_TTL_MS) return this.accountCache.state;
-    const state = await accountSecretsFor(this.o.env?.DB, this.sql, await this.o.companyId()).catch(() => NO_ACCOUNT_SECRETS);
+    const companyId = await this.o.companyId();
+    let state = await accountSecretsFor(this.o.env?.DB, this.sql, companyId).catch((): AccountSecrets => ({ ...NO_ACCOUNT_SECRETS, failed: true }));
+    if (state.failed) {
+      if (this.lastAccount) state = { ...this.lastAccount, on: false, enabled: false, failed: true, version: this.lastAccount.version + "|failed" };
+    } else {
+      this.lastAccount = state;
+      // Another owner than before: the earlier owner's values stay masked, the switch is off
+      if (state.ownerId) {
+        await ownerSeen(this.o.env?.DB, this.sql, this.o.env?.BETTER_AUTH_SECRET || "", companyId, state.ownerId).catch((e) => console.error("apps: owner change not noted", String(e).slice(0, 200)));
+      }
+    }
     const was = this.accountCache?.state.version;
     this.accountCache = { state, at: Date.now() };
     if (was !== undefined && was !== state.version) {
@@ -4101,6 +4116,15 @@ export class CompanyApps {
     this.accountCache = null;
     this.maskCache = null;
     this.recordsChanged();
+  }
+
+  /** The company has a new owner (a handover, a claimed trial: CompanyDO
+   *  teamOwner and /owner): account secrets reach it only once the new
+   *  owner turns them on, and the old owner's values stay masked. */
+  async ownerChanged(): Promise<void> {
+    accountOwnerChanged(this.sql);
+    this.accountSecretsChanged();
+    await this.accountSecrets(true);
   }
 
   /** The secrets one app gets (openpolsia.json's names, each from its most

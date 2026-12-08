@@ -647,7 +647,7 @@ export class CompanyDO extends DurableObject<Env> {
       apps,
       owner,
       accountOn: account.on,
-      others: account.others
+      shared: account.shared
     };
   }
 
@@ -1004,8 +1004,9 @@ export class CompanyDO extends DurableObject<Env> {
   async teamOwner(email: string, name: string): Promise<void> {
     await this.ensureInit();
     await this.ctx.storage.put({ userEmail: String(email || "").slice(0, 320), userName: String(name || "").slice(0, 200) });
-    // Only the new owner's account secrets count here now (secrets.ts)
-    this.apps.accountSecretsChanged();
+    // Only the new owner's account secrets count here now, once they turn
+    // them on; the old owner's values stay masked (secrets.ts)
+    await this.apps.ownerChanged().catch((e) => console.error("owner: account secrets not reread", String(e).slice(0, 120)));
   }
 
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link
@@ -1497,6 +1498,8 @@ export class CompanyDO extends DurableObject<Env> {
       const body = await request.json<{ userEmail?: unknown; userName?: unknown }>().catch(() => ({}) as { userEmail?: unknown; userName?: unknown });
       await this.ctx.storage.put({ userEmail: String(body.userEmail || "").slice(0, 320), userName: String(body.userName || "").slice(0, 200) });
       mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, "the founder kept this company: an agent started it as a trial");
+      // The founder's account secrets reach it only once they turn them on (secrets.ts)
+      await this.apps.ownerChanged().catch((e) => console.error("owner: account secrets not reread", String(e).slice(0, 120)));
       // Its addresses move from the trials' firmkit.dev to its brand's apps
       // domain now (apps.ts sitesDomain), not when the cache would expire
       await this.apps.ownDomains(true).catch((e) => console.error("owner: apps' addresses not reread", String(e).slice(0, 120)));

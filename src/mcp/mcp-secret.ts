@@ -50,6 +50,8 @@ import { chatNote } from "../platform/chat-note";
 import {
   MAX_SECRETS,
   MAX_SECRET_VALUE,
+  accountSecretsFor,
+  memberAddError,
   levelText,
   newSecretNameError,
   parseLevel,
@@ -144,6 +146,8 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
       if (given.length > SECRET_LINKS_PER_CALL) return { error: `At most ${SECRET_LINKS_PER_CALL} names a call.` };
       const list = [...new Set(given.map((n) => String(n ?? "").trim().toUpperCase()))];
       const wanted: { name: string; exists: boolean }[] = [];
+      // A member never changes what an app gets (secrets.ts memberAddError)
+      const account = ctx.mcp.role === "member" ? await accountSecretsFor(ctx.db, ctx.sql, ctx.companyId) : null;
       for (const name of list) {
         const exists = await existsAt(name);
         const bad = exists ? secretNameError(name) : newSecretNameError(name);
@@ -151,6 +155,8 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
         // Replacing a key apps already use (a payment or mail key) can send
         // money or data elsewhere: admins and the owner only (members.ts)
         if (exists && ctx.mcp.role === "member") return { error: `${name} exists already: replacing it needs an admin or the owner. A member adds new secrets only.` };
+        const shadows = ctx.mcp.role === "member" ? memberAddError(ctx.sql, account, name, level) : null;
+        if (shadows) return { error: shadows };
         wanted.push({ name, exists });
       }
       const have =
@@ -489,6 +495,11 @@ export async function receiveSecret(d: McpDeps, name: string, value: string, onl
   // now is an admin's or the owner's to replace
   if (onlyNew && level !== "account" && secretExists(d.sql, String(name).trim().toUpperCase(), level)) {
     return { ok: false, error: "This secret exists now: replacing it needs an admin or the owner." };
+  }
+  // Nor one that would change what an app gets now (secrets.ts memberAddError)
+  if (onlyNew && level !== "account") {
+    const shadows = memberAddError(d.sql, await accountSecretsFor(d.db, d.sql, d.companyId), String(name).trim().toUpperCase(), level);
+    if (shadows) return { ok: false, error: shadows };
   }
   let accountOf: string | undefined;
   if (level === "account") {

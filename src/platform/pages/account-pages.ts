@@ -280,7 +280,7 @@ export function dashboardHTML(i: { email: string; me?: Me; companies: OverviewCo
 
 /** The company page's Secrets card (CompanyDO.secretsCard): names and
  *  levels ("account", "company", "app:<name>"), never a value */
-export type SecretsCardView = { secrets: { name: string; level: string; apps: string[] }[]; apps: string[]; owner: boolean; accountOn: boolean; others: number };
+export type SecretsCardView = { secrets: { name: string; level: string; apps: string[] }[]; apps: string[]; owner: boolean; accountOn: boolean; shared: boolean };
 
 const levelLabel = (l: string) => (l.startsWith("app:") ? `App ${l.slice(4)}` : l === "account" ? "Account" : "Company");
 
@@ -298,7 +298,7 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
     })
     .join("");
   const account =
-    v.owner && v.others
+    v.owner && v.shared
       ? `<li><span class="name">Account secrets here</span><span class="end"><span class="pill${v.accountOn ? "" : " off"}">${v.accountOn ? "On" : "Off"}</span><button type="button" data-on="${v.accountOn ? "" : "1"}" onclick="accountSecrets(this)">${v.accountOn ? "Turn off" : "Turn on"}</button></span></li>`
       : "";
   return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
