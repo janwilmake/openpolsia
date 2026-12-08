@@ -1037,7 +1037,8 @@ await test("in the client's name: the transfer to the client keeps live payments
   const ask = mails.find((m) => m.to === "gina@example.com");
   assert.ok(ask, JSON.stringify(mails.map((m) => m.to)));
   assert.equal(ask!.subject, "Gamma: add a card for your domain renewals");
-  assert.match(ask!.text, /- gamma\.com: ends \d{4}-\d{2}-\d{2}; \$13\.00 charged on \d{4}-\d{2}-\d{2}/);
+  // Bought before 8 Dec (no margin of its own): + $3 if charged before 1 Feb 2027, + 10% from then (domain-sales.ts nextRenewalPriceCents)
+  assert.match(ask!.text, /- gamma\.com: ends \d{4}-\d{2}-\d{2}; \$1[13]\.00 charged on \d{4}-\d{2}-\d{2}/);
   assert.match(ask!.text, /Add yours on the domains page before \d{4}-\d{2}-\d{2}: https:\/\/openpolsia\.com\/dashboard\/c4\/domains/);
   const old = mails.find((m) => m.to === "owner@example.com");
   assert.match(old!.text, /gamma\.com renews on their card from now on: yours is no longer charged for it\./);
