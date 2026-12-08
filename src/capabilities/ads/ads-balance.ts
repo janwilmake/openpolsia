@@ -22,6 +22,7 @@ import { getIdentity } from "../../platform/company-identity";
 import { bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, placeHold, recordKey } from "./ads-risk";
 import { usdPerUnit } from "./ads-fx";
 import { alertOwner } from "../../platform/owner-alert";
+import { sha256Hex } from "../../platform/encode";
 
 export type BalanceEnv = AdsEnv & {
   ADS_STRIPE_SECRET_KEY?: string;
@@ -203,18 +204,23 @@ async function customerOf(env: BalanceEnv, company: { id: string; name: string }
   const p = await adProfile(env.DB, company.id);
   if (p?.stripe_customer) return p.stripe_customer;
   const i = await getIdentity(env.DB, company.id);
-  const c = await bvStripe(
-    env,
-    "POST",
-    "/v1/customers",
-    {
-      name: String(i?.organization || i?.name || company.name).slice(0, 200),
-      ...(email ? { email } : {}),
-      ...(i?.country ? { address: { country: i.country, line1: i.street, city: i.city, postal_code: i.postalCode, state: i.state } } : {}),
-      metadata: { company_id: company.id }
-    },
-    `adcust-${company.id}`
-  );
+  // One made before (its id not kept here): found by the company's id, never a second one
+  const found = await bvStripe(env, "GET", "/v1/customers/search", { query: `metadata['company_id']:'${company.id.replace(/[^A-Za-z0-9_-]/g, "")}'`, limit: 1 }).catch(() => null);
+  const c =
+    found?.data?.[0] ||
+    (await bvStripe(
+      env,
+      "POST",
+      "/v1/customers",
+      {
+        name: String(i?.organization || i?.name || company.name).slice(0, 200),
+        ...(email ? { email } : {}),
+        ...(i?.country ? { address: { country: i.country, line1: i.street, city: i.city, postal_code: i.postalCode, state: i.state } } : {}),
+        metadata: { company_id: company.id }
+      },
+      // (the details can change between tries: the key holds for a day, the search finds it after that)
+      `adcust-${company.id}-${(await sha256Hex(JSON.stringify([i?.organization, i?.name, company.name, email, i?.country, i?.street, i?.city, i?.postalCode]))).slice(0, 12)}`
+    ));
   if (!/^cus_/.test(String(c?.id))) throw new Error("Stripe: no customer came back");
   if (p?.vat_number) await bvStripe(env, "POST", `/v1/customers/${c.id}/tax_ids`, { type: "eu_vat", value: p.vat_number }).catch((e) => console.error("ads: tax id not added", String(e?.message || e).slice(0, 200)));
   await setProfile(env.DB, company.id, { stripe_customer: c.id });

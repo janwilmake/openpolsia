@@ -207,7 +207,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       // A payment link for the company's owner to add money to its ad balance (as adBalance topup; for checks)
       const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
       if (!company) return json({ error: "No such company" }, 404);
-      return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin, ...(b.method ? { method: b.method } : {}) }));
+      return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin, ...(b.method ? { method: b.method } : {}) }).catch((err) => ({ ok: false, error: String((err as Error)?.message || err).slice(0, 300) })));
     }
     if (action === "balance-adjust") {
       // An admin's correction of a company's ad balance (our error, a test): booked once per call, with its reason; never refunded to a card
