@@ -650,10 +650,11 @@ export async function connectDomain(
   return { ok: true, row: await refreshDomain(env, row, true) };
 }
 
-/** Daily: release domains of deleted companies, of companies no longer
- *  covered by an active subscription. A subscriber's inactive company (see
- *  plan.ts) keeps its
- *  domain: its website stays online, and it can't connect a new one. */
+/** Daily: release domains of deleted companies and (before pricing v3) of
+ *  companies no longer covered by an active subscription. A subscriber's
+ *  inactive company (see plan.ts) keeps its domain: its website stays
+ *  online, and it can't connect a new one. Pricing v3: an own domain needs
+ *  no plan, so only deleted companies' domains and "*" go. */
 export async function sweepDomains(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT d.*, c.user_id AS owner_id, b.subscription_status AS sub_status
@@ -681,9 +682,12 @@ export async function sweepDomains(env: Env): Promise<void> {
     }
   }
   if (released) console.log("custom domain sweep released", released);
-  // "*" of deleted companies and of companies no longer subscribed (nothing at Cloudflare to delete)
+  // "*" of deleted companies and (before pricing v3) of companies no longer
+  // subscribed (nothing at Cloudflare to delete)
   await env.DB.prepare(
-    `DELETE FROM domain_wildcard WHERE company_id NOT IN (
+    pricingV3On(env)
+      ? `DELETE FROM domain_wildcard WHERE company_id NOT IN (SELECT id FROM "company")`
+      : `DELETE FROM domain_wildcard WHERE company_id NOT IN (
        SELECT c.id FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE b.subscription_status IN ('active', 'past_due'))`
   ).run();
 }

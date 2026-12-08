@@ -5,9 +5,10 @@
 // - The signed-in pages (pages/account-pages.ts) and their menu
 //   (account-nav.ts, the brand to /) on each, the billing and domain pages
 //   too: /dashboard lists the founder's companies A to Z with their live
-//   own domains, each pending one with where its app runs meanwhile, and
-//   their repos (two D1 reads with 30 companies, 100 domains and their
-//   repos, no company DO call), /dashboard/<company> its addresses and
+//   own domains, each pending one with where its app runs meanwhile, the
+//   domains they hold without an app (parked) and their repos (two D1
+//   reads with 30 companies, 100 domains, parked domains and repos, no
+//   company DO call), /dashboard/<company> its addresses and
 //   repos, /mcp in a browser the connected agents with Revoke (names
 //   escaped; another user's grant can't be revoked) and the landing's
 //   "Also works in" row while MCP clients get /mcp as before, /account
@@ -106,7 +107,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0096_company_repo"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0096_company_repo"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -200,6 +201,23 @@ const repo = (company: string, name: string) => main.prepare(`INSERT INTO compan
 repo("c1", "site");
 repo("c1", "booking");
 repo("c2", "secret-repo");
+// Registered domains (domain-sales.ts): c1 holds acme.test (its www is on the
+// website: not parked), old-acme.test (no app: parked, auto-renew on),
+// star.test (a "*" on it: not parked) and a sandbox one; c2 one parked
+const reg = (domain: string, company: string, o: { sandbox?: number; state?: string; autoRenew?: number } = {}) =>
+  main
+    .prepare(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, expires_at, auto_renew, created_at, updated_at)
+       VALUES (?, ?, ?, 'u1', 1, ?, ?, 1000, 1000, 1100, '{}', ?, '2027-03-01T00:00:00.000Z', ?, ?, ?)`
+    )
+    .run("dr_" + domain, domain, company, o.state || "registered", o.sandbox || 0, now, o.autoRenew ?? 1, now, now);
+reg("acme.test", "c1");
+reg("old-acme.test", "c1");
+reg("star.test", "c1");
+reg("sandbox-acme.test", "c1", { sandbox: 1 });
+reg("lapsed-acme.test", "c1", { state: "lapsed" });
+reg("other-parked.test", "c2");
+main.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('star.test', 'c1', 't', ?, ?)`).run(now, now);
 // Members (members.ts): the companies one is a member of are listed too
 main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 
@@ -241,6 +259,9 @@ await test("/dashboard: every company of the founder's, A to Z, with its live ow
   assert.ok(html.includes('<a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">booking</a><a href="https://acme-repos.openpolsia.com/site" target="_blank" rel="noopener">site</a>'));
   assert.ok(!html.includes("secret-repo"), "another founder's repo isn't listed");
   assert.equal((html.match(/class="doms repos"/g) || []).length, 1, "no repos row for a company without repos");
+  // Held domains without an app: parked, dim, with their renewal date
+  assert.ok(html.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">old-acme.test</a> <span class="to">renews 2027-03-01</span></span>'));
+  assert.equal((html.match(/title="Parked"/g) || []).length, 1, "on an app, under a \"*\", the sandbox's, a lapsed one and another founder's: not parked");
   assert.ok(!html.includes(">acme.openpolsia.app<"), "a company with a live domain: not its apps-domain address");
   assert.ok(html.includes(">beta.firmkit.cloud</a>"), "no own domain: the address on its brand's apps domain");
   assert.ok(!html.includes("Other Co") && !html.includes("www.other.test"), "another founder's company isn't listed");
@@ -257,14 +278,16 @@ await test("/dashboard with no companies: one line and Add to Claude with the Co
   assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
 });
 
-await test("/dashboard with 30 companies, 100 domains and 60 repos: two D1 reads, every company listed", async () => {
+await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 repos: two D1 reads, every company listed", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u30', 'Many', 'many@example.com', 1, ?, ?)`).run(now, now);
   main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u30', 'member', ?)`).run(now);
+  main.prepare(`UPDATE "user" SET image = 'https://lh3.googleusercontent.com/a/fake-ada=s96-c' WHERE id = 'u1'`).run();
   for (let i = 0; i < 30; i++) {
     main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u30', ?, ?, 'describe', ?)`).run(`m${i}`, `Co ${String(i).padStart(2, "0")}`, `co${i}`, now);
     for (let j = 0; j < (i < 10 ? 4 : 3); j++) dom(`d${j}.co${i}.test`, `m${i}`, j ? `app${j}` : null, "production", j < 2);
     repo(`m${i}`, "site");
     repo(`m${i}`, `app-${i}`);
+    reg(`parked-co${i}.test`, `m${i}`);
   }
   const reads: string[] = [];
   const prepare = DB.prepare;
@@ -282,10 +305,20 @@ await test("/dashboard with 30 companies, 100 domains and 60 repos: two D1 reads
     assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a><span class="pill off">member</span>'));
     const member = await page("/dashboard/c1", many);
     assert.equal(member.status, 200);
-    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here"));
+    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here") && !member.html.includes("/billing?company="));
     assert.ok(html.includes(">d1.co29.test</a>") && html.includes('title="Pending">d2.co0.test</a> <span class="to">→ <a href="https://app2--co0.openpolsia.app"'));
     assert.ok(html.includes('<a href="https://co29-repos.openpolsia.com/app-29" target="_blank" rel="noopener">app-29</a>'));
     assert.equal((html.match(/class="doms repos"/g) || []).length, 31);
+    // People: c1 (its owner and u30) as a stack, each with name and email;
+    // u30's own companies (only them) without one; nobody from other companies
+    const stack = html.slice(html.indexOf('<span class="ppl">'), html.indexOf('<span class="addr">', html.indexOf('<span class="ppl">')));
+    assert.equal((html.match(/<span class="ppl">/g) || []).length, 1, "only the company with more than one person");
+    assert.ok(stack.indexOf("Ada &lt;b&gt;Founder&lt;/b&gt; &lt;founder@example.com&gt;") < stack.indexOf("Many &lt;many@example.com&gt;") && stack.includes(">M</span>"), stack);
+    assert.ok(stack.includes('<img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c"') && stack.includes('referrerpolicy="no-referrer" loading="lazy"'));
+    assert.ok(!html.includes("other@example.com") && !html.includes("<b>Founder"), "nobody outside the companies they share; names escaped");
+    // A parked domain each, in the same read (and c1's for its member, linked to its page)
+    assert.equal((html.match(/title="Parked"/g) || []).length, 31);
+    assert.ok(html.includes('<a class="dim" href="/dashboard/m29/domains" title="Parked">parked-co29.test</a>') && html.includes('<a class="dim" href="/dashboard/c1" title="Parked">old-acme.test</a>'));
   } finally {
     (DB as any).prepare = prepare;
   }
@@ -304,11 +337,13 @@ await test("/dashboard/<company>: its addresses (live or pending with where the 
       '<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/c1/domain?app=shop">Settings</a>'
     )
   );
+  assert.ok(html.includes('<li><span class="name">old-acme.test</span><span class="end">parked · renews 2027-03-01</span></li>'));
+  assert.ok(!html.includes("star.test") && !html.includes("sandbox-acme.test") && !html.includes("other-parked.test"));
   assert.ok(html.includes('<h2>Repos</h2><ul class="rows"><li><span class="name"><a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">acme-repos.openpolsia.com/booking</a></span></li>'));
   assert.ok(!html.includes("secret-repo"));
   assert.ok(html.includes("website, preview"));
   assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));
-  assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a>'));
+  assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a><a href="/billing?company=acme">Billing</a>'));
   assert.ok(!html.includes("www.other.test"));
   for (const path of ["/dashboard/c2", "/dashboard/nope"]) {
     const other = await page(path);
@@ -491,7 +526,7 @@ await test("Connect with Cloudflare: an expired or unknown state comes back to /
 await test("notices come from a fixed list: nothing from the URL is shown", async () => {
   const { html } = await page("/dashboard?billing=%3Cscript%3Ex%3C%2Fscript%3E&payments=%22%3E%3Cimg");
   assert.ok(!html.includes('class="notice"'), "unknown values: no line");
-  assert.ok(!html.includes("<script>x") && !html.includes("<img"));
+  assert.ok(!html.includes("<script>x") && !/<img(?! class="av" src="https:\/\/lh3\.googleusercontent\.com\/)/.test(html), "nothing from the URL (the founder's own picture only)");
   assert.equal(movedNotice(new URLSearchParams("domain_cf=%3Cb%3E")), "Connect with Cloudflare didn't finish. Ask Claude for a new link.");
   assert.equal(movedNotice(new URLSearchParams("")), null);
 });
@@ -1018,9 +1053,9 @@ function jar(cookie: string, res: Response): string {
 }
 const b64u = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 /** Google's side of a sign-in, faked: from the redirect to Google, the
- *  callback with a code; Google's token endpoint answers an id token. The
- *  new user's id. */
-async function googleSignUp(toGoogle: Response, cookie: string, email: string, site = ""): Promise<string> {
+ *  callback with a code; Google's token endpoint answers an id token (with
+ *  picture, when given). The user's id. */
+async function googleSignUp(toGoogle: Response, cookie: string, email: string, site = "", picture?: string): Promise<string> {
   const loc = new URL(toGoogle.headers.get("location") || "");
   assert.equal(loc.hostname, "accounts.google.com", "on to Google");
   const realFetch = globalThis.fetch;
@@ -1028,7 +1063,7 @@ async function googleSignUp(toGoogle: Response, cookie: string, email: string, s
     const u = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
     if (String(u).startsWith("https://oauth2.googleapis.com/token")) {
       const now = Math.floor(Date.now() / 1000);
-      const idToken = `${b64u({ alg: "RS256", kid: "k" })}.${b64u({ iss: "https://accounts.google.com", aud: "google-client", sub: "g-" + email, email, email_verified: true, name: email, iat: now, exp: now + 3600 })}.sig`;
+      const idToken = `${b64u({ alg: "RS256", kid: "k" })}.${b64u({ iss: "https://accounts.google.com", aud: "google-client", sub: "g-" + email, email, email_verified: true, name: email, ...(picture ? { picture } : {}), iat: now, exp: now + 3600 })}.sig`;
       return Response.json({ access_token: "at", id_token: idToken, expires_in: 3600, token_type: "Bearer", scope: "openid email profile" });
     }
     return realFetch(input, init);
@@ -1084,6 +1119,34 @@ await test("later views don't change the cookie: not set again, whatever the ref
   }
   // The signed-out dashboard (on to Google) keeps it too
   assert.equal(sourceSetCookie(await call("/dashboard", { headers: { cookie } })), null);
+});
+
+await test("Google sign-in: the account's picture on the user (only Google's picture hosts), again on each sign-in; none: the menu shows the initial", async () => {
+  const pic1 = "https://lh3.googleusercontent.com/a/fake-one=s96-c";
+  const id = await googleSignUp(await call("/dashboard"), "", "pic@example.com", "", pic1);
+  assert.equal(q(`SELECT image FROM "user" WHERE id = ?`, id)[0].image, pic1, "on sign-up");
+  const pic2 = "https://lh3.googleusercontent.com/a/fake-two=s96-c";
+  assert.equal(await googleSignUp(await call("/dashboard"), "", "pic@example.com", "", pic2), id);
+  assert.equal(q(`SELECT image FROM "user" WHERE id = ?`, id)[0].image, pic2, "updated on the next sign-in");
+  // Not Google's picture host: not stored (and the old one goes)
+  await googleSignUp(await call("/dashboard"), "", "pic@example.com", "", "https://evil.example/x.png");
+  assert.equal(q(`SELECT image FROM "user" WHERE id = ?`, id)[0].image, null);
+  const other = await googleSignUp(await call("/dashboard"), "", "pic2@example.com", "", "https://lh3.googleusercontent.com.evil.example/a");
+  assert.equal(q(`SELECT image FROM "user" WHERE id = ?`, other)[0].image, null, "a look-alike host: none on sign-up");
+  // The menu: the picture (no referrer, lazy, sized), else the initial
+  main.prepare(`UPDATE "user" SET image = ? WHERE id = ?`).run(pic1, id);
+  const { html } = await page("/dashboard", await sessionCookie(id));
+  assert.ok(menuOf(html).includes(`<img class="av" src="${pic1}" alt="pic@example.com" title="pic@example.com &lt;pic@example.com&gt;" width="22" height="22" referrerpolicy="no-referrer" loading="lazy">`), menuOf(html));
+  const plain = await page("/account", await sessionCookie(other));
+  assert.ok(menuOf(plain.html).includes('<span class="av" title="pic2@example.com &lt;pic2@example.com&gt;" role="img" aria-label="pic2@example.com">p</span>'));
+  // Nobody sets their own picture or name (Better Auth's /update-user is off)
+  const set = await call("/api/auth/update-user", {
+    method: "POST",
+    headers: { cookie: await sessionCookie(other), "content-type": "application/json", origin: ORIGIN },
+    body: JSON.stringify({ image: "https://sites.googleusercontent.com/beacon.png", name: "Someone" })
+  });
+  assert.equal(set.status, 404);
+  assert.equal(q(`SELECT image FROM "user" WHERE id = ?`, other)[0].image, null);
 });
 
 await test("sign-up: the cookie is stored on the new user (Google sign-in); users from before have no row", async () => {

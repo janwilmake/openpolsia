@@ -1,7 +1,7 @@
 // Formatting an amount in Stripe's smallest unit. Kept apart from
 // stripe-connect.ts so pages can use it without pulling in the worker's
 // MCP and routine-trigger code.
-const ZERO_DECIMAL = ["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"];
+export const ZERO_DECIMAL = ["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"];
 
 export function moneyText(amount: number, currency: string): string {
   const cur = String(currency || "").toLowerCase();

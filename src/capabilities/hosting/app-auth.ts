@@ -59,6 +59,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import type { AppEnv, AppTarget, Tier } from "./app-serve";
 import { APP_MAIL_LIMITS } from "../email/app-mail";
 import { visitorNet } from "./static-signups";
+import { pictureOf } from "../../platform/picture";
 
 /** The broker's start, on each brand's site */
 export const APP_AUTH_START_PATH = "/app-auth/google";
@@ -431,17 +432,6 @@ function idTokenClaims(idToken: unknown): Record<string, unknown> | null {
   try {
     const c = JSON.parse(dec.decode(fromB64url(parts[1])));
     return c && typeof c === "object" ? c : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Only Google's own picture hosts. */
-function pictureOf(v: unknown): string | null {
-  if (typeof v !== "string" || v.length > 1000) return null;
-  try {
-    const u = new URL(v);
-    return u.protocol === "https:" && (u.hostname === "googleusercontent.com" || u.hostname.endsWith(".googleusercontent.com")) ? u.toString() : null;
   } catch {
     return null;
   }

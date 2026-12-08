@@ -11,7 +11,10 @@
 //   Agents, Account, Log out); a notice only from the fixed list; no
 //   paragraphs of explanation; their inline scripts parse. A company's
 //   repos (escaped, to their pages) on /dashboard and its page; a pending
-//   domain with the address its app runs at meanwhile.
+//   domain with the address its app runs at meanwhile; its parked domains
+//   (dim, with when they renew or end); its people as a small stack of
+//   pictures (only Google's, no referrer, lazy; else the initial) when it
+//   has more than one; the signed-in person's picture in the menu.
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -83,6 +86,12 @@ const check = (name, ok, detail) => {
       { hostname: "shop.acme.test", app: "shop", env: "production", live: false, runsAt: "https://shop--acme.openpolsia.app" },
       { hostname: "beta.acme.test", app: "site", env: "preview", live: false, runsAt: null }
     ],
+    parked: [{ domain: "acme-old.test", ends: "2027-03-01", renews: true }, { domain: "acme<x>.test", ends: "2027-05-02", renews: false }, { domain: "acme-new.test", ends: null, renews: false }],
+    people: [
+      { name: "Ada Owner", email: "ada@example.com", image: "https://lh3.googleusercontent.com/a/fake-ada=s96-c" },
+      { name: 'Bo "<b>"', email: "bo@example.com", image: "https://evil.example/bo.png" },
+      { name: "", email: "cy@example.com", image: null }
+    ],
     repos: [{ name: "booking", url: "https://acme-repos.openpolsia.com/booking" }, { name: 'x"<y>', url: 'https://acme-repos.openpolsia.com/x"<y>' }]
   };
   const email = "ada<b>@example.com";
@@ -112,6 +121,32 @@ const check = (name, ok, detail) => {
       companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>acme-repos.openpolsia.com/booking</a>') && !companyHtml.includes('x"<y>') &&
       !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>") &&
       !m.dashboardHTML({ email, companies: [{ ...company, repos: [] }] }).includes('class="doms repos"')
+  );
+  check(
+    "dashboard and company page: parked domains dim (to the domains bought here for the owner, the company's page for a member), with renews or ends, escaped",
+    html.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">acme-old.test</a> <span class="to">renews 2027-03-01</span></span>') &&
+      html.includes('title="Parked">acme&lt;x&gt;.test</a> <span class="to">ends 2027-05-02</span>') &&
+      html.includes('title="Parked">acme-new.test</a></span>') &&
+      !html.includes("acme<x>") &&
+      m.dashboardHTML({ email, companies: [{ ...company, role: "member" }] }).includes('<a class="dim" href="/dashboard/c1" title="Parked">acme-old.test</a>') &&
+      companyHtml.includes('<li><span class="name">acme-old.test</span><span class="end">parked · renews 2027-03-01</span></li>') &&
+      companyHtml.includes('<li><span class="name">acme-new.test</span><span class="end">parked</span></li>')
+  );
+  const many = { ...company, people: Array.from({ length: 8 }, (_, k) => ({ name: `P${k}`, email: `p${k}@example.com`, image: null })) };
+  check(
+    "dashboard: a company's people as a stack (Google's pictures only, no referrer, lazy, sized; else the initial; name and email in the title, escaped), +N past 5; none for one person",
+    html.includes('<span class="ppl"><img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c" alt="Ada Owner" title="Ada Owner &lt;ada@example.com&gt;" width="22" height="22" referrerpolicy="no-referrer" loading="lazy">') &&
+      html.includes('<span class="av" title="Bo &quot;&lt;b&gt;&quot; &lt;bo@example.com&gt;" role="img" aria-label="Bo &quot;&lt;b&gt;&quot;">B</span>') &&
+      html.includes('<span class="av" title="cy@example.com" role="img" aria-label="cy@example.com">c</span></span>') &&
+      !html.includes("evil.example") &&
+      (m.dashboardHTML({ email, companies: [many] }).match(/class="av"/g) || []).length === 5 + 1 &&
+      m.dashboardHTML({ email, companies: [many] }).includes('<span class="more">+3</span>') &&
+      !m.dashboardHTML({ email, companies: [{ ...company, people: company.people.slice(0, 1) }] }).includes('class="ppl"')
+  );
+  check(
+    "menu: the signed-in person's picture before the email, else the initial",
+    m.dashboardHTML({ email: "ada@example.com", me: { name: "Ada", image: "https://lh3.googleusercontent.com/a/fake-ada=s96-c" }, companies: [] }).includes('<div class="opn-me"><img class="av" src="https://lh3.googleusercontent.com/a/fake-ada=s96-c" alt="Ada"') &&
+      m.accountPageHTML({ email: "ada@example.com" }).includes('<div class="opn-me"><span class="av" title="ada@example.com" role="img" aria-label="ada@example.com">a</span>')
   );
   check("agents: the landing page's \"Also works in\" row, the same markup", agents.includes(m.alsoWorksIn()) && m.landingHTML(landing).includes(m.alsoWorksIn()));
   check(

@@ -67,7 +67,9 @@ import { createCheckoutSession, createOrGetCustomer, createPortalSession, create
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
-import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
+import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingPageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
+import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
+import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
 import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
 import { prevMonth } from "../capabilities/payments/builder-share";
@@ -942,8 +944,13 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
   if (!session) {
     if (request.method === "POST") return billingPage("Signed out", "Sign in, then open billing again.", 401);
     // (the monthly top-up's amount, from the agent's propose or /pricing, survives the sign-in)
+    // (and the company the founder opened, ?company=<slug>)
     const monthly = Number(url.searchParams.get("monthly"));
-    const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH + (Number.isFinite(monthly) && monthly > 0 ? `?monthly=${Math.round(monthly)}` : "");
+    const keep = new URLSearchParams();
+    if (Number.isFinite(monthly) && monthly > 0) keep.set("monthly", String(Math.round(monthly)));
+    const co = url.searchParams.get("company");
+    if (co && /^[a-z0-9-]{1,100}$/i.test(co)) keep.set("company", co);
+    const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH + (keep.toString() ? `?${keep}` : "");
     return (await googleSignInRedirect(auth, request, back)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
   }
   const userId = session.user.id;
@@ -988,6 +995,35 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
   const db = env.DB;
   const brand = brandOfHost(url.hostname);
   let done: string | undefined;
+  // The founder's money (finances.ts): their own companies only (the
+  // payer is the owner); ?company=<slug or id> one of them, ?csv=1 the
+  // history as a file. Another's company, or none: not found, as one
+  // that doesn't exist.
+  let companies: FinCompany[] | undefined;
+  if (request.method === "GET") {
+    const key = url.searchParams.get("company");
+    const csv = url.searchParams.get("csv") === "1";
+    companies = await ownedCompanies(db, user.id);
+    const company = ownedCompany(companies, key);
+    if (key && !company) return billingPage("Billing", "You don't own a company by that name.", 404);
+    if (csv) {
+      const fin = await financesOf(db, user.id, { companies, company, payments: 5000, months: 24 });
+      const name = `billing-${company ? company.slug : "all"}-${new Date().toISOString().slice(0, 10)}.csv`.replace(/[^a-z0-9.-]/gi, "-");
+      return new Response(financesCsv(fin), {
+        headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" }
+      });
+    }
+    if (company) {
+      const since = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
+      const [fin, month, all] = await Promise.all([
+        financesOf(db, user.id, { companies, company }),
+        paymentsSummary(env, company.id, { since }).catch(() => null),
+        paymentsSummary(env, company.id).catch(() => null)
+      ]);
+      const moneyIn = all ? { month: month?.revenue.live ?? [], all: all.revenue.live } : null;
+      return new Response(billingCompanyHTML({ email: user.email, fin, moneyIn }, brand), { headers: BILLING_PAGE_HEADERS });
+    }
+  }
   // The monthly top-up's link (the agent's propose, /pricing's Start):
   // straight on to Stripe's Checkout with the trial, never a subscription
   // made here (monthlyLinkCheckout); a live one, or a few a day: the page
@@ -1061,7 +1097,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
     } else return billingPage("Billing", "Unknown action.", 400);
   }
-  const [w, nums, allowance, limits, state, now, last, sub, monthly, expiring] = await Promise.all([
+  const [w, nums, allowance, limits, state, now, last, sub, monthly, expiring, fin] = await Promise.all([
     walletSettings(db, user.id),
     walletNumbers(db, user.id),
     allowanceOf(db, user.id),
@@ -1071,7 +1107,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
     statementOf(db, user.id, prevMonth()),
     planState(db, user.id, null).catch(() => null),
     monthlyOf(db, user.id),
-    expiringView(db, user.id, env)
+    expiringView(db, user.id, env),
+    financesOf(db, user.id, { companies })
   ]);
   const ask = Number(url.searchParams.get("monthly"));
   const msg = url.searchParams.get("monthly");
@@ -1103,7 +1140,8 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
       monthlyMax: MONTHLY.max,
       bonusUsd: MONTHLY.bonusUsd,
       expiring: expiring ? { usd: expiring.usd, firstOn: expiring.firstOn } : null,
-      done
+      done,
+      fin
     },
     brand
   );
