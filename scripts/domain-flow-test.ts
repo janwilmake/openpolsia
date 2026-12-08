@@ -14,7 +14,7 @@ import { doh, findZone } from "../src/capabilities/domains/domain-dns";
 import { isReservedSlug } from "../src/platform/slugs";
 import { connectDomain, DOMAIN_CONNECTS_PER_DAY } from "../src/capabilities/domains/domains";
 import { parseAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
-import { activeOwnDomains } from "../src/capabilities/hosting/app-address";
+import { activeOwnDomains, isActiveDomain } from "../src/capabilities/hosting/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/capabilities/domains/domain-cloudflare";
 import { assignSubdomain, checkWildcard, getWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { ownZones } from "../src/capabilities/hosting/app-address";
@@ -53,7 +53,41 @@ for (const f of readdirSync("migrations").sort()) {
 
 // --- Stubs ---
 const log: { url: string; method: string; body: string; auth: string; failed?: boolean }[] = [];
-const hostnames = new Map<string, { hostname: string; status: string; ssl: string }>();
+const hostnames = new Map<string, { hostname: string; status: string; ssl: string; method?: string }>();
+/** The founder's domain is on Cloudflare: Cloudflare for SaaS can't
+ *  pre-validate its hostnames (they activate when they point to us) */
+let saasOnCloudflare = false;
+/** Cloudflare's answer to the create has no validation records yet (a GET has them) */
+let postWithoutRecords = false;
+/** Cloudflare hasn't issued the certificate yet, whatever DNS shows */
+let certSlow = false;
+/** Cloudflare's validation, as on a PATCH (it checks again at once) */
+const dcvTarget = (h: string) => `${h}.dcv-test.dcv.cloudflare.com`;
+const ownValue = (h: string) => "own-" + h.replace(/\W/g, "");
+function cfCheck(x: { hostname: string; status: string; ssl: string; method?: string }) {
+  const n = x.hostname;
+  const toUs = cnameAnswers.get(n) === "fallback.openpolsia.com" || cfRecords.some((r) => r.name === n && r.content === "fallback.openpolsia.com");
+  const delegated = cnameAnswers.get("_acme-challenge." + n) === dcvTarget(n) || cfRecords.some((r) => r.name === "_acme-challenge." + n && r.content === dcvTarget(n));
+  if (!certSlow && x.ssl !== "active" && ((x.method === "txt" && delegated) || (x.method !== "txt" && toUs))) x.ssl = "active";
+  if (x.status !== "active" && (toUs || (!saasOnCloudflare && txtAnswers.get("_cf-custom-hostname." + n) === ownValue(n)))) x.status = "active";
+}
+function cfView(id: string) {
+  const x = hostnames.get(id)!;
+  const txt = x.method === "txt";
+  return {
+    id,
+    hostname: x.hostname,
+    status: x.status,
+    ownership_verification: { type: "txt", name: "_cf-custom-hostname." + x.hostname, value: ownValue(x.hostname) },
+    verification_errors: saasOnCloudflare && x.status !== "active" ? ["The hostname is using Cloudflare and cannot be activated with an TXT or HTTP validation token. To activate the custom hostname, the DNS target needs to point to the SaaS zone."] : undefined,
+    ssl: {
+      status: x.ssl,
+      method: x.method || "http",
+      ...(txt && x.ssl !== "active" ? { validation_records: [{ txt_name: "_acme-challenge." + x.hostname, txt_value: "rotating-" + nextId }] } : {}),
+      ...(txt ? { dcv_delegation_records: [{ cname: "_acme-challenge." + x.hostname, cname_target: dcvTarget(x.hostname) }] } : {}),
+    },
+  };
+}
 let nextId = 1;
 // Filled in main() with the nameservers the internet really uses for example.com
 let cfZones: { id: string; name: string; status: string; name_servers: string[] }[] = [];
@@ -80,6 +114,14 @@ let wildcardAsAddresses: { a: string[]; aaaa: string[] } | null = null;
 const ownRecordNames = new Set<string>();
 /** DNS: TXT answers by name */
 const txtAnswers = new Map<string, string>();
+/** Names that serve a site elsewhere now (an A record not ours) */
+const servedAt = new Map<string, string>();
+/** CNAME answers (a move's _acme-challenge record; a switched name) */
+const cnameAnswers = new Map<string, string>();
+/** The nameservers of example.com in DNS (null: the real ones, Cloudflare's) */
+let nsOverride: string[] | null = null;
+/** When each record at the founder's zone changed (Connect with Cloudflare) */
+const dnsChanges: { at: number; name: string; content: string }[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input instanceof Request ? input.url : input);
@@ -93,6 +135,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     const qn = (q.searchParams.get("name") || "").toLowerCase().replace(/\.$/, "");
     const qt = q.searchParams.get("type") || "";
     const dnsJson = (answer: unknown[]) => new Response(JSON.stringify({ Status: 0, AD: false, Answer: answer }), { headers: { "content-type": "application/dns-json" } });
+    if (qt === "NS" && nsOverride && qn === "example.com") return dnsJson(nsOverride.map((n) => ({ name: qn + ".", type: 2, data: n + "." })));
     if (qt === "TXT" && txtAnswers.has(qn)) return dnsJson([{ name: qn + ".", type: 16, data: `"${txtAnswers.get(qn)}"` }]);
     if (wildcardAsAddresses && qn.endsWith(".example.com") && !qn.startsWith("_") && (qt === "A" || qt === "AAAA")) {
       const ips = qt === "A" ? wildcardAsAddresses.a : wildcardAsAddresses.aaaa;
@@ -102,6 +145,14 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
       if (ownRecordNames.has(qn)) return dnsJson(qt === "A" ? [{ name: qn + ".", type: 1, data: "192.0.2.55" }] : []);
       return dnsJson([{ name: qn + ".", type: 5, data: "fallback.openpolsia.com." }]);
     }
+    // A site that's live elsewhere (move without downtime) only where a test
+    // says so: else the example.com names serve nothing (the usual flow)
+    if (/(^|\.)example\.com$/.test(qn) && !qn.startsWith("_") && ["A", "AAAA", "CNAME"].includes(qt) && !(apexPointsToUs && qn === "example.com")) {
+      if (servedAt.has(qn)) return dnsJson(qt === "A" ? [{ name: qn + ".", type: 1, data: servedAt.get(qn)! }] : []);
+      if (cnameAnswers.has(qn)) return dnsJson([{ name: qn + ".", type: 5, data: cnameAnswers.get(qn)! + "." }]);
+      if (!wildcardDns && !wildcardAsAddresses) return dnsJson([]);
+    }
+    if (qt === "CNAME" && cnameAnswers.has(qn)) return dnsJson([{ name: qn + ".", type: 5, data: cnameAnswers.get(qn)! + "." }]);
     if (apexPointsToUs && q.searchParams.get("name") === "example.com" && ["A", "AAAA"].includes(q.searchParams.get("type") || "")) {
       return new Response(JSON.stringify({ Status: 0, AD: false, Answer: [{ name: "example.com.", type: 5, data: "fallback.openpolsia.com." }] }), { headers: { "content-type": "application/dns-json" } });
     }
@@ -121,10 +172,12 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   const saas = url.match(/^https:\/\/api\.cloudflare\.com\/client\/v4\/zones\/saaszone\/custom_hostnames(?:\/([^?]+))?/);
   if (saas) {
     if (method === "POST") {
-      const h = JSON.parse(body).hostname;
+      const b = JSON.parse(body);
       const id = "ch" + nextId++;
-      hostnames.set(id, { hostname: h, status: "pending", ssl: "pending_validation" });
-      return j({ success: true, result: { id, hostname: h, status: "pending", ssl: { status: "pending_validation" } } });
+      hostnames.set(id, { hostname: b.hostname, status: "pending", ssl: "pending_validation", method: b.ssl?.method });
+      const v: any = cfView(id);
+      if (postWithoutRecords) v.ssl = { status: v.ssl.status, method: v.ssl.method };
+      return j({ success: true, result: v });
     }
     const h = hostnames.get(saas[1] || "");
     if (!h) return j({ success: false, errors: [{ code: 1436, message: "not found" }] }, 404);
@@ -132,7 +185,12 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
       hostnames.delete(saas[1]);
       return j({ success: true, result: { id: saas[1] } });
     }
-    return j({ success: true, result: { id: saas[1], hostname: h.hostname, status: h.status, ssl: { status: h.ssl } } });
+    if (method === "PATCH") {
+      const b = JSON.parse(body);
+      if (b.ssl?.method) h.method = b.ssl.method;
+      cfCheck(h);
+    }
+    return j({ success: true, result: cfView(saas[1]) });
   }
   if (url.startsWith("https://api.cloudflare.com/client/v4/zones")) {
     if (auth !== "Bearer cf_tok_SECRET") return j({ success: false, errors: [{ code: 10000, message: "auth" }] }, 403);
@@ -154,6 +212,20 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
       return j({ success: true, result: { id: rec[1] } });
     }
     if (rec && method === "PATCH") return j({ success: true, result: {} });
+    if (rec && method === "PUT") {
+      // In place (the replace of Connect with Cloudflare): the same id, ours now
+      const target = cfRecords.find((r) => r.id === rec[1]);
+      if (!target) return j({ success: false, errors: [{ code: 81044, message: "Record does not exist." }] }, 404);
+      if (target.meta?.read_only || refuseDelete.has(rec[1])) {
+        return j({ success: false, errors: [{ code: 9109, message: "This DNS record is read-only: it is managed by a Worker custom domain." }] }, 400);
+      }
+      const b = JSON.parse(body);
+      if (b.content === "fallback.openpolsia.com" && failCreate.has(b.name)) return j({ success: false, errors: [{ code: 81053, message: "exists" }] }, 400);
+      if (b.content === "fallback.openpolsia.com" && failCreateWith.has(b.name)) return j({ success: false, errors: [{ code: 81057, message: failCreateWith.get(b.name) }] }, 400);
+      Object.assign(target, b, { id: target.id, meta: undefined });
+      dnsChanges.push({ at: Date.now(), name: b.name, content: b.content });
+      return j({ success: true, result: target });
+    }
     if (rec && method === "POST") {
       const b = JSON.parse(body);
       if (b.content === "fallback.openpolsia.com" && failCreate.has(b.name)) return j({ success: false, errors: [{ code: 81053, message: "exists" }] }, 400);
@@ -162,6 +234,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
         return j({ success: false, errors: [{ code: 81053, message: "An A, AAAA, or CNAME record with that host already exists. It is read only." }] }, 400);
       }
       cfRecords.push({ id: "r" + nextId++, ...b });
+      dnsChanges.push({ at: Date.now(), name: b.name, content: b.content });
       return j({ success: true, result: b });
     }
   }
@@ -468,7 +541,7 @@ async function main() {
   ok(r.data.conflicts?.length === 2 && r.data.conflicts.some((c: any) => c.content === "old-host.wixdns.net") && !JSON.stringify(r.data).includes("cf_tok"), "replace info lists what's there (A and CNAME, not MX), no token");
   r = await call("POST", "/api/domains/cloudflare/replace", { state: rstate, replace: true });
   ok(r.data.result === "done", "replace: done");
-  ok(!cfRecords.some((x) => x.id === "old1" || x.id === "old2") && cfRecords.some((x) => x.id === "mx1"), "old A/CNAME removed, MX kept");
+  ok(!cfRecords.some((x) => x.content === "old-host.wixdns.net" || x.content === "192.0.2.10") && cfRecords.some((x) => x.id === "mx1"), "old A/CNAME replaced, MX kept");
   const ours = cfRecords.filter((x) => x.content === "fallback.openpolsia.com");
   ok(ours.length === 2 && ours.every((x: any) => x.type === "CNAME" && x.proxied === false && x.comment === "OpenPolsia"), "CNAME www and @ created, DNS only, comment OpenPolsia");
   const row: any = await getAppDomain(DB, "c1", "site");
@@ -660,7 +733,7 @@ async function main() {
   r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   ok(r.data.result === "replace", "Try again after removing it from the Worker: asks again");
   r = await call("POST", "/api/domains/cloudflare/replace", { state: r.data.state, replace: true });
-  ok(r.data.result === "done" && !cfRecords.some((x) => x.id === "ro1"), "then done");
+  ok(r.data.result === "done" && !cfRecords.some((x) => x.content === "192.0.2.40"), "then done");
 
   console.log("\n# Cloudflare's own words when it refuses");
   await reconnect();
@@ -885,6 +958,7 @@ async function main() {
   await claimRace();
   await formerOwner();
   await quietUnderWildcard();
+  await moveWithoutDowntime();
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }
@@ -1513,3 +1587,241 @@ main().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+
+/** Move without downtime (domain-move.ts): an address that still serves a
+ *  site elsewhere gets its hostname and certificate before the switch. */
+async function moveWithoutDowntime() {
+  for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap", "domain_history"]) sqlite.exec(`DELETE FROM ${t}`);
+  cfRecords = [];
+  wildcardDns = false;
+  wildcardAsAddresses = null;
+  apexPointsToUs = false;
+  ownRecordNames.clear();
+  txtAnswers.clear();
+  servedAt.clear();
+  cnameAnswers.clear();
+  saasOnCloudflare = false;
+  sessionUser = { id: "u1", email: "founder@example.org" };
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
+  const start = log.length;
+  const since = () => log.slice(start);
+  const patches = (from = start) => log.slice(from).filter((l) => l.method === "PATCH" && l.url.includes("/saaszone/custom_hostnames/"));
+  const liveMails = (h: string) => since().filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed && l.body && JSON.parse(l.body).subject === `${h} is live`).length;
+  const rowOf = (h: string) => sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).get(h) as any;
+  const aliasOf = (h: string) => sqlite.prepare(`SELECT * FROM domain_alias WHERE hostname = ?`).get(h) as any;
+  const status = async (app = "site") => (await call("GET", `/api/company/c1/domains/${app}/production/status?force=1`)).data.domain;
+  // Each status check may read Cloudflare again (not throttled for the test)
+  const unthrottle = () => {
+    sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(60_000)}', dns_checked_at = NULL`);
+    sqlite.exec(`UPDATE domain_alias SET updated_at = '${ago(60_000)}'`);
+  };
+  const created = (h: string) => since().filter((l) => l.method === "POST" && l.url.endsWith("/saaszone/custom_hostnames") && JSON.parse(l.body).hostname === h);
+
+  console.log("\n# move: the usual flow stays for an address that serves nothing");
+  let r = await call("POST", "/api/company/c1/domains/shop/production/connect", { hostname: "fresh.example.com" });
+  ok(r.status === 200 && !rowOf("fresh.example.com").move && !r.data.domain.move, "nothing served there: no move");
+  ok(r.data.domain.guide.records?.[0]?.value === "fallback.openpolsia.com" && r.data.domain.stageLabel && !/Step 1 of 2/.test(r.data.domain.stageLabel), "the usual steps: point the record");
+  cnameAnswers.set("fresh.example.com", "fallback.openpolsia.com");
+  unthrottle();
+  await status("shop");
+  const fresh = created("fresh.example.com");
+  ok(fresh.length === 1 && JSON.parse(fresh[0].body).ssl.method === "http" && r.data.domain.live === false, "hostname made with HTTP validation (unchanged)");
+  await call("DELETE", "/api/company/c1/domains/shop/production");
+  cnameAnswers.clear();
+
+  console.log("\n# move off Cloudflare: www and the bare domain serve a site elsewhere");
+  nsOverride = ["ns1.example-dns.net", "ns2.example-dns.net"];
+  servedAt.set("www.example.com", "192.0.2.80");
+  servedAt.set("example.com", "192.0.2.80");
+  r = await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "example.com" });
+  let d = r.data.domain;
+  ok(r.status === 200 && rowOf("www.example.com").move === "waiting", "connect: www moves without downtime (move = waiting)");
+  await call("POST", "/api/company/c1/domains/site/production/bare"); // "Use it too"
+  ok(aliasOf("example.com")?.move === "waiting", "the bare domain moves with it");
+  const wwwPost = created("www.example.com");
+  ok(wwwPost.length === 1 && JSON.parse(wwwPost[0].body).ssl.method === "txt", "hostname made now, with TXT validation (before any record changes)");
+  unthrottle();
+  d = await status();
+  ok(created("example.com").length === 1 && JSON.parse(created("example.com")[0].body).ssl.method === "txt", "the bare domain's hostname too");
+  ok(d.move && d.move.step === "records" && /Step 1 of 2/.test(d.stageLabel) && !d.problem && d.badge === "action", "step 1: " + d.stageLabel);
+  const names = (d.move?.records || []).map((x: any) => x.type + " " + x.fqdn).sort();
+  ok(
+    JSON.stringify(names) === JSON.stringify(["CNAME _acme-challenge.example.com", "CNAME _acme-challenge.www.example.com", "TXT _cf-custom-hostname.example.com", "TXT _cf-custom-hostname.www.example.com"]),
+    "step 1: a certificate CNAME and a hostname TXT per address: " + names.join(", ")
+  );
+  ok(d.move.records.find((x: any) => x.fqdn === "_acme-challenge.www.example.com").value === dcvTarget("www.example.com"), "the certificate's record is the delegation CNAME (stable, not the rotating TXT token)");
+  ok(d.move.changes.length === 2 && d.move.changes.every((x: any) => x.value === "fallback.openpolsia.com"), "step 2: the two records to change");
+  ok(d.move.records.every((x: any) => x.seen === false) && !d.move.certReady, "nothing seen yet, padlock not ready");
+  ok(!d.live && rowOf("www.example.com").status === "pending" && !rowOf("www.example.com").active_at, "not live");
+  ok(!!(await aliasRedirect(env, "example.com", new URL("https://example.com/"))), "the bare domain is served already (only reached once its record points here)");
+  const ai = await checkDomainForAi(DB, "c1", "site", "production");
+  ok(JSON.stringify(ai).length > 0, "the AI's check works with a move");
+  const stepsHtml = domainStepsPage(
+    { hostname: d.hostname, live: false, stage: d.stage, stageLabel: d.stageLabel, guide: d.guide, text: "", checks: [], bare: null, move: d.move },
+    "n"
+  );
+  ok(stepsHtml.includes("_acme-challenge") && stepsHtml.includes("Then change these records"), "the share page shows both steps");
+
+  console.log("\n# move: records added, certificate and hostname ready before the switch");
+  for (const h of ["www.example.com", "example.com"]) {
+    cnameAnswers.set("_acme-challenge." + h, dcvTarget(h));
+    txtAnswers.set("_cf-custom-hostname." + h, ownValue(h));
+  }
+  const p0 = log.length;
+  unthrottle();
+  d = await status();
+  ok(patches(p0).length >= 2, "records seen: Cloudflare asked to check now (www and bare)");
+  const www = rowOf("www.example.com");
+  ok(www.ssl_status === "active" && JSON.parse(www.verification).cf_status === "active", "certificate issued and hostname active at Cloudflare");
+  ok(www.status === "pending" && !www.active_at, "but held at pending in D1 until the switch");
+  ok(d.move?.step === "switch" && d.move.certReady && d.move.hostReady && d.move.records.every((x: any) => x.seen) && d.stageLabel.includes("Step 2"), "step 2: " + d.stageLabel);
+  ok(!d.live && liveMails("www.example.com") === 0, "no live email before the switch");
+  ok(!(await activeOwnDomains(DB, "c1")).length, "not the app's address yet (no redirect from openpolsia.app)");
+  const cfNow = [rowOf("www.example.com").cf_id, aliasOf("example.com").cf_id].map((x) => hostnames.get(x)!);
+  ok(cfNow.length === 2 && cfNow.every((x) => x.status === "active" && x.ssl === "active"), "Cloudflare serves both names the moment their records point here (no gap)");
+
+  console.log("\n# move: the switch");
+  servedAt.clear();
+  cnameAnswers.set("www.example.com", "fallback.openpolsia.com");
+  cnameAnswers.set("example.com", "fallback.openpolsia.com");
+  unthrottle();
+  d = await status();
+  ok(d.live && rowOf("www.example.com").move === "done" && rowOf("www.example.com").status === "active", "switched: live at once, move = done");
+  ok(aliasOf("example.com").move === "done" && aliasOf("example.com").status === "active", "the bare domain too");
+  ok(liveMails("www.example.com") === 1, "one live email");
+  const red = await aliasRedirect(env, "example.com", new URL("https://example.com/x"));
+  ok(red?.headers.get("location") === "https://www.example.com/x", "the bare domain redirects to www");
+  unthrottle();
+  await status();
+  ok(liveMails("www.example.com") === 1, "live email only once");
+
+  console.log("\n# move: certificate renewal after the switch");
+  const id = rowOf("www.example.com").cf_id;
+  hostnames.get(id)!.ssl = "pending_validation"; // a renewal waits for its TXT (the delegation was deleted)
+  cnameAnswers.delete("_acme-challenge.www.example.com");
+  const p1 = log.length;
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}'`);
+  await recheckLiveDomains(env);
+  const renew = patches(p1);
+  ok(renew.length === 1 && JSON.parse(renew[0].body).ssl.method === "http", "the renewal is switched to HTTP validation (it points to us)");
+  ok(hostnames.get(id)!.ssl === "active" && hostnames.get(id)!.method === "http", "renewed");
+  hostnames.get(id)!.method = "txt";
+  cnameAnswers.set("_acme-challenge.www.example.com", dcvTarget("www.example.com"));
+  const p2 = log.length;
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}'`);
+  await recheckLiveDomains(env);
+  ok(patches(p2).length === 0, "a certificate that's fine is left alone (delegated renewals need nothing)");
+  await call("DELETE", "/api/company/c1/domains/site/production");
+  cnameAnswers.clear();
+  txtAnswers.clear();
+  nsOverride = null;
+
+  console.log("\n# move on Cloudflare DNS: certificate first, hostname at the switch");
+  saasOnCloudflare = true;
+  servedAt.set("shop.example.com", "192.0.2.81");
+  r = await call("POST", "/api/company/c1/domains/shop/production/connect", { hostname: "shop.example.com" });
+  unthrottle();
+  d = await status("shop");
+  ok(d.move && d.move.cloudflareDns && d.move.records.length === 1 && d.move.records[0].type === "CNAME", "only the certificate's CNAME (Cloudflare can't pre-validate the hostname)");
+  cnameAnswers.set("_acme-challenge.shop.example.com", dcvTarget("shop.example.com"));
+  unthrottle();
+  d = await status("shop");
+  ok(d.move.certReady && d.move.step === "switch" && rowOf("shop.example.com").status === "pending", "certificate ready, step 2");
+  servedAt.clear();
+  cnameAnswers.set("shop.example.com", "fallback.openpolsia.com");
+  const p3 = log.length;
+  unthrottle();
+  d = await status("shop");
+  ok(patches(p3).length >= 1 && d.live, "switched: Cloudflare asked at once, live in the same check");
+  await call("DELETE", "/api/company/c1/domains/shop/production");
+  cnameAnswers.clear();
+  saasOnCloudflare = false;
+
+  console.log("\n# move: step 1 skipped (the record changed first)");
+  servedAt.set("blog.example.com", "192.0.2.82");
+  await call("POST", "/api/company/c1/domains/shop/production/connect", { hostname: "blog.example.com" });
+  ok(rowOf("blog.example.com")?.move === "waiting", "a move");
+  servedAt.clear();
+  cnameAnswers.set("blog.example.com", "fallback.openpolsia.com");
+  const p4 = log.length;
+  unthrottle();
+  d = await status("shop");
+  ok(patches(p4).some((l) => JSON.parse(l.body).ssl.method === "http") && d.live, "certificate by HTTP validation instead, live as in the usual flow");
+  await call("DELETE", "/api/company/c1/domains/shop/production");
+  cnameAnswers.clear();
+
+  console.log("\n# move: ownership rules unchanged");
+  sqlite.exec(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('www.example.org', 'c2', '${ago(30 * DAY)}')`);
+  servedAt.set("www.example.org", "192.0.2.83");
+  r = await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "www.example.org" });
+  unthrottle();
+  d = await status();
+  ok(rowOf("www.example.org")?.move === "waiting" && !rowOf("www.example.org").verified_at, "a former owner's domain: a move, not proven yet");
+  ok(created("www.example.org").length === 0, "nothing at Cloudflare before the ownership proof");
+  ok(d.move?.records?.[0]?.fqdn === "_openpolsia.www.example.org" && d.move.step === "records", "step 1 starts with our ownership TXT");
+  txtAnswers.set("_openpolsia.www.example.org", d.move.records[0].value);
+  unthrottle();
+  d = await status();
+  ok(created("www.example.org").length === 1 && JSON.parse(created("www.example.org")[0].body).ssl.method === "txt", "proven: then the hostname, with TXT validation");
+  const stolen = await connectDomain(env, "c2", "www.example.org", { app: "site", env: "production" }, { move: true });
+  ok(!stolen.ok, "another company can't take the moving address");
+  await call("DELETE", "/api/company/c1/domains/site/production");
+  servedAt.clear();
+  txtAnswers.clear();
+
+  console.log("\n# move with Connect with Cloudflare: records, wait for the padlock, switch in place");
+  saasOnCloudflare = true;
+  sqlite.exec(`DELETE FROM domain_history`);
+  servedAt.set("www.example.com", "192.0.2.84");
+  await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "www.example.com" });
+  await call("DELETE", "/api/company/c1/domains/site/production/bare");
+  sqlite.exec(`DELETE FROM domain_alias`);
+  ok(rowOf("www.example.com")?.move === "waiting", "a move");
+  cfRecords = [{ id: "live1", type: "A", name: "www.example.com", content: "192.0.2.84", proxied: true }];
+  const st = new URL((await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production")).headers.get("location")!).searchParams.get("state")!;
+  const back = new URL((await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${st}`)).headers.get("location")!);
+  ok(back.searchParams.get("domain_cf") === "replace", "the live site is in the way: asks first");
+  const dcv = cfRecords.find((x) => x.name === "_acme-challenge.www.example.com");
+  ok(dcv?.type === "CNAME" && dcv.content === dcvTarget("www.example.com") && cfRecords.some((x) => x.id === "live1" && x.content === "192.0.2.84"), "the certificate's CNAME added; the live site untouched");
+  // Cloudflare hasn't issued it yet
+  const chId = rowOf("www.example.com").cf_id;
+  hostnames.get(chId)!.ssl = "pending_validation";
+  certSlow = true;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: back.searchParams.get("state"), replace: true });
+  ok(r.data.result === "cert_wait" && !!r.data.state && cfRecords.some((x) => x.id === "live1" && x.content === "192.0.2.84"), "Replace before the padlock: wait (the question comes back), nothing changed");
+  certSlow = false;
+  const before = dnsChanges.length;
+  const p5 = log.length;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: r.data.state, replace: true });
+  ok(r.data.result === "done", "Replace once the padlock is ready: done (" + r.data.result + ")");
+  const rec = cfRecords.find((x) => x.id === "live1");
+  ok(rec?.content === "fallback.openpolsia.com" && rec.type === "CNAME" && !since().some((l) => l.method === "DELETE" && l.url.includes("/dns_records/live1")), "the record changed in place (one PUT, never deleted: no moment without a record)");
+  ok(dnsChanges.length - before === 1, "one DNS change for the switch");
+  ok(patches(p5).length >= 1 && rowOf("www.example.com").status === "active" && rowOf("www.example.com").move === "done", "Cloudflare asked at once: active right after the switch");
+  ok(isActiveDomain(rowOf("www.example.com")), "live");
+  await call("DELETE", "/api/company/c1/domains/site/production");
+  sqlite.exec(`DELETE FROM domain_oauth_state`);
+  cfRecords = [];
+
+  console.log("\n# move with Connect with Cloudflare: not proven before, nothing in the way (served through *)");
+  sqlite.exec(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('www.example.com', 'c2', '${ago(30 * DAY)}') ON CONFLICT(hostname) DO UPDATE SET last_company_id = 'c2'`);
+  await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "www.example.com" });
+  await call("DELETE", "/api/company/c1/domains/site/production/bare");
+  sqlite.exec(`DELETE FROM domain_alias`);
+  ok(rowOf("www.example.com")?.move === "waiting" && !rowOf("www.example.com").cf_id, "a move, not proven: nothing at Cloudflare yet");
+  postWithoutRecords = true;
+  certSlow = true;
+  const st2 = new URL((await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production")).headers.get("location")!).searchParams.get("state")!;
+  const back2 = new URL((await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${st2}`)).headers.get("location")!);
+  postWithoutRecords = false;
+  ok(!!rowOf("www.example.com").cf_id && cfRecords.some((x) => x.name === "_acme-challenge.www.example.com"), "proven by the zone; the certificate's CNAME added although the create answer had no records");
+  ok(back2.searchParams.get("domain_cf") === "replace" && !cfRecords.some((x) => x.name === "www.example.com"), "nothing in the way, but no switch before the padlock: asks first");
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: back2.searchParams.get("state"), replace: true });
+  ok(r.data.result === "cert_wait" && !cfRecords.some((x) => x.name === "www.example.com"), "Switch now before the padlock: still waits");
+  certSlow = false;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: r.data.state, replace: true });
+  ok(r.data.result === "done" && cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com") && isActiveDomain(rowOf("www.example.com")), "Switch now: our record, live at once");
+  saasOnCloudflare = false;
+  servedAt.clear();
+  cfRecords = [];
+}

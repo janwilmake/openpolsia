@@ -36,7 +36,7 @@ function page(title: string, body: string, nonce: string): string {
 </style></head><body><main>${body}</main></body></html>`;
 }
 
-function records(v: ShareView, copy: string[]): string {
+function records(v: ShareView, copy: string[], list = v.guide.table): string {
   const g = v.guide;
   const l = g.labels;
   const cols = g.proxy ? 4 : 3;
@@ -44,7 +44,7 @@ function records(v: ShareView, copy: string[]): string {
     copy.push(val);
     return `<td><code>${escapeHtml(val)}</code> <button type="button" data-copy="${copy.length - 1}">Copy</button></td>`;
   };
-  const rows = g.table
+  const rows = list
     .map(
       (r) =>
         `<tr><td>${escapeHtml(r.type)}</td>${cell(r.name)}${cell(r.value)}${g.proxy ? "<td>DNS only</td>" : ""}</tr>` +
@@ -64,10 +64,20 @@ function checksHTML(v: ShareView): string {
   return status + lines.map((x) => `<div class="box">${escapeHtml(x)}</div>`).join("");
 }
 
+/** Move without downtime (domain-move.ts): records first, then the switch. */
+function moveSteps(v: ShareView, copy: string[]): string {
+  const m = v.move!;
+  const ready = `Padlock: ${m.certReady ? "ready" : "being made"}.${m.cloudflareDns ? "" : ` Address: ${m.hostReady ? "ready" : "waiting for the TXT record"}.`}`;
+  return (
+    `<li>Add ${m.records.length > 1 ? "these records" : "this record"}. The site stays up.${records(v, copy, m.records)}<span class="muted">${escapeHtml(ready)}</span></li>` +
+    `<li>${m.step === "switch" ? "Now" : "Then"} change ${m.changes.length > 1 ? "these records" : "the record"}: live ${m.cloudflareDns ? "within seconds" : "at once"}.${records(v, copy, m.changes)}</li>`
+  );
+}
+
 export function domainStepsPage(v: ShareView, nonce: string, brand: Brand = DEFAULT_BRAND): string {
   const g = v.guide;
   const copy: string[] = [];
-  const steps = g.steps
+  const steps = v.move && !v.live ? moveSteps(v, copy) : g.steps
     .map((s, i) => {
       let li = escapeHtml(s);
       if (i === 0 && g.provider.helpUrl) li += ` <a href="${escapeHtml(g.provider.helpUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(g.provider.name)} help</a>`;

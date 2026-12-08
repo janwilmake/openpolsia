@@ -197,6 +197,25 @@ export const DOMAIN_PANEL_SCRIPT = `
     }).join('') + '</ol>';
   }
 
+  /** A move without downtime (domain-move.ts): step 1 the records, with what
+   *  DNS shows; step 2 the switch */
+  function moveHTML(p, d) {
+    var m = d.move, g = d.guide || {}, lab = g.labels || { type: 'Type', name: 'Name', value: 'Value' };
+    var tbl = function(rows, seenCol) {
+      return '<div class="dp-table-wrap"><table class="dp-table"><thead><tr><th>' + e(lab.type) + '</th><th>' + e(lab.name) + '</th><th>' + e(lab.value) + '</th>' + (g.proxy ? '<th>Proxy</th>' : '') + (seenCol ? '<th></th>' : '') + '</tr></thead><tbody>'
+        + rows.map(function(r) {
+          return '<tr><td>' + e(r.type) + '</td><td><code>' + e(r.name) + '</code>' + copyBtn(p, r.name) + '</td><td><code>' + e(r.value) + '</code>' + copyBtn(p, r.value) + '</td>'
+            + (g.proxy ? '<td>DNS only</td>' : '') + (seenCol ? '<td>' + (r.seen ? '<span class="dp-ok">Seen ✓</span>' : '<span class="dp-muted">Not seen</span>') + '</td>' : '') + '</tr>';
+        }).join('') + '</tbody></table></div>';
+    };
+    var one = m.step === 'records';
+    var ready = 'Padlock: ' + (m.certReady ? '<span class="dp-ok">ready ✓</span>' : 'being made') + (m.cloudflareDns ? '' : ' · Address: ' + (m.hostReady ? '<span class="dp-ok">ready ✓</span>' : 'waiting'));
+    return '<ol>'
+      + '<li' + (one ? '' : ' class="dp-muted"') + '>Add ' + (m.records.length > 1 ? 'these records' : 'this record') + '. Your site stays up.' + (m.records.length ? tbl(m.records, true) : '<div class="dp-muted">Loading…</div>') + '<div class="dp-line">' + ready + '</div>' + (one ? '<div class="dp-muted">Nothing to keep up? Skip to step 2.</div>' : '') + '</li>'
+      + '<li' + (one ? ' class="dp-muted"' : '') + '>' + (one ? 'Then change ' : 'Now change ') + (m.changes.length > 1 ? 'these records' : 'the record') + ' to ours. '
+      + (m.cloudflareDns ? 'Keep this page open: live within seconds.' : 'Live at once.') + tbl(m.changes, false) + '</li></ol>';
+  }
+
   /** What went wrong, one line each (nothing when the record just isn't there yet) */
   function problems(d) {
     var list = d.diagnosis && d.diagnosis.checks ? d.diagnosis.checks.filter(function(c) { return !c.ok && c.line; }) : [];
@@ -219,6 +238,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       case 'done': return { text: 'Done: the records are in Cloudflare. Now the padlock, usually a few minutes.', bad: false, again: '' };
       case 'kept': return { text: 'We left your existing records alone and only added ours where nothing was in the way.', bad: false, again: '' };
       case 'denied': return { text: 'Nothing was changed in Cloudflare.', bad: false, again: '' };
+      case 'cert_wait': return { text: 'The padlock is still being made. Replace again in a minute.', bad: false, again: '' };
       case 'bare_failed':
         return { text: 'Done for ' + host + '. Cloudflare refused the record for ' + (n.name || bare || 'the domain without www') + (n.error ? ': "' + n.error + '"' : '.') + ' Fix that in Cloudflare, then click Try again to use it too.', bad: true, again: again };
       case 'records_failed':
@@ -242,12 +262,19 @@ export const DOMAIN_PANEL_SCRIPT = `
   function renderReplace(p) {
     var r = p.replace;
     if (!r.info) return '<div class="dp-box">Loading what Cloudflare has…</div>';
+    if (!(r.info.conflicts || []).length && p.status && p.status.move) {
+      return '<div class="dp-box">The padlock is being made. Then we switch, without downtime.'
+        + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="replace-yes"' + (p.busy ? ' disabled' : '') + '>Switch now</button>'
+        + '<span class="dp-muted">Expires after 10 minutes.</span></div></div>';
+    }
     var list = (r.info.conflicts || []).map(function(c) {
       return '<li>' + e(c.name) + (c.type === 'CNAME' ? ' points to ' + e(c.content) : ' has the address ' + e(c.content)) + '</li>';
     }).join('');
     var locked = (r.info.locked || []).length ? '<div class="dp-muted">' + e(plural(r.info.locked)) + ' attached to a Worker: we leave ' + (r.info.locked.length > 1 ? 'them' : 'it') + ' alone.</div>' : '';
     return '<div class="dp-box dp-warn"><div>Cloudflare already has records here:</div><ul>' + list + '</ul>'
-      + '<div>Replace them with your OpenPolsia website? The old website stops showing there. Email is not affected.</div>' + locked
+      + '<div>' + (p.status && p.status.move
+        ? 'Replace them once the padlock is ready (step 1 below): your site moves without downtime. Email is not affected.'
+        : 'Replace them with your OpenPolsia website? The old website stops showing there. Email is not affected.') + '</div>' + locked
       + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="replace-yes"' + (p.busy ? ' disabled' : '') + '>Replace</button>'
       + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="replace-no"' + (p.busy ? ' disabled' : '') + '>Keep them</button>'
       + '<span class="dp-muted">Expires after 10 minutes.</span></div></div>';
@@ -365,10 +392,15 @@ export const DOMAIN_PANEL_SCRIPT = `
         if (d.extra && d.extra.wildcard) names.push(d.extra.wildcard);
         if (d.extra && d.extra.email) names.push('the email records');
         html += '<div class="dp-box"><div class="dp-actions" style="margin-top:0"><a class="dp-btn dp-btn-cf" href="' + e(startUrl(p)) + '">Connect with Cloudflare</a>'
-          + '<span class="dp-muted">We add ' + (names.length > 1 ? 'the records for ' + e(joined(names)) + ' in one go' : 'the record for ' + e(d.hostname)) + '. If something is there already, we ask first.</span></div>'
+          + '<span class="dp-muted">' + (d.move ? 'We add the records, then switch once the padlock is ready.' : 'We add ' + (names.length > 1 ? 'the records for ' + e(joined(names)) + ' in one go' : 'the record for ' + e(d.hostname)) + '. If something is there already, we ask first.') + '</span></div>'
           + '<button type="button" class="dp-link" data-dp="manual">' + (p.manual ? 'Hide the steps' : 'Or add them by hand') + '</button></div>';
       }
-      if (d.inMain && d.stage === 'record') html += '<div class="dp-line dp-muted">Its record is in the table above.</div>';
+      if (d.move && (!cfHere || p.manual)) {
+        stepsShown = true;
+        html += moveHTML(p, d);
+      } else if (d.move) {
+        // Connect with Cloudflare does both steps
+      } else if (d.inMain && d.stage === 'record') html += '<div class="dp-line dp-muted">Its record is in the table above.</div>';
       else if (d.stage === 'record' && (!cfHere || p.manual)) {
         stepsShown = true;
         html += stepsHTML(p, g);
@@ -436,7 +468,10 @@ export const DOMAIN_PANEL_SCRIPT = `
     clearTimeout(p.timer);
     if (!needsPolling(p)) { p.pollStart = 0; return; }
     if (!p.pollStart) p.pollStart = Date.now();
-    var wait = Date.now() - p.pollStart < 10 * 60000 ? 30000 : 60000;
+    var m = p.status && p.status.move;
+    // A move: the switch is seen within seconds (step 2), the records sooner
+    var early = Date.now() - p.pollStart < 10 * 60000;
+    var wait = m && early ? (m.step === 'switch' ? 4000 : 15000) : early ? 30000 : 60000;
     p.timer = setTimeout(function() {
       if (!document.body.contains(p.el)) return;
       if (document.hidden) { schedule(p); return; }
@@ -457,8 +492,9 @@ export const DOMAIN_PANEL_SCRIPT = `
   /** The answer of /replace or /retry: {result, state?, error?, locked?} */
   function takeOutcome(p, data) {
     p.replace = null;
-    if (data.result === 'replace' && data.state) {
-      p.notice = null; p.replace = { state: data.state, info: null };
+    if ((data.result === 'replace' || data.result === 'cert_wait') && data.state) {
+      // cert_wait: a move whose padlock isn't ready: the same question again
+      p.notice = data.result === 'cert_wait' ? { code: 'cert_wait' } : null; p.replace = { state: data.state, info: null };
       loadPending(p, data.state);
     } else {
       p.notice = { code: data.result, state: data.state || null, error: data.error || null, locked: data.locked || null };

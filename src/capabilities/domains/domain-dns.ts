@@ -135,6 +135,27 @@ export async function cnamesToUs(name: string): Promise<boolean> {
   return false;
 }
 
+/** `name` serves something that isn't us now: an A, AAAA or CNAME record
+ *  that doesn't reach us (a site live elsewhere: move without downtime,
+ *  domain-move.ts). Asks Cloudflare's resolver, then Google's when the
+ *  first answer is empty. */
+export async function servedElsewhere(name: string): Promise<boolean> {
+  const ours = await ourAddresses();
+  let n = await nameDns(name);
+  if (empty(n) && !n.servfail) n = await nameDns(name, "google");
+  return !empty(n) && !reachesUs(n, ours);
+}
+
+/** The CNAME target at `name` itself (lowercase, no final dot), or null.
+ *  Asks Cloudflare's resolver, then Google's. */
+export async function cnameAt(name: string): Promise<string | null> {
+  for (const r of ["cf", "google"] as const) {
+    const a = (await doh(name, "CNAME", r))?.answers.find((x) => x.type === TYPES.CNAME && x.name === clean(name));
+    if (a && isDnsName(clean(a.data))) return clean(a.data);
+  }
+  return null;
+}
+
 /** Values of the TXT records at `name` (quotes and splits removed). */
 export async function txtValues(name: string, resolver: keyof typeof RESOLVERS = "cf"): Promise<string[]> {
   const r = await doh(name, "TXT", resolver);

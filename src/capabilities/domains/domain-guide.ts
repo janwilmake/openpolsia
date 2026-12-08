@@ -452,6 +452,9 @@ export interface Diagnosis {
   recordOk: boolean;
   checks: Check[];
   apex: null | { hostname: string; ok: boolean; check: Check };
+  /** A move without downtime (domain-move.ts): which of step 1's records
+   *  DNS showed (fqdn -> seen) */
+  moveSeen?: Record<string, boolean>;
 }
 
 const CF_V4 = [

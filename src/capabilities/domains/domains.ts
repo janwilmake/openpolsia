@@ -15,6 +15,13 @@
 //    fallback.openpolsia.com in place Cloudflare validates the hostname and
 //    issues the certificate (HTTP DCV, served by Cloudflare's edge), and the
 //    traffic reaches this worker through the "*/*" route on the zone.
+// 3. An address that still serves a site elsewhere moves without downtime
+//    instead (move = 'waiting', see domain-move.ts): its hostname is made
+//    with TXT certificate validation, the founder adds the records Cloudflare
+//    gives first (the certificate's delegated _acme-challenge CNAME and,
+//    off Cloudflare, the hostname's pre-validation TXT), and only then
+//    changes the record: hostname and certificate are ready by then. Until
+//    the record reaches us its status is held at "pending" (heldStatus).
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
 import { reserveDailyLimit } from "../../platform/caps";
@@ -22,6 +29,7 @@ import type { Env } from "../../platform/types";
 import { pricingV3On } from "../../platform/pricing";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
+import { pointsToUs } from "./domain-dns";
 
 /** Which app and environment a domain serves. */
 export interface DomainTarget {
@@ -52,7 +60,15 @@ export interface CustomDomainRow {
   active_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Move without downtime (domain-move.ts): null, 'waiting' or 'done' */
+  move?: string | null;
 }
+
+/** move: the address still serves a site elsewhere; hostname and
+ *  certificate are made before its record is changed (domain-move.ts) */
+export const MOVE_WAITING = "waiting";
+/** move: its record reaches us now (switched) */
+export const MOVE_DONE = "done";
 
 /** What Cloudflare returns for a custom hostname (the fields we use). */
 interface CfCustomHostname {
@@ -74,8 +90,22 @@ interface CfCustomHostname {
       cname_target?: string;
       status?: string;
     }[];
+    /** Delegated DCV: _acme-challenge.<hostname> CNAME <cname_target> (made
+     *  once, then Cloudflare renews by itself) */
+    dcv_delegation_records?: { cname?: string; cname_target?: string }[];
     validation_errors?: { message?: string }[];
   };
+}
+
+/** The hostname status kept in D1. A move that hasn't switched yet keeps
+ *  "pending" while Cloudflare says active: the address isn't the app's
+ *  until its record reaches us (no redirect, no "is live" email, not
+ *  live on the page), yet still served (SERVE_STATUSES), so the first
+ *  visitor after the switch gets the site. Cloudflare's own status stays
+ *  in the verification (cf_status). */
+export function heldStatus(status: string | null | undefined, move: string | null | undefined): string | null {
+  if (move === MOVE_WAITING && (status === "active" || status === "active_redeploying")) return "pending";
+  return status || null;
 }
 
 /** Cloudflare hostname statuses where the website is served. Cloudflare
@@ -217,12 +247,23 @@ export function isNotFound(r: { ok: false; error: string; httpStatus: number }):
   return r.httpStatus === 404 || /not found|does not exist/i.test(r.error);
 }
 
-/** POST /zones/{zone}/custom_hostnames (HTTP DCV, DV certificate, TLS 1.2+). */
-export function createCustomHostname(env: Env, hostname: string) {
-  return cf<CfCustomHostname>(env, "POST", "", {
-    hostname,
-    ssl: { method: "http", type: "dv", settings: { min_tls_version: "1.2" } },
-  });
+/** The certificate's settings: DV, TLS 1.2+; HTTP DCV, or TXT DCV for a
+ *  move without downtime (the founder delegates _acme-challenge with one
+ *  CNAME, so the certificate is made before the record points to us). */
+function sslOf(method: "http" | "txt") {
+  return { method, type: "dv", settings: { min_tls_version: "1.2" } };
+}
+
+/** POST /zones/{zone}/custom_hostnames (HTTP DCV, or TXT with `move`). */
+export function createCustomHostname(env: Env, hostname: string, opts: { move?: boolean } = {}) {
+  return cf<CfCustomHostname>(env, "POST", "", { hostname, ssl: sslOf(opts.move ? "txt" : "http") });
+}
+
+/** PATCH /zones/{zone}/custom_hostnames/{id} with the certificate's
+ *  settings: Cloudflare checks the hostname and the certificate again now
+ *  (not at its next retry), and with another method switches to it. */
+export function patchCustomHostname(env: Env, id: string, method: "http" | "txt") {
+  return cf<CfCustomHostname>(env, "PATCH", "/" + encodeURIComponent(id), { ssl: sslOf(method) });
 }
 
 /** GET /zones/{zone}/custom_hostnames/{id} */
@@ -242,6 +283,9 @@ export function verificationOf(h: CfCustomHostname) {
     ownership_verification_http: h.ownership_verification_http || null,
     ssl_method: h.ssl?.method || null,
     validation_records: h.ssl?.validation_records || [],
+    dcv_delegation_records: h.ssl?.dcv_delegation_records || [],
+    // Cloudflare's own statuses (status in D1 may be held, heldStatus)
+    cf_status: h.status || null,
     errors: [
       ...(h.verification_errors || []),
       ...(h.ssl?.validation_errors || []).map((e) => e.message || "").filter(Boolean),
@@ -273,15 +317,32 @@ export async function getDomainByHostname(env: Env, hostname: string): Promise<C
   return env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(hostname.toLowerCase()).first<CustomDomainRow>();
 }
 
-async function saveFromCloudflare(env: Env, row: CustomDomainRow, h: CfCustomHostname) {
+export async function saveFromCloudflare(env: Env, row: CustomDomainRow, h: CfCustomHostname) {
   const now = new Date().toISOString();
-  const live = h.status === "active" && h.ssl?.status === "active";
+  const status = heldStatus(h.status, row.move);
+  const live = status === "active" && h.ssl?.status === "active";
   await env.DB.prepare(
     `UPDATE custom_domain SET cf_id = ?, status = ?, ssl_status = ?, verification = ?,
        active_at = COALESCE(active_at, ?), updated_at = ? WHERE hostname = ?`
   )
-    .bind(h.id, h.status || null, h.ssl?.status || null, JSON.stringify(verificationOf(h)), live ? now : null, now, row.hostname)
+    .bind(h.id, status, h.ssl?.status || null, JSON.stringify(verificationOf(h)), live ? now : null, now, row.hostname)
     .run();
+}
+
+/** A certificate made with TXT validation (a move) that waits for its
+ *  renewal's TXT while the address points to us (its _acme-challenge
+ *  CNAME was deleted): switched to HTTP validation, which works on its
+ *  own there. Cloudflare renews such a hostname over HTTP by itself when
+ *  it can; this is the fallback. Returns Cloudflare's fresh answer when it
+ *  switched. */
+export async function renewalFallback(env: Env, row: Pick<CustomDomainRow, "active_at" | "move" | "hostname">, h: CfCustomHostname): Promise<CfCustomHostname | null> {
+  if (!row.active_at || row.move === MOVE_WAITING || h.ssl?.method !== "txt") return null;
+  if (h.ssl?.status !== "pending_validation") return null;
+  if (!(await pointsToUs(row.hostname))) return null;
+  const r = await patchCustomHostname(env, h.id, "http");
+  if (!r.ok) return null;
+  console.log("certificate renewal switched to http validation");
+  return r.result;
 }
 
 async function touch(env: Env, hostname: string, errors?: string[]) {
@@ -392,7 +453,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
   }
 
   if (!row.cf_id) {
-    const r = await createCustomHostname(env, row.hostname);
+    const r = await createCustomHostname(env, row.hostname, { move: row.move === MOVE_WAITING });
     if (!r.ok) {
       const msg = /duplicate|already exists/i.test(r.error)
         ? "That domain is already in use on OpenPolsia."
@@ -416,7 +477,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
     }
     return row;
   }
-  await saveFromCloudflare(env, row, r.result);
+  await saveFromCloudflare(env, row, (await renewalFallback(env, row, r.result)) || r.result);
   return getDomainByHostname(env, row.hostname);
 }
 
@@ -509,7 +570,10 @@ export async function connectDomain(
   env: Env,
   companyId: string,
   input: unknown,
-  target: DomainTarget
+  target: DomainTarget,
+  /** move: the address still serves a site elsewhere: move without downtime
+   *  (domain-move.ts). Only for a new row; an existing one keeps its way. */
+  opts: { move?: boolean } = {}
 ): Promise<{ ok: true; row: CustomDomainRow | null } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
@@ -569,11 +633,11 @@ export async function connectDomain(
     // The eligibility again, in the same statement (a plan change meanwhile);
     // the unique index (company, app, env) stops two connects at once
     const inserted = await env.DB.prepare(
-      `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7
+      `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at, move)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8
        WHERE ${eligibleSql(env)}`
     )
-      .bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now)
+      .bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now, opts.move ? MOVE_WAITING : null)
       .run();
     if (!inserted.meta.changes) return { ok: false, error: NOT_ELIGIBLE, status: 403 };
   } catch (e) {
