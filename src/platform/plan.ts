@@ -173,11 +173,12 @@ export async function syncActiveCompanies(env: Env, userId: string, count: numbe
  * other active company once. One of those may have paused work while the
  * plan lapsed, such as app crons (app-crons.ts), and kept its active flag,
  * so nothing else tells it the plan is back. /wake is idempotent: one D1
- * query and at most one /wake per active company.
+ * query and at most one /wake per active company (pricing v3: every
+ * company is active, whatever its old flag says).
  */
 export async function planActive(env: Env, userId: string, count: number): Promise<void> {
   const woke = new Set(await syncActiveCompanies(env, userId, count));
-  const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND active = 1`)
+  const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? ${pricingV3On(env) ? "" : "AND active = 1"}`)
     .bind(userId)
     .all<{ id: string }>();
   for (const c of results) if (!woke.has(c.id)) await wakeCompany(env, c.id);
