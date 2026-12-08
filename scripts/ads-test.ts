@@ -1794,8 +1794,11 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   const receipt = emails.find((m) => /We received your report \(#2\)/.test(m.subject))!;
   assert.equal(receipt.reply_to ?? receipt.replyTo ?? "support@firmkit.cc", "support@firmkit.cc");
   const link = String(receipt.text).match(/https:\/\/firmkit\.cc\/report\/confirm\?n=2&t=[A-Za-z0-9_-]+/)![0];
-  assert.equal((await handleNotice(new Request(link.replace(/t=.*/, "t=wrong")), e, brand)).status, 400);
-  assert.equal((await handleNotice(new Request(link), e, brand)).status, 200);
+  // Opening the link (a mail scanner too) only shows the button; the button confirms
+  assert.match(await (await handleNotice(new Request(link), e, brand)).text(), /<button type="submit">Confirm/);
+  assert.equal((d.db.prepare(`SELECT confirmed_at FROM dsa_notice WHERE id = 2`).get() as any).confirmed_at, null);
+  assert.equal((await handleNotice(new Request(link.replace(/t=.*/, "t=wrong"), { method: "POST" }), e, brand)).status, 400);
+  assert.equal((await handleNotice(new Request(link, { method: "POST" }), e, brand)).status, 200);
   // Within 24 hours: runs on; after, the confirmed one pauses it (only support resumes it), the business told;
   // the unconfirmed (anonymous) one only reminds the admins, once
   await adsTick(e, Date.now() + 3600_000);
@@ -1806,7 +1809,7 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   assert.deepEqual([c.status, c.pause_reason], ["paused", "notice"]);
   assert.match(((await resumeCampaign(e, c)) as any).error, /only support/);
   assert.ok(emails.some((m) => /A report about your ads/.test(m.subject)));
-  assert.ok(emails.some((m) => /DSA notice #1: undecided after 24 hours/.test(m.subject)));
+  assert.ok(emails.some((m) => /DSA notice #1 \(CSAM\): undecided/.test(m.subject)), "CSAM (no notifier): the admins, every 6 hours");
   assert.equal((d.db.prepare(`SELECT status FROM dsa_notice WHERE id = 1`).get() as any).status, "open");
   // While a report about its page waits, a new campaign there doesn't launch
   const r2 = await approved(e, { ...googleDraft, name: "Second" });
@@ -1820,7 +1823,9 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   assert.match(((await decideNotice(e, 2, "upheld", "", "admin")) as any).error, /Decided already/);
   // Another report, upheld at once: the campaign stops
   await post(good, "5.6.7.8");
-  await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!).catch(() => null);
+  // Confirmed and undecided: whatever paused the campaign, the founder can't resume it meanwhile
+  d.db.exec(`UPDATE dsa_notice SET confirmed_at = '${new Date().toISOString()}' WHERE id = 3`);
+  assert.match(((await resumeCampaign(e, (await getCampaign(e.DB, "c1", row.id))!)) as any).error, /report about its landing page \(#3\)/);
   d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${row.id}'`);
   assert.equal(((await decideNotice(e, 3, "upheld", "Misleading claim.", "admin")) as any).ok, true);
   assert.ok(["stopped", "closed"].includes((await getCampaign(e.DB, "c1", row.id))!.status));

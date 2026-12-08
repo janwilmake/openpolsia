@@ -71,7 +71,8 @@ Migration `0090_ads_landing_notice.sql`.
   - Back as approved, the founder may resume it. Admin `landing-accept {id}` takes the new page as the approved one.
 - **Notices** (`ads-notice.ts`, `/report` on both brands, linked in the site footer):
   - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt and the admins an email with the campaigns that land on those hosts.
-  - The receipt has a link that confirms the notifier's address.
+  - The receipt has a link to a Confirm button (a button, so mail scanners that open links don't confirm). Confirming proves a working mailbox: it lowers the risk that a competitor's report pauses ads, but doesn't remove it.
+  - CSAM reports have no notifier to confirm: the admins get an email every 6 hours until they decide. A founder can't resume a campaign while a confirmed report about its page waits.
   - Undecided after 24 hours, a confirmed notice pauses those campaigns (`notice`; only support resumes; a reason that already holds them stays) and the business is told. An unconfirmed one only reminds the admins, once (anyone can file one).
   - While a notice waits, no new campaign launches to that page.
   - Admin `notice-decide {id, decision: pause|upheld|rejected, note}`: upheld stops them; rejected restores the reason they had before (unless another report still holds them). Both sides get the decision and why, with support as the reply-to address.

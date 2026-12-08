@@ -108,6 +108,9 @@ async function confirmNotice(request: Request, db: D1Database, brand: Brand, now
   const url = new URL(request.url);
   const id = Number(url.searchParams.get("n")) || 0;
   const token = url.searchParams.get("t") || "";
+  // A button, not the link itself: mail scanners that open links don't confirm anything
+  if (request.method !== "POST")
+    return page(brand, "Confirm your report", `<form method="post" action="${NOTICE_PATH}/confirm?n=${id}&amp;t=${escapeHtml(encodeURIComponent(token))}"><p>Confirm that you sent report #${id} from this email address.</p><button type="submit">Confirm</button></form>`);
   const r = token
     ? await db.prepare(`UPDATE dsa_notice SET confirmed_at = COALESCE(confirmed_at, ?) WHERE id = ? AND confirm_hash = ? RETURNING id`).bind(nowIso(now), id, await sha256Hex(`dsa-notice:${token}`)).first()
     : null;
@@ -117,7 +120,7 @@ async function confirmNotice(request: Request, db: D1Database, brand: Brand, now
 /** POST /report: checked, stored, a receipt to the notifier (with the link to confirm their address), the admins told. */
 export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, brand: Brand, now = Date.now()): Promise<Response> {
   const path = new URL(request.url).pathname;
-  if (path === `${NOTICE_PATH}/confirm` && request.method === "GET") return confirmNotice(request, env.DB, brand, now);
+  if (path === `${NOTICE_PATH}/confirm`) return confirmNotice(request, env.DB, brand, now);
   if (path !== NOTICE_PATH) return page(brand, "Not found", "<p>Nothing here.</p>", 404);
   if (request.method === "GET") return noticeFormPage(brand, new URL(request.url).searchParams.get("url")?.slice(0, 500) || "");
   if (request.method !== "POST") return page(brand, "Not here", "<p>Use the form.</p>", 405);

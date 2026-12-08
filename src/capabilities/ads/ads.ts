@@ -44,7 +44,7 @@ import { chargeWallet, MICROS, money } from "../payments/wallet";
 import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
-import { sendOwnerEmail } from "../../platform/owner-alert";
+import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
@@ -576,7 +576,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   const st = await founderStanding(env, company.user_id, now);
   if (st.tier === 0) return { ok: false, error: st.why || "Ads aren't possible for this account now." };
   // A report about the page it leads to waits for a decision: nothing launches there meanwhile
-  const notice = row.reserved_micros ? null : await noticeOpenFor(db, specOf(row).landingUrl);
+  const notice = await noticeOpenFor(db, specOf(row).landingUrl);
   if (notice) return { ok: false, error: `A report about its landing page (#${notice}) waits for our decision; it launches once that is made.` };
   if (!row.reserved_micros) {
     // Tier limits: the company's running daily budgets together, and what is open for the founder
@@ -690,6 +690,11 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   if (row.pause_reason === "landing") {
     const land = await landingOf(env.DB, row.id);
     if (land?.status === "changed") return { ok: false, error: `Its landing page still differs from the approved one (${land.last_why || "changed"}): change it back (we check hourly) or propose a new campaign.` };
+  }
+  // A report about the page it leads to waits for a decision (whatever paused it): only support resumes it meanwhile
+  if (by === "founder") {
+    const notice = await noticeOpenFor(env.DB, specOf(row).landingUrl);
+    if (notice) return { ok: false, error: `A report about its landing page (#${notice}) waits for our decision; it can run again once that is made.` };
   }
   // Banned, held for a review, or not verified: nothing runs
   if (row.user_id) {
@@ -1248,6 +1253,12 @@ export async function noticeTick(env: AdsEnv, now = Date.now()): Promise<number>
       n += await pauseForNotice(env, notice, now);
       continue;
     }
+    // Child sexual abuse material (no notifier to confirm): the admins every 6 hours until they decide; others once
+    if (notice.csam) {
+      if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
+        await alertOwner(env as any, `dsa_csam:${notice.id}`, `DSA notice #${notice.id} (CSAM): undecided`, `<p>Notice #${notice.id} reports child sexual abuse material at ${esc(JSON.parse(notice.urls || "[]").join(", "))}. Decide now (admin notice-decide), and take the page down by hand if it is.</p>`, 6 * 3600_000).catch(() => false);
+      continue;
+    }
     if (notice.reminded_at) continue;
     await env.DB.prepare(`UPDATE dsa_notice SET reminded_at = ? WHERE id = ?`).bind(nowIso(now), notice.id).run();
     await alertAdmins(env, `DSA notice #${notice.id}: undecided after 24 hours`, `<p>Notice #${notice.id} (${esc(notice.kind)}: ${esc(JSON.parse(notice.urls || "[]").join(", "))}) waits for a decision. Its notifier didn't confirm their address, so nothing was paused by itself: decide now (admin notice-decide {id: ${notice.id}, decision: pause | upheld | rejected, note}).</p>`);
@@ -1290,15 +1301,18 @@ async function pauseForNotice(env: AdsEnv, notice: NoticeRow, now: number): Prom
   return n;
 }
 
-/** An open report about a page a campaign leads to: it doesn't launch meanwhile. */
-export async function noticeOpenFor(db: D1Database, landingUrl: string): Promise<number | null> {
+/** An open report about a page a campaign leads to (confirmed, or pausing; not `except`): it doesn't launch or resume meanwhile. */
+export async function noticeOpenFor(db: D1Database, landingUrl: string, except = 0): Promise<number | null> {
   let host = "";
   try {
     host = new URL(landingUrl).hostname.toLowerCase().replace(/^www\./, "");
   } catch {
     return null;
   }
-  const r = await db.prepare(`SELECT id FROM dsa_notice WHERE status IN ('open', 'paused') AND (confirmed_at IS NOT NULL OR status = 'paused') AND hosts LIKE ? LIMIT 1`).bind(`%"${host.replace(/[%_"]/g, "")}"%`).first<{ id: number }>();
+  const r = await db
+    .prepare(`SELECT id FROM dsa_notice WHERE status IN ('open', 'paused') AND (confirmed_at IS NOT NULL OR status = 'paused') AND hosts LIKE ? AND id != ? LIMIT 1`)
+    .bind(`%"${host.replace(/[%_"]/g, "")}"%`, except)
+    .first<{ id: number }>();
   return r ? r.id : null;
 }
 
@@ -1321,13 +1335,12 @@ export async function decideNotice(env: AdsEnv, id: number, decision: "pause" | 
       const out = await stopCampaign(env, row, "notice", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
       if (out.ok) n++;
     } else if (row.status === "paused" && row.pause_reason === "notice") {
-      const other = await env.DB.prepare(
-        `SELECT 1 AS x FROM dsa_notice_pause p JOIN dsa_notice d ON d.id = p.notice_id WHERE p.campaign_id = ? AND d.id != ? AND d.status IN ('open', 'paused')`
-      )
-        .bind(row.id, id)
-        .first();
-      if (other) continue;
-      const prior = await env.DB.prepare(`SELECT prior_reason FROM dsa_notice_pause WHERE campaign_id = ? ORDER BY notice_id LIMIT 1`).bind(row.id).first<{ prior_reason: string | null }>();
+      // Another report about the same page (confirmed or pausing) still holds it
+      if (await noticeOpenFor(env.DB, specOf(row).landingUrl, id)) continue;
+      // The reason it had when this notice paused it (else the earliest notice's that is still on record)
+      const prior =
+        (await env.DB.prepare(`SELECT prior_reason FROM dsa_notice_pause WHERE campaign_id = ? AND notice_id = ?`).bind(row.id, id).first<{ prior_reason: string | null }>()) ||
+        (await env.DB.prepare(`SELECT prior_reason FROM dsa_notice_pause WHERE campaign_id = ? AND prior_reason IS NOT NULL AND prior_reason != 'notice' ORDER BY notice_id DESC LIMIT 1`).bind(row.id).first<{ prior_reason: string | null }>());
       // The founder may resume it (nothing comes back on by itself)
       await setRow(env.DB, row.id, { pause_reason: prior?.prior_reason || "founder" }, ["paused"], now);
       n++;
