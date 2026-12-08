@@ -224,6 +224,10 @@ export function nextRenewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "ma
   return renewalPriceCents(r, Number.isFinite(end) ? Math.max(nowMs, end - DOMAIN_SALES.renewDays * 86400_000) : nowMs);
 }
 
+/** The day (YYYY-MM-DD) a domain's renewal is charged: renewDays before
+ *  it ends (the card's charge and the wallet's debit alike). */
+export const renewalChargeDay = (expiresAt: string): string => new Date(Date.parse(expiresAt) - DOMAIN_SALES.renewDays * DAY).toISOString().slice(0, 10);
+
 /** The margin in words, for the AI and the pages. */
 export const MARGIN_TEXT = `Cloudflare's price + ${DOMAIN_SALES.marginBps / 100}% (rounded up to the cent)`;
 
@@ -414,14 +418,18 @@ export async function companyReg(db: D1Database, companyId: string, domain: stri
 
 async function addPayment(
   db: D1Database,
-  p: { reg: RegRow; kind: "purchase" | "renewal" | "refund"; state: "succeeded" | "failed"; cents: number; cost?: number | null; pi?: string | null; forExpiry?: string | null; note?: string; taxCents?: number | null; taxTransaction?: string | null }
+  p: { reg: RegRow; kind: "purchase" | "renewal" | "refund"; state: "succeeded" | "failed"; cents: number; cost?: number | null; pi?: string | null; forExpiry?: string | null; note?: string; taxCents?: number | null; taxTransaction?: string | null; payer?: string }
 ) {
+  // Who paid (migration domain_payment_payer): the given payer (the wallet's owner), else
+  // the registration's founder now; a refund: its charge's payer
   await db
     .prepare(
-      `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, note, tax_cents, tax_transaction_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+      `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, note, tax_cents, tax_transaction_id, created_at, user_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+         COALESCE(CASE WHEN ?3 = 'refund' AND ?7 IS NOT NULL THEN (SELECT c.user_id FROM domain_payment c WHERE c.payment_intent_id = ?7 AND c.kind != 'refund' AND c.user_id IS NOT NULL LIMIT 1) END, ?13))
+       ON CONFLICT DO NOTHING`
     )
-    .bind(`dp_${crypto.randomUUID()}`, p.reg.id, p.kind, p.state, p.cents, p.cost ?? null, p.pi ?? null, p.forExpiry ?? null, (p.note || "").slice(0, 200) || null, p.taxCents ?? null, p.taxTransaction ?? null, nowIso())
+    .bind(`dp_${crypto.randomUUID()}`, p.reg.id, p.kind, p.state, p.cents, p.cost ?? null, p.pi ?? null, p.forExpiry ?? null, (p.note || "").slice(0, 200) || null, p.taxCents ?? null, p.taxTransaction ?? null, nowIso(), p.payer ?? p.reg.user_id)
     .run();
 }
 
@@ -464,8 +472,8 @@ export function regView(r: RegRow, now = Date.now(), v3 = false, billing = false
             ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
             : r.auto_renew === 1
               ? noCard
-                ? `no card saved: add one on the domains page before ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}, when ${usd(nextRenewalPriceCents(r))} is charged; without one auto-renew turns off then`
-                : `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
+                ? `no card saved: add one on the domains page before ${renewalChargeDay(r.expires_at)}, when ${usd(nextRenewalPriceCents(r))} is charged; without one auto-renew turns off then`
+                : `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
               : "off",
     ...(noCard && r.auto_renew === 1 && !renewalPaid && !renewalFailed ? { needsCard: true } : {}),
     // Auto-renew off and no card: one first, then auto-renew can go on
@@ -1818,10 +1826,11 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
   const row = await getReg(env.DB, regId);
   const at = nowIso();
   let claim = await env.DB.prepare(
-    `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, claimed_at, created_at)
-     VALUES (?, ?, 'renewal', 'claimed', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`
+    `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, claimed_at, created_at, user_id)
+     VALUES (?, ?, 'renewal', 'claimed', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`
   )
-    .bind(`dp_${crypto.randomUUID()}`, row?.id || regId || "?", pi.amount_received, row?.renewal_cost_cents ?? null, pi.id, forExpiry || null, at, at)
+    // The payer (migration domain_payment_payer): who clicked (a renewal by hand), else the registration's founder
+    .bind(`dp_${crypto.randomUUID()}`, row?.id || regId || "?", pi.amount_received, row?.renewal_cost_cents ?? null, pi.id, forExpiry || null, at, at, pi.metadata?.user_id || row?.user_id || null)
     .first<{ id: string }>();
   // Settled, or being settled, already: a replay. Unless that settle got
   // stuck (the worker died after claiming): a claim older than
@@ -2026,7 +2035,7 @@ export async function walletRenewal(env: Env, row: RegRow, o: { now?: number; fo
     return cur?.renewal_paid_for === row.expires_at ? { ok: true } : { ok: false, why: "later", text: "the domain changed" };
   }
   if (spend) await settleAgentPurchase(env.DB, spend, "charged", { paidWith: "wallet" });
-  await addPayment(env.DB, { reg: paid, kind: "renewal", state: "succeeded", cents, cost: row.renewal_cost_cents, pi: `wallet:${ref}`, forExpiry: row.expires_at });
+  await addPayment(env.DB, { reg: paid, kind: "renewal", state: "succeeded", cents, cost: row.renewal_cost_cents, pi: `wallet:${ref}`, forExpiry: row.expires_at, payer: owner.user_id });
   if (paid.auto_renew !== 1) {
     const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
     if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1, auto_renew_off_at = NULL WHERE id = ?`).bind(paid.id).run();
@@ -2273,7 +2282,7 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
           const debit = await env.DB.prepare(`SELECT user_id, company_id, amount_micros FROM wallet_ledger WHERE ref = ?`).bind(ref).first<{ user_id: string; company_id: string; amount_micros: number }>();
           if (debit && debit.amount_micros < 0) {
             await chargeWallet(env.DB, { userId: debit.user_id, companyId: debit.company_id, kind: "domain", micros: debit.amount_micros, ref: `${ref}:back`, note: `${row.domain} left before Cloudflare renewed it: renewal given back`, prepaid: false, now });
-            await addPayment(env.DB, { reg: row, kind: "refund", state: "succeeded", cents: Math.round(-debit.amount_micros / 10_000), cost: row.renewal_cost_cents, pi: `wallet:${ref}:back`, forExpiry: row.expires_at, note: "to the wallet" });
+            await addPayment(env.DB, { reg: row, kind: "refund", state: "succeeded", cents: Math.round(-debit.amount_micros / 10_000), cost: row.renewal_cost_cents, pi: `wallet:${ref}:back`, forExpiry: row.expires_at, note: "to the wallet", payer: debit.user_id });
           }
         } else if (pay?.payment_intent_id) {
           const pi = await domainStripe.payment(env, pay.payment_intent_id).catch(() => null);

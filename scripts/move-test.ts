@@ -304,7 +304,7 @@ await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 
     assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a><span class="pill off">member</span>'));
     const member = await page("/dashboard/c1", many);
     assert.equal(member.status, 200);
-    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here"));
+    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here") && !member.html.includes("/billing?company="));
     assert.ok(html.includes(">d1.co29.test</a>") && html.includes('title="Pending">d2.co0.test</a> <span class="to">→ <a href="https://app2--co0.openpolsia.app"'));
     assert.ok(html.includes('<a href="https://co29-repos.openpolsia.com/app-29" target="_blank" rel="noopener">app-29</a>'));
     assert.equal((html.match(/class="doms repos"/g) || []).length, 31);
@@ -335,7 +335,7 @@ await test("/dashboard/<company>: its addresses (live or pending with where the 
   assert.ok(!html.includes("secret-repo"));
   assert.ok(html.includes("website, preview"));
   assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));
-  assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a>'));
+  assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a><a href="/billing?company=acme">Billing</a>'));
   assert.ok(!html.includes("www.other.test"));
   for (const path of ["/dashboard/c2", "/dashboard/nope"]) {
     const other = await page(path);
