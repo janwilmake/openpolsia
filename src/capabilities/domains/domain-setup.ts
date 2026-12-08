@@ -61,6 +61,7 @@ import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns
 import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "../../platform/caps";
+import { pricingV3On } from "../../platform/pricing";
 import { sendPlatformEmail } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
@@ -1128,6 +1129,21 @@ async function shareUrl(env: Env, row: DomainRow): Promise<string> {
 
 // --- The check every 15 minutes ---
 
+/** SQL (company c): whose domains the cron moves forward, and whether the
+ *  company counts as active. Pricing v3: every company (an own domain needs
+ *  no plan, and every company is active: plan.ts canOwnDomain, isInactive;
+ *  company.active is an old slot flag then, so reading it would leave a
+ *  domain that went live at Cloudflare pending here). Before: subscribers'
+ *  companies (the rest is sweepDomains'), company.active as it is. */
+export function pendingScope(env: Env): { join: string; where: string; active: string } {
+  if (pricingV3On(env)) return { join: "", where: "", active: "1" };
+  return {
+    join: "JOIN user_billing b ON b.user_id = c.user_id",
+    where: "AND b.subscription_status IN ('active', 'past_due')",
+    active: "COALESCE(c.active, 1)",
+  };
+}
+
 /** Pending domains: refresh, diagnose, email (live / stuck / warning) and,
  *  only after a sent warning and a grace period, release. Also cleans up
  *  bare domains whose www domain is gone. (Expired Cloudflare sign-ins:
@@ -1152,14 +1168,14 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
   if (!cfConfigured(env)) return;
 
-  // Never live yet, of subscribers (the rest is sweepDomains'). An inactive
-  // company's domain can't be finished, so it only gets the warning and,
-  // later, the release.
+  // Never live yet. An inactive company's domain can't be finished, so it
+  // only gets the warning and, later, the release.
+  const scope = pendingScope(env);
   const { results } = await env.DB.prepare(
-    `SELECT d.*, COALESCE(c.active, 1) AS company_active FROM custom_domain d
+    `SELECT d.*, ${scope.active} AS company_active FROM custom_domain d
      JOIN "company" c ON c.id = d.company_id
-     JOIN user_billing b ON b.user_id = c.user_id
-     WHERE d.active_at IS NULL AND b.subscription_status IN ('active', 'past_due')
+     ${scope.join}
+     WHERE d.active_at IS NULL ${scope.where}
      ORDER BY COALESCE(d.dns_checked_at, '') ASC LIMIT 20`
   ).all<DomainRow & { company_active: number }>();
   for (const row of results) {
@@ -1185,14 +1201,14 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     .all<AliasRow>();
   for (const a of stale) await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
 
-  // Bare domains that aren't live yet, of active companies of subscribers
-  // (as for www above). Each check moves updated_at: the queue turns.
+  // Bare domains that aren't live yet, of active companies (as for www
+  // above). Each check moves updated_at: the queue turns.
   const { results: aliases } = await env.DB.prepare(
     `SELECT a.* FROM domain_alias a
      JOIN custom_domain d ON d.hostname = a.primary_hostname
      JOIN "company" c ON c.id = a.company_id
-     JOIN user_billing b ON b.user_id = c.user_id
-     WHERE a.active_at IS NULL AND COALESCE(c.active, 1) = 1 AND b.subscription_status IN ('active', 'past_due')
+     ${scope.join}
+     WHERE a.active_at IS NULL AND ${scope.active} = 1 ${scope.where}
      ORDER BY a.updated_at ASC LIMIT 10`
   ).all<AliasRow>();
   for (const a of aliases) {
