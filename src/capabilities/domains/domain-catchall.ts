@@ -707,8 +707,18 @@ export async function grantZone(env: Env, b: Record<string, unknown>): Promise<O
   if (!found.ok) return { ok: false, error: found.error, status: found.denied ? 403 : 502 };
   if (!found.result) return { ok: false, error: `No zone ${zone} in the ${which} account`, status: 404 };
   // A DNS move given back (orphaned, or to its own company): it stays one, with DNS editing
-  const keepsMove = !!move && which === "registrar" && (move.state === "orphaned" || move.company_id === company.id) && found.result.status === "active";
+  const givenBack = !!move && which === "registrar" && (move.state === "orphaned" || move.company_id === company.id);
   const now = new Date().toISOString();
+  if (givenBack && found.result.status !== "active") {
+    // Not active yet at Cloudflare: a pending move of that company, with a fresh 14 days; the cron makes
+    // it theirs (with DNS editing) once active, and the founder gets the reminder as usual
+    if (move.state === "orphaned")
+      await env.DB.prepare(`UPDATE dns_move SET company_id = ?, state = 'pending', created_at = ?, checked_at = NULL, ns_away_at = NULL, reminded_at = NULL, activated_at = NULL WHERE zone = ?`)
+        .bind(company.id, now, zone)
+        .run();
+    return { ok: true, granted: zone, company: company.slug, account: which, zoneStatus: found.result.status || null, dnsMove: "pending: the company's once its nameservers point here (DNS editing then)" };
+  }
+  const keepsMove = givenBack;
   await env.DB.prepare(
     `INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?1, ?2, ?3, ?4, ?6, ?5)
      ON CONFLICT(zone) DO UPDATE SET company_id = ?2, account = ?3, zone_id = ?4, source = ?6, created_at = ?5`

@@ -24,6 +24,7 @@
 #   scripts/opadmin.sh zone-grant <zone> <company> [--remove] [--force] [--registrar]
 #       a zone of ours belongs to that company (catch-all allowed); --force
 #       takes a founder's DNS move; an orphaned one keeps its DNS editing
+#       (still pending at Cloudflare: a pending move of that company again)
 #   scripts/opadmin.sh catchalls                         every catch-all and granted zone
 #
 # <company> is a company id or slug. The token lasts 30 days (or until its email
@@ -131,5 +132,5 @@ case "${1:-}" in
   logout)
     rm -f "$TOKEN_FILE"; echo "Logged out" ;;
   *)
-    sed -n 2,32p "$0"; exit 1 ;;
+    sed -n 2,33p "$0"; exit 1 ;;
 esac

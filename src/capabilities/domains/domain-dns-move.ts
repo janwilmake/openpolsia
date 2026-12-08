@@ -289,7 +289,7 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
       };
     if (!(await reserveDailyLimit(env.DB, `dnsmove:${companyId}`, perDay))) return { ok: false, error: `That's ${perDay} DNS moves today, the most a day. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}`, status: 429 };
     const now = new Date().toISOString();
-    const r = await env.DB.prepare(`UPDATE dns_move SET company_id = ?, created_by = ?, created_at = ?, checked_at = NULL WHERE zone = ? AND company_id = ? AND state = 'pending'`)
+    const r = await env.DB.prepare(`UPDATE dns_move SET company_id = ?, created_by = ?, created_at = ?, checked_at = NULL, ns_away_at = NULL, reminded_at = NULL WHERE zone = ? AND company_id = ? AND state = 'pending'`)
       .bind(companyId, opts.actor || null, now, zone, existing.company_id)
       .run();
     if (!r.meta.changes) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
@@ -378,6 +378,7 @@ async function remindFounder(env: Env, row: TickRow, now: number): Promise<void>
     .bind(row.company_id)
     .first<{ email: string | null; brand: string | null }>();
   if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
+  const brand = brandOf(u.brand);
   const ns = nsOf(row);
   const ends = new Date(Date.parse(row.created_at) + DNS_MOVE_PENDING_DAYS * DAY).toISOString().slice(0, 10);
   const lines = [
@@ -393,7 +394,7 @@ async function remindFounder(env: Env, row: TickRow, now: number): Promise<void>
   ];
   await sendPlatformEmail(
     env.RESEND_API_KEY,
-    { to: u.email, subject: `${row.zone}: set the nameservers by ${ends}`, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: brandOf(u.brand) },
+    { to: u.email, subject: `${row.zone}: set the nameservers by ${ends}`, text: ["Hi,", "", ...lines, "", brand.name].join("\n"), brand },
     `dns-move-reminder:${row.zone}:${row.created_at}`
   ).catch(() => false);
 }

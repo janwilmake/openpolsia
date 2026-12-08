@@ -426,6 +426,29 @@ await test("expiry: a pending zone is deleted only after two looks 48 hours apar
   dns.delete("example.com|NS");
 });
 
+await test("a takeover with the TXT proof starts the clock over: no delete after one look, the new owner gets their own reminder", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await startDnsMove(env, "c1", "example.com");
+  NS_AWAY();
+  await dnsMoveTick(env, Date.now() + 12 * DAY + HOUR);
+  await dnsMoveTick(env, Date.now() + 14 * DAY + HOUR);
+  const before = q(db, `SELECT ns_away_at, reminded_at FROM dns_move`)[0];
+  assert.ok(before.ns_away_at && before.reminded_at, "company A: reminded, one look elsewhere");
+  dns.set("_firmkit.example.com|TXT", [{ name: "_firmkit.example.com", type: T.TXT, data: '"firmkit-dns=c2"' }]);
+  assert.equal(((await startDnsMove(env, "c2", "example.com")) as any).takenOver, true);
+  dns.delete("_firmkit.example.com|TXT");
+  assert.deepEqual(q(db, `SELECT company_id, ns_away_at, reminded_at FROM dns_move`), [{ company_id: "c2", ns_away_at: null, reminded_at: null }]);
+  emails.length = 0;
+  await dnsMoveTick(env, Date.now() + 12 * DAY + HOUR);
+  assert.equal(emails.filter((e) => e.to === "bob@other.example").length, 1, "company B's reminder");
+  // Its own 14 days up: the first look only, kept
+  await dnsMoveTick(env, Date.now() + 14 * DAY + 50 * HOUR);
+  assert.ok(zone("example.com"));
+  dns.delete("example.com|NS");
+});
+
 await test("day 12: the company's owner gets one reminder with the nameservers; none when they point at us already", async () => {
   resetCf();
   const { db, d1 } = freshDb();
@@ -443,6 +466,18 @@ await test("day 12: the company's owner gets one reminder with the nameservers; 
   assert.match(mine[0].text, /kim\.ns\.cloudflare\.com/);
   assert.match(mine[0].text, /the move is cancelled\. Nothing changes for the domain/);
   assert.match(mine[0].text, /up to 48 hours/);
+  assert.match(mine[0].text, /\nOpenPolsia$/);
+  // A Firmkit founder: Firmkit's name
+  db.prepare(`UPDATE "user" SET brand = 'firmkit' WHERE id = 'u2'`).run();
+  await startDnsMove(env, "c2", "example.net");
+  dns.set("example.net|NS", [{ name: "example.net", type: T.NS, data: "ns1.registrar.example." }]);
+  emails.length = 0;
+  await dnsMoveTick(env, Date.now() + 12 * DAY + HOUR);
+  const fk = emails.filter((e) => e.to === "bob@other.example");
+  assert.equal(fk.length, 1);
+  assert.match(fk[0].text, /\nFirmkit$/);
+  assert.doesNotMatch(fk[0].text + fk[0].subject, /OpenPolsia/);
+  dns.delete("example.net|NS");
   // Already pointing at us: no email, a check at Cloudflare
   await startDnsMove(env, "c2", "example.org");
   dns.set("example.org|NS", [{ name: "example.org", type: T.NS, data: "kim.ns.cloudflare.com." }]);
@@ -486,11 +521,21 @@ await test("the company deleted: a pending zone whose nameservers point at it, o
   assert.deepEqual(listed.dnsMoves.map((m: any) => [m.zone, m.state]).sort(), [["example.com", "orphaned"], ["example.net", "orphaned"]]);
   // Nobody can start a move on it; an admin gives it back with its DNS editing
   assert.match(((await startDnsMove(env, "c3", "example.com")) as any).error, /without a company/);
-  zone("example.com")!.status = "active";
+  // Still pending at Cloudflare: a pending move of that company again (fresh clock), its own once active
   const g = await grantZone(env, { zone: "example.com", company: "free", account: "registrar" });
   assert.equal(g.ok, true, (g as any).error);
+  assert.match((g as any).dnsMove, /pending/);
+  assert.deepEqual(q(db, `SELECT company_id, state, ns_away_at, reminded_at FROM dns_move WHERE zone = 'example.com'`), [{ company_id: "c3", state: "pending", ns_away_at: null, reminded_at: null }]);
+  assert.equal(q(db, `SELECT * FROM owned_zone WHERE zone = 'example.com'`).length, 0);
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
   assert.deepEqual(q(db, `SELECT company_id, source FROM owned_zone WHERE zone = 'example.com'`), [{ company_id: "c3", source: "dns-move" }]);
   assert.deepEqual(q(db, `SELECT company_id, state FROM dns_move WHERE zone = 'example.com'`), [{ company_id: "c3", state: "active" }]);
+  // An active orphan: given back at once, with DNS editing
+  const g2 = await grantZone(env, { zone: "example.net", company: "free", account: "registrar" });
+  assert.equal(g2.ok, true, (g2 as any).error);
+  assert.deepEqual(q(db, `SELECT company_id, source FROM owned_zone WHERE zone = 'example.net'`), [{ company_id: "c3", source: "dns-move" }]);
+  assert.deepEqual(q(db, `SELECT company_id, state FROM dns_move WHERE zone = 'example.net'`), [{ company_id: "c3", state: "active" }]);
   dns.delete("example.com|NS");
   dns.delete("example.org|NS");
 });
