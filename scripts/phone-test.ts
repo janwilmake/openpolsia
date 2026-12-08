@@ -947,6 +947,17 @@ await test("phone on again after a close: a new subaccount from the start (the w
   const n = tw.calls.length;
   assert.ok((await enablePhone(env, "c1")).ok);
   assert.equal(tw.calls.length, n);
+  // A stale tick row (the old subaccount, past its grace) closes nothing new
+  const stale = { ...row, account_sid: SUB0 };
+  assert.equal(await mod.closePhone(env, "c1", "unpaid (wallet)", Date.now(), stale.account_sid), false);
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
+  // A support stop, closed by the founder: stays closed until support opens it
+  db.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'admin'`);
+  assert.ok(await mod.closePhone(env, "c1", "closed by the founder"));
+  assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "admin");
+  const again = await enablePhone(env, "c1");
+  assert.ok(!again.ok && /stopped by OpenPolsia support/.test(again.error), JSON.stringify(again));
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "closed");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
