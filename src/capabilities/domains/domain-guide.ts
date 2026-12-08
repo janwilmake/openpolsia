@@ -481,7 +481,7 @@ export function isCloudflareIp(ip: string): boolean {
     return CF_V4.some(([base, bits]) => n >>> (32 - bits) === base >>> (32 - bits));
   }
   const v6 = ip.toLowerCase();
-  return /^(2606:4700|2803:f800|2405:b500|2405:8100|2a06:98c0|2a06:98c1|2c0f:f248):/.test(v6);
+  return /^(2400:cb00|2606:4700|2803:f800|2405:b500|2405:8100|2a06:98c[0-7]|2c0f:f248):/.test(v6);
 }
 
 const sameName = (a: string | null | undefined, b: string) => !!a && a.toLowerCase().replace(/\.$/, "") === b;

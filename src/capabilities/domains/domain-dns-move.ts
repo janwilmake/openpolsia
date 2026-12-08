@@ -10,13 +10,19 @@
 //      whoever controls the domain: the zone becomes the company's
 //      (owned_zone, source 'dns-move'), so the catch-all
 //      (domain-catchall.ts) works on it. A move pending for 14 days, or of a
-//      company deleted since, is dropped and its zone deleted. An active
-//      zone whose nameservers moved away again stops being the company's.
+//      company deleted since, is dropped and its zone deleted, unless the
+//      domain's nameservers point at it already (never deleted then: the
+//      domain would stop resolving; a deleted company's is logged for an
+//      admin). An active zone whose nameservers moved away again, or whose
+//      company was deleted, stops being the company's (the zone stays).
 // The proof is the activation itself; until then the company owns nothing.
 // One move per domain: another company takes a pending move over only with
 // a TXT record _firmkit.<zone> = "firmkit-dns=<its company id>" at the
 // domain's current DNS (so nobody can hold a domain they don't control).
-// Refused: a domain registered here, a zone already in our accounts. Same
+// Refused: a domain registered here, a zone already in our accounts, DNSSEC
+// on (a DS record: the domain would stop resolving), and records that are
+// Cloudflare's own addresses (the old DNS is proxied by another Cloudflare
+// account: the origin behind it can't be seen, so it can't be copied). Same
 // plan rule as an own domain (eligibleSql); 3 moves per company a day (paid: 10x).
 // DNS answers are untrusted text from the internet: checked by shape, only
 // ever written as records of the zone being made.
@@ -25,7 +31,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { eligibleSql } from "./domains";
 import { cleanZone } from "./domain-catchall";
-import { doh } from "./domain-dns";
+import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
 import { addRecords, keyOf, type CopyRecord } from "./domain-admin";
 import { activationCheck, createZone, deleteZone, findRegistrarZone, getZone, listDns, registrarConfigured } from "./registrar";
 
@@ -48,12 +54,13 @@ export interface DnsMoveRow {
 
 /** The names looked up in public DNS, below the zone ("" is the zone
  *  itself), with the types asked. A CNAME answer stands for the name. */
-const SCAN: [string, ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]][] = [
+type Asked = "A" | "AAAA" | "CNAME" | "MX" | "TXT";
+const SCAN: [string, Asked[]][] = [
   ["", ["A", "AAAA", "MX", "TXT"]],
   ["www", ["A", "AAAA"]],
-  ...["mail", "smtp", "imap", "pop", "webmail", "autodiscover", "autoconfig", "ftp", "blog", "shop", "app", "api", "docs", "status", "email", "links", "go"].map(
-    (n): [string, ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]] => [n, ["A", "AAAA"]]
-  ),
+  ...["smtp", "imap", "pop", "webmail", "autodiscover", "autoconfig", "ftp", "blog", "shop", "app", "api", "docs", "status", "links", "go"].map((n): [string, Asked[]] => [n, ["A", "AAAA"]]),
+  // Mail subdomains (Mailgun, SendGrid, ...): their MX and SPF too
+  ...["mail", "email", "mg", "em"].map((n): [string, Asked[]] => [n, ["A", "AAAA", "MX", "TXT"]]),
   ["_dmarc", ["TXT"]],
   ["_mta-sts", ["TXT"]],
   ["_smtp._tls", ["TXT"]],
@@ -61,10 +68,47 @@ const SCAN: [string, ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]][] = [
   ["send", ["MX", "TXT"]],
   ["bounce", ["A", "MX", "TXT"]],
   ...["google", "selector1", "selector2", "k1", "k2", "k3", "default", "s1", "s2", "fm1", "fm2", "fm3", "mail", "dkim", "resend", "protonmail", "protonmail2", "protonmail3", "mandrill", "zoho", "sig1", "smtp", "mxvault"].map(
-    (s): [string, ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]] => [`${s}._domainkey`, ["TXT"]]
+    (s): [string, Asked[]] => [`${s}._domainkey`, ["TXT"]]
   )
 ];
-const TYPE_NO = { A: 1, CNAME: 5, MX: 15, TXT: 16, AAAA: 28 } as const;
+const TYPE_NO = { A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28, DS: 43 } as const;
+
+interface Answer {
+  name: string;
+  type: number;
+  data: string;
+}
+
+/** One DNS question over DNS-over-HTTPS, answers whole (domain-dns.ts's
+ *  doh() shortens them for the guide; a 2048-bit DKIM key is longer).
+ *  null when the resolver can't be reached or answers with an error. */
+export async function dohFull(name: string, type: keyof typeof TYPE_NO): Promise<{ status: number; answers: Answer[] } | null> {
+  try {
+    const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`, { headers: { accept: "application/dns-json" } });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { Status?: number; Answer?: { name?: unknown; type?: unknown; data?: unknown }[] };
+    const status = typeof j.Status === "number" ? j.Status : 2;
+    if (status !== 0 && status !== 3) return null; // SERVFAIL and the like: not an answer
+    return {
+      status,
+      answers: (j.Answer || [])
+        .filter((a) => typeof a.name === "string" && typeof a.type === "number" && typeof a.data === "string")
+        .slice(0, 50)
+        .map((a) => ({ name: host(a.name as string), type: a.type as number, data: String(a.data).slice(0, 4096) }))
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** A TXT answer as one value: its quoted strings ("v=DKIM1; ... " "rest")
+ *  joined, escapes taken away; an unquoted answer as it is */
+export function txtValue(data: string): string {
+  const s = data.trim();
+  const parts = s.match(/"((?:[^"\\]|\\.)*)"/g);
+  if (!parts || !s.startsWith('"')) return s;
+  return parts.map((p) => p.slice(1, -1).replace(/\\(\d{3})/g, (_, d) => String.fromCharCode(Number(d))).replace(/\\(.)/g, "$1")).join("");
+}
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const IPV6 = /^[0-9a-f:.]{2,45}$/i;
@@ -72,7 +116,7 @@ const NAME = /^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,62})?\.)*[a-z0-9_]([a-z0-9_-
 const host = (s: string) => s.trim().toLowerCase().replace(/\.$/, "");
 
 /** One DNS answer as a record of the new zone, or null when its shape is wrong */
-function recordOf(name: string, type: keyof typeof TYPE_NO, data: string): CopyRecord | null {
+function recordOf(name: string, type: Asked, data: string): CopyRecord | null {
   if (type === "A") return IPV4.test(data) ? { type, name, content: data, ttl: 1, proxied: false } : null;
   if (type === "AAAA") return IPV6.test(data) && data.includes(":") ? { type, name, content: data.toLowerCase(), ttl: 1, proxied: false } : null;
   if (type === "CNAME") {
@@ -84,25 +128,26 @@ function recordOf(name: string, type: keyof typeof TYPE_NO, data: string): CopyR
     const t = m ? host(m[2]) : "";
     return m && (NAME.test(t) || t === "") && Number(m[1]) <= 65535 ? { type, name, content: t || ".", priority: Number(m[1]), ttl: 1 } : null;
   }
-  // TXT: the quoted strings as the resolver gives them (up to 2048 characters)
-  return data.length && data.length <= 2048 ? { type, name, content: data, ttl: 1 } : null;
+  // TXT: one value, the strings joined (Cloudflare splits it again; up to 2048 characters)
+  const v = txtValue(data);
+  return v.length && v.length <= 2048 ? { type, name, content: v, ttl: 1 } : null;
 }
 
 /** What public DNS shows for the zone's usual names, the given extra
  *  hostnames and a "*" (a name nobody would use answering). */
-export async function scanPublicDns(zone: string, extra: string[] = [], probe = crypto.randomUUID().slice(0, 12)): Promise<{ records: CopyRecord[]; unreachable: number }> {
+export async function scanPublicDns(zone: string, extra: string[] = [], probe = crypto.randomUUID().slice(0, 12)): Promise<{ records: CopyRecord[]; unreachable: string[] }> {
   const out = new Map<string, CopyRecord>();
-  let unreachable = 0;
-  const names: [string, ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]][] = [
+  const unreachable: string[] = [];
+  const names: [string, Asked[]][] = [
     ...SCAN.map(([n, t]): [string, typeof t] => [n ? `${n}.${zone}` : zone, t]),
-    ...extra.filter((h) => h.endsWith(`.${zone}`)).map((h): [string, ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]] => [h, ["A", "AAAA"]])
+    ...extra.filter((h) => h.endsWith(`.${zone}`)).map((h): [string, Asked[]] => [h, ["A", "AAAA"]])
   ];
   const seen = new Set<string>();
-  const look = async (fqdn: string, as: string, types: ("A" | "AAAA" | "CNAME" | "MX" | "TXT")[]) => {
+  const look = async (fqdn: string, as: string, types: Asked[]) => {
     for (const type of types) {
-      const r = await doh(fqdn, type);
+      const r = await dohFull(fqdn, type);
       if (!r) {
-        unreachable++;
+        unreachable.push(`${as} ${type}`);
         continue;
       }
       const cname = r.answers.find((a) => a.name === fqdn && a.type === TYPE_NO.CNAME);
@@ -164,9 +209,28 @@ export function dnsMoveView(row: DnsMoveRow, now = Date.now()) {
 /** Our TXT proof for taking over another company's pending move */
 async function takeoverProof(zone: string, companyId: string): Promise<boolean> {
   const name = `_firmkit.${zone}`;
-  const r = await doh(name, "TXT");
+  const r = await dohFull(name, "TXT");
   const want = `firmkit-dns=${companyId}`.toLowerCase();
-  return !!r?.answers.some((a) => a.name === name && a.type === TYPE_NO.TXT && a.data.replace(/"\s*"/g, "").replace(/"/g, "").trim().toLowerCase() === want);
+  return !!r?.answers.some((a) => a.name === name && a.type === TYPE_NO.TXT && txtValue(a.data).trim().toLowerCase() === want);
+}
+
+/** Whether the domain's nameservers (public DNS) are the zone's: true, false,
+ *  or null when DNS didn't answer */
+async function nsPointAtUs(row: DnsMoveRow): Promise<boolean | null> {
+  const r = await dohFull(row.zone, "NS");
+  if (!r) return null;
+  const ours = new Set(nsOf(row));
+  return r.answers.some((a) => a.type === TYPE_NO.NS && ours.has(host(a.data)));
+}
+
+/** A/AAAA records that are Cloudflare's own addresses (not our fallback's):
+ *  another Cloudflare account proxies them, the origin is hidden */
+async function cloudflareProxied(records: CopyRecord[]): Promise<string[]> {
+  const hits = records.filter((r) => (r.type === "A" || r.type === "AAAA") && isCloudflareIp(r.content));
+  if (!hits.length) return [];
+  const ours = new Set<string>();
+  for (const t of ["A", "AAAA"] as const) for (const a of (await dohFull(CNAME_TARGET, t))?.answers || []) if (a.type === TYPE_NO[t]) ours.add(a.data.toLowerCase());
+  return [...new Set(hits.filter((r) => !ours.has(r.content.toLowerCase())).map((r) => r.name))];
 }
 
 /** setupDomain firmkitDns: start (or show) the move of a domain's DNS. */
@@ -216,6 +280,22 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   const found = await findRegistrarZone(env, zone);
   if (!found.ok) return { ok: false, error: `Cloudflare: ${found.error}`, status: 502 };
   if (found.zone) return { ok: false, error: `${zone} already has a DNS zone in our Cloudflare account. Ask support to attach it.`, status: 409 };
+
+  // DNSSEC on: a DS record at the parent would make the moved zone fail to resolve
+  const ds = await dohFull(zone, "DS");
+  if (!ds) return { ok: false, error: `DNS didn't answer for ${zone}. Try again in a minute.`, status: 503 };
+  if (ds.answers.some((a) => a.type === TYPE_NO.DS))
+    return { ok: false, error: `${zone} has DNSSEC on. Turn DNSSEC off at your registrar first, wait a day, then ask again (it can be turned on again here after the move).`, status: 409 };
+  // What public DNS shows (the addresses connected here first), before anything is made
+  const { results: hosts } = await env.DB.prepare(`SELECT hostname FROM custom_domain WHERE hostname = ?1 OR hostname LIKE ?2`).bind(zone, `%.${zone}`).all<{ hostname: string }>();
+  const scan = await scanPublicDns(zone, (hosts || []).map((h) => h.hostname));
+  const proxied = await cloudflareProxied(scan.records);
+  if (proxied.length)
+    return {
+      ok: false,
+      error: `${proxied.slice(0, 5).join(", ")} ${proxied.length === 1 ? "is" : "are"} proxied by Cloudflare at the current DNS: the real addresses behind ${proxied.length === 1 ? "it" : "them"} can't be seen, so they can't be copied. Set ${proxied.length === 1 ? "that record" : "those records"} to DNS only at the current DNS first (or tell us the origin's address), then ask again.`,
+      status: 409
+    };
   if (!(await reserveDailyLimit(env.DB, `dnsmove:${companyId}`, perDay))) return { ok: false, error: `That's ${perDay} DNS moves today, the most a day. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}`, status: 429 };
 
   const made = await createZone(env, zone);
@@ -239,9 +319,7 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   }
 
   // The records public DNS shows, into the new zone (it is pending: nothing
-  // is served from it yet). The addresses connected here first.
-  const { results: hosts } = await env.DB.prepare(`SELECT hostname FROM custom_domain WHERE hostname = ?1 OR hostname LIKE ?2`).bind(zone, `%.${zone}`).all<{ hostname: string }>();
-  const scan = await scanPublicDns(zone, (hosts || []).map((h) => h.hostname));
+  // is served from it yet)
   const have = await listDns(env, zoneId);
   const haveKeys = new Set((have.ok ? have.result || [] : []).map(keyOf));
   const add = scan.records.filter((r) => !haveKeys.has(keyOf(r)));
@@ -253,8 +331,8 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
     ...dnsMoveView(row),
     copied: added,
     ...(failed.length ? { notCopied: failed } : {}),
-    ...(scan.unreachable ? { warning: `${scan.unreachable} DNS lookups didn't answer: check the list before switching.` } : {}),
-    check: `Only the records public DNS shows for usual names were copied (${added.length}). Before switching, compare with the records at the current DNS provider: anything else (other subdomains, SRV, CAA) must be added after the move.`
+    ...(scan.unreachable.length ? { warning: `These DNS lookups didn't answer, so nothing was copied for them: ${scan.unreachable.slice(0, 20).join(", ")}${scan.unreachable.length > 20 ? ", ..." : ""}. Check them at the current DNS before switching.`, notLookedUp: scan.unreachable } : {}),
+    check: `Only the records public DNS shows for usual names were copied (${added.length}). Before switching, compare with the records at the current DNS provider: anything else (other subdomains, SRV, CAA) can be added with the domains tool (addRecord) before or after the move.`
   };
 }
 
@@ -278,6 +356,17 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
     const z = await getZone(env, row.zone_id);
     if (!z.ok && z.status !== 404) continue; // Cloudflare unreachable: next run
     const status = z.ok ? z.result?.status : "deleted";
+    if (status === "deleted") {
+      await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND state = 'pending'`).bind(row.zone).run();
+      console.log("dns move dropped: zone gone");
+      continue;
+    }
+    if (status === "active" && !row.has_company) {
+      // The domain resolves through it: never deleted; an admin decides (zone-grant or delete)
+      await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND state = 'pending'`).bind(row.zone).run();
+      console.log("dns move: company deleted, zone active and kept for an admin", row.zone_id);
+      continue;
+    }
     if (status === "active" && row.has_company) {
       await env.DB.batch([
         env.DB.prepare(`UPDATE dns_move SET state = 'active', activated_at = ?1, checked_at = ?1 WHERE zone = ?2 AND state = 'pending'`).bind(iso, row.zone),
@@ -292,25 +381,42 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
       continue;
     }
     const expired = now - Date.parse(row.created_at) > DNS_MOVE_PENDING_DAYS * DAY;
-    if (status === "deleted" || !row.has_company || expired) {
-      if (status !== "deleted" && status !== "active") {
-        const d = await deleteZone(env, row.zone_id);
-        if (!d.ok && d.status !== 404) continue;
+    if (!row.has_company || expired) {
+      // Never deleted while the domain's nameservers point at it (or DNS can't tell)
+      const pointing = await nsPointAtUs(row);
+      if (pointing !== false) {
+        if (pointing) await activationCheck(env, row.zone_id).catch(() => null);
+        await env.DB.prepare(`UPDATE dns_move SET checked_at = ? WHERE zone = ?`).bind(iso, row.zone).run();
+        if (pointing && !row.has_company) console.log("dns move: company deleted, nameservers point at the zone: kept for an admin", row.zone_id);
+        continue;
       }
+      const d = await deleteZone(env, row.zone_id);
+      if (!d.ok && d.status !== 404) continue;
       await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND state = 'pending'`).bind(row.zone).run();
-      console.log("dns move dropped", status === "deleted" ? "zone gone" : !row.has_company ? "company gone" : "expired");
+      console.log("dns move dropped", !row.has_company ? "company gone" : "expired");
       continue;
     }
     await env.DB.prepare(`UPDATE dns_move SET checked_at = ? WHERE zone = ?`).bind(iso, row.zone).run();
   }
   // Active ones, about daily: nameservers moved away (Cloudflare: moved), or the zone gone
   const { results: active } = await env.DB.prepare(
-    `SELECT * FROM dns_move WHERE state = 'active' AND (checked_at IS NULL OR checked_at < ?) ORDER BY checked_at LIMIT 10`
+    `SELECT m.*, (SELECT 1 FROM "company" k WHERE k.id = m.company_id) AS has_company FROM dns_move m
+     WHERE m.state = 'active' AND (m.checked_at IS NULL OR m.checked_at < ? OR NOT EXISTS (SELECT 1 FROM "company" k WHERE k.id = m.company_id))
+     ORDER BY m.checked_at LIMIT 10`
   )
     .bind(new Date(now - DAY).toISOString())
-    .all<DnsMoveRow>()
-    .catch(() => ({ results: [] as DnsMoveRow[] }));
+    .all<DnsMoveRow & { has_company: number | null }>()
+    .catch(() => ({ results: [] as (DnsMoveRow & { has_company: number | null })[] }));
   for (const row of active || []) {
+    if (!row.has_company) {
+      // The company was deleted: the zone isn't anyone's here (it keeps serving the domain)
+      await env.DB.batch([
+        env.DB.prepare(`DELETE FROM owned_zone WHERE zone = ? AND company_id = ? AND source = 'dns-move'`).bind(row.zone, row.company_id),
+        env.DB.prepare(`DELETE FROM dns_move WHERE zone = ?`).bind(row.zone)
+      ]);
+      console.log("dns move: company deleted, active zone kept for an admin", row.zone_id);
+      continue;
+    }
     const z = await getZone(env, row.zone_id);
     if (!z.ok && z.status !== 404) continue;
     const status = z.ok ? z.result?.status : "deleted";
