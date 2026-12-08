@@ -17,6 +17,8 @@
 //        auto-renew goes off, as for a domain handed over). With app, put on
 //        that app (www and the bare domain); without, it is parked in the
 //        company.
+//   POST /admin/api/domains/edge-deploy, /zone-grant; GET /catchalls: the
+//        catch-all's edge worker and zones (domain-catchall.ts)
 import { parse } from "tldts";
 import { noStoreJson as json, type Env } from "../../platform/types";
 import { completeIdentity } from "../../platform/company-identity";
@@ -24,6 +26,7 @@ import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import { DOMAIN_SALES, connectBought, contactOf, isoOf, liveReg, newPurchaseId, regView, toCents, txtText, unclaimedRegistrations, type RegRow } from "./domain-sales";
 import { addDns, checkDomains, findRegistrarZone, getRegistration, listDns, registrarConfigured, sourceCall, zoneFor, type DnsRecord } from "./registrar";
 import { MAIN_APP } from "./domain-setup";
+import { handleCatchallAdmin } from "./domain-catchall";
 
 const DAY = 86_400_000;
 const DOMAIN = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -38,6 +41,9 @@ const cleanDomain = (v: unknown) => {
 export async function handleDomainsAdmin(request: Request, env: Env, url: URL): Promise<Response | null> {
   const p = url.pathname;
   if (!p.startsWith("/admin/api/domains/")) return null;
+  // The catch-all's edge worker and granted zones (domain-catchall.ts)
+  const catchall = await handleCatchallAdmin(request, env, url);
+  if (catchall) return catchall;
   if (!registrarConfigured(env)) return json({ error: "CF_REGISTRAR_TOKEN and CF_REGISTRAR_ACCOUNT_ID aren't set" }, 400);
   if (p === "/admin/api/domains/unclaimed" && request.method === "GET") {
     const list = await unclaimedRegistrations(env);

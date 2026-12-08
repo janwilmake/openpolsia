@@ -38,6 +38,8 @@ import { checkSalesSetup, domainSalesActive, domainSalesTick, reconcileRegistrat
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
+import { catchallTarget, catchallTick } from "./capabilities/domains/domain-catchall";
+import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
 import { parseReposHost, handleReposHost, handleRepoSite } from "./capabilities/git/repos-host";
 import { pruneDailyCaps } from "./platform/caps";
@@ -235,6 +237,18 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       const redirect = await aliasRedirect(env, hostname, new URL(request.url));
       if (redirect) return redirect;
     }
+    // No address assigned explicitly (one that isn't live yet still wins):
+    // the catch-all of its domain, one level deep (domain-catchall.ts)
+    if (!domain) {
+      const c = await catchallTarget(env.DB, hostname);
+      if (c) {
+        const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
+          .bind(c.companyId)
+          .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
+        if (!company || (await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
+        return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
+      }
+    }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
     const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
       .bind(domain.company_id)
@@ -381,6 +395,8 @@ const worker = {
       // ... and new accounts whose status may be behind Stripe
       ctx.waitUntil(refreshStaleAccounts(env).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
+      // Catch-alls (domain-catchall.ts): settings not at Cloudflare yet, removals, zones no longer the company's
+      ctx.waitUntil(catchallTick(env).catch((e) => console.log("catch-all tick failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
       if (registrarConfigured(env)) ctx.waitUntil(domainSalesActive(env).then((on) => (on ? domainSalesTick(env) : undefined)).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
@@ -414,6 +430,12 @@ const worker = {
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // --- A request from the catch-all's edge worker (edge-forward.ts): the
+    // visitor's own request (host, IP) when its signature is valid now,
+    // else 403. Any other request: untouched ---
+    const fwd = await forwardedRequest(request, env);
+    if (fwd && "response" in fwd) return fwd.response;
+    if (fwd) request = fwd.request;
     const url = new URL(request.url);
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");

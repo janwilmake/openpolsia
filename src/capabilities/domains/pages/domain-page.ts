@@ -7,7 +7,7 @@
 
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../../../platform/brand";
-import { domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT } from "./domain-panel";
+import { catchallPanelHTML, domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT, type CatchallRowView } from "./domain-panel";
 import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "../../email/pages/mail-panel";
 import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
 
@@ -27,6 +27,8 @@ export interface DomainPageInput {
   wildcards?: unknown[];
   /** Domains of this app without "*" (one tick adds it) */
   wildcardOffer?: string[];
+  /** The company's domains bought or moved here and their catch-all (domain-catchall.ts) */
+  catchall?: CatchallRowView[];
   /** Email on the domain can be ticked with a new address (website, none set up yet) */
   emailTick?: boolean;
   /** The host's (brand.ts): the page's own text only, never the company's data */
@@ -97,6 +99,14 @@ ${ACCOUNT_NAV_CSS}
         ? `<section>
       <h2>Subdomains</h2>
       ${wildcardPanelHTML({ ...base, status: i.wildcards || [], offer: i.wildcardOffer || [] })}
+    </section>`
+        : ""
+    }
+    ${
+      (i.catchall || []).length
+        ? `<section>
+      <h2>All subdomains <span>(one level)</span></h2>
+      ${catchallPanelHTML({ companyId: i.company.id, app: i.app, eligible: i.eligible, rows: i.catchall || [] })}
     </section>`
         : ""
     }
