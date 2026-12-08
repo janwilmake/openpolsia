@@ -41,9 +41,9 @@ import { SITES_DOMAINS } from "../../platform/hosts";
 import { sendPlatformEmail } from "../email/mail";
 import { ScopedFiles } from "../files/files";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
-import { balanceCleared, balanceOf, adProfile, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
+import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
-import { founderStanding, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
+import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { sendOwnerEmail } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
 import { googleAds } from "./ads-google";
@@ -107,6 +107,7 @@ export interface CampaignRow {
   invoiced_micros: number;
   spend_day: string | null;
   spend_day_start_micros: number;
+  reviewed_at: string | null;
   synced_at: string | null;
   approved_at: string | null;
   approved_by: string | null;
@@ -216,6 +217,8 @@ const PAUSE_TEXT: Record<string, string> = {
 };
 /** Paused for these, only support resumes it (resumeCampaign by "admin") */
 const ADMIN_ONLY_RESUME = new Set(["rejected", "overspend", "banned"]);
+/** The networks' review of a running ad is read this often */
+const REVIEW_EVERY_MS = 3600_000;
 
 export async function listCampaigns(db: D1Database, companyId: string, all = false): Promise<CampaignRow[]> {
   const { results } = await db
@@ -696,7 +699,7 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   if (!account || !extOf(row).campaign) return { ok: false, error: "It isn't made at the network; nothing to resume." };
   if (!extOf(row).ad) return { ok: false, error: `Its ad isn't made yet: ${NETWORKS[row.network].notes(env).slice(1).join(" ") || "the network's setup isn't finished"}` };
   // Claimed first: a stop meanwhile finds it active and switches it off again
-  if (!(await setRow(env.DB, row.id, { status: "active", pause_reason: null, live: 1 }, ["paused"], now))) return { ok: false, error: "It changed just now; read it again." };
+  if (!(await setRow(env.DB, row.id, { status: "active", pause_reason: null, live: 1, ...(row.pause_reason === "overspend" ? { spend_day: dayOf(now), spend_day_start_micros: row.spent_micros } : {}) }, ["paused"], now))) return { ok: false, error: "It changed just now; read it again." };
   try {
     await NETWORKS[row.network].setStatus(env, account, extOf(row), true);
   } catch (e) {
@@ -790,7 +793,9 @@ async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow,
   const overage = Math.max(0, cost - row.reserved_micros);
   // Today's spend starts from the lifetime spend before the day's first reading (UTC)
   const today = dayOf(now);
-  const dayStart = row.spend_day === today ? row.spend_day_start_micros : row.spent_micros;
+  // (after a gap in the readings, from this reading: what came in meanwhile isn't counted as today's)
+  const gap = !row.synced_at || Date.parse(row.synced_at) < now - ADS.staleHours * 3600_000;
+  const dayStart = row.spend_day === today ? row.spend_day_start_micros : gap ? Math.max(s.spendMicros, row.spent_micros) : row.spent_micros;
   await env.DB.prepare(
     `UPDATE ad_campaign SET spent_micros = MAX(spent_micros, ?), charged_micros = MAX(charged_micros, ?), overage_micros = MAX(overage_micros, ?), impressions = ?, clicks = ?, conversions = ?, synced_at = ?, numbers_at = ?, spend_day = ?, spend_day_start_micros = ?, updated_at = ? WHERE id = ?`
   )
@@ -825,15 +830,22 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     if (owner && owner.user_id !== r.user_id) return void (await stopCampaign(env, r, "transfer", now));
   }
   if (r.status === "paused" && r.end_date && r.end_date < dayOf(now)) return void (await stopCampaign(env, r, "end", now));
-  // The network rejected the ad: paused, a strike; 2 within 7 days stop every campaign of the founder
-  if ((r.status === "active" || r.status === "paused") && r.pause_reason !== "rejected" && extOf(r).ad && NETWORKS[r.network].review) {
+  // The network rejected the ad (read hourly): paused, a strike; 2 within 7 days stop every campaign of the founder
+  if ((r.status === "active" || r.status === "paused") && r.pause_reason !== "rejected" && extOf(r).ad && NETWORKS[r.network].review && !(r.reviewed_at && Date.parse(r.reviewed_at) > now - REVIEW_EVERY_MS)) {
     const rev = await NETWORKS[r.network].review!(env, account, extOf(r)).catch((e) => {
       console.error("ads: review status not read", r.id, String((e as Error)?.message || e).slice(0, 200));
       return null;
     });
+    if (rev) await setRow(env.DB, r.id, { reviewed_at: nowIso(now) }, undefined, now);
     if (rev?.rejected) return rejected(env, r, rev.reason || "", now);
   }
   if (r.status !== "active") return;
+  // The person held for a review or banned meanwhile (a campaign that was launching then, a pause the network refused, another account of theirs): off
+  const person = r.user_id || (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(r.company_id).first<{ user_id: string }>())?.user_id;
+  if (person) {
+    if (await bannedReason(env.DB, person)) return void (await pauseCampaign(env, r, "banned", now));
+    if (await holdOf(env.DB, person)) return void (await pauseCampaign(env, r, "review", now));
+  }
   if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
   if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
   if (gross(r, r.spent_micros) >= capLine(r)) {
@@ -900,8 +912,9 @@ export async function stopFounderAds(env: AdsEnv, userId: string, reason: string
   for (const row of results ?? []) {
     try {
       if (row.status === "active") await pauseCampaign(env, row, reason, now);
-      // Already paused: the reason says why it can't be resumed now
-      else await setRow(env.DB, row.id, { pause_reason: reason }, ["paused"], now);
+      // Already paused: the reason says why it can't be resumed now; one only support resumes (overspend,
+      // rejected) or a start date stays (the hold blocks a resume anyway)
+      else if (!ADMIN_ONLY_RESUME.has(row.pause_reason || "") && row.pause_reason !== "start") await setRow(env.DB, row.id, { pause_reason: reason }, ["paused"], now);
       n++;
     } catch (e) {
       // The network refused the pause: the reason is kept, the tick's stale and kill checks go on, and an admin hears of it
@@ -1025,6 +1038,8 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   }
   // Ended ads services (and former owners' balances): the rest refunded once their campaigns closed
   await sweepPendingRefunds(env as BalanceEnv, now).catch((e) => console.error("ads: pending refund sweep failed", String((e as Error)?.message || e).slice(0, 200)));
+  // Bank transfers that never came: cancelled, out of the cap
+  await expireAwaiting(env as BalanceEnv, now).catch((e) => console.error("ads: awaiting top-ups not expired", String((e as Error)?.message || e).slice(0, 200)));
   await refundEnded(env as BalanceEnv, now).catch((e) => console.error("ads: ended refunds failed", String((e as Error)?.message || e).slice(0, 200)));
   return { checked, failed };
 }

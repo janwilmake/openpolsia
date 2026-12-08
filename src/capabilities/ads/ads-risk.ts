@@ -17,7 +17,7 @@ const DAY_MS = 86_400_000;
 const MICROS = 1_000_000;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 
-type RiskEnv = Pick<Env, "DB"> & Partial<Pick<Env, "BETTER_AUTH_SECRET">>;
+type RiskEnv = Pick<Env, "DB"> & Partial<Pick<Env, "BETTER_AUTH_SECRET" | "ADS_PERSON_SECRET">>;
 export type KeyKind = "id" | "card" | "email";
 
 /** An email as one person's: lower case, no +tag, Gmail's dots left out. */
@@ -31,13 +31,19 @@ export function normEmail(raw: string): string {
   return `${local}@${domain === "googlemail.com" ? "gmail.com" : domain}`;
 }
 
+/** The secret the keys are hashed with: its own (never rotated), else the auth secret; none: no keys kept. */
+const personSecret = (env: RiskEnv) => env.ADS_PERSON_SECRET || env.BETTER_AUTH_SECRET || "";
 /** A key's hash (the secret keeps short values like document numbers from being guessed). */
-export const keyHash = (env: RiskEnv, kind: KeyKind, value: string) => sha256Hex(`ads-person:${kind}:${value}:${env.BETTER_AUTH_SECRET || ""}`);
+export const keyHash = (env: RiskEnv, kind: KeyKind, value: string) => sha256Hex(`ads-person:${kind}:${value}:${personSecret(env)}`);
 
-/** Keep one of a founder's keys (once). */
+/** Keep one of a founder's keys (once). An email only once the account verified it (else anyone could link to anyone). */
 export async function recordKey(env: RiskEnv, userId: string, kind: KeyKind, value: string | null | undefined, now = Date.now()): Promise<void> {
   const v = String(value || "").trim();
-  if (!userId || v.length < 3) return;
+  if (!userId || v.length < 3 || personSecret(env).length < 16) return;
+  if (kind === "email") {
+    const u = await env.DB.prepare(`SELECT emailVerified FROM "user" WHERE id = ?`).bind(userId).first<{ emailVerified: number | null }>();
+    if (!u?.emailVerified) return;
+  }
   await env.DB.prepare(`INSERT OR IGNORE INTO ad_person_key (user_id, kind, key_hash, created_at) VALUES (?, ?, ?, ?)`)
     .bind(userId, kind, await keyHash(env, kind, kind === "email" ? normEmail(v) : v), nowIso(now))
     .run();
@@ -94,7 +100,7 @@ export async function recordStrike(db: D1Database, s: { userId: string; companyI
 }
 
 export async function strikesSince(db: D1Database, userId: string, days: number, now = Date.now()): Promise<number> {
-  const r = await db.prepare(`SELECT COUNT(*) AS n FROM ad_strike WHERE user_id = ? AND created_at > ?`).bind(userId, nowIso(now - days * DAY_MS)).first<{ n: number }>();
+  const r = await db.prepare(`SELECT COUNT(*) AS n FROM ad_strike WHERE user_id = ? AND kind = 'rejected' AND created_at > ?`).bind(userId, nowIso(now - days * DAY_MS)).first<{ n: number }>();
   return Number(r?.n) || 0;
 }
 
@@ -117,9 +123,9 @@ export interface Standing {
   next: string | null;
 }
 
-/** Euros in dollars at the ECB's rate; without a rate, 1 (the euro is worth more, so lower limits, never higher). */
+/** Euros in dollars at the ECB's rate; without one, 0 (the callers pick the safe side). */
 async function eurUsd(): Promise<number> {
-  return usdPerUnit("EUR").catch(() => 1);
+  return usdPerUnit("EUR").catch(() => 0);
 }
 
 /** The founder's tier and limits now. */
@@ -142,7 +148,8 @@ export async function founderStanding(env: RiskEnv, userId: string, now = Date.n
     (s, r) => s + (r.status === "closed" ? Math.min(r.spent_micros, Math.floor(r.charged_micros / ((1 + r.fee_bps / 10_000) * (1 + (r.vat_bps || 0) / 10_000)))) : r.invoiced_micros),
     0
   );
-  const settledEur = settled / MICROS / rate;
+  // Without a rate: limits at 1 dollar a euro (lower), settled spend at 1.5 (fewer euros): never a tier too high
+  const settledEur = settled / MICROS / (rate || 1.5);
   const days = kyc?.verified_at ? Math.floor((now - Date.parse(kyc.verified_at)) / DAY_MS) : 0;
   const clean = !(Number(disputes?.n) > 0) && strikes === 0;
   const why = banned
@@ -158,7 +165,7 @@ export async function founderStanding(env: RiskEnv, userId: string, now = Date.n
   let card: (typeof AD_CARD_CAP)[number] = AD_CARD_CAP[0];
   if (!(Number(disputes?.n) > 0)) for (const c of AD_CARD_CAP) if (days >= c.days && settledEur >= c.settledEur) card = c;
   const up = tier >= 1 && tier < 3 ? AD_TIERS[tier + 1] : null;
-  const usd = (eur: number) => Math.floor(eur * rate * 100) / 100;
+  const usd = (eur: number) => Math.floor(eur * (rate || 1) * 100) / 100;
   return {
     tier,
     why,

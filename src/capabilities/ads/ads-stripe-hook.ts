@@ -7,9 +7,9 @@
 // rules"); a lost dispute bans the person from ads.
 import type { Env } from "../../platform/types";
 import { verifyStripeSignature } from "../payments/stripe-connect";
-import { bookDispute, bookFraudWarning, bookRefunds, creditTopUp, refundUpdated, type BalanceEnv } from "./ads-balance";
+import { bookDispute, bookFraudWarning, bookRefunds, creditTopUp, eventOwner, refundUpdated, type BalanceEnv } from "./ads-balance";
 import { holdAndStop } from "./ads";
-import { banPerson } from "./ads-risk";
+import { banPerson, linkedUsers } from "./ads-risk";
 import { kycEvent } from "./ads-kyc";
 
 export const ADS_STRIPE_HOOK_PATH = "/api/webhooks/ads-stripe";
@@ -61,21 +61,25 @@ export async function handleAdsStripeWebhook(request: Request, env: Env): Promis
         await refundUpdated(e, o);
         break;
       case "charge.dispute.created": {
-        const d = await bookDispute(e, o, false);
-        // Every campaign of the founder stops at once, Tier 0 until a person decides (also on a retry
-        // whose first try booked the dispute but didn't get to the hold; never again once a person cleared it)
-        if (d && (d.isNew || !(await e.DB.prepare(`SELECT 1 AS x FROM ad_hold WHERE user_id = ?`).bind(d.userId).first()))) await holdAndStop(e, d.userId, "dispute", `a top-up of the ad balance is disputed at the bank (${String(o.id)})`);
+        // Every campaign of the founder stops at once, Tier 0 until a person decides: before the dispute
+        // is booked (a retry that finds it booked did both; a redelivery after a person cleared it does nothing)
+        const who = await eventOwner(e.DB, o?.payment_intent, `dispute:${String(o.id)}`);
+        if (who && !who.seen) await holdAndStop(e, who.userId, "dispute", `a top-up of the ad balance is disputed at the bank (${String(o.id)})`);
+        await bookDispute(e, o, false);
         break;
       }
       case "charge.dispute.closed": {
         const d = await bookDispute(e, o, true);
-        // Lost: the person is banned from ads (every account that shares their ID, a card or their email)
-        if (d && o?.status === "lost") await banPerson(e.DB, d.userId, `a lost dispute on the ad balance (${String(o.id)})`, "stripe");
+        // Lost: the person is banned from ads, and every account that shares their ID, a card or their email stops
+        if (d && o?.status === "lost") {
+          await banPerson(e.DB, d.userId, `a lost dispute on the ad balance (${String(o.id)})`, "stripe");
+          for (const u of await linkedUsers(e.DB, d.userId)) await holdAndStop(e, u, "banned", `banned from ads: a lost dispute (${String(o.id)})`);
+        }
         break;
       }
       case "radar.early_fraud_warning.created": {
         const w = await bookFraudWarning(e, o);
-        if (w) await holdAndStop(e, w.userId, "fraud", `Stripe's early fraud warning on a top-up of the ad balance (${String(o.id)})`);
+        if (w?.isNew) await holdAndStop(e, w.userId, "fraud", `Stripe's early fraud warning on a top-up of the ad balance (${String(o.id)})`);
         break;
       }
       case "identity.verification_session.verified":

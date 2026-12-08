@@ -34,6 +34,8 @@ export const AD_BALANCE = {
   topUpMaxUsd: 2000,
   capPerFounderUsd: 5000,
   refundDays: 14,
+  /** A bank transfer not arrived after this many days: its payment is cancelled (it counts in the cap until then) */
+  awaitDays: 14,
   /** Stripe's product tax code for advertising services */
   taxCode: "txcd_10701000"
 } as const;

@@ -43,7 +43,9 @@ Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balan
   - A prepaid card is refused: refunded whole, nothing credited.
   - Refunds go back in the payment's currency, at its rate. A bank transfer's refund asks the founder for their IBAN by email (Stripe's `instructions_email`; not tried end to end yet).
   - No auto-recharge of the ad balance exists. If one is built, it is for Tier 3 only.
-- **The person** (`ad_person_key`): their ID (document number, and name with date of birth), card fingerprints and email, hashed with a secret. Accounts that share a key are one person:
+  - A bank transfer that hasn't arrived after 14 days is cancelled at Stripe. Until then it counts toward the $5,000 cap.
+  - A refund that fails is not put back on the ad balance when it is a bank transfer's (Stripe keeps that money on the customer's cash balance) or a refused card's. An admin gets an email instead.
+- **The person** (`ad_person_key`): their ID (document number, and name with date of birth), card fingerprints (live mode only) and their verified email, hashed with `ADS_PERSON_SECRET`. That secret must never be rotated: a new one unlinks every ban. Accounts that share a key are one person:
   - a ban (`ad_ban`) follows them: no top-up, launch or resume, and their identity check goes to a person;
   - so does a network's suspension: no new account at that network.
 - **Automatic stops**: every campaign of the founder is paused and they drop to Tier 0 until an admin runs `hold-clear`. Admins and the founder get an email. The triggers:

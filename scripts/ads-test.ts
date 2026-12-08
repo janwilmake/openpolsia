@@ -168,7 +168,7 @@ function zipOf(name: string, text: string): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
   return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
 }
-let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
+let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; msEditorial?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
 const reset = () => {
   calls = [];
   net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false };
@@ -285,6 +285,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p.endsWith("/CampaignCriterions")) return Response.json({ CampaignCriterionIds: ["1"], PartialErrors: [] });
     if (p.endsWith("/AdGroups")) return Response.json({ AdGroupIds: ["5552"], PartialErrors: [] });
     if (p.endsWith("/Keywords")) return Response.json({ KeywordIds: ["1", "2"], PartialErrors: [] });
+    if (p.endsWith("/Ads/QueryByIds")) return Response.json({ Ads: [{ Id: "5553", EditorialStatus: net.msEditorial || "Active" }] });
     if (p.endsWith("/Ads")) return Response.json({ AdIds: ["5553"], PartialErrors: [] });
     if (p.endsWith("/Campaigns") && (req.method === "PUT" || req.method === "DELETE")) return Response.json({ PartialErrors: [] });
     if (p.endsWith("/GenerateReport/Submit")) return Response.json({ ReportRequestId: "r1" });
@@ -314,13 +315,13 @@ globalThis.fetch = (async (input: any, init?: any) => {
       if (stripe.cutOff) throw new Error("network lost");
       return Response.json(r);
     }
-    if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds });
+    if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds.filter((r) => !url.searchParams.get("payment_intent") || r.payment_intent === url.searchParams.get("payment_intent")) });
     if (p === "/v1/invoices/search") return Response.json({ data: [] });
     if (p === "/v1/invoices") return Response.json({ id: "in_1", status: "draft" });
     if (p === "/v1/invoiceitems") return Response.json({ id: `ii_${stripe.calls.length}` });
     if (p === "/v1/invoices/in_1/lines") return Response.json({ data: [] });
     if (p === "/v1/invoices/in_1" && req.method === "GET") return Response.json({ id: "in_1", status: "draft", customer: "cus_bv1" });
-    if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {}, ...(stripe.card ? { latest_charge: { id: "ch_x", payment_method_details: { type: "card", card: stripe.card } } } : {}) });
+    if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {}, latest_charge: { id: "ch_x", payment_method_details: { type: "card", card: stripe.card || { fingerprint: "fp_test", funding: "credit" } } } });
     if (p === "/v1/invoiceitems" && req.method === "GET") return Response.json({ data: [], has_more: false });
     if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, total_excluding_tax: 1100 });
     if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, total_excluding_tax: 1100 });
@@ -1475,6 +1476,7 @@ await test("funding: iDEAL and bank transfers in euros first (no limit of their 
   const c2id = (d.db.prepare(`SELECT id FROM ad_topup WHERE amount_cents = 2000`).get() as any).id;
   await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: c2id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 2000, payment_intent: "pi_card2" } } }), e);
   assert.equal(balance(d.db), 320);
+  d.db.prepare(`UPDATE ad_topup SET paid_at = ? WHERE id = ?`).run(new Date(Date.now() + 1000).toISOString(), c2id); // (the newest)
   assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_person_key WHERE user_id = 'u1' AND kind = 'card'`).get() as any).n, 2);
   // Refunds within 14 days: each in its payment's currency (newest first: the card's $20, then the iDEAL's euros)
   stripe.refunds = [];
@@ -1524,10 +1526,13 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   d.db.exec(`DELETE FROM ad_strike`);
   await approveCampaign(e, "c1", b.id, b.spec_hash);
   d.db.exec(`INSERT INTO ad_strike (user_id, company_id, campaign_id, network, kind, created_at) VALUES ('u1', 'c1', 'adc_other', 'google', 'rejected', '${new Date().toISOString()}')`);
-  d.db.exec(`UPDATE ad_campaign SET pause_reason = NULL, status = 'active' WHERE id = '${a.id}'`);
+  // The network rejects the first campaign's ad again (read hourly: due for it, not for the new one)
+  d.db.exec(`UPDATE ad_campaign SET pause_reason = NULL, status = 'active', reviewed_at = NULL WHERE id = '${a.id}'; UPDATE ad_campaign SET reviewed_at = '${new Date().toISOString()}' WHERE id = '${b.id}'`);
   net.googleApproval = "DISAPPROVED";
   await adsTick(e);
   net.googleApproval = "APPROVED";
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.pause_reason, "strikes");
+  assert.equal((await getCampaign(e.DB, "c1", a.id))!.pause_reason, "rejected", "a reason only support resumes stays");
   assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get(), "held");
   assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "paused");
   assert.equal((await founderStanding(e, "u1")).tier, 0);
@@ -1544,7 +1549,14 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   const cb = (await getCampaign(e.DB, "c1", b.id))!;
   assert.deepEqual([cb.status, cb.pause_reason], ["paused", "overspend"]);
   assert.match(((await resumeCampaign(e, cb)) as any).error, /only support/);
+  // A hold meanwhile keeps the overspend reason (only support resumes it)
+  await (await admin({ action: "stop-founder", user: "u1", reason: "Meta warned this advertiser" }))!.json();
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.pause_reason, "overspend");
+  assert.equal((await (await admin({ action: "hold-clear", user: "u1" }))!.json()).cleared, 1);
   assert.ok((await resumeCampaign(e, cb, Date.now(), "admin")).ok);
+  // Resumed by an admin: today's spend counts from now (the next tick doesn't pause it again)
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "active");
   // A dispute: every campaign of the founder paused, the balance frozen, held
   d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_d', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_d', '2026-01-01', '2026-01-01')`);
   await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_9", payment_intent: "pi_d", amount: 10000 } } }), e);
@@ -1581,6 +1593,82 @@ await test("automatic stops: a dispute or a fraud warning stops every campaign o
   const ban = await (await admin({ action: "ban", user: "u2", reason: "fake documents" }))!.json();
   assert.equal(ban.banned, true);
   assert.match(String((await (await admin({ action: "standing", user: "u2" }))!.json()).banned), /fake documents/);
+});
+await test("the fraud rules' review cases: a refused card's refund that failed is sent again on the retry; a ban stops the same person's other account on the next tick; a bank transfer that never comes is cancelled; a failed bank-transfer refund isn't put back; a redelivered fraud warning after a person cleared it changes nothing; Microsoft's review", async () => {
+  reset();
+  stripe.calls = [];
+  stripe.refunds = [];
+  const d = fresh(500);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  // A prepaid card whose refund fails at Stripe: the webhook asks for a retry; the retry refunds (once)
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, method) VALUES ('cs_pre', 'c1', 'u1', 3000, 'usd', 'open', '${new Date().toISOString()}', 'card')`);
+  stripe.card = { fingerprint: "fp_pre2", funding: "prepaid" };
+  const prepaid = { type: "checkout.session.completed", data: { object: { id: "cs_pre", metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 3000, payment_intent: "pi_pre" } } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => {
+    const r = new Request(i, init);
+    return r.method === "POST" && r.url.endsWith("/v1/refunds") ? Response.json({ error: { message: "temporary" } }, { status: 500 }) : realFetch(i, init);
+  }) as typeof fetch;
+  assert.equal((await handleAdsStripeWebhook(await stripeHook(prepaid), e)).status, 500);
+  globalThis.fetch = realFetch;
+  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = 'cs_pre'`).get() as any).status, "refused", "never credited");
+  assert.equal(stripe.refunds.length, 0);
+  assert.equal((await handleAdsStripeWebhook(await stripeHook(prepaid), e)).status, 200);
+  assert.deepEqual(stripe.refunds.map((r) => r.payment_intent), ["pi_pre"]);
+  await handleAdsStripeWebhook(await stripeHook(prepaid), e);
+  assert.equal(stripe.refunds.length, 1, "refunded once");
+  assert.equal(balance(d.db), 500);
+  // A failed refund of a refused top-up: an admin hears of it, nothing goes on the balance
+  emails.length = 0;
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refund.updated", data: { object: { id: stripe.refunds[0].id, status: "failed", payment_intent: "pi_pre", amount: 3000 } } }), e);
+  assert.equal(balance(d.db), 500);
+  assert.ok(emails.some((m) => m.subject === "Ads: a refund failed"));
+  stripe.card = undefined;
+  // A bank transfer's refund that failed: not back on the ad balance (Stripe keeps it on the cash balance)
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at, method, charge_currency, charge_cents, refunded_cents) VALUES ('cs_bt', 'c1', 'u1', 11000, 'usd', 'paid', 'pi_bt', '2026-01-01', '2026-01-01', 'bank_transfer', 'eur', 10000, 11000);
+    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'refund', -110000000, 'refund:re_bt', '2026-01-02')`);
+  const before = balance(d.db);
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refund.updated", data: { object: { id: "re_bt", status: "failed", payment_intent: "pi_bt", amount: 10000 } } }), e);
+  assert.equal(balance(d.db), before);
+  // A bank transfer that never came: counted in the cap at any age, then cancelled after 14 days
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, method) VALUES ('cs_wait', 'c1', 'u1', 450000, 'usd', 'awaiting', 'pi_wait', '${new Date(Date.now() - 20 * DAY).toISOString()}', 'bank_transfer')`);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 600, returnOrigin: "x" })) as any).error, /At most \$5000/);
+  await adsTick(e);
+  assert.ok(stripe.calls.some((c) => c.path === "/v1/payment_intents/pi_wait/cancel"));
+  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = 'cs_wait'`).get() as any).status, "expired");
+  assert.ok((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 600, returnOrigin: "x" })).ok);
+  // A fraud warning: held; cleared by a person; the same warning again changes nothing
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_f', 'c1', 'u1', 1000, 'usd', 'paid', 'pi_f', '2026-01-01', '2026-01-01')`);
+  const efw = { type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_9", payment_intent: "pi_f" } } };
+  await handleAdsStripeWebhook(await stripeHook(efw), e);
+  assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get());
+  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date().toISOString()}'; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
+  await handleAdsStripeWebhook(await stripeHook(efw), e);
+  assert.equal(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get(), undefined);
+  assert.equal((d.db.prepare(`SELECT frozen_at FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_at, null);
+  // A ban of another account of the same person: this account's running campaign stops on the next tick
+  const r = await approved(e);
+  await approveCampaign(e, "c1", r.id, r.spec_hash);
+  d.db.prepare(`UPDATE ad_balance_ledger SET created_at = ? WHERE kind = 'topup'`).run(new Date(Date.now() - 10 * DAY).toISOString());
+  await resumeCampaign(e, (await getCampaign(e.DB, "c1", r.id))!).catch(() => null);
+  d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${r.id}'`);
+  await recordKey(e, "u1", "id", "doc:NL:SAME1");
+  await recordKey(e, "u2", "id", "doc:NL:SAME1");
+  d.db.exec(`INSERT INTO ad_ban (user_id, reason, actor, created_at) VALUES ('u2', 'fraud', 'admin', '${new Date().toISOString()}')`);
+  await adsTick(e);
+  assert.deepEqual([(await getCampaign(e.DB, "c1", r.id))!.status, (await getCampaign(e.DB, "c1", r.id))!.pause_reason], ["paused", "banned"]);
+});
+
+await test("Microsoft's review: Disapproved is rejected", async () => {
+  reset();
+  const d = fresh(0);
+  const e = env(d, { MSADS_CLIENT_ID: "ms-app", MSADS_CLIENT_SECRET: "ms-secret", MSADS_DEVELOPER_TOKEN: "ms-dev-token" });
+  await msExchangeCode(e, "the-code", "https://openpolsia.com/api/ads/microsoft/callback");
+  const ext = { campaign: "5551", adGroup: "5552", ad: "5553" };
+  assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: false });
+  net.msEditorial = "Disapproved";
+  assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: true });
+  net.msEditorial = undefined;
 });
 // ---------- Status and the stubs ----------
 

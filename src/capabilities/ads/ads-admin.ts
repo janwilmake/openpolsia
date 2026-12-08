@@ -182,7 +182,10 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       if (action === "ban") {
         if (!reason) return json({ error: "reason" }, 400);
         await banPerson(env.DB, user.id, reason, actor.label);
-        return json({ banned: true, paused: await holdAndStop(e, user.id, "banned", `banned from ads: ${reason}`) });
+        // Every account of the same person stops too
+        let paused = 0;
+        for (const u of await linkedUsers(env.DB, user.id)) paused += await holdAndStop(e, u, "banned", `banned from ads: ${reason}`);
+        return json({ banned: true, paused });
       }
       if (action === "stop-founder") {
         if (!reason) return json({ error: "reason (e.g. a network's warning)" }, 400);

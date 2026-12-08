@@ -21,6 +21,7 @@ import { AD_BALANCE, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
 import { getIdentity } from "../../platform/company-identity";
 import { bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, placeHold, recordKey } from "./ads-risk";
 import { usdPerUnit } from "./ads-fx";
+import { alertOwner } from "../../platform/owner-alert";
 
 export type BalanceEnv = AdsEnv & {
   ADS_STRIPE_SECRET_KEY?: string;
@@ -303,24 +304,11 @@ export async function createTopUp(
   const ins = await env.DB.prepare(
     `INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, method, charge_currency, charge_cents)
      SELECT ?1, ?2, ?3, ?4, 'usd', 'open', ?5, ?9, ?10, ?11
-      WHERE ${HELD_SQL("?3")} + (SELECT COALESCE(SUM(amount_cents), 0) FROM ad_topup WHERE user_id = ?3 AND ((status = 'open' AND created_at > ?6) OR (status = 'awaiting' AND created_at > ?8))) * ${CENT} + ?4 * ${CENT} <= ?7
-        AND (?9 != 'card' OR ${CARD_USED_SQL("?3", "?12", "?6")} + ?4 <= ?13)`
+      WHERE ${HELD_SQL("?3")} + (SELECT COALESCE(SUM(amount_cents), 0) FROM ad_topup WHERE user_id = ?3 AND ((status = 'open' AND created_at > ?6) OR status = 'awaiting')) * ${CENT} + ?4 * ${CENT} <= ?7
+        AND (?9 != 'card' OR ${CARD_USED_SQL("?3", "?12", "?6")} + ?4 <= ?8)`
   )
-    .bind(
-      claim,
-      company.id,
-      o.userId,
-      cents,
-      nowIso(now),
-      nowIso(now - DAY_MS),
-      AD_BALANCE.capPerFounderUsd * MICROS,
-      nowIso(now - AD_BALANCE.refundDays * DAY_MS),
-      method,
-      method === "card" ? "usd" : "eur",
-      chargeCents,
-      nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS),
-      cardCapCents
-    )
+    // (a bank transfer awaiting counts whatever its age: expireAwaiting cancels it after AD_BALANCE.awaitDays)
+    .bind(claim, company.id, o.userId, cents, nowIso(now), nowIso(now - DAY_MS), AD_BALANCE.capPerFounderUsd * MICROS, cardCapCents, method, method === "card" ? "usd" : "eur", chargeCents, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS))
     .run();
   const held = await heldFor(env.DB, o.userId);
   if (!ins.meta?.changes) return { ok: false, error: method === "card" ? `Not within the card limit or the $${AD_BALANCE.capPerFounderUsd} held per founder account (now $${(held / MICROS).toFixed(2)}, open top-ups included).` : `At most $${AD_BALANCE.capPerFounderUsd} may be held for ads per founder account (now $${(held / MICROS).toFixed(2)}, open top-ups included).` };
@@ -365,9 +353,10 @@ async function makeSession(env: BalanceEnv, company: { id: string; name: string;
 
 /** A Checkout finished: a bank transfer not paid yet waits (awaiting, still
  *  counted in the cap); paid, it is credited once. A card payment is read
- *  back first: a prepaid card is refused (refunded whole, nothing credited),
- *  its fingerprint is kept (a ban follows it), and a banned person's card is
- *  refused and holds the account for a review. */
+ *  back first (no card details: Stripe sends it again): a prepaid card is
+ *  refused (refunded whole, nothing credited), its fingerprint is kept (a ban
+ *  follows it; live mode only, test cards are shared), and a banned person's
+ *  card is refused and holds the account for a review. */
 export async function creditTopUp(env: BalanceEnv, session: { id: string; amount_total?: number; payment_intent?: string; payment_status?: string; metadata?: Record<string, string> }, now = Date.now()): Promise<boolean> {
   const db = env.DB;
   // Its row by the session, or by the claim it was made under (a rename that was cut off)
@@ -381,28 +370,30 @@ export async function creditTopUp(env: BalanceEnv, session: { id: string; amount
   const t = await db.prepare(`SELECT * FROM ad_topup WHERE id = ?`).bind(String(session.id)).first<TopUpRow>();
   // Paid but unknown here: Stripe sends it again (never lost)
   if (!t) throw new Error("a paid top-up without its row");
-  if (t.status === "refused") return false;
   const pi = session.payment_intent ?? null;
+  // Refused before: its refund made sure of (a retry after a refund that failed)
+  if (t.status === "refused") {
+    if (pi) await refundRefused(env, t, pi, "a refused top-up");
+    return false;
+  }
   if ((t.method || "card") === "card" && pi && !(await db.prepare(`SELECT 1 AS x FROM ad_balance_ledger WHERE ref = ?`).bind(`topup:${session.id}`).first())) {
     const intent = await bvStripe(env, "GET", `/v1/payment_intents/${encodeURIComponent(pi)}`, { expand: ["latest_charge"] });
     const card = intent?.latest_charge?.payment_method_details?.card || null;
-    if (card) {
-      await db.prepare(`UPDATE ad_topup SET card_fingerprint = ?, card_funding = ? WHERE id = ?`).bind(card.fingerprint ?? null, card.funding ?? null, t.id).run();
-      await recordKey(env, t.user_id, "card", card.fingerprint, now);
-    }
-    const banned = card?.fingerprint ? await bannedReason(db, t.user_id) : null;
-    if (card?.funding === "prepaid" || banned) {
-      // Refused: the whole payment back, nothing credited (the refund webhook books nothing for a refused top-up)
+    // Not seen: never credited unchecked (Stripe sends the event again)
+    if (!card) throw new Error("a card top-up without its card details");
+    await db.prepare(`UPDATE ad_topup SET card_fingerprint = ?, card_funding = ? WHERE id = ?`).bind(card.fingerprint ?? null, card.funding ?? null, t.id).run();
+    if (intent?.livemode !== false) await recordKey(env, t.user_id, "card", card.fingerprint, now);
+    const banned = await bannedReason(db, t.user_id);
+    if (card.funding === "prepaid" || banned) {
+      // Refused: marked first (never credited after this), then the whole payment back; a refund that fails throws, and Stripe's retry refunds again
       await db.prepare(`UPDATE ad_topup SET status = 'refused', payment_intent = ? WHERE id = ?`).bind(pi, t.id).run();
-      await bvStripe(env, "POST", "/v1/refunds", { payment_intent: pi, reason: banned ? "fraudulent" : "requested_by_customer", metadata: { company_id: t.company_id, ads_reason: banned ? "banned card" : "prepaid card" } }, `adrefuse-${t.id}`);
       if (banned) await placeHold(db, t.user_id, `a card of a person banned from ads (${banned})`, now);
+      await refundRefused(env, t, pi, banned ? "banned card" : "prepaid card");
       return false;
     }
   }
-  // What was paid, in dollars (a partial bank transfer: its share)
-  const paid = Number(session.amount_total) || 0;
-  const cents = inOther(t) ? (paid >= Number(t.charge_cents) ? t.amount_cents : usdOfCharge(t, paid)) : Math.min(t.amount_cents, paid);
-  if (cents <= 0) return false;
+  // Paid in full (Stripe marks a bank transfer paid only once it is all there; more goes to the customer's cash balance)
+  const cents = t.amount_cents;
   const [ins] = await db.batch([
     db
       .prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'topup', ?, ?, ?, ?, ?)`)
@@ -410,6 +401,19 @@ export async function creditTopUp(env: BalanceEnv, session: { id: string; amount
     db.prepare(`UPDATE ad_topup SET status = 'paid', payment_intent = ?, paid_at = COALESCE(paid_at, ?) WHERE id = ?`).bind(pi, nowIso(now), session.id)
   ]);
   return !!ins?.meta?.changes;
+}
+
+/** A refused top-up's whole payment back, once: nothing when a refund of it is already made or under way. */
+async function refundRefused(env: BalanceEnv, t: TopUpRow, pi: string, why: string): Promise<void> {
+  const list = await bvStripe(env, "GET", "/v1/refunds", { payment_intent: pi, limit: 10 });
+  if ((list?.data || []).some((r: any) => r?.status !== "failed" && r?.status !== "canceled")) return;
+  try {
+    await bvStripe(env, "POST", "/v1/refunds", { payment_intent: pi, reason: /banned/.test(why) ? "fraudulent" : "requested_by_customer", metadata: { company_id: t.company_id, ads_reason: why } });
+  } catch (e) {
+    // Refunded meanwhile: done
+    if (/already been refunded|already refunded/i.test(String((e as Error)?.message))) return;
+    throw e;
+  }
 }
 
 // ---------- Refunds ----------
@@ -510,6 +514,20 @@ export async function bookRefunds(env: BalanceEnv, charge: { id: string; payment
 
 /** A refund that failed after Stripe took it (an expired card): the debit back, once. */
 async function creditFailedRefund(env: BalanceEnv, t: { company_id: string; user_id: string }, r: any, now: number): Promise<void> {
+  const topup = r.payment_intent ? await env.DB.prepare(`SELECT * FROM ad_topup WHERE payment_intent = ?`).bind(r.payment_intent).first<TopUpRow>() : null;
+  // A refused top-up's refund, or a bank transfer's (Stripe keeps that money on the customer's cash balance,
+  // where it would pay the next transfer): never back on the ad balance; a person refunds it by hand
+  if (topup && (topup.status === "refused" || topup.method === "bank_transfer")) {
+    if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
+      await alertOwner(
+        env as any,
+        `ads_refund_failed:${r.id}`,
+        "Ads: a refund failed",
+        `<p>Refund ${String(r.id).replace(/[<>&"]/g, "")} of top-up ${topup.id.replace(/[<>&"]/g, "")} (${topup.method || "card"}, ${topup.status}) failed at the bank. It is not put back on the ad balance: refund the customer by hand (a bank transfer's money sits on their Stripe cash balance).</p>`,
+        365 * 86400_000
+      ).catch(() => {});
+    return;
+  }
   const booked = await env.DB.prepare(`SELECT amount_micros FROM ad_balance_ledger WHERE ref = ? OR ref = ?`).bind(`refund:${r.id}`, String(r?.metadata?.ads_pending || "-")).first<{ amount_micros: number }>();
   if (!booked) return;
   const back = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'refund_failed', ?, ?, ?, 'refund failed at the bank: back on the balance', ?)`)
@@ -559,7 +577,8 @@ export async function bookDispute(env: BalanceEnv, d: { id: string; payment_inte
   let isNew = false;
   if (!closed) {
     const ins = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'dispute', ?, ?, ?, 'disputed at the bank', ?)`)
-      .bind(t.company_id, t.user_id, -Math.min(usdOfCharge(t, Number(d.amount) || 0), t.amount_cents) * CENT, `dispute:${d.id}`, d.id, nowIso(now))
+      // A refused top-up was never credited: nothing to take back (the dispute is still recorded)
+      .bind(t.company_id, t.user_id, t.status === "refused" ? 0 : -Math.min(usdOfCharge(t, Number(d.amount) || 0), t.amount_cents) * CENT, `dispute:${d.id}`, d.id, nowIso(now))
       .run();
     // Frozen once, when it is new (a redelivery doesn't freeze again what a person unfroze)
     isNew = !!ins.meta?.changes;
@@ -575,13 +594,44 @@ export async function bookDispute(env: BalanceEnv, d: { id: string; payment_inte
   return { companyId: t.company_id, userId: t.user_id, isNew };
 }
 
-/** A Stripe early fraud warning on a top-up: the company's ad balance frozen (once). The founder, or null. */
-export async function bookFraudWarning(env: BalanceEnv, w: { id: string; payment_intent?: string }, now = Date.now()): Promise<{ companyId: string; userId: string } | null> {
-  const t = w.payment_intent ? await env.DB.prepare(`SELECT company_id, user_id FROM ad_topup WHERE payment_intent = ?`).bind(w.payment_intent).first<{ company_id: string; user_id: string }>() : null;
+/** The founder of a top-up's payment, and whether this event (a dispute, a fraud warning: its ref) was seen before. */
+export async function eventOwner(db: D1Database, paymentIntent: string | undefined, ref: string): Promise<{ companyId: string; userId: string; seen: boolean } | null> {
+  const t = paymentIntent ? await db.prepare(`SELECT company_id, user_id FROM ad_topup WHERE payment_intent = ?`).bind(paymentIntent).first<{ company_id: string; user_id: string }>() : null;
   if (!t) return null;
-  const p = await adProfile(env.DB, t.company_id);
-  if (!p?.frozen_at) await setProfile(env.DB, t.company_id, { frozen_at: nowIso(now), frozen_reason: "fraud warning" }, now);
-  return { companyId: t.company_id, userId: t.user_id };
+  const seen = !!(await db.prepare(`SELECT 1 AS x FROM ad_balance_ledger WHERE ref = ?`).bind(ref).first());
+  return { companyId: t.company_id, userId: t.user_id, seen };
+}
+
+/** A Stripe early fraud warning on a top-up: recorded once (a zero ledger line) with the company's ad balance frozen.
+ *  The founder and whether it is new, or null. A redelivery after a person unfroze it changes nothing. */
+export async function bookFraudWarning(env: BalanceEnv, w: { id: string; payment_intent?: string }, now = Date.now()): Promise<{ companyId: string; userId: string; isNew: boolean } | null> {
+  const t = await eventOwner(env.DB, w.payment_intent, `efw:${w.id}`);
+  if (!t) return null;
+  const ins = await env.DB.prepare(`INSERT OR IGNORE INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, ?, 'fraud_warning', 0, ?, ?, 'early fraud warning', ?)`)
+    .bind(t.companyId, t.userId, `efw:${w.id}`, w.id, nowIso(now))
+    .run();
+  const isNew = !!ins.meta?.changes;
+  if (isNew) await setProfile(env.DB, t.companyId, { frozen_at: nowIso(now), frozen_reason: "fraud warning" }, now);
+  return { companyId: t.companyId, userId: t.userId, isNew };
+}
+
+/** Bank transfers not arrived after AD_BALANCE.awaitDays: their payment cancelled at Stripe (expired), so they no longer count in the cap. */
+export async function expireAwaiting(env: BalanceEnv, now = Date.now()): Promise<number> {
+  if (!balanceConfigured(env)) return 0;
+  const { results } = await env.DB.prepare(`SELECT id, payment_intent FROM ad_topup WHERE status = 'awaiting' AND created_at < ? LIMIT 20`).bind(nowIso(now - AD_BALANCE.awaitDays * DAY_MS)).all<{ id: string; payment_intent: string | null }>();
+  let n = 0;
+  for (const t of results ?? []) {
+    try {
+      if (t.payment_intent) await bvStripe(env, "POST", `/v1/payment_intents/${encodeURIComponent(t.payment_intent)}/cancel`, {});
+      await env.DB.prepare(`UPDATE ad_topup SET status = 'expired' WHERE id = ? AND status = 'awaiting'`).bind(t.id).run();
+      n++;
+    } catch (e) {
+      // Cancelled before: expired now. Paid meanwhile: the webhook credits it (read again next time)
+      if (/status of canceled/i.test(String((e as Error)?.message))) await env.DB.prepare(`UPDATE ad_topup SET status = 'expired' WHERE id = ? AND status = 'awaiting'`).bind(t.id).run();
+      console.error("ads: awaiting top-up not cancelled", t.id, String((e as Error)?.message || e).slice(0, 200));
+    }
+  }
+  return n;
 }
 
 // ---------- The service ends ----------

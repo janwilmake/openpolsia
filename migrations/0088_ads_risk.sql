@@ -66,3 +66,5 @@ CREATE INDEX IF NOT EXISTS ad_strike_user ON ad_strike (user_id, created_at);
 -- (over 1.5x the daily budget since then: paused).
 ALTER TABLE ad_campaign ADD COLUMN spend_day TEXT;
 ALTER TABLE ad_campaign ADD COLUMN spend_day_start_micros INTEGER NOT NULL DEFAULT 0;
+-- The network's review of its ad last read (hourly)
+ALTER TABLE ad_campaign ADD COLUMN reviewed_at TEXT;
