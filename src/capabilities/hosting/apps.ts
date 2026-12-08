@@ -150,7 +150,8 @@ import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_E
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
-import { filesCleanupPending } from "../files/files";
+import { filesCleanupPending, ScopedFiles } from "../files/files";
+import { importKvFromCloudflare, importKvFromFile, importR2FromCloudflare, ImportError, HEX32, IMPORT_LIMITS, type KvEntry } from "./app-import";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -1075,6 +1076,18 @@ function configEnvError(
     seen.set(n, what);
   }
   return null;
+}
+
+/** importAppData's answer for one page. */
+function importAnswer(app: string, env: AppEnv, binding: string, r: { imported: number; skipped?: number; cursor: string | null }, what: string): Record<string, unknown> {
+  return {
+    app,
+    env,
+    binding,
+    imported: r.imported,
+    ...(r.skipped ? { skipped: r.skipped, skippedNote: "expired, expiring within a minute, or deleted meanwhile" } : {}),
+    ...(r.cursor ? { cursor: r.cursor, next: `More ${what} wait: call importAppData again with this cursor.` } : { done: true })
+  };
 }
 
 /** deployApp's note on what a config (app-config.ts) set up. */
@@ -5140,6 +5153,108 @@ export class CompanyApps {
     }
   }
 
+  /** importAppData: one page of a worker repo's data into a KV namespace or
+   *  an R2 bucket of one app environment (app-import.ts), from the
+   *  founder's Cloudflare account (a token in a secret) or, for KV, a file
+   *  in wrangler's `kv bulk put` format. */
+  async importAppData(input: {
+    app: string;
+    env: string;
+    binding: string;
+    from: string;
+    accountId?: string;
+    namespaceId?: string;
+    bucket?: string;
+    tokenSecret?: string;
+    file?: string;
+    cursor?: string;
+  }): Promise<Record<string, unknown>> {
+    const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
+    if (!env) return { error: 'env must be "preview" or "production".' };
+    const a = this.app(String(input.app || ""));
+    if (!a) return { error: noApp(input.app) };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v || v.kind !== "worker") return { error: `${a.name} has no ${env === "preview" ? "preview" : "live version"} with code: deploy${env === "production" ? " and promote" : ""} it first.` };
+    if ((await this.tier()) !== "paid") return paywallError("database");
+    const config = this.configOf(v);
+    const binding = String(input.binding || "");
+    const kv = (config?.kv || []).includes(binding);
+    const bucket = config?.r2?.[binding];
+    if (!kv && !bucket) {
+      const have = [...(config?.kv || []).map((n) => `${n} (KV)`), ...Object.keys(config?.r2 || {}).map((n) => `${n} (R2)`)];
+      return { error: `The ${env} version of ${a.name} has no KV namespace or R2 bucket ${JSON.stringify(binding).slice(0, 70)}. It has: ${have.join(", ") || "none"} (kv_namespaces and r2_buckets of its wrangler config).` };
+    }
+    const from = input.from === "file" ? "file" : input.from === "cloudflare" ? "cloudflare" : null;
+    if (!from) return { error: 'from is "cloudflare" (the founder\'s Cloudflare account) or "file" (KV: a JSON file in wrangler\'s `kv bulk put` format).' };
+    const companyId = await this.o.companyId();
+    const cursor = input.cursor ? String(input.cursor).slice(0, 2000) : undefined;
+    let token = "";
+    if (from === "cloudflare") {
+      const name = String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN");
+      if (secretNameError(name)) return { error: `tokenSecret ${JSON.stringify(name).slice(0, 70)} isn't a secret name.` };
+      token = (await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, [name]))[name] || "";
+      if (!token) {
+        return {
+          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (deleteSecret).`
+        };
+      }
+      if (!HEX32.test(String(input.accountId || ""))) return { error: "accountId is the Cloudflare account's id (32 hex characters, in the dashboard's URL or wrangler whoami)." };
+    }
+    try {
+      if (kv) {
+        const spec = await this.specFor(a, env, v, KV_CLASS, binding);
+        const write = async (entries: KvEntry[]) => {
+          await hostStub(this.o.env, spec, KV_CLASS, binding).call(spec, "writeMany", [entries]);
+        };
+        if (from === "cloudflare") {
+          if (!HEX32.test(String(input.namespaceId || ""))) return { error: "namespaceId is the KV namespace's id (32 hex characters: the id in wrangler.toml's kv_namespaces, or wrangler kv namespace list)." };
+          const r = await importKvFromCloudflare({ token, accountId: String(input.accountId), namespaceId: String(input.namespaceId), cursor, write });
+          return importAnswer(a.name, env, binding, r, "keys");
+        }
+        const text = await this.importFileText(companyId, String(input.file || ""));
+        if (typeof text !== "string") return text;
+        const start = cursor ? Number(cursor) : 0;
+        if (!Number.isInteger(start) || start < 0) return { error: "cursor isn't one this tool gave." };
+        const r = await importKvFromFile({ text, start, write });
+        return { ...importAnswer(a.name, env, binding, r, "keys"), total: r.total };
+      }
+      if (from === "file") return { error: "From a file only KV namespaces are imported. Put R2 objects in the app's files at r2/<bucket>/<key> (uploadLink to apps/<app>/, then copyFile to production), or import them from Cloudflare." };
+      if (!this.o.env.FILES) return { error: "Files aren't available right now." };
+      const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env } });
+      const r = await importR2FromCloudflare({
+        token,
+        accountId: String(input.accountId),
+        bucket: String(input.bucket || bucket),
+        cursor,
+        put: async (key, body, size, contentType) => {
+          await files.put(`r2/${bucket}/${key}`, body, { size, contentType });
+          this.usage.add(a.name, { r2_class_a: 1 });
+        }
+      });
+      return { ...importAnswer(a.name, env, binding, r, "objects"), bytes: r.bytes, ...(r.failed.length ? { failed: r.failed.slice(0, 20) } : {}) };
+    } catch (e) {
+      if (e instanceof ImportError) return { error: e.message };
+      return { error: `The import stopped: ${String((e as Error)?.message || e).slice(0, 300)}. What was written stays; call again with the same cursor to go on.` };
+    }
+  }
+
+  /** The text of a file to import: a document by its title (path), else a
+   *  company file (at most IMPORT_LIMITS.fileBytes). */
+  private async importFileText(companyId: string, path: string): Promise<string | { error: string }> {
+    if (!path) return { error: 'file is the path of the JSON file: a document (e.g. "imports/cache.json") or a company file.' };
+    const doc = [...this.sql.exec("SELECT content FROM document WHERE title = ? ORDER BY created_at DESC LIMIT 1", path)][0] as { content: string } | undefined;
+    if (doc) return doc.content;
+    if (!this.o.env.FILES) return { error: `No document or file ${JSON.stringify(path).slice(0, 80)}.` };
+    try {
+      const f = await new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "company" } }).get(path);
+      if (!f) return { error: `No document or file ${JSON.stringify(path).slice(0, 80)}.` };
+      if (f.size > IMPORT_LIMITS.fileBytes) return { error: `The file is over ${IMPORT_LIMITS.fileBytes / 1048576} MB: split it.` };
+      return await new Response(f.body).text();
+    } catch (e) {
+      return { error: String((e as Error)?.message || e).slice(0, 200) };
+    }
+  }
+
   /** runAppCron: run one cron of the preview (to test) or the live version
    *  now, as the schedule would. */
   async runCronNow(input: { app: string; name: string; env: string }): Promise<Record<string, unknown>> {
@@ -5512,6 +5627,30 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "At 100% no app code runs until the month ends (the budget is the plan's; nobody can raise it here): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
       inputSchema: z.object({}),
       execute: async () => apps.usageReport()
+    }),
+    importAppData: tool({
+      description:
+        "Copy a Cloudflare Worker's data into its app here, one page per call (call again with the answer's cursor until done): a KV namespace's keys, values, metadata and expirations, or an R2 bucket's objects (into the app's files under r2/<bucket>/), " +
+        "for the binding of that name in the app's wrangler config (kv_namespaces, r2_buckets). from \"cloudflare\": the founder's own account, with a read-only API token the founder pastes with uploadSecretLink (secret CLOUDFLARE_IMPORT_TOKEN, or tokenSecret; never ask for it in chat; deleteSecret after), and accountId plus namespaceId (KV) or bucket (R2, default the config's bucket_name). " +
+        `KV values come as text (Cloudflare's bulk read has no binary: export binary values with base64 into a file). from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
+        "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data).",
+      inputSchema: z.object({
+        app: z.string().describe("App name"),
+        env: z.enum(["preview", "production"]).describe("Which environment's data"),
+        binding: z.string().describe('The KV namespace or R2 bucket binding, e.g. "CACHE"'),
+        from: z.enum(["cloudflare", "file"]),
+        accountId: z.string().optional().describe("from cloudflare: the account id (32 hex)"),
+        namespaceId: z.string().optional().describe("from cloudflare, KV: the namespace id (32 hex)"),
+        bucket: z.string().optional().describe("from cloudflare, R2: the bucket's name there (default: the config's bucket_name)"),
+        tokenSecret: z.string().optional().describe("The secret with the token (default CLOUDFLARE_IMPORT_TOKEN)"),
+        file: z.string().optional().describe("from file: the JSON file's path (a document or company file)"),
+        cursor: z.string().optional().describe("The previous answer's cursor")
+      }),
+      execute: async (input) => {
+        const out = await apps.importAppData(input);
+        if (!out.error) changed();
+        return out;
+      }
     }),
     runAppCron: tool({
       description:

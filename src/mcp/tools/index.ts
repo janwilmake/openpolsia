@@ -72,6 +72,7 @@ export const MCP_TOOL_NAMES = [
   "rollbackApp",
   "runAppScript",
   "runAppCron",
+  "importAppData",
   "createRepo",
   "commitFolder",
   "restoreFromRepo",

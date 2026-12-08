@@ -106,6 +106,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   restoreAppDb: destructive("Restore App Database", false),
   // A production run is real: emails go out, data changes
   runAppCron: destructive("Run App Cron", false, true),
+  // Replaces keys and objects of the same name
+  importAppData: destructive("Import App Data", false, true),
 
   listMail: read("List Email"),
   readMail: read("Read Email"),

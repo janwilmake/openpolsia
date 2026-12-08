@@ -622,6 +622,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       // Git with history: import a repository, push to a repo (repos.ts, git-import.ts)
       "importRepo", "repoPushLink",
+      // A Cloudflare Worker's KV and R2 data copied in (app-import.ts)
+      "importAppData",
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
       // The weekly review's email to the founder (weekly-review.ts)
       "sendWeeklyUpdate",

@@ -189,6 +189,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   rollbackApp: "member",
   runAppScript: "member",
   runAppCron: "member",
+  importAppData: "member",
   createRepo: "member",
   commitFolder: "member",
   restoreFromRepo: "member",
@@ -271,12 +272,12 @@ export function toolRole(name: string, args: Record<string, unknown> = {}): Need
 
 /** The app whose live (production) code a call changes or runs, or null:
  *  promoteApp, deployApp with goLive, rollbackApp, and production runs of
- *  runAppScript and runAppCron. */
+ *  runAppScript, runAppCron and importAppData. */
 export function liveCodeApp(name: string, args: Record<string, unknown>): string | null {
   const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
   if (name === "promoteApp" || name === "rollbackApp") return s(args.name);
   if (name === "deployApp") return args.goLive === true ? s(args.name) : null;
-  if (name === "runAppScript" || name === "runAppCron") return (args.env ?? "production") === "production" ? s(args.app) : null;
+  if (name === "runAppScript" || name === "runAppCron" || name === "importAppData") return (args.env ?? "production") === "production" ? s(args.app) : null;
   return null;
 }
 

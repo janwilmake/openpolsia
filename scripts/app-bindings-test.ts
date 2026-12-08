@@ -431,5 +431,121 @@ crons = ["0 9 * * 2", "*/5 * * * *"]
   }
 });
 
+// ---------- importAppData ----------
+
+const ACCOUNT = "a".repeat(32);
+const NAMESPACE = "b".repeat(32);
+const TOKEN = "cf-read-only-token-1234567890";
+
+/** Cloudflare's API as the import reads it: KV keys (pages of `per`), bulk
+ *  get, R2 objects and their bytes. Every call is recorded. */
+function fakeCloudflare(kv: Record<string, { value: string; metadata?: unknown; expiration?: number }>, r2: Record<string, string>, per = 1000) {
+  const calls: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (u.hostname !== "api.cloudflare.com") return real(input, init);
+    calls.push(`${req.method} ${u.pathname}${u.search}`);
+    if (req.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
+    const kvBase = `/client/v4/accounts/${ACCOUNT}/storage/kv/namespaces/${NAMESPACE}`;
+    const r2Base = `/client/v4/accounts/${ACCOUNT}/r2/buckets/media/objects`;
+    if (u.pathname === `${kvBase}/keys`) {
+      const names = Object.keys(kv).sort();
+      const start = Number(u.searchParams.get("cursor") || 0);
+      const page = names.slice(start, start + per);
+      return Response.json({ success: true, result: page.map((name) => ({ name, ...(kv[name].expiration ? { expiration: kv[name].expiration } : {}), ...(kv[name].metadata ? { metadata: kv[name].metadata } : {}) })), result_info: { count: page.length, cursor: start + per < names.length ? String(start + per) : "" } });
+    }
+    if (u.pathname === `${kvBase}/bulk/get`) {
+      const body = await req.json();
+      assert.ok(body.keys.length <= 100);
+      return Response.json({ success: true, result: { values: Object.fromEntries(body.keys.map((k: string) => [k, kv[k]?.value ?? null])) } });
+    }
+    if (u.pathname === r2Base) return Response.json({ success: true, result: Object.keys(r2).map((key) => ({ key, size: r2[key].length })), result_info: { is_truncated: false } });
+    if (u.pathname.startsWith(r2Base + "/")) {
+      const key = decodeURIComponent(u.pathname.slice(r2Base.length + 1));
+      return r2[key] === undefined ? new Response("no", { status: 404 }) : new Response(r2[key], { headers: { "content-type": "text/plain", "content-length": String(r2[key].length) } });
+    }
+    return Response.json({ success: false, errors: [{ code: 7003, message: "no route" }] }, { status: 404 });
+  }) as typeof fetch;
+  return { calls, restore: () => (globalThis.fetch = real) };
+}
+
+await test("importAppData from Cloudflare: KV keys page by page (cursor), values by bulk get, metadata and expiration kept, expired ones left out; the token only from a secret", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const now = Math.floor(Date.now() / 1000);
+  const kv: Record<string, { value: string; metadata?: unknown; expiration?: number }> = {};
+  for (let i = 0; i < 150; i++) kv[`k${String(i).padStart(3, "0")}`] = { value: `v${i}` };
+  kv["meta"] = { value: '{"a":1}', metadata: { owner: "x" }, expiration: now + 3600 };
+  kv["gone"] = { value: "old", expiration: now + 10 };
+  const cf = fakeCloudflare(kv, {}, 120);
+  const t = await deployed({ "wrangler.toml": KV_TOML, "src/index.js": KV_WORKER });
+  try {
+    const args = { app: "demo", env: "preview", binding: "CACHE", from: "cloudflare", accountId: ACCOUNT, namespaceId: NAMESPACE };
+    assert.match((await t.c.apps.importAppData(args)).error as string, /No secret CLOUDFLARE_IMPORT_TOKEN.*uploadSecretLink/);
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: TOKEN });
+    assert.match((await t.c.apps.importAppData({ ...args, binding: "NOPE" })).error as string, /has no KV namespace or R2 bucket "NOPE".*CACHE \(KV\)/);
+    assert.match((await t.c.apps.importAppData({ ...args, namespaceId: "x" })).error as string, /namespaceId/);
+    const p1 = (await t.c.apps.importAppData(args)) as any;
+    assert.equal(p1.imported, 119);
+    assert.equal(p1.skipped, 1, '"gone" expires within a minute');
+    assert.equal(p1.cursor, "120");
+    assert.equal(cf.calls.filter((c) => c.includes("bulk/get")).length, 2, "100 keys per bulk get");
+    const p2 = (await t.c.apps.importAppData({ ...args, cursor: p1.cursor })) as any;
+    assert.equal(p2.imported, 32);
+    assert.equal(p2.done, true);
+    assert.equal((await t.req("/get?key=k149")).json, "v149");
+    assert.deepEqual((await t.req("/meta?key=meta")).json, { value: '{"a":1}', metadata: { owner: "x" }, cacheStatus: null });
+    assert.equal((await t.req("/list?prefix=meta")).json.keys[0].expiration, now + 3600);
+    assert.equal((await t.req("/get?key=gone")).json, null);
+    assert.ok(!JSON.stringify([p1, p2]).includes(TOKEN), "the token never comes back");
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: "wrong-token-1234567890" });
+    assert.match((await t.c.apps.importAppData(args)).error as string, /Cloudflare refused the token.*Workers KV Storage Read/);
+  } finally {
+    cf.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData from a file in wrangler's kv bulk put format (a document): text, base64, metadata, expiration_ttl; bad entries named", async () => {
+  const t = await deployed({ "wrangler.toml": KV_TOML, "src/index.js": KV_WORKER });
+  try {
+    t.c.write(
+      "imports/cache.json",
+      JSON.stringify([
+        { key: "a", value: "1" },
+        { key: "b", value: btoa("\u0001\u0002ÿ"), base64: true },
+        { key: "c", value: "3", metadata: { m: true }, expiration_ttl: 3600 },
+        { key: "d", value: "4", expiration_ttl: 5 }
+      ])
+    );
+    const out = (await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "SESSIONS", from: "file", file: "imports/cache.json" })) as any;
+    assert.deepEqual([out.imported, out.skipped, out.done, out.total], [3, 1, true, 4]);
+    assert.equal((await t.req("/other?key=a")).json, "1");
+    t.c.write("imports/bad.json", JSON.stringify([{ key: "a", value: 1 }]));
+    assert.match((await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "CACHE", from: "file", file: "imports/bad.json" })).error as string, /Entry 0 needs "key" and "value"/);
+    assert.match((await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "CACHE", from: "file", file: "nope.json" })).error as string, /No document or file/);
+    assert.match((await t.c.apps.importAppData({ app: "demo", env: "production", binding: "CACHE", from: "file", file: "imports/cache.json" })).error as string, /no live version/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("importAppData from Cloudflare R2: objects streamed into the app's files under r2/<bucket>/, then env.MEDIA reads them", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const cf = fakeCloudflare({}, { "docs/a.txt": "alpha", "b.txt": "beta" });
+  const t = await deployed({ "wrangler.toml": 'main = "index.js"\n[[r2_buckets]]\nbinding = "MEDIA"\nbucket_name = "media"', "index.js": "export default { async fetch(r, env) { const o = await env.MEDIA.get(new URL(r.url).pathname.slice(1)); return new Response(o ? o.body : 'none'); } };" }, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CF_TOKEN", value: TOKEN });
+    const out = (await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", from: "cloudflare", accountId: ACCOUNT, tokenSecret: "CF_TOKEN" })) as any;
+    assert.deepEqual([out.imported, out.bytes, out.done], [2, 9, true], JSON.stringify(out));
+    assert.equal((await t.req("/docs/a.txt")).text, "alpha");
+    assert.equal((await t.req("/b.txt")).text, "beta");
+  } finally {
+    cf.restore();
+    t.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
