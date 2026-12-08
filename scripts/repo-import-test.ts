@@ -429,14 +429,15 @@ await test("importRepo bundle: an uploaded git bundle (--all) comes in with its 
 
 // ---------- Pushes, and the documents ----------
 
-await test("commitFolder won't build on what came in by git; restoreFromRepo of a binary commit refuses; of a text one joins them", async () => {
+await test("commitFolder won't build on what came in by git when it can't bring it into the documents (binary); restoreFromRepo of a binary commit refuses; of a text one joins them", async () => {
   const { ctx, sql, companyId } = company();
   assert.ok(!isErr(await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop", folder: "apps/shop" })));
   sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d1', 'apps/shop/index.html', '<h1>new</h1>', ?)", new Date().toISOString());
   const head = rowOf(sql, "shop").last_commit;
   const refused = await commitFolder(ctx, { repo: "shop", message: "Snapshot" });
-  assert.ok(isErr(refused) && refused.error.includes(head) && /restoreFromRepo/.test(refused.error), JSON.stringify(refused));
+  assert.ok(isErr(refused) && refused.error.includes(head.slice(0, 7)) && /binary/.test(refused.error) && /font\.woff/.test(refused.error) && /repoPushLink/.test(refused.error), JSON.stringify(refused));
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "the branch didn't move");
+  assert.equal([...sql.exec("SELECT 1 FROM document WHERE title LIKE 'apps/shop/%'")].length, 1, "nothing was written");
   const bin = await restoreFromRepo(ctx, { repo: "shop", commit: head });
   assert.ok(isErr(bin) && /font\.woff/.test(bin.error), JSON.stringify(bin));
   assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "nothing was committed");
@@ -477,7 +478,7 @@ await test("restoreFromRepo refuses a commit with a symlink (documents can't hol
   assert.ok(isErr(res) && /symlinks/.test(res.error) && /link\.txt/.test(res.error), JSON.stringify(res));
 });
 
-await test("repoPushLink: a write URL for git push; the pages follow the push, commitFolder then refuses", async () => {
+await test("repoPushLink: a write URL for git push; the pages follow the push, commitFolder then brings it into the documents", async () => {
   const { ctx, sql, companyId } = company();
   assert.ok(!isErr(await importRepo(ctx, { name: "text", url: "https://git.example.com/acme/text", folder: "apps/text" })));
   assert.ok(!isErr(await restoreFromRepo(ctx, { repo: "text", commit: rowOf(sql, "text").last_commit })));
@@ -505,12 +506,64 @@ await test("repoPushLink: a write URL for git push; the pages follow the push, c
   assert.equal(rowOf(sql, "text").last_commit, pushed);
   const h = await repoHistory(ctx, { repo: "text" });
   assert.ok(!isErr(h) && h.commits[0].message === "Pushed by git");
-  const refused = await commitFolder(ctx, { repo: "text", message: "Snapshot" });
-  assert.ok(isErr(refused) && refused.error.includes(pushed));
-  // restoreFromRepo of the pushed commit joins the documents again
-  assert.ok(!isErr(await restoreFromRepo(ctx, { repo: "text", commit: pushed })));
-  assert.ok([...sql.exec("SELECT 1 FROM document WHERE title = 'apps/text/pushed.md'")].length === 1);
+  // The documents had no edits: the push's file is written into them, and they are the head then (no new commit)
+  const c = await commitFolder(ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(!isErr(c) && "unchanged" in c && c.fromGit?.commit === pushed && c.fromGit.written === 1 && c.fromGit.removed === 0 && !c.fromGit.undo, JSON.stringify(c));
+  assert.equal([...sql.exec("SELECT content FROM document WHERE title = 'apps/text/pushed.md'")].map((d: any) => d.content).join(), "from git\n");
+  assert.equal(rowOf(sql, "text").docs_commit, pushed);
+  assert.equal(out(artDir(companyId, "text"), ["rev-parse", "main"]), pushed);
+});
+
+await test("commitFolder after a git push: git's changes and the documents' edits merge; a file changed on both sides refuses and names the safe way out", async () => {
+  const { ctx, sql, companyId } = company();
+  assert.ok(!isErr(await importRepo(ctx, { name: "text", url: "https://git.example.com/acme/text", folder: "apps/text" })));
+  assert.ok(!isErr(await restoreFromRepo(ctx, { repo: "text", commit: rowOf(sql, "text").last_commit })));
+  assert.ok(!isErr(await pushLink(ctx, { repo: "text" })));
+  const dir = artDir(companyId, "text");
+  const work = join(ROOT, "merge-" + companyId);
+  git(ROOT, ["clone", "-q", dir, work]);
+  // Git: changes a file, adds one, removes one
+  writeFileSync(join(work, "src/index.js"), "export default { git: true };\n");
+  writeFileSync(join(work, "pushed.md"), "from git\n");
+  git(work, ["rm", "-q", "run.sh"]);
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "-q", "-m", "Pushed by git"]);
+  git(work, ["push", "-q", "origin", "main"]);
+  const pushed = out(work, ["rev-parse", "HEAD"]);
+  // The documents, after the push: another file edited, one added
+  const doc = (title: string) => [...sql.exec("SELECT content FROM document WHERE title = ?", "apps/text/" + title)].map((d: any) => d.content);
+  sql.exec("UPDATE document SET content = '# Edited in the documents' WHERE title = 'apps/text/README.md'");
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('n1', 'apps/text/notes.md', 'notes', ?)", new Date().toISOString());
+
+  const c = await commitFolder(ctx, { repo: "text", message: "Edit README" });
+  assert.ok(!isErr(c) && "commit" in c && c.fromGit?.commit === pushed && c.fromGit.written === 2 && c.fromGit.removed === 1 && /restoreFromTrash/.test(c.fromGit.undo || ""), JSON.stringify(c));
+  // Both sides are in the documents and in the commit, on top of the push
+  assert.deepEqual(doc("README.md"), ["# Edited in the documents"]);
+  assert.deepEqual(doc("src/index.js"), ["export default { git: true };\n"]);
+  assert.deepEqual(doc("pushed.md"), ["from git\n"]);
+  assert.deepEqual(doc("notes.md"), ["notes"]);
+  assert.deepEqual(doc("run.sh"), [], "removed in git: removed from the documents (to the trash)");
+  assert.equal(out(dir, ["rev-parse", "main~1"]), pushed, "on top of the push");
+  assert.equal(out(dir, ["log", "-1", "--format=%s", "main"]), "Edit README");
+  assert.deepEqual(out(dir, ["ls-tree", "-r", "--name-only", "main"]).split("\n"), ["README.md", "notes.md", "pushed.md", "src/index.js"]);
+  assert.equal(out(dir, ["show", "main:src/index.js"]), "export default { git: true };");
   assert.equal(rowOf(sql, "text").docs_commit, rowOf(sql, "text").last_commit);
+
+  // The same file changed in git and in the documents: refused, nothing written or committed
+  git(work, ["pull", "-q", "origin", "main"]);
+  writeFileSync(join(work, "README.md"), "# Git side\n");
+  writeFileSync(join(work, "more.md"), "more\n");
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "-q", "-m", "README from git"]);
+  git(work, ["push", "-q", "origin", "main"]);
+  const second = out(work, ["rev-parse", "HEAD"]);
+  sql.exec("UPDATE document SET content = '# Documents side' WHERE title = 'apps/text/README.md'");
+  const refused = await commitFolder(ctx, { repo: "text", message: "Clash" });
+  assert.ok(isErr(refused) && /changed both in git and in the documents: README\.md/.test(refused.error), JSON.stringify(refused));
+  assert.ok(refused.error.includes(`restoreFromRepo {repo: "text", commit: "${second}"}`) && /only if the documents in apps\/text have no changes since that push/.test(refused.error), refused.error);
+  assert.equal(out(dir, ["rev-parse", "main"]), second, "the branch didn't move");
+  assert.deepEqual(doc("README.md"), ["# Documents side"]);
+  assert.deepEqual(doc("more.md"), [], "nothing was written");
 });
 
 await test("the tools: importRepo and repoPushLink exist with short descriptions", () => {
@@ -548,8 +601,9 @@ await test("importRepo holds the repo's lock: a commit at the same time waits fo
   sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d1', 'repos/shop/x.txt', 'x', ?)", new Date().toISOString());
   const [imp, commit] = await Promise.all([importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" }), commitFolder(ctx, { repo: "shop", message: "Race" })]);
   assert.ok(!isErr(imp), JSON.stringify(imp));
-  // The commit ran after the import and refused to undo it
-  assert.ok(isErr(commit) && /restoreFromRepo/.test(commit.error), JSON.stringify(commit));
+  // The commit ran after the import and refused to undo it (a binary file can't be a document)
+  assert.ok(isErr(commit) && /font\.woff/.test(commit.error), JSON.stringify(commit));
+  assert.equal(rowOf(sql, "shop").last_commit, out(SRC, ["rev-parse", "main"]), "the branch didn't move");
 });
 
 // ---------- The move tool's repo kind (mcp-move.ts: repoMoveSource, copyRepoFrom, repoMoveDone) ----------

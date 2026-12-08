@@ -34,8 +34,10 @@
 // by git moves the branch without touching the documents, so the row keeps
 // two commits: last_commit (the branch head the pages show, read again
 // after pushes: syncRow) and docs_commit (what the documents match).
-// commitFolder only builds on docs_commit and otherwise refuses, so it never
-// undoes pushed work; restoreFromRepo of a pushed commit joins them again.
+// commitFolder only builds on docs_commit, so it never undoes pushed work:
+// when the branch moved, it first writes what git changed since docs_commit
+// into the documents (mergePush, a three-way merge that refuses when a file
+// changed on both sides); restoreFromRepo of a pushed commit joins them too.
 
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -100,10 +102,11 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
  *  for the DO's "add missing columns" step (company-do.ts).
  *  branch: the branch commitFolder writes and the pages show (an imported
  *  repo keeps its own default branch, e.g. master).
- *  docs_commit: the commit the folder's documents were last committed as or
- *  restored from; '' when they match none (an import, a push). NULL in rows
- *  from before: then it is last_commit. commitFolder only builds on it, so
- *  it never overwrites what came in by git.
+ *  docs_commit: the commit the folder's documents are based on (last
+ *  committed as, restored from, or merged with: mergePush); '' when none
+ *  (an import: the empty tree). NULL in rows from before: then it is
+ *  last_commit. commitFolder only builds on it, so it never overwrites what
+ *  came in by git.
  *  push_until: when the last push link expires (ms); until a sync after
  *  that, the pages first read the branch head (syncRow).
  *  exec: the last commit's executable files (JSON list), kept executable
@@ -741,7 +744,7 @@ async function mintPushLink(ctx: RepoCtx, row: RepoRow, rawHours?: number): Prom
       },
       note:
         `Works for ${hours} hour${hours === 1 ? "" : "s"}, then get a new one (git remote set-url firmkit '<new url>'). It can push, force-push and delete branches: it is a password, so keep it out of files, commits and chats. ` +
-        `The repo page shows what was pushed. The documents${row.folder ? ` in ${row.folder}` : ""} don't change: commitFolder refuses until restoreFromRepo brings a pushed commit into them.`
+        `The repo page shows what was pushed. The documents${row.folder ? ` in ${row.folder}` : ""} don't change until the next commitFolder: it writes the pushed changes into them first, and refuses when a file changed both in git and in the documents.`
     };
   } catch (e) {
     releaseDailyCount(ctx.sql, "repo_link");
@@ -751,18 +754,31 @@ async function mintPushLink(ctx: RepoCtx, row: RepoRow, rawHours?: number): Prom
 
 // ---------- Commit ----------
 
+/** fromGit: what came in by git (a push, an import) that commitFolder first
+ *  wrote into the documents (mergePush) */
+type FromGit = { fromGit?: { commit: string; written: number; removed: number; undo?: string } };
 export type CommitResult =
-  | { repo: string; commit: string; files: number; bytes: number; skipped?: string[] }
-  | { repo: string; unchanged: true; commit: string | null; files: number }
+  | ({ repo: string; commit: string; files: number; bytes: number; skipped?: string[] } & FromGit)
+  | ({ repo: string; unchanged: true; commit: string | null; files: number } & FromGit)
   | Err;
 
-/** Snapshot the repo's folder into a commit on its branch and push it. */
-export function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }): Promise<CommitResult> {
+/** Snapshot the repo's folder into a commit on its branch and push it.
+ *  When the branch has commits the documents don't (a git push, an
+ *  import), their changes are written into the documents first (mergePush),
+ *  unless a file changed on both sides. */
+export function commitFolder(ctx: RepoCtx, input: { repo: string; message: string }, budget?: DeleteBudget): Promise<CommitResult> {
   const row = getRow(ctx.sql, input.repo);
   if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
   return serialized(row.artifact_name, async () => {
     await syncIfPushed(ctx, row.name);
-    return commitRow(ctx, row.name, input.message);
+    const first = await commitRow(ctx, row.name, input.message);
+    if (!(first as OutOfSyncErr).outOfSync) return first;
+    const merged = await mergePush(ctx, row.name, budget);
+    if ("error" in merged) return merged;
+    const out = await commitRow(ctx, row.name, input.message);
+    const fromGit = { commit: merged.commit, written: merged.written, removed: merged.removed, ...(merged.undo ? { undo: merged.undo } : {}) };
+    if ("error" in out) return fail(`${out.error} (The documents have the changes of ${merged.commit.slice(0, 7)} now: ${merged.written} written, ${merged.removed} removed.)`);
+    return { ...out, fromGit };
   });
 }
 
@@ -771,12 +787,119 @@ class OutOfSync extends Error {
     super("out of sync");
   }
 }
+type OutOfSyncErr = Err & { outOfSync?: true };
 
-function outOfSyncError(row: RepoRow, head: string): Err {
-  return fail(
-    `The branch ${branchOf(row)} has commits that the documents${row.folder ? ` in ${row.folder}` : ""} don't have (${head.slice(0, 7)}, from an import or a git push), so commitFolder would undo them. ` +
-      `Keep working with git (repoPushLink), or first put that commit's files into the documents with restoreFromRepo {repo: "${row.name}", commit: "${head}"}.`
-  );
+/** commitFolder's refusal when the branch has commits the documents don't.
+ *  why: what keeps it from bringing them in (mergePush); restorable: a
+ *  restore of that commit would work (not with binary files or symlinks). */
+function outOfSyncError(row: RepoRow, head: string, why?: string, restorable = true): OutOfSyncErr {
+  const docs = `the documents${row.folder ? ` in ${row.folder}` : ""}`;
+  return {
+    error:
+      `The branch ${branchOf(row)} has commits that ${docs} don't have (${head.slice(0, 7)}, from an import or a git push)` +
+      (why ? `, and commitFolder can't bring them into the documents: ${why}. ` : `, so commitFolder would undo them. `) +
+      (restorable
+        ? `Keep working with git (repoPushLink). Or, only if ${docs} have no changes since that push worth keeping, put that commit's files into them with restoreFromRepo {repo: "${row.name}", commit: "${head}"} (what it replaces goes to the trash), then edit and commitFolder.`
+        : "Keep working on this repo with git (repoPushLink)."),
+    ...(why ? {} : { outOfSync: true as const })
+  };
+}
+
+/** The branch has commits the documents don't (a git push, an import):
+ *  a three-way merge of the commit the documents are based on (base:
+ *  docs_commit, the empty tree after an import), the documents and the
+ *  branch's head. Files only the head changed are written into the
+ *  documents (added, replaced, removed; what it replaces goes to the
+ *  trash); files only the documents changed stay. A file both changed
+ *  differently, or one the documents can't hold, refuses: nothing is
+ *  written then. Afterwards the documents are based on the head
+ *  (docs_commit), so a commit of them builds on it. Under the repo's lock. */
+async function mergePush(ctx: RepoCtx, name: string, budget?: DeleteBudget): Promise<{ commit: string; written: number; removed: number; undo?: string } | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  // Read the head now, not up to SYNC_EVERY_MS late
+  const row = await syncRow(ctx, name);
+  if (!row) return fail("The repo no longer exists.");
+  const head = row.last_commit || "";
+  const base = docsCommitOf(row);
+  if (!head || head === base) return fail("The branch moved during the commit. Try commitFolder again.");
+  const loaded = folderFiles(ctx.sql, row.folder);
+  if ("error" in loaded) return loaded;
+  const ours = new Map<string, string>();
+  for (const [path, f] of loaded.files) ours.set(path, await blobSha(f.bytes));
+
+  const contents = new Map<string, Uint8Array>();
+  const remove = new Set<string>();
+  const both: string[] = [];
+  const binary: string[] = [];
+  let special: string[] = [];
+  let missingBase = false;
+  try {
+    await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
+      let baseFiles = new Map<string, string>();
+      if (base) {
+        const b = await repo.readCommit(base);
+        if (!b) {
+          missingBase = true;
+          return;
+        }
+        baseFiles = (await treeFiles(repo, b.treeHash, MAX_COMMIT_FILES, true)).files;
+      }
+      const h = await repo.readCommit(head);
+      if (!h) throw new Error(`Commit ${head.slice(0, 7)} isn't in the repo.`);
+      const t = await treeFiles(repo, h.treeHash, MAX_COMMIT_FILES, true);
+      // A commit of the documents would drop them
+      special = t.special;
+      if (special.length) return;
+      const theirs = t.files;
+      const take = new Map<string, string>();
+      for (const path of new Set([...baseFiles.keys(), ...ours.keys(), ...theirs.keys()])) {
+        const b = baseFiles.get(path);
+        const o = ours.get(path);
+        const th = theirs.get(path);
+        // Git didn't change it, or the documents have it as git has it
+        if (th === b || o === th) continue;
+        if (o !== b) both.push(path);
+        else if (th === undefined) remove.add(path);
+        else take.set(path, th);
+      }
+      if (both.length) return;
+      // A path can't be a file and a folder at once
+      const after = new Set([...ours.keys()].filter((p) => !remove.has(p)));
+      for (const p of take.keys()) after.add(p);
+      const prefixes = folderPrefixes(after);
+      for (const p of after) if (prefixes.has(p)) both.push(p);
+      if (both.length) return;
+      let total = 0;
+      for (const [path, sha] of take) {
+        const blob = await repo.readBlob(sha);
+        if (!blob) throw new Error(`File ${path} is missing in the repo.`);
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        total += bytes.length;
+        if (total > MAX_COMMIT_BYTES) throw new Error("The changes are too large to bring into the documents.");
+        if (!isImageTitle(titleFor(row.folder, path)) && strictUtf8(bytes) === null) binary.push(path);
+        contents.set(path, bytes);
+      }
+    });
+  } catch (e) {
+    return outOfSyncError(row, head, "reading the repo failed (" + errText(e) + ")");
+  }
+  const list = (a: string[]) => `${a.slice(0, 5).join(", ")}${a.length > 5 ? `, … (${a.length})` : ""}`;
+  if (missingBase) return outOfSyncError(row, head, `the commit the documents are based on (${base.slice(0, 7)}) is no longer in the repo (a force push?)`);
+  if (special.length) return outOfSyncError(row, head, `it has symlinks or submodules, which documents can't hold: ${list(special)}`, false);
+  if (both.length) return outOfSyncError(row, head, `these files changed both in git and in the documents: ${list(both.sort())}`);
+  if (binary.length) return outOfSyncError(row, head, `these files from git can't be documents (binary): ${list(binary)}`, false);
+
+  const short = head.slice(0, 7);
+  const w = writeFolder(ctx, row, contents, remove, `bringing ${short} of ${row.name} into the documents`, budget);
+  if ("error" in w) return outOfSyncError(row, head, w.error);
+  // Same step as the writes (no await between): the documents are based on the head now
+  ctx.sql.exec("UPDATE repo SET docs_commit = ? WHERE name = ? AND last_commit = ?", head, row.name, head);
+  return {
+    commit: head,
+    written: w.written,
+    removed: w.removed,
+    ...(w.trashed ? { undo: `The documents it replaced or removed are in the trash: restoreFromTrash {id: "${w.trashed[0].id}"} puts them back.` } : {})
+  };
 }
 
 /** onHead: build on the branch's head even when the documents don't come
@@ -1172,8 +1295,35 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   // since (every document in the folder that the commit doesn't have). The
   // documents it replaces or removes go to the trash first, as one entry
   // whose restore undoes this (not every one of them is in the commit made
-  // in step 1: a file Git can't hold, a change made meanwhile). No await
-  // from here to the last write: one atomic step.
+  // in step 1: a file Git can't hold, a change made meanwhile).
+  const remove = new Set([...folderTitles(sql, row.folder).keys()].filter((path) => !wanted.has(path)));
+  const w = writeFolder(ctx, row, contents, remove, `restoring ${row.name} to ${short}`, budget);
+  if ("error" in w) return fail(`Didn't restore: ${w.error}`);
+  const { written, removed, trashed } = w;
+
+  // 4. Record the restore as a commit, so the repo matches the documents again
+  const after = await commitRow(ctx, row.name, `Restore to ${short}`, { onHead: true, exec: wantedExec });
+  const note = "error" in after ? ` (The repo wasn't updated: ${after.error})` : "";
+  return {
+    summary: `Restored ${row.folder || "all files"} to ${short}: ${written} file${written === 1 ? "" : "s"} written, ${removed} removed.${note}`,
+    ...(before ? { before } : {}),
+    ...(trashed ? { trashed } : {})
+  };
+}
+
+/** Write files into the repo's folder (path -> bytes) and remove the
+ *  documents at `remove` (paths). What it replaces or removes goes to the
+ *  trash first, as one entry whose restore undoes this, and counts like
+ *  deleting documents (the run's budget). No await: one atomic step. */
+function writeFolder(
+  ctx: RepoCtx,
+  row: RepoRow,
+  contents: Map<string, Uint8Array>,
+  remove: Set<string>,
+  why: string,
+  budget?: DeleteBudget
+): { written: number; removed: number; trashed?: Trashed[] } | Err {
+  const sql = ctx.sql;
   const dec = new TextDecoder();
   const now = new Date().toISOString();
   const titlesNow = folderTitles(sql, row.folder);
@@ -1185,37 +1335,28 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
     if (titlesNow.has(path)) replaced.add(title);
   }
   let removed = 0;
-  for (const [path, title] of titlesNow) {
-    if (wanted.has(path)) continue;
+  for (const path of remove) {
+    const title = titlesNow.get(path);
+    if (!title || contents.has(path)) continue;
     replaced.add(title);
     removed++;
   }
   const ids: string[] = [];
   for (const title of replaced) for (const d of [...sql.exec("SELECT id FROM document WHERE title = ?", title)] as any[]) ids.push(String(d.id));
   let trashed: Trashed[] | undefined;
-  // What it replaces or removes counts like deleting documents (this run's budget)
   const refused = ids.length ? spendDeletes(budget, "documents", ids.length) : null;
-  if (refused) return fail(`Didn't restore: it would replace or remove ${ids.length} documents. ${refused}`);
+  if (refused) return fail(`it would replace or remove ${ids.length} documents. ${refused}`);
   if (ids.length) {
     const t = trashDocuments(sql, { ids }, "ai", {
-      name: `${ids.length} document${ids.length === 1 ? "" : "s"} replaced by restoring ${row.name} to ${short}`,
+      name: `${ids.length} document${ids.length === 1 ? "" : "s"} replaced by ${why}`,
       replace: true,
       added: writes.map((w) => w.id)
     });
-    if ("error" in t) return fail(`Didn't restore: ${t.error}`);
+    if ("error" in t) return fail(t.error);
     trashed = t.trashed;
   }
   for (const w of writes) sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.title, w.content, now);
-  const written = writes.length;
-
-  // 4. Record the restore as a commit, so the repo matches the documents again
-  const after = await commitRow(ctx, row.name, `Restore to ${short}`, { onHead: true, exec: wantedExec });
-  const note = "error" in after ? ` (The repo wasn't updated: ${after.error})` : "";
-  return {
-    summary: `Restored ${row.folder || "all files"} to ${short}: ${written} file${written === 1 ? "" : "s"} written, ${removed} removed.${note}`,
-    ...(before ? { before } : {}),
-    ...(trashed ? { trashed } : {})
-  };
+  return { written: writes.length, removed, ...(trashed ? { trashed } : {}) };
 }
 
 // ---------- Clone links ----------
@@ -1961,14 +2102,19 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budge
 
     commitFolder: tool({
       description:
-        "Save the current files of a repo's folder as a new commit (a snapshot; images are stored as real image files). Do it after a meaningful change. Nothing happens when nothing changed since the last commit.",
+        "Save the current files of a repo's folder as a new commit (a snapshot; images are stored as real image files). Do it after a meaningful change. Nothing happens when nothing changed since the last commit. " +
+          "After a git push or an import it first writes the pushed changes into the documents (fromGit), unless a file changed on both sides.",
       inputSchema: z.object({
         repo: z.string().describe("Repo name"),
         message: z.string().min(1).max(500).describe("What changed, e.g. 'Add booking form validation'")
       }),
       execute: async ({ repo, message }) => {
-        const out = await commitFolder(ctx, { repo, message });
-        if (!("error" in out)) onChange?.("repo");
+        const out = await commitFolder(ctx, { repo, message }, budget);
+        if (!("error" in out)) {
+          onChange?.("repo");
+          if (out.fromGit) onChange?.("document");
+          if (out.fromGit?.undo) onChange?.("trash");
+        }
         return out;
       }
     }),

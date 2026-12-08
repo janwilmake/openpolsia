@@ -69,10 +69,6 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
-- [ ] Repos: after any `git push` (repoPushLink, importRepo), `commitFolder` refuses until `restoreFromRepo`. Restoring overwrites the documents with the pushed tree, so a founder who pushes from git and then edits documents is stuck.
-  - Proposed fix 1: `commitFolder` accepts the push and records it when the documents equal the pushed head's tree, or that tree minus the files the push added.
-  - Proposed fix 2, at least: name the safe way out in the refusal (restore only when the documents are older than the push).
-  - Seen 8 Dec while moving 10 GitHub repos.
 
 ## Waiting for others
 
