@@ -25,6 +25,7 @@
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
 import { reserveDailyLimit } from "../../platform/caps";
+import { companyLimitFactor, scaledLimit } from "../../platform/limit-override";
 import type { Env } from "../../platform/types";
 import { pricingV3On } from "../../platform/pricing";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
@@ -596,8 +597,9 @@ export async function connectDomain(
 
   // Each connect reaches Cloudflare (the platform's shared rate limit): a
   // limit per company and day, for the dashboard and MCP alike
-  if (!(await reserveDailyLimit(env.DB, `domain_connect:${companyId}`, DOMAIN_CONNECTS_PER_DAY))) {
-    return { ok: false, error: `This company connected domains ${DOMAIN_CONNECTS_PER_DAY} times today. Try again tomorrow (UTC).`, status: 429 };
+  const connects = scaledLimit(DOMAIN_CONNECTS_PER_DAY, await companyLimitFactor(env.DB, companyId));
+  if (!(await reserveDailyLimit(env.DB, `domain_connect:${companyId}`, connects))) {
+    return { ok: false, error: `This company connected domains ${connects} times today. Try again tomorrow (UTC).`, status: 429 };
   }
 
   const taken = await getDomainByHostname(env, hostname);

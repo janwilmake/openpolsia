@@ -56,6 +56,7 @@ import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletVie
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
 import { lastReconciledAt, raiseAllowed } from "./usage";
+import { accountLimitFactor, factorText, forgetLimitFactors, parseLimitFactor, setAccountLimitFactor } from "./limit-override";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -654,6 +655,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return json({ adjusted: id, user, balanceUsd: n.balance / 1e6, availableUsd: n.available / 1e6 });
     }
     return notFound();
+  }
+
+  // An account's daily-limit override for bulk moves (limit-override.ts).
+  // GET /admin/api/limits/:user (id or email): its factor. POST {factor:
+  // 1..1000 | "unlimited"}: set it (1: back to today's limits)
+  const limitsPath = path.match(/^\/admin\/api\/limits\/([^/]+)$/);
+  if (limitsPath && (method === "GET" || method === "POST")) {
+    const ref = decodeURIComponent(limitsPath[1]);
+    const user = await env.DB.prepare(`SELECT id, email FROM "user" WHERE id = ?1 OR lower(email) = lower(?1) LIMIT 1`).bind(ref).first<{ id: string; email: string }>();
+    const body = method === "POST" ? jsonObject(await request.text()) : null;
+    await audit(env, actor, request, null, body ? { user: user?.id ?? ref, factor: body.factor } : null);
+    if (!user) return json({ error: "User not found" }, 404);
+    if (method === "POST") {
+      const factor = parseLimitFactor(body?.factor);
+      if (typeof factor !== "number") return json(factor, 400);
+      await setAccountLimitFactor(env.DB, user.id, factor, actor.label);
+    }
+    forgetLimitFactors();
+    return json({ user, factor: factorText(await accountLimitFactor(env.DB, user.id)) });
   }
 
   if (path === "/admin/api/companies" && method === "GET") {

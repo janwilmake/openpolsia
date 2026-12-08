@@ -25,6 +25,8 @@ import { inflateRawSync } from "node:zlib";
 import { handleAdmin } from "../src/platform/admin";
 import { planMoveStripe, planMoveOf, monthlyOf, type PlanSubscription } from "../src/capabilities/payments/plan-move";
 import { adminWriteRefusal } from "../src/platform/admin-guard";
+import { accountLimitFactor, companyLimitFactor, forgetLimitFactors, scaledLimit } from "../src/platform/limit-override";
+import { DOMAIN_CONNECTS_PER_DAY } from "../src/capabilities/domains/domains";
 import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
 import { grantForAccessToken } from "../src/mcp/mcp-oauth";
@@ -169,7 +171,9 @@ async function main() {
     ["DELETE", "/admin/api/eval/company/co1"],
     ["POST", "/admin/api/eval/company/co1/mcp-token"],
     ["GET", "/admin/api/company/co1/apps/site/logs"],
-    ["POST", "/admin/api/company/co1/stripe/fee-rate"]
+    ["POST", "/admin/api/company/co1/stripe/fee-rate"],
+    ["GET", "/admin/api/limits/u1"],
+    ["POST", "/admin/api/limits/u1"]
   ];
   for (const [m, p] of NEW_ENDPOINTS) {
     const noAuth = await call(m, p, { token: null });
@@ -226,6 +230,30 @@ async function main() {
   for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
   const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
   ok(cleared.status === 200 && cleared.data.fee === "10% of each payment (at least €0.30), Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
+
+  // An account's daily-limit override for bulk moves (limit-override.ts): admins only, that account only
+  {
+    main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES ('lu2', 'Other', 'limits-other@example.com', '2026-11-01', '2026-11-01')`).run();
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at) VALUES ('lco2', 'lu2', 'Other Co', 'limits-other', '2026-11-01')`).run();
+    ok((await companyLimitFactor(DB, "co1")) === 1 && (await accountLimitFactor(DB, "u1")) === 1, "limits: no override (no table yet): today's limits");
+    const T4 = "opa_founder_limits";
+    main.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk4', ?, 'u1', '2026-11-01', '2999-01-01')`).run(await sha256hex(T4));
+    const self = await call("POST", "/admin/api/limits/u1", { token: T4, body: { factor: "unlimited" } });
+    ok(self.status === 401, `limits: a founder's own token can't raise them (${self.status})`);
+    forgetLimitFactors();
+    ok((await accountLimitFactor(DB, "u1")) === 1, "... and nothing changed");
+    const set = await call("POST", "/admin/api/limits/FOUNDER@example.com", { body: { factor: 20 } });
+    ok(set.status === 200 && set.data.user?.id === "u1" && set.data.factor === 20, "limits: an admin sets factor 20 by email", set.data);
+    ok((await call("GET", "/admin/api/limits/u1")).data?.factor === 20, "limits: GET shows it");
+    ok((await companyLimitFactor(DB, "co1")) === 20 && (await companyLimitFactor(DB, "lco2")) === 1 && (await accountLimitFactor(DB, "lu2")) === 1, "limits: the account's companies only");
+    ok(scaledLimit(DOMAIN_CONNECTS_PER_DAY, 20) === 400 && scaledLimit(DOMAIN_CONNECTS_PER_DAY, 1) === 20 && scaledLimit(3, Infinity) > 1e12, "limits: scaled (20 connects become 400), lifted, or as they are");
+    for (const bad of [0, 0.5, 1001, -1, "lots", null, undefined]) ok((await call("POST", "/admin/api/limits/u1", { body: { factor: bad } })).status === 400, `limits: factor ${String(bad)} refused`);
+    ok((await call("POST", "/admin/api/limits/nobody@example.com", { body: { factor: 2 } })).status === 404, "limits: an unknown user is 404");
+    ok((await call("POST", "/admin/api/limits/u1", { body: { factor: "unlimited" } })).data?.factor === "unlimited" && (await companyLimitFactor(DB, "co1")) === Infinity, "limits: unlimited");
+    const reset = await call("POST", "/admin/api/limits/u1", { body: { factor: 1 } });
+    ok(reset.data?.factor === 1 && (await companyLimitFactor(DB, "co1")) === 1 && !main.prepare(`SELECT 1 FROM account_limit`).get(), "limits: 1 removes the override", reset.data);
+    main.exec(`DELETE FROM "company" WHERE id = 'lco2'; DELETE FROM "user" WHERE id = 'lu2'; DELETE FROM admin_token WHERE id = 'tk4'`);
+  }
 
   // Existing subscribers onto the $20 price with at least 2 companies (plan-move.ts), Stripe mocked
   {

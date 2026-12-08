@@ -18,6 +18,9 @@
 #       a zone's records from another account into the registrar account (dry run first)
 #   scripts/opadmin.sh import-domain <domain> <company> [app]
 #       attach a moved-in registration to a company (research/domain-move-runbook.md)
+#   scripts/opadmin.sh limits <user id or email> [<factor>|unlimited]
+#       the account's daily limits for bulk moves (src/platform/limit-override.ts)
+#       times the factor, or lifted; 1 is today's limits again; no factor: show it
 #
 # <company> is a company id or slug. The token lasts 30 days (or until its email
 # leaves ADMIN_EMAILS, or logout) and is kept in
@@ -111,8 +114,12 @@ case "${1:-}" in
   import-domain)
     [ $# -ge 3 ] || { echo "Usage: $0 import-domain <domain> <company> [app]" >&2; exit 1; }
     api POST /admin/api/domains/import "$(jq -cn --arg d "$2" --arg c "$3" --arg a "${4:-}" '{domain: $d, company: $c} + (if $a == "" then {} else {app: $a} end)')" ;;
+  limits)
+    [ -n "${2:-}" ] || { echo "Usage: $0 limits <user id or email> [<factor>|unlimited]" >&2; exit 1; }
+    if [ -z "${3:-}" ]; then api GET "/admin/api/limits/$(enc "$2")"
+    else api POST "/admin/api/limits/$(enc "$2")" "$(jq -cn --arg f "$3" '{factor: (if $f == "unlimited" then $f else ($f | tonumber? // $f) end)}')"; fi ;;
   logout)
     rm -f "$TOKEN_FILE"; echo "Logged out" ;;
   *)
-    sed -n 2,25p "$0"; exit 1 ;;
+    sed -n 2,28p "$0"; exit 1 ;;
 esac

@@ -44,6 +44,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Jan
 
+- [ ] **Bulk move limits**: after the deploy with migration 0101, `scripts/opadmin.sh limits jan@wilmake.com 20` (daily limits ×20 for your account and companies; `1` puts them back). Repos stay at 25 per company (`PAID_REPO_LIMIT`, not daily): say if the moves need more.
 - [ ] **Publish `firmkit-move` 1.0.0 to npm** before the deploy that drops `/move-kit.js` (`importAppData`'s steps say `npm i firmkit-move`): `cd packages/firmkit-move && npm test && npm publish --access public`.
 - [ ] **Combined notice by 22 Dec** ([notice-mailer.md](research/notice-mailer.md)): text approved 8 Dec, stored as `terms-2027-02`, terms version `2027-02-01` published (readable at /terms/2027-02-01 and /privacy/2027-02-01), dry run done. Jan says "send"; Claude re-runs the dry run (trials that turned paid or past due since) and sends with its hash.
 - [ ] **Move W to the BV** by 1 Feb 2027 ([move-to-bv.md](research/move-to-bv.md)): this week, say whether W has other activity, book a tax adviser, send Stripe the entity-change question (Claude drafts); voorovereenkomst signed before 31 Dec.
