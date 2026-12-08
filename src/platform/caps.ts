@@ -21,6 +21,9 @@ export const DAILY_CAPS = {
   domain_buy: 10,
   /** Emails to founders about live refunds and disputes (stripe-connect.ts). */
   payment_email: 2000,
+  /** Reminders to finish live Stripe onboarding (stripe-onboarding-reminder.ts;
+   *  at most 2 per account) */
+  payment_onboarding_email: 200,
   /** Emails to founders about their apps' monthly budget (80%, reached;
    *  once a month each per company, see usage.ts). */
   usage_email: 2000,
