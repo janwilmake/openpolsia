@@ -663,5 +663,75 @@ await test("review 6: a failed D1 read keeps the last account values masked, and
   }
 });
 
+
+// ---------- The review's second round ----------
+
+const failOwnerRead = (c: Setup, hang = false) => {
+  const realPrepare = c.db.prepare.bind(c.db);
+  (c.db as any).prepare = (q: string) =>
+    /SELECT user_id FROM "company"/.test(q)
+      ? {
+          bind: () => ({
+            first: hang
+              ? () => new Promise(() => {})
+              : async () => {
+                  throw new Error("D1 overloaded");
+                }
+          })
+        }
+      : realPrepare(q);
+  return () => ((c.db as any).prepare = realPrepare);
+};
+
+await test("review VD: while D1 can't be read, a member's link adds nothing (it could shadow the owner's account secret)", async () => {
+  const c = setup();
+  try {
+    await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+    member(c);
+    setAccountSecretsFor(c.sql, "u1");
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    same(await which(c, "shop"), "account", "on");
+    const restore = failOwnerRead(c);
+    const r = await receiveSecret(linkDeps(c) as any, "KEY", V.member, true, undefined, "u2");
+    restore();
+    assert.ok(!r.ok && /try again/.test((r as any).error), "refused: try again");
+    c.apps.accountSecretsChanged();
+    same(await which(c, "shop"), "account", "the app still gets the owner's");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("review VF: a DO that just started while D1 can't be read still masks the owner's account values (kept sealed in the DO)", async () => {
+  const c = setup();
+  try {
+    await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    (c.apps as any).lastAccount = null; // the DO was evicted
+    failOwnerRead(c);
+    c.apps.accountSecretsChanged();
+    const t = (await c.apps.masker())("x " + V.account);
+    assert.ok(!t.includes(V.account) && t.includes("[secret KEY (account"), "masked from the DO's own copy");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("review: a D1 read that hangs counts as failed after a few seconds: the app is served with its company secret", async () => {
+  const c = setup();
+  try {
+    await saveSecret(c.sql, AUTH, "c1", { name: "KEY", value: V.company });
+    assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
+    const restore = failOwnerRead(c, true);
+    c.apps.accountSecretsChanged();
+    const started = Date.now();
+    const r = await Promise.race([which(c, "shop"), new Promise((res) => setTimeout(() => res("TIMEOUT"), 8000))]);
+    restore();
+    same(r, "company", "served, not hung");
+    assert.ok(Date.now() - started < 8000);
+  } finally {
+    c.cleanup();
+  }
+});
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

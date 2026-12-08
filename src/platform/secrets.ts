@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS app_secret (
 CREATE TABLE IF NOT EXISTS secret_setting (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_secret_kept (
+  name TEXT NOT NULL,
+  value_enc TEXT NOT NULL
 )`;
 
 /** Columns added since (company-do.ts adds them to an older DO): a retired
@@ -265,6 +269,8 @@ const OWNER_KEY = "account_secrets_owner";
 /** company_secret_retired's app for an old owner's account values, sealed
  *  for the company (no app name has a colon) */
 const OLD_OWNER_APP = ":account";
+/** The version of the account values kept for masking (keepAccountMasks) */
+const KEPT_KEY = "account_secrets_kept";
 
 function settingOf(sql: any, key: string): string | null {
   try {
@@ -314,7 +320,7 @@ export async function accountSecretsFor(db: D1Database | undefined, sql: any, co
     ownerId = (await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id || null;
   } catch (e) {
     console.error("secrets: owner not read", String((e as Error)?.message || e).slice(0, 200));
-    return { ...NO_ACCOUNT_SECRETS, failed: true };
+    return { ...NO_ACCOUNT_SECRETS, failed: true, version: "failed" };
   }
   if (!ownerId) return NO_ACCOUNT_SECRETS;
   let others = 0;
@@ -399,6 +405,27 @@ export async function ownerSeen(db: D1Database | undefined, sql: any, authSecret
   }
 }
 
+/** The owner's account values (and those replaced lately) as the last
+ *  good read had them, sealed for the company in the DO: what the masker
+ *  uses when D1 can't be read, also in a DO that just started. Sealed
+ *  again only when they changed (the read's version). */
+export async function keepAccountMasks(sql: any, authSecret: string, companyId: string, account: AccountSecrets): Promise<void> {
+  if (!account.ownerId || !authSecret || settingOf(sql, KEPT_KEY) === account.version) return;
+  const kept: { name: string; sealed: string }[] = [];
+  for (const r of [...account.rows, ...account.retired]) {
+    const v = await openAt(authSecret, "account", companyId, account.ownerId, r.name, r.value_enc);
+    const sealed = v === null ? null : await sealAt(authSecret, "company", companyId, null, r.name, v);
+    if (sealed) kept.push({ name: r.name, sealed });
+  }
+  try {
+    sql.exec("DELETE FROM account_secret_kept");
+    for (const k of kept) sql.exec("INSERT INTO account_secret_kept (name, value_enc) VALUES (?, ?)", k.name, k.sealed);
+    putSetting(sql, KEPT_KEY, account.version);
+  } catch (e) {
+    console.error("secrets: account masks not kept", String((e as Error)?.message || e).slice(0, 200));
+  }
+}
+
 /** An app is gone for good (purged, or moved to another company): its own
  *  secrets go, kept masked (company_secret_retired) for RETIRED_MASK_DAYS,
  *  so a later app of that name never gets them. */
@@ -417,6 +444,8 @@ export function forgetAppSecrets(sql: any, app: string): void {
  *  app gets already (level app), and an app that doesn't exist. */
 export function memberAddError(sql: any, account: AccountSecrets | null, name: string, level: SecretLevel): string | null {
   if (level === "account") return null;
+  // Unknown what reaches the apps now (D1 not read): never guess
+  if (account?.failed) return "Couldn't check what this company's apps get right now: try again in a minute.";
   if (level !== "company" && !rowsOf(sql, "SELECT 1 AS x FROM app WHERE name = ?", appOfLevel(level)).length) {
     return `There is no app ${appOfLevel(level)}: a member adds secrets for an existing app only.`;
   }
@@ -852,6 +881,8 @@ export async function maskValues(sql: any, authSecret: string, companyId: string
     old(app ? `${r.name} (app ${app})` : String(r.name), await openAt(authSecret, app ? appLevel(app) : "company", companyId, null, String(r.name), String(r.value_enc)));
   }
   for (const r of account?.retired || []) old(`${r.name} (account)`, await openAt(authSecret, "account", companyId, userId, r.name, r.value_enc));
+  // D1 not read: the account values the last good read had, kept in the DO
+  if (account?.failed) for (const r of rowsOf(sql, "SELECT name, value_enc FROM account_secret_kept")) old(`${r.name} (account)`, await openAt(authSecret, "company", companyId, null, String(r.name), String(r.value_enc)));
   return out;
 }
 

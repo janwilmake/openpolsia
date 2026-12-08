@@ -147,7 +147,7 @@ import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
 import { appPhoneSecret, phoneHookSignature } from "../phone/twilio";
-import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
+import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, keepAccountMasks, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
@@ -1384,6 +1384,8 @@ const RECORD_REBUILD_MS = 60_000;
 /** The owner's account secrets (secrets.ts) are read again after this for
  *  sandbox ids and masks (an app's env and deployApp read them each time) */
 const ACCOUNT_SECRETS_TTL_MS = 60_000;
+/** A D1 read of the account secrets that takes longer counts as failed */
+const ACCOUNT_SECRETS_READ_MS = 3_000;
 /** Log lines taken per app environment from one edge report */
 const EDGE_REPORT_LINES = 1000;
 const EDGE_LOG_LEVELS = new Set(["debug", "log", "info", "warn", "error", "exception", "request"]);
@@ -4090,7 +4092,15 @@ export class CompanyApps {
   async accountSecrets(fresh = false): Promise<AccountSecrets> {
     if (!fresh && this.accountCache && Date.now() - this.accountCache.at < ACCOUNT_SECRETS_TTL_MS) return this.accountCache.state;
     const companyId = await this.o.companyId();
-    let state = await accountSecretsFor(this.o.env?.DB, this.sql, companyId).catch((): AccountSecrets => ({ ...NO_ACCOUNT_SECRETS, failed: true }));
+    const failed: AccountSecrets = { ...NO_ACCOUNT_SECRETS, failed: true, version: "failed" };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let state = await Promise.race([
+      accountSecretsFor(this.o.env?.DB, this.sql, companyId).catch(() => failed),
+      new Promise<AccountSecrets>((res) => {
+        timer = setTimeout(() => res(failed), ACCOUNT_SECRETS_READ_MS);
+      })
+    ]);
+    clearTimeout(timer);
     if (state.failed) {
       if (this.lastAccount) state = { ...this.lastAccount, on: false, enabled: false, failed: true, version: this.lastAccount.version + "|failed" };
     } else {
@@ -4098,6 +4108,8 @@ export class CompanyApps {
       // Another owner than before: the earlier owner's values stay masked, the switch is off
       if (state.ownerId) {
         await ownerSeen(this.o.env?.DB, this.sql, this.o.env?.BETTER_AUTH_SECRET || "", companyId, state.ownerId).catch((e) => console.error("apps: owner change not noted", String(e).slice(0, 200)));
+        // For masking when D1 can't be read later, also after a restart
+        await keepAccountMasks(this.sql, this.o.env?.BETTER_AUTH_SECRET || "", companyId, state).catch((e) => console.error("apps: account masks not kept", String(e).slice(0, 200)));
       }
     }
     const was = this.accountCache?.state.version;

@@ -1336,6 +1336,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM company_secret_retired");
       sql.exec("DELETE FROM app_secret");
       sql.exec("DELETE FROM secret_setting");
+      sql.exec("DELETE FROM account_secret_kept");
       sql.exec("DELETE FROM bash_net_log");
       // The old repos host's sign-in handoffs (no longer made: repos-host.ts)
       sql.exec("DROP TABLE IF EXISTS repo_handoff");
