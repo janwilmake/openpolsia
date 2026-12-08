@@ -7,7 +7,7 @@
 //   (dynamic routes), on the app's canonical address.
 // - Not to be indexed (noindex): previews and apps turned off. An inactive
 //   company's apps (a subscriber's company their plan doesn't cover,
-//   plan.ts) stay findable; only IndexNow skips them. Noindex apps answer X-Robots-Tag: noindex and a robots.txt that
+//   plan.ts; none under pricing v3) stay findable; only IndexNow skips them. Noindex apps answer X-Robots-Tag: noindex and a robots.txt that
 //   disallows everything, also over a robots.txt of their own.
 // - Canonical: an app has one address for search engines, its active own
 //   domain, else its host on the apps domain of the company's brand. Page
@@ -28,6 +28,7 @@ import { isPrivateFile } from "./app-runtime";
 import { sha256Hex } from "../../platform/encode";
 import { brandOf } from "../../platform/brand";
 import { LOCAL_SITES_DOMAIN } from "../../platform/hosts";
+import { pricingV3On } from "../../platform/pricing";
 
 export const ROBOTS_PATH = "/robots.txt";
 export const SITEMAP_PATH = "/sitemap.xml";
@@ -64,9 +65,12 @@ export interface SeoContext {
  *  the plan doesn't cover). */
 export const COMPANY_SEO_COLUMNS = `brand, CASE WHEN active = 1 THEN 0 ELSE (SELECT COUNT(*) FROM user_billing b WHERE b.user_id = "company".user_id AND b.subscription_status = 'active') END AS inactive`;
 
-/** Whether a company is inactive (null when D1 can't say: not inactive). */
-export async function companyInactive(db: D1Database | undefined, companyId: string): Promise<boolean> {
-  if (!db || !companyId) return false;
+/** Whether a company is inactive (null when D1 can't say: not inactive).
+ *  Pricing v3: never (every company is active; company.active is an old
+ *  slot flag then). */
+export async function companyInactive(env: { DB?: D1Database; PRICING_V3_FROM?: string } | undefined, companyId: string): Promise<boolean> {
+  const db = env?.DB;
+  if (!db || !companyId || pricingV3On(env)) return false;
   try {
     const row = await db.prepare(`SELECT ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`).bind(companyId).first<{ inactive: number | null }>();
     return Number(row?.inactive) > 0;

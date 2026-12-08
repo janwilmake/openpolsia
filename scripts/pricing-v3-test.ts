@@ -26,6 +26,9 @@ import { PAYWALL_KEY, expandPaywall, paywall } from "../src/platform/paywall";
 import { transferPlan } from "../src/platform/members";
 import { v3Subscribers, v3SubscribersStripe } from "../src/capabilities/payments/v3-subscribers";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
+import { createCompanyRecord } from "../src/platform/companies";
+import { companyActiveSql } from "../src/platform/plan";
+import { companyInactive } from "../src/capabilities/hosting/app-seo";
 
 let passed = 0;
 let failed = 0;
@@ -452,6 +455,24 @@ await test("the paywall under v3: the card gate, no trial and no price; before v
   assert.match(j[PAYWALL_KEY].why, /saved card with a monthly top-up or auto-recharge/);
   assert.ok(j[PAYWALL_KEY].card && !j[PAYWALL_KEY].trial && !j[PAYWALL_KEY].subscribe);
   assert.doesNotMatch(JSON.stringify(j), /trial|Company plan|\$20/);
+});
+
+await test("company.active under v3: a new company of a subscriber with every slot taken is active; an old inactive one counts as active (IndexNow, the crons' SQL); before v3 as ever", async () => {
+  const { db, d1 } = freshDb();
+  // u2: subscribed, its one slot taken
+  db.exec(`ALTER TABLE "company" ADD COLUMN description TEXT; ALTER TABLE "company" ADD COLUMN method TEXT; ALTER TABLE "company" ADD COLUMN source_input TEXT`);
+  db.exec(`UPDATE user_billing SET subscribed_company_count = 1 WHERE user_id = 'u2'`);
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('s1', 'u2', 'Slot', 'slot', 1, '2026-01-01'), ('s2', 'u2', 'Old', 'old', 0, '2026-01-02')`);
+  const dos = { idFromName: (n: string) => n, get: () => ({ fetch: async () => new Response("{}") }) } as any;
+  const user = { id: "u2", email: "bob@client.example", name: "Bob" };
+  const before = await createCompanyRecord({ DB: d1, COMPANY_DO: dos } as any, user, "idea", "a bakery");
+  assert.equal(before.active, 0, "before v3: no free slot, inactive");
+  const after = await createCompanyRecord({ DB: d1, COMPANY_DO: dos, ...ON } as any, user, "idea", "a bakery");
+  assert.equal(after.active, 1, "v3: active (no slots)");
+  assert.equal(await companyInactive({ DB: d1 }, "s2"), true, "before v3: the old inactive company is inactive (no IndexNow)");
+  assert.equal(await companyInactive({ DB: d1, ...ON }, "s2"), false, "v3: not inactive");
+  const active = (env: any) => q(db, `SELECT id FROM "company" c WHERE user_id = 'u2' AND ${companyActiveSql(env)} ORDER BY id`).map((r) => r.id);
+  assert.ok(!active({}).includes("s2") && active(ON).includes("s2"), "companyActiveSql: s2 only under v3");
 });
 
 await test("the handover under v3: no plan to move, nothing holds it back", async () => {

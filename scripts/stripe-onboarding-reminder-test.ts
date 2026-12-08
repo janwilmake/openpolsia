@@ -289,6 +289,14 @@ await test("never eval, paused or agent-trial companies", async () => {
   await cronOn(T0);
   assert.equal(resend.length, 0);
   assert.deepEqual(stripeReads.filter((a) => a === "acct_c6" || a === "acct_c7"), []);
+  // Pricing v3: company.active = 0 is an old slot flag, nothing is paused
+  main.exec("DELETE FROM daily_cap");
+  stripeReads = [];
+  await sendOnboardingReminders({ ...env, PRICING_V3_FROM: "2020-01-01T00:00:00Z" }, T0, { pauseMs: 0 });
+  assert.ok(stripeReads.includes("acct_c7"), "v3: the company with active = 0 is read at Stripe");
+  assert.ok(!stripeReads.includes("acct_c6"), "v3: eval still not");
+  assert.equal(resend.filter((s) => /Paused Co/.test(JSON.stringify(s.body))).length, 1, "v3: its reminder goes out");
+  main.exec(`UPDATE stripe_onboarding_reminder SET stopped_at = '${iso(T0)}' WHERE account_id = 'acct_c7'`);
 });
 
 // ---------- The client (setupPayments for) ----------

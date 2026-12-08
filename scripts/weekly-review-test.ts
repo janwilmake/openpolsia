@@ -326,6 +326,16 @@ await test("reminders: one a day per founder (a second company the next day); no
   for (const id of ["p3", "p4", "p5"]) assert.equal(row(id), undefined, id);
 });
 
+await test("reminders, pricing v3: company.active = 0 is an old slot flag, so that company is reminded too", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addCompany("v1", "u3", "Slotless", { created: T0 - 3 * DAY, used: T0, active: 0 });
+  resend = [];
+  assert.equal(await cronOn(T0), 0, "before v3: paused, not reminded");
+  main.exec("DELETE FROM daily_cap");
+  assert.equal(await sendWeeklyNudges({ ...env, PRICING_V3_FROM: "2020-01-01T00:00:00Z" }, T0, { pauseMs: 0 }), 1, "v3: reminded");
+  assert.equal(resend.at(-1)!.body.subject, "Set up your weekly review for Slotless");
+});
+
 await test("reminders: a failed send gives its place back (tried again the next day)", async () => {
   main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
   addCompany("f1", "u1", "Acme", { created: T0 - 3 * DAY, used: T0 });

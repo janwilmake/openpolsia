@@ -41,7 +41,7 @@
 // since the last weekly update; a weekly update stops them and sets the
 // count back to 0; NUDGE_LIFETIME_MAX (8) in all, lapses included. Only
 // companies made or used over MCP in the last 30 days, not paused
-// (active = 0), not eval companies; not founders whose only connections
+// (active = 0; none under pricing v3: plan.ts), not eval companies; not founders whose only connections
 // are ChatGPT's (the text is about Claude's scheduled tasks; mcp-chatgpt.ts
 // isChatGptClient); one reminder per founder a day; never to a founder who clicked the stop link (or their
 // mail client's one-click unsubscribe: List-Unsubscribe-Post). Within the
@@ -51,6 +51,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import { companyActiveSql } from "./plan";
 import { brandOf, brandOfHost, type Brand } from "./brand";
 import { sendPlatformEmail } from "../capabilities/email/mail";
 import { b64url, sha256Hex, timingSafeEqual } from "./encode";
@@ -325,7 +326,7 @@ const SEND_PAUSE_MS = 600;
 /** The daily run: remind founders who never connected an AI (connect
  *  first), and connected founders whose companies have no working weekly
  *  review. Answers how many reminders went out. */
-export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET">, now = Date.now(), o: { pauseMs?: number } = {}): Promise<number> {
+export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET" | "PRICING_V3_FROM">, now = Date.now(), o: { pauseMs?: number } = {}): Promise<number> {
   if (!env.RESEND_API_KEY || !env.BETTER_AUTH_SECRET) return 0;
   const connected = `EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = c.user_id)`;
   const rows =
@@ -337,7 +338,7 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
          JOIN "user" u ON u.id = c.user_id
          LEFT JOIN weekly_review w ON w.company_id = c.id
          WHERE c.created_at <= ?1
-           AND (c.active IS NULL OR c.active = 1)
+           AND ${companyActiveSql(env)}
            AND COALESCE(w.total_nudges, 0) < ?7
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
