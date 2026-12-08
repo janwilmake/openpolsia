@@ -5600,7 +5600,15 @@ export class CompanyApps {
     const tokenHash = await sha256Hex(token);
     const pinned = [...this.sql.exec("SELECT host FROM app_do_import_token WHERE token_hash = ?", tokenHash)][0] as { host: string } | undefined;
     if (pinned && pinned.host !== host) return { error: `The token in ${tokenName} was sent to ${pinned.host} first, and goes there only. For another worker make a new token (the kit's step 1) and set it there and here.` };
-    if (!pinned) this.sql.exec("INSERT OR IGNORE INTO app_do_import_token (token_hash, host, created_at) VALUES (?, ?, ?)", tokenHash, host, new Date().toISOString());
+    // Pinned at the first answer that is the kit's (ok), so a typo in
+    // exportUrl doesn't pin it: read and written without an await between
+    let pinnedNow = !!pinned;
+    const pin = () => {
+      const p = [...this.sql.exec("SELECT host FROM app_do_import_token WHERE token_hash = ?", tokenHash)][0] as { host: string } | undefined;
+      if (p && p.host !== host) throw new ImportError(`The token in ${tokenName} was sent to ${p.host} first, and goes there only. For another worker make a new token (the kit's step 1) and set it there and here.`);
+      if (!p) this.sql.exec("INSERT INTO app_do_import_token (token_hash, host, created_at) VALUES (?, ?, ?)", tokenHash, host, new Date().toISOString());
+      pinnedNow = true;
+    };
     const tier = await this.tier();
     const incarnation = a.created_at;
     const row = (ref: SourceRef) =>
@@ -5616,7 +5624,11 @@ export class CompanyApps {
         newRun: () => crypto.randomUUID().replace(/-/g, "").slice(0, 16),
         port: {
           objectMax: APP_OBJECT_LIMITS[tier].soft,
-          remote: (body) => exportRequest(base.base, token, { binding, ...body }),
+          remote: async (body) => {
+            const j = await exportRequest(base.base, token, { binding, ...body });
+            if (!pinnedNow && j && j.ok === true) pin();
+            return j;
+          },
           local: async (target, body) => {
             if (!validObjectName(target)) return { error: `${JSON.stringify(target).slice(0, 80)} can't be an object's name here.` };
             const spec = await this.specFor(a, env, v, cls, target);

@@ -133,6 +133,11 @@ export class Room extends DurableObject {
     const sql = this.ctx.storage.sql;
     // Data of the app's own (a write the import didn't make)
     if (new URL(request.url).searchParams.get("put")) await this.ctx.storage.put("own", 1);
+    // Schema the app makes in a request (not data)
+    if (new URL(request.url).searchParams.get("ddl")) {
+      sql.exec("CREATE TABLE IF NOT EXISTS made_by_request (x)");
+      sql.exec("CREATE INDEX IF NOT EXISTS made_by_request_x ON made_by_request (x)");
+    }
     const names = sql.exec("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_openpolsia_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.type + ":" + r.name);
     const has = (t) => names.includes("table:" + t);
     const msgs = has("msgs") ? sql.exec("SELECT id, body, hex(data) AS data FROM msgs ORDER BY id").toArray().map((r) => [r.id, r.body.slice(0, 7), r.data]) : [];
@@ -871,6 +876,110 @@ await test("review 9: exportUrl never the platform's hosts, an app's host or a c
     assert.deepEqual(got.kinds.u16, [false, false, "Uint16Array"]);
   } finally {
     e.restore();
+    t.cleanup();
+  }
+});
+
+// ---------- The second review (PR #362, measured on workerd) ----------
+
+await test("review2 1: the fake counts schema rows in rowsWritten as workerd does (CREATE TABLE 3, AUTOINCREMENT 4, VIEW 2, TRIGGER 1, INDEX 1 + its rows), never in total_changes(); honest CREATEs still import", async () => {
+  const st = fakeStorage();
+  const w = (q: string) => st.sql.exec(q).rowsWritten;
+  const tc = () => st.sql.exec("SELECT total_changes() AS n").toArray()[0].n;
+  assert.equal(w("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT UNIQUE)"), 3);
+  assert.equal(w("CREATE TABLE s (id INTEGER PRIMARY KEY AUTOINCREMENT, v)"), 4);
+  assert.equal(w("CREATE TABLE IF NOT EXISTS t (x)"), 0);
+  for (let i = 0; i < 5; i++) st.sql.exec("INSERT INTO t (a) VALUES (?)", `r${i}`);
+  const before = tc();
+  assert.equal(w("CREATE INDEX t_a ON t (a)"), 6);
+  assert.equal(w("CREATE VIEW v AS SELECT * FROM t"), 2);
+  assert.equal(w("CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END"), 1);
+  assert.equal(tc(), before, "total_changes() doesn't move for schema");
+  // The import with them (the first import test covers rows, index, trigger, AUTOINCREMENT)
+  const t = await deployed();
+  const old = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(old.rooms.byName("lobby").storage);
+    const out: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.equal(out.imported, 1, JSON.stringify(out));
+  } finally {
+    old.restore();
+    t.cleanup();
+  }
+});
+
+await test("review2 2: rows a script (runAppScript) changed after an import mark the object written: a new import asks for replace instead of wiping them", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    fillLobby(w.rooms.byName("quiet").storage);
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["lobby", "quiet"] })) as any).imported, 2);
+    // A read-only script changes nothing: no mark
+    t.c.write("apps/rooms/scripts/look.sql", "SELECT COUNT(*) AS n FROM msgs;");
+    assert.equal(((await t.c.apps.runScript({ app: "rooms", script: "scripts/look.sql", env: "preview", className: "Room", objectName: "quiet" }, "test", "acme")) as any).ok, true);
+    t.c.write("apps/rooms/scripts/fix.sql", "INSERT INTO msgs (body) VALUES ('fixed by a script');");
+    const run: any = await t.c.apps.runScript({ app: "rooms", script: "scripts/fix.sql", env: "preview", className: "Room", objectName: "lobby" }, "test", "acme");
+    assert.equal(run.ok, true, JSON.stringify(run));
+    const again: any = await t.c.apps.importAppData({ ...base, objects: ["lobby", "quiet"] });
+    assert.deepEqual(again.objects.map((o: any) => o.object), ["quiet"], JSON.stringify(again));
+    assert.match(again.failed[0].error, /the app wrote to the object here since its last import: replace: true/);
+    assert.deepEqual(again.wiped, ["quiet"], "only the object the script left alone (its data was the last import's)");
+    const rows: any = await t.c.apps.queryDb({ name: "rooms", env: "preview", sql: "SELECT body FROM msgs WHERE body = 'fixed by a script'", className: "Room", objectName: "lobby" });
+    assert.equal(rows.rows.length, 1, "the script's row is kept");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review2 3: a token is pinned only by the kit's own answer: a typo in exportUrl (404 there) doesn't pin it, the right address works after it", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const kitFetch = globalThis.fetch;
+  // The typo's host answers 404 (no kit there)
+  globalThis.fetch = (async (input: any, init?: any) => (new URL(new Request(input, init).url).hostname === "old.exmaple.workers.dev" ? new Response("Not found", { status: 404 }) : kitFetch(input, init))) as typeof fetch;
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    w.rooms.byName("lobby").storage.kv.set("k", 1);
+    const typo: any = await t.c.apps.importAppData({ ...base, exportUrl: "https://old.exmaple.workers.dev", objects: ["lobby"] });
+    assert.match(typo.error, /answered 404/);
+    const right: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.equal(right.imported, 1, JSON.stringify(right));
+    // Now pinned to the right one
+    assert.match(((await t.c.apps.importAppData({ ...base, exportUrl: "https://old.exmaple.workers.dev", objects: ["lobby"] })) as any).error, /was sent to old\.example\.workers\.dev first/);
+  } finally {
+    globalThis.fetch = kitFetch;
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review2 4: schema the app makes (its constructor after the import's restart, CREATE ... IF NOT EXISTS in a request) isn't a write: the final delta copies the object again without replace", async () => {
+  const t = await deployed();
+  const w = oldWorker({ freeze: "1" });
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const lobby = w.rooms.byName("lobby").storage;
+    fillLobby(lobby);
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["lobby"] })) as any).imported, 1);
+    // The restarted object's constructor makes made_by_constructor again (begin dropped it); a request makes a table and an index
+    const got = await t.room("name=lobby&ddl=1");
+    assert.ok(got.names.includes("table:made_by_constructor") && got.names.includes("table:made_by_request"), got.names.join(","));
+    await t.room("name=lobby");
+    lobby.sql.exec("UPDATE msgs SET body = 'edited' WHERE id = 1");
+    const delta: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"], onlyChanged: true });
+    assert.equal(delta.imported, 1, JSON.stringify(delta));
+    assert.deepEqual(delta.wiped, ["lobby"], "its data was the last import's, replaced");
+    // A row the app changes still counts
+    await t.room("name=lobby&insert=1");
+    lobby.sql.exec("UPDATE msgs SET body = 'edited again' WHERE id = 1");
+    const after: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"], onlyChanged: true });
+    assert.match(after.failed?.[0]?.error || "", /the app wrote to the object here/, JSON.stringify(after));
+  } finally {
+    w.restore();
     t.cleanup();
   }
 });

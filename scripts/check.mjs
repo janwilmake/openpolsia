@@ -18,6 +18,7 @@ const TESTS = {
   "app-auth": ["app-auth-test"], // Sign in with Google for apps: the broker, Google mocked, the token at the gateway, the helper end to end, email links
   "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
   "app-wrangler": ["app-wrangler-test", "app-bindings-test", "do-import-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers; do-import-test: the move kit on the old worker, Durable Object data and secrets moved here
+  "do-import-workerd": ["do-import-workerd-test"], // the import's schema checks and MOVE_IMPORT_OP's phases in workerd itself (Miniflare, headless)
   "do-import": ["do-import-test"], // the move kit (move-kit.ts) run as the old worker; importAppData from "durable-object" (do-import.ts): names, ids, pages, the delta, the checks, the token, the freeze, the secrets' handoff, Cloudflare's listing
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
@@ -80,8 +81,8 @@ if (!TESTS[name]) {
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-// Inside node_modules, so the bundle finds its packages (stripe stays
-// external: Node loads it as it is)
+// Inside node_modules, so the bundle finds its packages (stripe and
+// miniflare stay external: Node loads them as they are)
 mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
 const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
 let failed = false;
@@ -95,7 +96,7 @@ try {
       platform: "node",
       outfile: out,
       logLevel: "error",
-      external: ["stripe"],
+      external: ["stripe", "miniflare"],
       // The worker imports the public pages and the skills as text
       // (src/html.d.ts, src/md.d.ts), the PNG logo as bytes (src/png.d.ts)
       loader: { ".html": "text", ".md": "text", ".png": "binary" },

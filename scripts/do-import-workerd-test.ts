@@ -1,0 +1,133 @@
+// The import's schema checks in workerd itself (Miniflare, from wrangler's
+// node_modules; headless, no network): the wrapper's SQL helpers and move
+// ops (app-runtime.ts MOVE_OPS_SOURCE) in a real SQLite-backed Durable
+// Object. Honest tables, indexes over rows, views, triggers and
+// AUTOINCREMENT go through MOVE_IMPORT_OP's phases (workerd counts their
+// schema rows in rowsWritten, which must not refuse them); a CREATE that
+// writes rows, makes more than itself or makes a table from a query is
+// refused and rolled back (__createOne).
+// Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
+import assert from "node:assert/strict";
+import { Miniflare } from "miniflare";
+import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP } from "../src/capabilities/hosting/app-runtime";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+const script = `import { DurableObject } from "cloudflare:workers";
+function json(data, status) { return new Response(JSON.stringify(data), { status: status || 200, headers: { "content-type": "application/json" } }); }
+${MOVE_OPS_SOURCE}
+export class D extends DurableObject {
+  async fetch(request) {
+    const { kind, args } = await request.json();
+    const sql = this.ctx.storage.sql;
+    if (kind === "op") return __moveOp(this.ctx, args.op, new Request("https://x/", { method: "POST", body: JSON.stringify(args.body) }));
+    if (kind === "createOne") {
+      try {
+        this.ctx.storage.transactionSync(() => __createOne(sql, args[0], args[1], args[2]));
+        return json({ ok: true });
+      } catch (e) {
+        return json({ ok: false, error: String(e && e.message) });
+      }
+    }
+    const c = sql.exec(args.q);
+    const rows = c.toArray();
+    return json({ rows, rowsWritten: c.rowsWritten });
+  }
+}
+export default { async fetch(request, env) { return env.D.get(env.D.idFromName(new URL(request.url).pathname.slice(1))).fetch(request); } };`;
+
+const mf = new Miniflare({
+  workers: [
+    {
+      config: {
+        name: "w",
+        compatibilityDate: "2025-04-01",
+        manifest: { mainModule: "index.js", modules: { "index.js": { type: "esm", contents: script } } },
+        env: { D: { type: "durable-object", worker: "w", exportName: "D" } },
+        exports: { D: { type: "durable-object", storage: "sqlite" } }
+      }
+    }
+  ]
+} as any);
+const call = async (object: string, kind: string, args: unknown) => (await (await mf.dispatchFetch(`http://x/${object}`, { method: "POST", body: JSON.stringify({ kind, args }) })).json()) as any;
+const op = (object: string, body: unknown) => call(object, "op", { op: MOVE_IMPORT_OP, body });
+const sql = (object: string, q: string) => call(object, "sql", { q });
+
+try {
+  await test("workerd counts schema rows in rowsWritten, total_changes() stays (why __createOne reads only total_changes)", async () => {
+    const t = await sql("measure", "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)");
+    assert.ok(t.rowsWritten > 0, `CREATE TABLE: ${t.rowsWritten}`);
+    assert.equal((await sql("measure", "SELECT total_changes() AS n")).rows[0].n, 0);
+  });
+
+  await test("an honest import goes through every phase: AUTOINCREMENT, UNIQUE, WITHOUT ROWID with a foreign key, 1000 rows, an index over them, a view, triggers with CASE, sqlite_sequence", async () => {
+    assert.deepEqual(await op("honest", { phase: "begin", guard: true, run: "r1" }), { ok: true, had: false });
+    const tables = [
+      { name: "msgs", sql: "CREATE TABLE msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, email TEXT UNIQUE)" },
+      { name: "reads", sql: "CREATE TABLE reads (user TEXT, msg INTEGER REFERENCES msgs (id), PRIMARY KEY (user, msg)) WITHOUT ROWID" },
+      { name: "log", sql: "CREATE TABLE log (n INTEGER, at TEXT DEFAULT (datetime('now')))" }
+    ];
+    const t = await op("honest", { phase: "tables", tables });
+    assert.equal(t.ok, true, JSON.stringify(t));
+    const rows = Array.from({ length: 1000 }, (_, i) => [i + 1, `hello ${i + 1}`, `u${i + 1}@example.com`]);
+    const r = await op("honest", { phase: "rows", rows: [{ table: "msgs", cols: ["body", "email"], rowid: true, rows }, { table: "reads", cols: ["user", "msg"], rowid: false, rows: [["ann", 1]] }] });
+    assert.deepEqual(r, { ok: true, rows: 1001 });
+    const f = await op("honest", {
+      phase: "finish",
+      others: [
+        { type: "index", name: "msgs_body", sql: "CREATE INDEX msgs_body ON msgs (body)" },
+        { type: "index", name: "msgs_lower", sql: "CREATE INDEX msgs_lower ON msgs (lower(body))" },
+        { type: "view", name: "recent", sql: "CREATE VIEW recent AS SELECT * FROM msgs ORDER BY id DESC LIMIT 10" },
+        { type: "trigger", name: "msgs_log", sql: "CREATE TRIGGER msgs_log AFTER INSERT ON msgs WHEN CASE WHEN new.id > 0 THEN 1 END BEGIN INSERT INTO log (n) VALUES (CASE WHEN new.id > 1 THEN new.id ELSE 0 END); END" }
+      ],
+      seq: [{ name: "msgs", seq: 1000 }]
+    });
+    assert.equal(f.ok, true, JSON.stringify(f));
+    assert.equal(f.tables.msgs.rows, 1000);
+    const next = await sql("honest", "INSERT INTO msgs (body) VALUES ('new') RETURNING id");
+    assert.equal(next.rows[0].id, 1001, "AUTOINCREMENT goes on");
+    assert.equal((await sql("honest", "SELECT COUNT(*) AS n FROM log")).rows[0].n, 1, "the trigger fires for new rows only");
+  });
+
+  await test("refused and rolled back: a table from a query, a CREATE with an INSERT or UPDATE after it, two tables at once, another name, a trigger or index with a tail", async () => {
+    await sql("bad", "CREATE TABLE t1 (x)");
+    await sql("bad", "INSERT INTO t1 VALUES (1)");
+    const cases: [string[], RegExp][] = [
+      [["CREATE TABLE big AS SELECT 1 AS b", "table", "big"], /made with rows/],
+      [["CREATE TABLE big AS WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<100) SELECT randomblob(100) AS b FROM c", "table", "big"], /made with rows/],
+      [["CREATE TABLE a (x); INSERT INTO a VALUES (1)", "table", "a"], /writes rows/],
+      [["CREATE TABLE b (x); CREATE TABLE c (x)", "table", "b"], /isn't one CREATE TABLE statement that makes just itself/],
+      [["CREATE TABLE d (x)", "table", "e"], /isn't one CREATE TABLE statement that makes just itself/],
+      [["CREATE TRIGGER tg AFTER INSERT ON t1 BEGIN SELECT 1; END; INSERT INTO t1 VALUES (2)", "trigger", "tg"], /writes rows/],
+      [["CREATE INDEX i1 ON t1 (x); UPDATE t1 SET x = 2", "index", "i1"], /writes rows/]
+    ];
+    for (const [args, why] of cases) {
+      const r = await call("bad", "createOne", args);
+      assert.equal(r.ok, false, args[0]);
+      assert.match(r.error, why, args[0]);
+    }
+    const names = (await sql("bad", "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name")).rows.map((r: any) => r.name);
+    assert.deepEqual(names, ["t1"], "every refused statement rolled back");
+    assert.deepEqual((await sql("bad", "SELECT x FROM t1")).rows, [{ x: 1 }]);
+    // The honest ones of the same kinds pass
+    for (const args of [["CREATE TABLE ok1 (x INTEGER, y GENERATED ALWAYS AS (x * 2))", "table", "ok1"], ["CREATE INDEX ok2 ON t1 (x)", "index", "ok2"], ["CREATE VIEW ok3 AS SELECT x FROM t1", "view", "ok3"], ["CREATE TRIGGER ok4 AFTER INSERT ON t1 BEGIN SELECT 1; END", "trigger", "ok4"]]) {
+      const r = await call("bad", "createOne", args);
+      assert.equal(r.ok, true, `${args[0]}: ${r.error}`);
+    }
+  });
+} finally {
+  await mf.dispose();
+}
+console.log(`\n${passed} passed, ${failed} failed`);

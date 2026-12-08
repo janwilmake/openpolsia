@@ -28,11 +28,15 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r16";
+export const RUNTIME_VERSION = "r17";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
 export const DB_BYTES_HEADER = "x-openpolsia-db-bytes";
+/** An imported object's mark (do-import.ts): the import's run, and whether
+ *  the app (its requests or a script) changed rows since (then a new import
+ *  asks for replace). */
+export const IMPORT_MARK_TABLE = "_openpolsia_import";
 /** Response header of an object's answer: what it used since its last
  *  answer, "rowsRead,rowsWritten,wsMessages,wsMs" (usage.ts). Set by the
  *  wrapper only; never reaches a visitor. */
@@ -449,6 +453,9 @@ function __lastRows(cur, out) {
   } catch (e) {}
   if (rows.length) out.rows = rows;
 }
+function __markScriptWrite(sql) {
+  try { if (__exists(sql, "${IMPORT_MARK_TABLE}")) sql.exec("UPDATE ${IMPORT_MARK_TABLE} SET dirty = 1 WHERE id = 1"); } catch (e) {}
+}
 async function __scriptOp(ctx, env, op, request) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
@@ -497,6 +504,9 @@ async function __scriptOp(ctx, env, op, request) {
       });
       out.ok = true;
     } else throw new Error("Unknown script kind.");
+    // An imported object changed by a script or a restore: a new import
+    // asks for replace (do-import.ts)
+    if (op === "${RESTORE_OP}" || out.rowsChanged !== 0) __markScriptWrite(sql);
   } catch (e) {
     out.ok = false;
     out.rowsChanged = 0;
@@ -521,9 +531,6 @@ async function __scriptOp(ctx, env, op, request) {
 export const MOVE_EXPORT_OP = "export";
 export const MOVE_IMPORT_OP = "import";
 export const MOVE_COUNTS_OP = "counts";
-/** An imported object's mark (do-import.ts): the import's run, and whether
- *  the app wrote to it since (then a new import asks for replace). */
-export const IMPORT_MARK_TABLE = "_openpolsia_import";
 
 /**
  * A move's copy of one object (class App or any other Durable Object class,
@@ -606,20 +613,23 @@ function __decVal(v) {
 }
 /** One CREATE statement of an import (its source may be another party's
  *  worker, do-import.ts): it has to make exactly one schema object, of its
- *  type (and name, when given), and write no rows. Else it throws, and the
- *  phase's transaction is rolled back. */
+ *  type (and name, when given), change no rows (total_changes(): an INSERT
+ *  or UPDATE after it), and a table has to be empty (a table made from a
+ *  query). Not the cursor's rowsWritten: workerd counts the schema's own
+ *  rows there (CREATE TABLE 3, an index one per row). Else it throws, and
+ *  the phase's transaction is rolled back. */
 function __createOne(sql, stmt, type, name) {
   const key = (o) => o.type + ":" + o.name;
   const before = new Set(__userObjects(sql).map(key));
   const tc = __changes(sql);
   const cur = sql.exec(String(stmt));
-  let written = 0;
-  try { cur.toArray(); written = Number(cur.rowsWritten) || 0; } catch (e) {}
+  try { cur.toArray(); } catch (e) {}
   const after = __changes(sql);
   const made = __userObjects(sql).filter((o) => !before.has(key(o)));
   const what = "the " + type + " " + JSON.stringify(String(name || "")).slice(0, 60);
-  if (written > 0 || (tc !== null && after !== null && after !== tc)) throw new Error("NO_MOVE: " + what + " writes rows: only CREATE statements are copied.");
+  if (tc !== null && after !== null && after !== tc) throw new Error("NO_MOVE: " + what + " writes rows: only CREATE statements are copied.");
   if (made.length !== 1 || made[0].type !== type || (typeof name === "string" && made[0].name !== name)) throw new Error("NO_MOVE: " + what + " isn't one CREATE " + type.toUpperCase() + " statement that makes just itself.");
+  if (type === "table" && sql.exec("SELECT 1 FROM " + __q(made[0].name) + " LIMIT 1").toArray().length) throw new Error("NO_MOVE: " + what + " is made with rows (from a query): only empty tables are made, the rows come apart.");
 }
 /** Typed arrays a tagged value may name ($t) */
 const __TYPED = new Set(["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"]);
@@ -816,6 +826,9 @@ async function __moveOp(ctx, op, request) {
   }
 }
 `;
+/** The SQL helpers and the move's ops as an object runs them
+ *  (scripts/do-import-workerd-test.ts runs them in workerd itself). */
+export const MOVE_OPS_SOURCE = `${SCRIPT_OPS_JS}\n${MOVE_OPS_JS}`;
 
 /** The header with which an AppHost tells its facet which object it is (its
  *  name; the class is known): for alarms, set before the name is known,
@@ -890,7 +903,6 @@ function __writeRate(owner) {
  *  report, reported now (from requests, calls, alarms and sockets alike). */
 function __wrote(owner, n) {
   if (!owner || !(n > 0)) return;
-  __markWritten(owner);
   __usage.written += n;
   owner.wn = (owner.wn || 0) + n;
   if (__usage.written >= ${ROWS_REPORT_AT}) __reportWs(owner, true);
@@ -899,7 +911,7 @@ function __wrote(owner, n) {
  *  (${IMPORT_MARK_TABLE}.dirty), so a later import doesn't replace those
  *  writes unless asked to. One lookup per instance, one write per import. */
 function __markWritten(owner) {
-  if (owner.importMark === false) return;
+  if (!owner || owner.ctor || owner.importMark === false) return;
   try {
     const sql = owner.ctx && owner.ctx.storage && owner.ctx.storage.sql;
     if (!sql) { owner.importMark = false; return; }
@@ -1190,6 +1202,17 @@ function __rawExec(sql, q, ...b) {
   const own = __origOf.get(sql);
   return ((own && own.exec) || __orig.exec || sql.exec).call(sql, q, ...b);
 }
+function __rawChanges(sql) {
+  try { return Number(__rawExec(sql, "SELECT total_changes() AS n").toArray()[0].n); } catch (e) { return null; }
+}
+/** A statement that changes rows (INSERT, REPLACE, UPDATE, DELETE), not schema */
+function __rowWrites(q) {
+  for (const st of __statements(q)) {
+    const s = String(st || "").replace(/^(\\s|--[^\\n]*(\\n|$)|\\/\\*[\\s\\S]*?\\*\\/)+/, "");
+    if (/^(INSERT|REPLACE|UPDATE|DELETE)\\b/i.test(s) || (/^WITH\\b/i.test(s) && /\\b(INSERT|REPLACE|UPDATE|DELETE)\\b/i.test(s))) return true;
+  }
+  return false;
+}
 function __hasObject(sql, name) {
   try { return __rawExec(sql, "SELECT 1 FROM sqlite_master WHERE name = ?", name).toArray().length > 0; } catch (e) { return false; }
 }
@@ -1236,12 +1259,21 @@ function __patchStorage(ctx, env, self) {
         __guard(owner, kind);
         if (kind) __writeRate(owner);
       }
+      // An imported object not yet written to: only a statement that changes
+      // rows marks it (total_changes; never a CREATE or DROP, whose schema
+      // rows workerd counts in rowsWritten, nor the constructor)
+      const track = !!(owner && kind && !owner.ctor && owner.importMark !== false);
+      const tc0 = track ? __rawChanges(this) : null;
       const cur = orig.call(this, q, ...b);
       if (!owner) return cur;
       __trackCursor(cur);
       let w = 0;
       try { w = Number(cur && cur.rowsWritten) || 0; } catch (e) {}
       if (w > 0) { __wBase.set(cur, w); __wrote(owner, w); }
+      if (track) {
+        const tc1 = __rawChanges(this);
+        if ((tc0 !== null && tc1 !== null && tc1 !== tc0) || (w > 0 && __rowWrites(q))) __markWritten(owner);
+      }
       return cur;
     });
   }
@@ -1249,12 +1281,14 @@ function __patchStorage(ctx, env, self) {
     const owner = __owners.get(this);
     try { __guard(owner, "grow"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
     __wrote(owner, __kvRows(a));
+    __markWritten(owner);
     return orig.apply(this, a);
   });
   __replace(s, "delete", (orig) => function (...a) {
     const owner = __owners.get(this);
     try { __guard(owner, "shrink"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
     __wrote(owner, __kvRows(a));
+    __markWritten(owner);
     return orig.apply(this, a);
   });
   __replace(s, "transaction", (orig) => function (fn, ...rest) {
@@ -1295,10 +1329,13 @@ function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
   return class extends Base {
     constructor(ctx, env) {
-      const self = { cls, name: null, pending: null, env, mode: "", ctx };
+      // ctor: what the class's constructor writes isn't the app's write to
+      // an imported object (it runs again after every import)
+      const self = { cls, name: null, pending: null, env, mode: "", ctx, ctor: true };
       __patchStorage(ctx, env, self);
       __ws.self = self;
       super(ctx, __envForObject(env));
+      self.ctor = false;
       this.__openpolsia = self;
     }
     __openpolsiaIdentify(name) {

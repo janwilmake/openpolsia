@@ -44,8 +44,34 @@ export function rpcArgument<T>(value: T): T {
   return value;
 }
 
+/** What workerd counts in rowsWritten for schema changes (measured with
+ *  wrangler dev): CREATE TABLE 3 (and 1 for sqlite_sequence with
+ *  AUTOINCREMENT), VIEW 2, TRIGGER 1, INDEX 1 and one per row of its table,
+ *  a DROP 1 per object; total_changes() moves for none of them. */
+function schemaRows(db: DatabaseSync, run: () => void): number {
+  const list = () => db.prepare("SELECT type, name, tbl_name FROM sqlite_master").all() as { type: string; name: string; tbl_name: string }[];
+  const before = list();
+  const had = new Set(before.map((o) => `${o.type}:${o.name}`));
+  run();
+  const after = list();
+  const now = new Set(after.map((o) => `${o.type}:${o.name}`));
+  let n = 0;
+  for (const o of after) {
+    if (had.has(`${o.type}:${o.name}`)) continue;
+    if (o.name === "sqlite_sequence") n += 1;
+    else if (o.name.startsWith("sqlite_autoindex_")) continue;
+    else if (o.type === "table") n += 3;
+    else if (o.type === "view") n += 2;
+    else if (o.type === "trigger") n += 1;
+    else if (o.type === "index") n += 1 + Number((db.prepare(`SELECT COUNT(*) AS n FROM "${o.tbl_name.replace(/"/g, '""')}"`).get() as any).n);
+  }
+  for (const o of before) if (!now.has(`${o.type}:${o.name}`) && !o.name.startsWith("sqlite_")) n += 1;
+  return n;
+}
+
 /** The DO's sql.exec on Node's SQLite: rows (iterable, toArray), several
- *  statements at once without arguments, columnNames and rowsWritten. */
+ *  statements at once without arguments, columnNames and rowsWritten (also
+ *  for schema changes, as workerd counts them: schemaRows). */
 export function sqlShim(db: DatabaseSync) {
   return {
     exec(q: string, ...given: any[]) {
@@ -55,8 +81,8 @@ export function sqlShim(db: DatabaseSync) {
       const many = !args.length && trimmed.replace(/;\s*$/, "").includes(";");
       if (many) {
         const before = Number((db.prepare("SELECT total_changes() AS n").get() as any).n);
-        db.exec(q);
-        const written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before;
+        const schema = schemaRows(db, () => db.exec(q));
+        const written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before + schema;
         return Object.assign([], { toArray: () => [], columnNames: [], rowsWritten: written, rowsRead: 0 });
       }
       const st = db.prepare(q);
@@ -71,8 +97,9 @@ export function sqlShim(db: DatabaseSync) {
         // total_changes, not changes: SQLite's changes() keeps the last
         // INSERT's count through a later CREATE ... IF NOT EXISTS
         const before = Number((db.prepare("SELECT total_changes() AS n").get() as any).n);
-        st.run(...args);
-        written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before;
+        const ddl = /^\s*(CREATE|DROP|ALTER)\b/i.test(q);
+        const schema = ddl ? schemaRows(db, () => st.run(...args)) : (st.run(...args), 0);
+        written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before + schema;
       }
       const columnNames = reader ? st.columns().map((c: any) => c.name) : [];
       return Object.assign(rows, { toArray: () => rows, columnNames, rowsWritten: written, rowsRead: rows.length });
