@@ -12,10 +12,28 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dryRun, firstName, handleNoticesAdmin, markdownToMail, noticeHash, noticeRecipients, renderNotice, saveNotice, sendNotice, stopReason, type Recipient } from "../src/platform/notices";
-import { acceptTerms, pendingTerms, publishVersion, recordAccepted, recordNotified, termsReport, versionInForce } from "../src/platform/terms-versions";
+import {
+  acceptTerms,
+  legalPageAt,
+  liveTermsHashes,
+  pendingTerms,
+  publishVersion,
+  recordAccepted,
+  recordNotified,
+  renderLegalPage,
+  SCHEDULED_VERSIONS,
+  termsReport,
+  versionInForce,
+  versionPage
+} from "../src/platform/terms-versions";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
 import { addressHash } from "../src/capabilities/email/outreach";
-import { BRANDS } from "../src/platform/brand";
+import { BRANDS, brandText } from "../src/platform/brand";
+import { sha256Hex } from "../src/platform/encode";
+import { EARLY_BUILDER_MONTHS, FREE_ALLOWANCE_USD } from "../src/platform/pricing";
+import { bracketMonths, monthName } from "../src/capabilities/payments/fee-tiers";
+import { renewalPriceCents } from "../src/capabilities/domains/domain-sales";
+import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_BALANCE } from "../src/capabilities/ads/ads-const";
 import { movedPageHTML, termsLine } from "../src/platform/pages/moved";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -164,18 +182,123 @@ await test("template errors: an unknown placeholder or flag, a block that doesn'
   assert.match(markdownToMail("[see https://a.example](https://b.example)").html, /<a href="https:\/\/b\.example">see https:\/\/a\.example<\/a>/, "no link inside a link");
 });
 
-await test("the draft in research/notice-mailer.md renders for every variant; its open dates are reported as unfilled", () => {
-  const doc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
-  const draft = doc.slice(doc.indexOf("## Draft: the combined notice"));
-  const subject = draft.match(/Subject: `([^`]+)`/)![1];
-  const body = draft.match(/```\n([\s\S]*?)\n```/)![1];
-  for (const r of [rec(), rec({ plan: "paid_many", planCompanies: 3, brand: BRANDS.openpolsia }), rec({ plan: "free", planCompanies: 0 })]) {
-    const out = renderNotice({ subject, body }, r);
-    assert.ok(!("error" in out), "error" in out ? out.error : "");
-    if ("error" in out) continue;
-    assert.ok(out.unfilled.includes("[new terms link]"));
-    assert.doesNotMatch(out.text, /\{\{|\}\}/);
+// The approved notice (research/notice-mailer.md), as stored for terms-2027-02
+const approvedDoc = readFileSync(join(ROOT, "research/notice-mailer.md"), "utf8");
+const approvedSection = approvedDoc.slice(approvedDoc.indexOf("## The notice: terms-2027-02 (approved by Jan 8 Dec 2026)"));
+const APPROVED = { subject: approvedSection.match(/Subject: `([^`]+)`/)![1], body: approvedSection.match(/```\n([\s\S]*?)\n```/)![1] };
+
+await test("the approved notice: Jan's text word for word per variant; the credit only for a paid period, the plan line also for an unpaid one; the brand's terms link; nothing unfilled", () => {
+  assert.ok(approvedSection.length > 100, "the section is in the doc");
+  const paid = renderNotice(APPROVED, rec({ plan: "paid_one", planCompanies: 1, planUnitCents: 5000 }));
+  assert.ok(!("error" in paid), "error" in paid ? paid.error : "");
+  if ("error" in paid) return;
+  assert.equal(paid.subject, "Firmkit: your companies are now free");
+  assert.equal(
+    paid.text,
+    `Hi Ann,
+
+Your companies on Firmkit are now free, as many as you like.
+
+From 1 February 2027:
+- What your companies use (hosting, AI, calls, domains) is paid from your wallet at our cost + 10%. The first $2 a month is free.
+- Our fee on your sales is 10% of each payment, at least €0.30, Stripe's fees included.
+- Your AI can run ads for you: the network's price + 10%, and every campaign waits for your OK.
+- Wilmake B.V. runs Firmkit, instead of W (the sole proprietorship). Nothing else changes for you.
+
+Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that, and we add $100 to your wallet as thanks.
+
+The new terms: https://firmkit.cc/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using Firmkit after that date means you accept them.
+
+Questions? Just reply.
+
+Jan
+Firmkit
+
+This email is about your contract, so it also goes to you if you turned off our reminders.
+`
+  );
+  assert.deepEqual(paid.unfilled, []);
+  assert.match(paid.html, /<p>From 1 February 2027:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
+  assert.match(paid.html, /<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01">https:\/\/firmkit\.cc\/terms\/2027-02-01<\/a>\. Don&#39;t agree|<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01">https:\/\/firmkit\.cc\/terms\/2027-02-01<\/a>\. Don't agree/);
+  const many = renderNotice(APPROVED, rec({ plan: "paid_many", planCompanies: 3, planUnitCents: 2000, brand: BRANDS.openpolsia }));
+  assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
+  if (!("error" in many)) {
+    assert.match(many.text, /and we add \$120 to your wallet as thanks\./, "2 months of 3 × $20");
+    assert.match(many.text, /The new terms: https:\/\/openpolsia\.com\/terms\/2027-02-01\./);
+    assert.match(many.subject, /^OpenPolsia: /);
   }
+  const unpaid = renderNotice(APPROVED, rec({ plan: "unpaid", planCompanies: 1 }));
+  assert.ok(!("error" in unpaid) && unpaid.variant === "firmkit/unpaid");
+  if (!("error" in unpaid)) {
+    assert.match(unpaid.text, /for you\.\n\nYour Company plan stops at the end of the period that runs on 1 February 2027\. Nothing more is charged after that\.\n\nThe new terms/);
+    assert.doesNotMatch(unpaid.text, /thanks|to your wallet as/);
+  }
+  const free = renderNotice(APPROVED, rec({ plan: "free", planCompanies: 0 }));
+  assert.ok(!("error" in free) && free.variant === "firmkit/free");
+  if (!("error" in free)) {
+    assert.match(free.text, /Nothing else changes for you\.\n\nThe new terms/);
+    assert.doesNotMatch(free.text, /Company plan|thanks/);
+  }
+  for (const out of [paid, many, unpaid, free]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
+});
+
+await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /privacy/2027-02-01, served as /terms and /privacy from 1 Feb 2027 with the published hash; the text agrees with the notice and the code", async () => {
+  const at = Date.parse("2027-02-01T00:00:00Z");
+  assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [["2027-02-01", "2027-02-01T00:00:00Z"]]);
+  const t = versionPage("/terms/2027-02-01");
+  const p = versionPage("/privacy/2027-02-01");
+  assert.ok(t && t.page === "terms" && p && p.page === "privacy");
+  assert.equal(versionPage("/terms/2026-12-08"), null, "only versions written ahead");
+  assert.equal(versionPage("/terms/2027-02-01/x"), null);
+  assert.equal(versionPage("/terms"), null);
+  assert.equal(legalPageAt("terms", at - 1), readFileSync(join(ROOT, "public/terms.html"), "utf8"), "the current page until the date");
+  assert.equal(legalPageAt("terms", at), t!.html);
+  assert.equal(legalPageAt("privacy", at), p!.html);
+  // The hash published now (the page as /terms/2027-02-01 renders it) is the live hash from the date
+  const terms = await renderLegalPage("terms", t!.html, env);
+  const privacy = await renderLegalPage("privacy", p!.html, env);
+  const live = await liveTermsHashes(env, at);
+  assert.equal(live.terms, await sha256Hex(terms));
+  assert.equal(live.privacy, await sha256Hex(privacy));
+  for (const page of [terms, privacy]) {
+    assert.doesNotMatch(page, /\{\{|<!--\/?if:/, "every marker filled, no blocks left");
+    assert.doesNotMatch(page, /made and run by W\b|W is the controller/);
+    assert.match(page, new RegExp(`Wilmake B\\.V\\., a private limited company in the Netherlands\\s+\\(${ADS_SELLER.address.split(",")[0]}, 1015 BJ Amsterdam; KvK ${ADS_SELLER.kvk}\\)`));
+    assert.match(page, /in force from 1 February 2027/);
+    // Both brands, each in its own name: the intro keeps both names
+    const firm = brandText(page, BRANDS.firmkit);
+    assert.match(firm, /&#79;penPolsia and Firmkit are made and run by Wilmake B\.V\./);
+    assert.doesNotMatch(firm, /Firmkit and Firmkit|openpolsia\.(com|app)\b/);
+  }
+  const flat = terms.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  // The notice's promises, one by one
+  assert.match(flat, /Companies are free, as many as you like\. What they use \(hosting, AI, email from apps, calls, phone numbers, domains\) is charged at our providers' prices plus 10%/);
+  assert.match(flat, new RegExp(`gets US\\$${FREE_ALLOWANCE_USD} of usage free each month`), "the first $2 a month");
+  assert.equal(FREE_ALLOWANCE_USD, 2, "the notice says $2");
+  assert.match(flat, /Our fee is 10% of each payment a company takes, at least €0\.30 .* for payments made from 1 February 2027, 00:00 UTC\. We pay Stripe's own processing fees out of it/);
+  // The last bracket month as the code counts it from FEE_FLAT_FROM = the date
+  const b = bracketMonths({ FEE_TIERS_FROM: "2026-12" } as any, at / 1000);
+  assert.equal(b?.until, "2027-03");
+  assert.match(flat, new RegExp(`up to the end of ${monthName(b!.until!)}, no calendar month costs more than these brackets`));
+  assert.match(flat, /for the purchase and for every renewal, also of domains bought before 8 December 2026/);
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 1000, margin_bps: null }, at), 1100, "the code: + 10% from the date");
+  assert.match(flat, new RegExp(`plus our fee of ${ADS_FEE_BPS / 100}%`));
+  assert.match(flat, /Nothing runs until you approve it yourself, signed in, on the approval page/, "every campaign waits for your OK");
+  assert.match(flat, new RegExp(`holds at most US\\$${AD_BALANCE.capPerFounderUsd.toLocaleString("en-US")} across all your companies`));
+  assert.match(flat, new RegExp(`New money pays for ads after ${ADS.holdDays} days`));
+  assert.match(flat, /"paid for by" Wilmake B\.V\./);
+  assert.equal(ADS_PAYOR, "Wilmake B.V.");
+  assert.match(flat, new RegExp(`A Company plan subscription that runs on 1 February 2027 ends at the end of that period; nothing more is charged after it\\. If you paid for that period, we add ${EARLY_BUILDER_MONTHS} months of what you paid a month to your wallet as credit\\.`));
+  assert.match(flat, /Until 31 January 2027 the service was run by W, a sole proprietorship in Groningen \(KvK 64843769\)\. From 1 February 2027 Wilmake B\.V\. runs it instead/);
+  assert.match(flat, /When you close your account, we refund unused credit you paid for/, "the notice: cancel and we refund your unused credit");
+  assert.match(flat, /If you keep using the service after that, you accept the new terms/);
+  assert.match(flat, /Usage credit doesn't pay for ads/);
+  assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
+  assert.match(flat, /report form/);
+  assert.match(terms, /href="\/report"/);
+  // The privacy page's additions
+  const pflat = privacy.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  for (const s of ["we delete them a week after they expire", "Twilio", "RealtimeKit", "Turnstile", "Notices about your contract", "Sanctions checks", "Identity check", "paid for by Wilmake B.V."]) assert.ok(pflat.includes(s), s);
 });
 
 const hashOf = (a: string) => addressHash(env.OUTREACH_HASH_KEY, a);
@@ -187,7 +310,8 @@ await test("recipients: every account of both brands, marketing opt-outs and mem
   assert.deepEqual(suppressed.map((r) => r.userId), ["u7"]);
   assert.deepEqual(excluded, { invalid: 1, suppressed: 1 }, "the trial is never counted; 'not an address' is invalid");
   const by = Object.fromEntries(recipients.map((r) => [r.userId, r]));
-  assert.equal(by.u1.plan, "paid_one", "past due still pays: the paid text");
+  assert.equal(by.u1.plan, "unpaid", "past due: a live subscription whose period isn't paid (no v3 credit)");
+  assert.equal(by.u1.planCompanies, 1);
   assert.equal(by.u1.companies, 2);
   assert.equal(by.u4.plan, "paid_many");
   assert.equal(by.u2.plan, "free", "a cancelled subscription is free");
@@ -242,8 +366,8 @@ await test("a notice: saved as a draft (checked), the dry run counts per brand a
   assert.equal(d.hash, hash);
   assert.equal(d.recipients, 6);
   assert.deepEqual(d.perBrand, { firmkit: 3, openpolsia: 3 });
-  assert.deepEqual(d.perVariant, { "firmkit/paid_one": 1, "openpolsia/free": 2, "firmkit/free": 2, "openpolsia/paid_many": 1 });
-  assert.deepEqual(Object.keys(d.samples).sort(), ["firmkit/free", "firmkit/paid_one", "openpolsia/free", "openpolsia/paid_many"]);
+  assert.deepEqual(d.perVariant, { "firmkit/unpaid": 1, "openpolsia/free": 2, "firmkit/free": 2, "openpolsia/paid_many": 1 });
+  assert.deepEqual(Object.keys(d.samples).sort(), ["firmkit/free", "firmkit/unpaid", "openpolsia/free", "openpolsia/paid_many"]);
   assert.equal(d.samples["firmkit/free"].forUser, "u3");
   assert.match(d.samples["firmkit/free"].text, /^Hi there,/, "the odd name");
   assert.equal(d.pending, 6);
@@ -293,7 +417,7 @@ await test("send in batches: from the user's brand, reply to a person, tags, one
   assert.equal(first.body.reply_to, "jan@firmkit.cc");
   assert.deepEqual(first.body.tags, [{ name: "op_kind", value: "notice" }, { name: "op_notice", value: "terms-2027-02" }]);
   assert.equal(first.body.headers, undefined, "no List-Unsubscribe: a contractual notice");
-  assert.match(first.body.text, /^Hi Ann,\n\nYour plan now covers 2 companies for \$40/);
+  assert.match(first.body.text, /^Hi Ann,\n\n- Ads are sold/, "past due: no paid text");
   assert.equal(resend[1].body.from, "OpenPolsia <noreply@openpolsia.com>");
   assert.equal(main.prepare(`SELECT status FROM notice WHERE id = 'terms-2027-02'`).get()!.status, "sending");
   const b = await sendNotice(env, "terms-2027-02", { confirm: hash, limit: 50 }, () => NOW);

@@ -106,8 +106,10 @@ export const DOMAIN_SALES = {
    *  per year, for everyone */
   marginBps: 1000,
   /** The margin of domains bought before 2026-12-08 (margin_bps NULL):
-   *  Cloudflare's + $3 a year, as agreed then */
+   *  Cloudflare's + $3 a year, as agreed then, until legacyUntil; from then
+   *  on + marginBps like every domain (the terms of 2027-02-01, §8) */
   legacyMarginCents: 300,
+  legacyUntil: "2027-02-01T00:00:00Z",
   maxYears: 10,
   /** We charge the founder this many days before expiry (Cloudflare: about 30) */
   renewDays: 35,
@@ -208,9 +210,11 @@ export function priceFor(regCents: number, renewCents: number, years: number) {
 }
 
 /** What a domain's yearly renewal costs the founder: Cloudflare's renewal
- *  price + the margin it was bought (or imported) with. */
-export function renewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "margin_bps">): number {
-  return r.margin_bps === null || r.margin_bps === undefined ? r.renewal_cost_cents + DOMAIN_SALES.legacyMarginCents : withMargin(r.renewal_cost_cents, r.margin_bps);
+ *  price + the margin it was bought (or imported) with; one bought before
+ *  2026-12-08 + $3 until DOMAIN_SALES.legacyUntil, + 10% from then. */
+export function renewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "margin_bps">, nowMs = Date.now()): number {
+  if (r.margin_bps !== null && r.margin_bps !== undefined) return withMargin(r.renewal_cost_cents, r.margin_bps);
+  return nowMs < Date.parse(DOMAIN_SALES.legacyUntil) ? r.renewal_cost_cents + DOMAIN_SALES.legacyMarginCents : withMargin(r.renewal_cost_cents);
 }
 
 /** The margin in words, for the AI and the pages. */

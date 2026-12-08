@@ -26,9 +26,42 @@
 //   An accepted row is never turned back into notified.
 import termsPageHTML from "../../public/terms.html";
 import privacyPageHTML from "../../public/privacy.html";
+import terms20270201HTML from "../../public/terms-2027-02-01.html";
+import privacy20270201HTML from "../../public/privacy-2027-02-01.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import type { Env } from "./types";
+
+export type LegalPage = "terms" | "privacy";
+
+/** Versions written before they take effect (research/notice-mailer.md):
+ *  readable at /terms/<id> and /privacy/<id> from now on, and served as
+ *  /terms and /privacy themselves from effectiveAt. Their pages hold only
+ *  the text for that date (no plan or fee-bracket blocks), so they render
+ *  the same before and after it. Publish one with its texts as /terms/<id>
+ *  and /privacy/<id> render them for OpenPolsia (POST /admin/api/terms):
+ *  from effectiveAt the live hashes match it. */
+export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; terms: string; privacy: string }[] = [
+  // Pricing v3's billing part, the flat fee, ads, Wilmake B.V. instead of W (the notice terms-2027-02)
+  { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML }
+];
+
+/** The page /terms or /privacy serves at `now`: the newest scheduled
+ *  version that took effect, else public/<page>.html. */
+export function legalPageAt(page: LegalPage, now = Date.now()): string {
+  const v = SCHEDULED_VERSIONS.filter((x) => Date.parse(x.effectiveAt) <= now).sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt))[0];
+  return v ? v[page] : page === "terms" ? termsPageHTML : privacyPageHTML;
+}
+
+/** /terms/<id> or /privacy/<id>: a scheduled version's page, or null. */
+export function versionPage(path: string): { page: LegalPage; html: string } | null {
+  const m = path.match(/^\/(terms|privacy)\/(\d{4}-\d{2}-\d{2}(?:-[a-z0-9]{1,20})?)$/);
+  const v = m ? SCHEDULED_VERSIONS.find((x) => x.id === m[2]) : undefined;
+  return m && v ? { page: m[1] as LegalPage, html: v[m[1] as LegalPage] } : null;
+}
+
+/** A legal page with its markers filled (price-pages.ts), in OpenPolsia's text. */
+export const renderLegalPage = (page: LegalPage, html: string, env: Env): Promise<string> => renderPricePage(`/${page}`, html, env);
 
 export interface TermsVersion {
   id: string;
@@ -45,9 +78,10 @@ export interface TermsVersion {
 export const VERSION_ID = /^\d{4}-\d{2}-\d{2}(?:-[a-z0-9]{1,20})?$/;
 
 /** The SHA-256 of the live /terms and /privacy as OpenPolsia renders them
- *  now (price-pages.ts fills the plan's price and the fee's blocks). */
-export async function liveTermsHashes(env: Env): Promise<{ terms: string; privacy: string }> {
-  const [terms, privacy] = await Promise.all([renderPricePage("/terms", termsPageHTML, env), renderPricePage("/privacy", privacyPageHTML, env)]);
+ *  now (price-pages.ts fills the plan's price and the fee's blocks; a
+ *  scheduled version from its date). */
+export async function liveTermsHashes(env: Env, now = Date.now()): Promise<{ terms: string; privacy: string }> {
+  const [terms, privacy] = await Promise.all([renderLegalPage("terms", legalPageAt("terms", now), env), renderLegalPage("privacy", legalPageAt("privacy", now), env)]);
   return { terms: await sha256Hex(terms), privacy: await sha256Hex(privacy) };
 }
 
@@ -174,7 +208,7 @@ export async function termsReport(env: Env, now = Date.now()): Promise<Record<st
   ).results ?? []) as { version_id: string; accepted: number; notified: number; used_after: number }[];
   const byId = new Map(counts.map((c) => [c.version_id, c]));
   const inForce = await versionInForce(env.DB, now);
-  const live = await liveTermsHashes(env).catch(() => null);
+  const live = await liveTermsHashes(env, now).catch(() => null);
   return {
     inForce: inForce?.id ?? null,
     live: live ? { ...live, matchesInForce: inForce ? inForce.terms_hash === live.terms && inForce.privacy_hash === live.privacy : null } : null,
