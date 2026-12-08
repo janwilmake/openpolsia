@@ -21,7 +21,7 @@ Ask in one message: the founder's mobile number (with country code), the email f
 ## 2. Phone on, a number
 
 1. `phone` action "on". It sets up the company's phone account (billing, safe calling countries, the app key, a daily spend cap of $10; `phone` action "cap" changes it).
-2. `phoneNumber` action "search" (country, type, areaCode or contains). US local numbers need no paperwork. Other countries often do: `phoneCompliance` action "requirements" says what (for example a Dutch local number: a KvK extract and an address in the Netherlands); see Paperwork below.
+2. `phoneNumber` action "search" (country, type, areaCode or contains). US local numbers need no paperwork. Other countries often do: `phoneCompliance` action "requirements" says what (for example a Dutch number: Twilio offers mobile ones (+31 97), not local; an address and a bundle with the business's name); see Paperwork below. When the search says a type isn't offered, use the type it names.
 3. Show the founder two or three numbers with the monthly price. With their yes: `phoneNumber` action "buy" with that number (no app yet).
 
 ## 3. The app

@@ -751,6 +751,14 @@ export async function searchNumbers(env: PhoneEnv, companyId: string, q: { count
       numberPrice(a.creds, country, type)
     ]);
   } catch (e) {
+    // Twilio offers no numbers of this type there (seen live: NL local): say which types it has
+    if (e instanceof TwilioError && e.status === 404) {
+      const types = await offeredTypes(a.creds, country).catch((err) => (err instanceof TwilioError && err.status === 404 ? ([] as string[]) : null));
+      // None at all (or no such country), or the type is listed after all (the 404 was another one's): no advice on types
+      if ((types && !types.length) || types?.includes(type)) return { error: `Twilio offers no ${types?.length ? `${type} numbers` : "numbers"} in ${country} to buy through the API right now. Check the country code (two letters), or try another country.` };
+      const others = types ?? Object.keys(TYPE_PATH).filter((t) => t !== type);
+      return { error: `Twilio offers no ${type} numbers in ${country} to buy through the API. ${types ? "It has" : "Try"}: ${others.join(", ")}; search with that type.` };
+    }
     return { error: String((e as Error).message).slice(0, 300) };
   }
   if (!price) return { error: `No price for ${type} numbers in ${country}; try another type or country.` };
@@ -765,7 +773,19 @@ export async function searchNumbers(env: PhoneEnv, companyId: string, q: { count
       needs: need === "none" ? (country === "US" || country === "CA" ? null : "a regulatory bundle may be needed (phoneCompliance requirements)") : `an address (${need}) first: phoneCompliance address`
     };
   });
-  return { country, type, monthly: money(price / MICROS), numbers, note: country === "US" && type === "local" ? "US local numbers for calls need no paperwork. Texting US numbers needs A2P 10DLC (phoneCompliance brand, then campaign)." : undefined };
+  const notes = [
+    ...(numbers.length ? [] : [`None free right now${params.AreaCode || params.Contains ? ": try without areaCode or contains, or other digits" : ": try another type or later"}.`]),
+    ...(country === "US" && type === "local" ? ["US local numbers for calls need no paperwork. Texting US numbers needs A2P 10DLC (phoneCompliance brand, then campaign)."] : []),
+    ...(country !== "US" && country !== "CA" && numbers.length ? [`Before buying, phoneCompliance requirements (country ${country}, type ${type}) says the documents ${country}'s ${type} numbers need.`] : [])
+  ];
+  return { country, type, monthly: money(price / MICROS), numbers, ...(notes.length ? { note: notes.join(" ") } : {}) };
+}
+
+/** The number types Twilio lists to buy in a country (local, mobile, tollfree). */
+async function offeredTypes(creds: TwilioCreds, country: string): Promise<string[]> {
+  const r = await twilio(creds, "GET", `${acct(creds.user)}/AvailablePhoneNumbers/${country}.json`);
+  const sub = r?.subresource_uris || {};
+  return [["local", "local"], ["mobile", "mobile"], ["toll_free", "tollfree"]].filter(([k]) => sub[k]).map(([, t]) => t);
 }
 
 /** The voice and SMS URLs of a number pointed at an app (or at nothing). */
