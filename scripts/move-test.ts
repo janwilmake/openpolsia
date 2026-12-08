@@ -2,12 +2,15 @@
 // node scripts/check.mjs move. The real worker (src/worker.ts) with D1 on
 // Node's SQLite and a fake company DO, and the real CompanyDO on Node's
 // SQLite with an in-memory storage.
-// - /dashboard and every /dashboard/<company>... page: one screen for the
-//   signed-in founder (pages/moved.ts): moved to Claude, Add to Claude (the
-//   landing page's own link), the Code tab hint, the connected agents with
-//   Revoke (names escaped; another user's grant can't be revoked), Billing,
-//   Sign out; nothing of a company and no call to its DO. Signed out: to
-//   Google, and back to the same address after.
+// - The signed-in pages (pages/account-pages.ts) and their menu
+//   (account-nav.ts) on each, the billing and domain pages too: /dashboard
+//   lists the founder's companies A to Z with their live own domains (two
+//   D1 reads with 30 companies and 100 domains, no company DO call),
+//   /dashboard/<company> its addresses, /mcp in a browser the connected
+//   agents with Revoke (names escaped; another user's grant can't be
+//   revoked) while MCP clients get /mcp as before, /account Export and
+//   Delete (the emailed-link POSTs only), Log out a same-origin POST.
+//   Signed out: to Google, and back to the same address after.
 // - Every return address into /dashboard lands somewhere that works:
 //   Stripe Checkout and the billing portal (/dashboard?billing=...),
 //   Stripe's onboarding return and refresh (/api/company/:id/stripe/onboard
@@ -32,7 +35,7 @@
 //   client's OAuth start records the client; Google sign-in (Google's side
 //   faked) stores it on the new user.
 // - Firmkit (brand.ts): firmkit.cc serves the same pages in Firmkit (the
-//   landing page, pricing, the moved screen; the same logo), sign-in there
+//   landing page, pricing, the signed-in pages; the same logo), sign-in there
 //   comes back there, and a founder who signs up there is a Firmkit user.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -40,7 +43,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { CompanyDO } from "../src/platform/company-do";
-import { ADD_TO_CLAUDE_URL, movedNotice, movedPageHTML } from "../src/platform/pages/moved";
+import { ADD_TO_CLAUDE_URL, agentsPageHTML, dashboardHTML, movedNotice } from "../src/platform/pages/account-pages";
+import { domainSalesPageHTML } from "../src/capabilities/domains/pages/domain-sales-page";
+import { billingMessageHTML } from "../src/capabilities/payments/pages/billing";
 import { handleInboundMail, type InboundMail } from "../src/capabilities/email/inbound-mail";
 import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/platform/signup-source";
 import { createCard } from "../src/platform/cards";
@@ -174,56 +179,220 @@ const page = async (path: string, cookie = founder) => {
 // What "/" serves: public/mcp.html with its shared parts (pages/landing.ts)
 const mcpHtml = landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8"));
 
-// ---------- The dashboard: one screen ----------
+// ---------- The signed-in pages: the menu, /dashboard, a company, /mcp, /account ----------
 
-await test("/dashboard and every /dashboard/<company>... page: the moved screen, nothing of a company, no call to its DO", async () => {
-  for (const path of ["/dashboard", "/dashboard/", "/dashboard/c1", "/dashboard/c1/tasks", "/dashboard/c1/documents", "/dashboard/c1/emails", "/dashboard/c2", "/dashboard/nope"]) {
-    const before = doFetches.length;
+// Own domains: c1's website live (www.acme.test), a pending one for its
+// shop app, a live preview address; another founder's c2 one live
+const dom = (host: string, company: string, app: string | null, env: string, live: boolean) =>
+  main
+    .prepare(`INSERT INTO custom_domain (hostname, company_id, token, app_name, env, status, ssl_status, created_at) VALUES (?, ?, 't', ?, ?, ?, ?, ?)`)
+    .run(host, company, app, env, live ? "active" : "pending", live ? "active" : "pending_validation", now);
+dom("www.acme.test", "c1", null, "production", true);
+dom("shop.acme.test", "c1", "shop", "production", false);
+dom("preview.acme.test", "c1", null, "preview", true);
+dom("www.other.test", "c2", null, "production", true);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, brand) VALUES ('c3', 'u1', 'Beta <i>Co</i>', 'beta', 'describe', ?, 'firmkit')`).run(now);
+// Members (members.ts): the companies one is a member of are listed too
+main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
+
+const menuOf = (html: string) => html.slice(html.indexOf('<header class="opn">'), html.indexOf("</header>") + 9);
+
+await test("the menu on every signed-in page: the brand to /dashboard, Companies, Billing, Agents; the email with Log out (a POST); Account at the right; the page marked", async () => {
+  for (const [path, current] of [["/dashboard", "/dashboard"], ["/dashboard/c1", "/dashboard"], ["/dashboard/c1/domain?app=site", "/dashboard"], ["/account", "/account"]] as const) {
     const p = await page(path);
     assert.equal(p.status, 200, path);
-    assert.match(p.html, /<h1>OpenPolsia moved to <em>Claude<\/em><\/h1>/, path);
-    assert.ok(!p.html.includes("Acme") && !p.html.includes("Other Co"), `${path}: no company shown`);
-    assert.equal(doFetches.length, before, `${path}: no company DO call`);
+    const menu = menuOf(p.html);
+    assert.ok(menu.includes('<a class="opn-brand" href="/dashboard">'), path);
+    for (const [href, label] of [["/dashboard", "Companies"], ["/billing", "Billing"], ["/mcp", "Agents"], ["/account", "Account"]]) assert.ok(menu.includes(`href="${href}"`) && menu.includes(`>${label}</a>`), `${path}: ${label}`);
+    assert.equal((menu.match(/aria-current="page"/g) || []).length, 1, path);
+    assert.ok(menu.includes(`<a class="opn-l" href="${current}" aria-current="page">`), `${path}: ${current} marked`);
+    assert.ok(menu.includes(">founder@example.com</span>"), path);
+    assert.ok(menu.includes('<form method="post" action="/sign-out"><button type="submit">Log out</button></form>'), path);
+    assert.ok(!menu.includes("<script") && !menu.includes("onclick"), `${path}: no script in the menu`);
+  }
+  const mcp = await call("/mcp", { headers: { cookie: founder, accept: "text/html" } });
+  assert.ok(menuOf(await mcp.text()).includes('<a class="opn-l" href="/mcp" aria-current="page">Agents</a>'));
+});
+
+await test("/dashboard: every company of the founder's, A to Z, with its live own domains as links, else its apps-domain address; pending counted; no company DO call", async () => {
+  const before = doFetches.length;
+  const { status, html } = await page("/dashboard");
+  assert.equal(status, 200);
+  assert.equal(doFetches.length, before, "no company DO call");
+  assert.match(html, /<h1>Companies<small>2<\/small><\/h1>/);
+  assert.ok(html.indexOf("Acme") < html.indexOf("Beta &lt;i&gt;Co&lt;/i&gt;"), "A to Z, names escaped");
+  assert.ok(!html.includes("<i>Co</i>"));
+  assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a>'));
+  assert.ok(html.includes('<a href="https://www.acme.test" target="_blank" rel="noopener">www.acme.test</a>'), "the live domain");
+  assert.ok(!html.includes(">shop.acme.test<") && !html.includes(">preview.acme.test<"), "pending and preview addresses: not in the list");
+  assert.ok(html.includes('<a href="/dashboard/c1">1 pending</a>'));
+  assert.ok(!html.includes("acme.openpolsia.app"), "a company with a live domain: not its apps-domain address");
+  assert.ok(html.includes(">beta.firmkit.cloud</a>"), "no own domain: the address on its brand's apps domain");
+  assert.ok(!html.includes("Other Co") && !html.includes("www.other.test"), "another founder's company isn't listed");
+  assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">`), "Add to Claude, the landing page's link");
+  assert.equal((html.match(/<p[ >]/g) || []).length, 0, "no paragraphs without a notice");
+  for (const l of ["/pricing", "/docs", "/security", "/status", "/privacy", "/terms"]) assert.ok(html.includes(`<a href="${l}">`), l);
+  for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
+});
+
+await test("/dashboard with no companies: one line and Add to Claude with the Code tab hint", () => {
+  const html = dashboardHTML({ email: "x@example.com", companies: [] });
+  assert.match(html, /None yet\. Start one in Claude\./);
+  assert.match(html, /class="cta big"[^>]*>.*Add to Claude<\/a>/);
+  assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
+});
+
+await test("/dashboard with 30 companies and 100 domains: two D1 reads, every company listed", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u30', 'Many', 'many@example.com', 1, ?, ?)`).run(now, now);
+  main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u30', 'member', ?)`).run(now);
+  for (let i = 0; i < 30; i++) {
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES (?, 'u30', ?, ?, 'describe', ?)`).run(`m${i}`, `Co ${String(i).padStart(2, "0")}`, `co${i}`, now);
+    for (let j = 0; j < (i < 10 ? 4 : 3); j++) dom(`d${j}.co${i}.test`, `m${i}`, j ? `app${j}` : null, "production", j < 2);
+  }
+  const reads: string[] = [];
+  const prepare = DB.prepare;
+  (DB as any).prepare = (sql: string) => (reads.push(sql), prepare(sql));
+  try {
+    const many = await sessionCookie("u30");
+    const { html } = await page("/dashboard", many);
+    const overview = reads.filter((s) => /custom_domain|FROM "company" c WHERE/.test(s));
+    assert.equal(overview.length, 2, overview.join("\n"));
+    assert.match(html, /<h1>Companies<small>31<\/small><\/h1>/);
+    assert.equal((html.match(/<li><span class="co">/g) || []).length, 31);
+    // A member's company: listed with the role; its page without settings
+    assert.ok(html.includes('<a class="name" href="/dashboard/c1">Acme</a><span class="pill off">member</span>'));
+    const member = await page("/dashboard/c1", many);
+    assert.equal(member.status, 200);
+    assert.ok(member.html.includes(">www.acme.test</a>") && !member.html.includes("Settings</a>") && !member.html.includes("Own domain") && !member.html.includes("Domains bought here"));
+    assert.ok(html.includes(">d1.co29.test</a>") && html.includes('<a href="/dashboard/m0">2 pending</a>'));
+  } finally {
+    (DB as any).prepare = prepare;
   }
 });
 
-await test("the moved screen: Add to Claude (the landing page's link, new tab), the Code tab hint, agents with Revoke, Billing, Sign out; names escaped", async () => {
-  const { html } = await page("/dashboard");
-  // The same deep link as the landing page
-  assert.ok(mcpHtml.includes(ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")), "public/mcp.html has the same link");
-  assert.ok(html.includes(`<a class="cta" href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">`));
-  assert.match(html, /Add to Claude<\/a>/);
-  assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
-  // Connected agents: the founder's only, escaped, with Revoke
-  assert.match(html, /<h2>Connected agents<\/h2>/);
-  assert.ok(html.includes("Claude &lt;script&gt;alert(1)&lt;/script&gt;"));
-  assert.ok(!html.includes("<script>alert(1)"));
+await test("/dashboard/<company>: its addresses (live or pending, Settings per app), its apps-domain and email address, the domain pages; another founder's goes to /dashboard", async () => {
+  for (const path of ["/dashboard/c1", "/dashboard/c1/tasks", "/dashboard/c1/documents", "/dashboard/c1/emails"]) {
+    const { status, html } = await page(path);
+    assert.equal(status, 200, path);
+    assert.match(html, /<h1>Acme<\/h1>/, path);
+  }
+  const { html } = await page("/dashboard/c1");
+  assert.ok(html.includes('<a href="https://www.acme.test" target="_blank" rel="noopener">www.acme.test</a></span><span class="end">website <span class="pill">Live</span><a href="/dashboard/c1/domain?app=site">Settings</a>'));
+  assert.ok(html.includes('<span class="name">shop.acme.test</span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/c1/domain?app=shop">Settings</a>'));
+  assert.ok(html.includes("website, preview"));
+  assert.ok(html.includes(">acme.openpolsia.app</a>") && html.includes("acme@openpolsia.app"));
+  assert.ok(html.includes('<a href="/dashboard/c1/domain?app=site">Own domain</a>') && html.includes('<a href="/dashboard/c1/domains">Domains bought here</a>'));
+  assert.ok(!html.includes("www.other.test"));
+  for (const path of ["/dashboard/c2", "/dashboard/nope"]) {
+    const other = await page(path);
+    assert.equal(other.status, 302, path);
+    assert.equal(other.location, ORIGIN + "/dashboard", path);
+  }
+});
+
+await test("/mcp in a browser: signed in, the connected agents with Revoke (escaped, only the founder's) and the address to paste; signed out, the landing page as before", async () => {
+  const res = await call("/mcp", { headers: { cookie: founder, accept: "text/html,application/xhtml+xml" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const html = await res.text();
+  assert.match(html, /<h1>Connected agents<\/h1>/);
+  assert.ok(html.includes("Claude &lt;script&gt;alert(1)&lt;/script&gt;") && !html.includes("<script>alert(1)"));
   assert.ok(!html.includes("Someone else"), "another user's agent isn't listed");
   assert.match(html, /data-grant="g1" onclick="revoke\(this\)">Revoke<\/button>/);
   assert.match(html, /used 2026-12-05/);
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
-  // Billing (Stripe's portal) and sign out
-  assert.match(html, /onclick="billing\(this\)">Billing<\/a>/);
-  assert.match(html, /fetch\('\/api\/billing\/portal', \{ method: 'POST'/);
-  assert.match(html, /onclick="signOut\(\)">Sign out<\/a>/);
-  assert.match(html, /fetch\('\/api\/auth\/sign-out'/);
-  // The founder's name, escaped; no intro paragraphs
-  assert.ok(html.includes("Ada &lt;b&gt;Founder&lt;/b&gt;"));
-  assert.equal((html.match(/<p[ >]/g) || []).length, 0, "no paragraphs without a notice");
-  // Its script parses
+  assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
+  assert.ok(html.includes(`href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}"`));
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
-  // With no agents: one short line
-  assert.match(movedPageHTML({ user: "x", grants: [] }), /<li class="none">None yet\.<\/li>/);
+  assert.match(agentsPageHTML({ email: "x", grants: [] }), /None yet\./);
+  // Signed out, or a session that isn't one: the landing page, as before
+  for (const cookie of [undefined, "__Secure-better-auth.session_token=nope"]) {
+    const out = await call("/mcp", { headers: { accept: "text/html", ...(cookie ? { cookie } : {}) } });
+    assert.equal(out.status, 200);
+    assert.equal(await out.text(), mcpHtml);
+  }
 });
 
-await test("Revoke from the moved screen: the founder's own grant only (same-site writes)", async () => {
+await test("/mcp for MCP clients, also with the founder's cookie: unchanged (POST 401 with WWW-Authenticate, SSE GET 405, OPTIONS 204, a bearer token checked)", async () => {
+  const init = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } } });
+  for (const cookie of [undefined, founder]) {
+    const c = cookie ? { cookie } : {};
+    const post = await call("/mcp", { method: "POST", headers: { ...c, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: init });
+    assert.equal(post.status, 401);
+    assert.match(String(post.headers.get("www-authenticate")), /^Bearer resource_metadata="https:\/\/openpolsia\.com\/\.well-known\/oauth-protected-resource"/);
+    assert.equal(((await post.json()) as any).error, "unauthorized");
+    const bad = await call("/mcp", { method: "POST", headers: { ...c, authorization: "Bearer nope", "content-type": "application/json" }, body: init });
+    assert.equal(bad.status, 401);
+    assert.equal(((await bad.json()) as any).error, "invalid_token");
+    const sse = await call("/mcp", { headers: { ...c, accept: "text/event-stream" } });
+    assert.equal(sse.status, 405);
+    assert.equal(sse.headers.get("allow"), "POST, OPTIONS");
+    // A browser-like Accept that also asks for an event stream: the MCP side
+    assert.equal((await call("/mcp", { headers: { ...c, accept: "text/html, text/event-stream" } })).status, 405);
+    assert.equal((await call("/mcp", { method: "OPTIONS", headers: c })).status, 204);
+  }
+});
+
+await test("Revoke on /mcp: the founder's own grant only (same-site writes)", async () => {
   assert.equal((await call("/api/mcp/grants/g2/revoke", { method: "POST", headers: sameSite })).status, 404, "another user's grant");
   assert.equal((await call("/api/mcp/grants/g1/revoke", { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403);
   assert.equal((await call("/api/mcp/grants/g1/revoke", { method: "POST", headers: sameSite })).status, 200);
   assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = 'g1'`)[0].revoked_at);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = 'g2'`)[0].revoked_at, null);
-  const { html } = await page("/dashboard");
-  assert.match(html, /<li class="none">None yet\.<\/li>/);
+  const html = await (await call("/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
+  assert.match(html, /None yet\./);
+});
+
+await test("/account: Export my data and Delete my account, each a button for the emailed-link POSTs (no other way), Delete red and apart; signed out to sign-in", async () => {
+  const { status, html } = await page("/account");
+  assert.equal(status, 200);
+  assert.match(html, /<h1>Account<\/h1>/);
+  assert.match(html, /onclick="account\(this, '\/api\/account\/export', [^"]*\)">Export my data<\/button><span class="hint" id="export-line">We email you a link to download a copy of your data\.<\/span>/);
+  assert.match(html, /<div class="card danger"><div class="act"><button type="button" class="red" [^>]*onclick="account\(this, '\/api\/account\/delete-link', [^"]*\)">Delete my account<\/button><span class="hint" id="delete-line">We email you a link to confirm\. Nothing is deleted before you do\.<\/span>/);
+  assert.ok(!/\/account\/(export|delete)\//.test(html), "no export or delete link on the page itself");
+  assert.equal((html.replace(menuOf(html), "").match(/<button/g) || []).length, 2, "two buttons (Log out is in the menu)");
+  for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
+  // Signed out: Google sign-in, back to /account
+  const out = await call("/account");
+  assert.equal(out.status, 302);
+  assert.match(String(out.headers.get("location")), /^https:\/\/accounts\.google\.com\//);
+  assert.ok(String(q(`SELECT value FROM verification`).at(-1).value).includes('"/account"'));
+  // Its POSTs (account-routes.ts): signed out 401, cross-site 403; nothing sent or deleted
+  for (const path of ["/api/account/export", "/api/account/delete-link"]) {
+    assert.equal((await call(path, { method: "POST" })).status, 401, path);
+    assert.equal((await call(path, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403, path);
+    assert.equal((await call(path, { method: "POST", headers: { cookie: founder, origin: "https://evil.example" } })).status, 403, path);
+  }
+  assert.ok(q(`SELECT id FROM "user" WHERE id = 'u1'`).length === 1, "the account is still there");
+  // /account takes no other method (no shortcut)
+  assert.equal((await call("/account", { method: "POST", headers: sameSite })).status, 404);
+});
+
+await test("Log out: a same-origin POST to /sign-out ends the session and goes to the landing page; a GET or a cross-site POST signs nobody out", async () => {
+  const cookie = await sessionCookie("u1");
+  const sessions = () => q(`SELECT id FROM session WHERE userId = 'u1'`).length;
+  const n = sessions();
+  const get = await call("/sign-out", { headers: { cookie } });
+  assert.equal(get.status, 302);
+  assert.equal(get.headers.get("location"), ORIGIN + "/dashboard");
+  assert.equal((await call("/sign-out", { method: "POST", headers: { cookie, "sec-fetch-site": "cross-site" } })).status, 403);
+  assert.equal((await call("/sign-out", { method: "POST", headers: { cookie, origin: "https://evil.example" } })).status, 403);
+  assert.equal(sessions(), n, "still signed in");
+  assert.equal((await page("/account", cookie)).status, 200);
+  const res = await call("/sign-out", { method: "POST", headers: { cookie, "sec-fetch-site": "same-origin" } });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), ORIGIN + "/");
+  assert.ok(res.headers.getSetCookie().some((c) => /better-auth\.session_token=;/.test(c) && /Max-Age=0/i.test(c)), "the cookie cleared");
+  assert.equal(sessions(), n - 1, "the session row gone");
+  assert.equal((await page("/account", cookie)).status, 302, "signed out now");
+});
+
+await test("the billing page and the domain pages carry the same menu (Billing / Companies marked)", async () => {
+  const sales = domainSalesPageHTML({ company: { id: "c1", name: "Acme" }, regs: [], email: "founder@example.com" });
+  assert.ok(menuOf(sales).includes('<a class="opn-l" href="/dashboard" aria-current="page">Companies</a>') && sales.includes(">founder@example.com</span>"));
+  assert.ok(sales.includes('<a href="/dashboard/c1">Acme</a>'));
+  const msg = billingMessageHTML("Signed out", "Sign in.");
+  assert.ok(menuOf(msg).includes('<a class="opn-l" href="/billing" aria-current="page">Billing</a>') && !msg.includes("Log out"));
 });
 
 await test("signed out: /dashboard pages go to Google sign-in, which comes back to the same address (query kept)", async () => {
@@ -240,7 +409,7 @@ await test("signed out: /dashboard pages go to Google sign-in, which comes back 
 
 // ---------- Return addresses into /dashboard ----------
 
-await test("Stripe Checkout and the billing portal come back to /dashboard; the moved screen says what happened in one line", async () => {
+await test("Stripe Checkout and the billing portal come back to /dashboard; /dashboard says what happened in one line", async () => {
   // The return address of both (the portal in worker.ts, the billing tool in mcp-account.ts)
   const workerSrc = readFileSync(join(ROOT, "src/worker.ts"), "utf8");
   const accountSrc = readFileSync(join(ROOT, "src/mcp/mcp-account.ts"), "utf8");
@@ -257,7 +426,7 @@ await test("Stripe Checkout and the billing portal come back to /dashboard; the 
   assert.ok(!(await page("/dashboard")).html.includes('class="notice"'));
 });
 
-await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onboard): back to /dashboard/:id, which is the moved screen with its line", async () => {
+await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onboard): back to /dashboard/:id, the company's page with its line", async () => {
   const res = await call("/api/company/c1/stripe/onboard", { headers: { cookie: founder } });
   assert.equal(res.status, 302);
   assert.equal(res.headers.get("location"), ORIGIN + "/dashboard/c1");
@@ -316,7 +485,7 @@ await test("/dashboard/:id/domain stays the domain page: Cloudflare's result and
   assert.equal(to.searchParams.get("app"), "site");
   assert.ok(to.searchParams.get("mail_cf"));
   assert.equal((await page(to.pathname + to.search)).status, 200);
-  // An unknown app: back to /dashboard/:id (the moved screen)
+  // An unknown app: back to /dashboard/:id (the company's page)
   const unknown = await page("/dashboard/c1/domain?app=nope");
   assert.equal(unknown.location, ORIGIN + "/dashboard/c1");
   // Another founder's company: to /dashboard, nothing of it shown
@@ -339,7 +508,7 @@ await test('"/" is the landing page (public/mcp.html), /mcp too for browsers; /n
     assert.equal(res.status, 302);
     assert.equal(res.headers.get("location"), ORIGIN + "/");
   }
-  // Its sign-in link: the moved screen
+  // Its sign-in link: the dashboard
   assert.ok(mcpHtml.includes('<a href="/dashboard">Sign in</a>'));
 });
 
@@ -919,18 +1088,26 @@ await test("Firmkit: firmkit.cc serves the landing page in Firmkit (its Add to C
   assert.match(await (await call("/pricing")).text(), /<title>Pricing — Open Polsia<\/title>/);
 });
 
-await test("Firmkit: the moved screen on firmkit.cc says Firmkit, Add to Claude with firmkit.cc; sign-in there comes back there", async () => {
+await test("Firmkit: the signed-in pages on firmkit.cc say Firmkit (menu, Add to Claude, the MCP address); the founder's data as it is; sign-in there comes back there", async () => {
+  // A company named after OpenPolsia: its name as it is, in the brand's own text only
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c9', 'u1', 'OpenPolsia Fans', 'opfans', 'describe', ?)`).run(now);
   const { status, html } = await page(FK + "/dashboard");
+  main.prepare(`DELETE FROM "company" WHERE id = 'c9'`).run();
   assert.equal(status, 200);
-  assert.match(html, /<h1>Firmkit moved to <em>Claude<\/em><\/h1>/);
+  assert.ok(menuOf(html).includes("<span>Firmkit</span>"));
+  assert.match(html, /<title>Companies — Firmkit<\/title>/);
   assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"));
-  assert.doesNotMatch(html, /Open ?Polsia|openpolsia\.com/);
-  // The founder's data on it as it is: an agent named after OpenPolsia
+  assert.ok(html.includes(">OpenPolsia Fans</a>") && html.includes(">opfans.openpolsia.app</a>"), "the company's name and its brand's address as they are");
+  for (const path of ["/account", "/dashboard/c1"]) {
+    const p = await page(FK + path);
+    assert.equal(p.status, 200, path);
+    assert.doesNotMatch(p.html.replace(/acme(@|\.)openpolsia\.app/g, ""), /Open ?Polsia|openpolsia\.com/, path);
+  }
   grant("g9", "u1", "OpenPolsia bot (openpolsia.app)");
-  const withAgent = (await page(FK + "/dashboard")).html;
+  const agents = await (await call(FK + "/mcp", { headers: { cookie: founder, accept: "text/html" } })).text();
   main.prepare(`DELETE FROM mcp_grant WHERE id = 'g9'`).run();
-  assert.ok(withAgent.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
-  assert.match(withAgent, /<h1>Firmkit moved to <em>Claude<\/em><\/h1>/);
+  assert.ok(agents.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
+  assert.ok(agents.includes('value="https://firmkit.cc/mcp"') && agents.includes("<span>Firmkit</span>"));
   const out = await call(FK + "/dashboard?x=1");
   assert.equal(out.status, 302);
   const google = new URL(out.headers.get("location")!);

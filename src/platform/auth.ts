@@ -140,6 +140,15 @@ export async function switchGoogleAccount(auth: Auth, request: Request, callback
   return res;
 }
 
+/** Sign out here (the session row deleted, its cookies cleared), then on
+ *  to `to` (a 303): the menu's Sign out, a form POST (account-nav.ts). */
+export async function signOutResponse(auth: Auth, request: Request, to: string): Promise<Response> {
+  const out = await auth.api.signOut({ headers: request.headers, returnHeaders: true }).catch(() => null);
+  const res = new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
+  for (const cookie of out?.headers.getSetCookie() ?? []) res.headers.append("Set-Cookie", cookie);
+  return res;
+}
+
 /** Days a sign-in session row stays after it expired (better-auth leaves
  *  them; they hold the IP address and browser, privacy page) */
 export const SESSION_KEEP_EXPIRED_DAYS = 7;

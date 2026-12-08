@@ -822,7 +822,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
       .bind(grantId, row.user_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_USER, cleanRef(row.ref))
       .first<{ id: string }>();
     if (!made && !(await db.prepare(`SELECT 1 AS x FROM "user" WHERE id = ?`).bind(row.user_id).first())) return oauthError("invalid_grant", "This account was deleted.");
-    if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one on the dashboard first.`);
+    if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp in a browser) first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     return issueTokens(db, { id: grantId, client_id: row.client_id }, resource);
   }
@@ -1002,7 +1002,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   const first = fresh ? onboardingFromForm(p) : null;
   if (first && "error" in first) return consentPage(env, session.user.id, r, first.error, 400, first.input);
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
-    return consentPage(env, session.user.id, r, `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400, first?.input);
+    return consentPage(env, session.user.id, r, `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/mcp) first.`, 400, first?.input);
   }
   // Never in the way of the connection: a choice that can't be stored is
   // lost. Emptied (the page showed a stored one): nothing waits any more

@@ -1,7 +1,7 @@
 // The founder's whole account, self-serve (GDPR art. 15, 17 and 20;
 // research/promises-check.md): a copy of their data, and deleting it.
 //
-// Export. The signed-in founder (the dashboard's "Export data") or their
+// Export. The signed-in founder (the account page's "Export my data") or their
 // agent (exportAccount, mcp-account.ts) asks; the worker builds one JSON
 // file (buildExport) and puts it in R2 (FILES, account-exports/...); a link
 // to it (/account/export/<token>, only the token's SHA-256 stored) goes by
@@ -416,7 +416,7 @@ export async function requestExport(env: Env, userId: string, origin: string, no
   const sent = await sendPlatformEmail(env.RESEND_API_KEY, {
     to: u.email,
     subject: `Your ${brand.name} data export`,
-    text: `Here is the copy of your ${brand.name} account's data you asked for (one JSON file):\n\n${origin}${EXPORT_PATH}${token}\n\nThe link works ${days} days, opened signed in as ${u.email}.\n\nDidn't ask for it? Check the agents connected to your account (${origin}/dashboard).`,
+    text: `Here is the copy of your ${brand.name} account's data you asked for (one JSON file):\n\n${origin}${EXPORT_PATH}${token}\n\nThe link works ${days} days, opened signed in as ${u.email}.\n\nDidn't ask for it? Check the agents connected to your account (${origin}/mcp).`,
     brand,
     textIsData: true
   });

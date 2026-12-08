@@ -8,9 +8,9 @@
 // (pages/mcp-secret.ts): no script, nothing from elsewhere, never framed
 // or cached, no referrer; the form may go on to Stripe only.
 import { escapeHtml } from "../../../platform/types";
-import { DEFAULT_BRAND, brandText, type Brand } from "../../../platform/brand";
+import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { SECRET_PAGE_HEADERS } from "../../../mcp/pages/mcp-secret";
-import { MARK } from "../../../platform/pages/site-kit";
+import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
 import { PLAN_PRICE } from "../../../platform/paywall";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
@@ -123,15 +123,15 @@ footer a{color:var(--muted);text-underline-offset:2px}
 }
 @media (max-width:380px){.stats{grid-template-columns:1fr}}`;
 
-/** A page in the site's look: the brand (none: the mark alone), one link
- *  to the dashboard, the body, a footer row. */
-function shell(title: string, body: string, brand: Brand | null, footer = ""): string {
+/** A page in the site's look: the menu (account-nav.ts; brand none: the mark
+ *  alone, email none: no Sign out), the body, a footer row. */
+function shell(title: string, body: string, brand: Brand | null, footer = "", email = ""): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>${STYLE}</style></head><body>
-<div class="wrap"><nav><a class="brand" href="/">${MARK}${brand ? escapeHtml(brandText("Open Polsia", brand)) : ""}</a><div class="links"><a href="/dashboard">Dashboard</a></div></nav></div>
+<style>${STYLE}${ACCOUNT_NAV_CSS}</style></head><body>
+${accountNav({ current: "billing", email, brand })}
 <main class="wrap">${body}</main>
 <footer class="wrap">${footer}</footer>
 </body></html>`;
@@ -149,7 +149,9 @@ export function billingPageHTML(email: string, brand: Brand = DEFAULT_BRAND, tri
 <form method="post" action="/billing"><button type="submit">Subscribe</button></form>
 <p class="can">Company plan, ${trialUsed ? escapeHtml(price) : "3-day free trial"}. <a href="/pricing">Pricing</a></p>
 </section>`,
-    brand
+    brand,
+    "",
+    email
   );
 }
 
@@ -246,7 +248,8 @@ ${monthlyHTML(v)}
 <div class="grid">${card}${limits}</div>
 ${usage}`,
     brand,
-    footer
+    footer,
+    v.email
   );
 }
 

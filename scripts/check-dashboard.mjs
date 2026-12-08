@@ -1,12 +1,14 @@
 // Page checks (no browser needed): node scripts/check-dashboard.mjs
 // Since the move to Claude (research/mcp-only.md, steps 8 and 9) the
-// signed-in pages are two: /dashboard serves one screen (pages/moved.ts),
-// and the domain page (/dashboard/:id/domain), where Connect with
-// Cloudflare comes back. The worker's routes are in scripts/move-test.ts.
-// - The moved screen: OpenPolsia moved to Claude, Add to Claude with the
-//   landing page's own link, the Code tab hint, connected agents with
-//   Revoke (escaped), Billing, Sign out; a notice only from the fixed list;
-//   no paragraphs of explanation; its inline script parses.
+// signed-in pages (pages/account-pages.ts) are /dashboard (the companies),
+// /dashboard/:id (one company), /mcp in a browser (connected agents),
+// /account, /billing and the domain pages (/dashboard/:id/domain, where
+// Connect with Cloudflare comes back), each with the menu (account-nav.ts).
+// The worker's routes are in scripts/move-test.ts.
+// - The signed-in pages: Add to Claude with the landing page's own link,
+//   the Code tab hint, connected agents with Revoke (escaped), the menu
+//   (Billing, Agents, Account, Log out); a notice only from the fixed list;
+//   no paragraphs of explanation; their inline scripts parse.
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -42,7 +44,7 @@ writeFileSync(
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-panel.ts"))};`,
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/capabilities/domains/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
-    `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/moved.ts"))};`,
+    `export { dashboardHTML, agentsPageHTML, accountPageHTML, companyPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/account-pages.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
     `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
@@ -62,38 +64,46 @@ const check = (name, ok, detail) => {
   }
 };
 
-// ---------- The moved screen (what /dashboard serves now) ----------
+// ---------- The signed-in pages (/dashboard, a company, /mcp, /account) ----------
 {
   const grants = [
     { id: "g1", client: 'Claude <img src=x onerror="alert(1)">', createdAt: "2026-12-01T00:00:00Z", lastUsedAt: "2026-12-05T10:00:00Z" },
     { id: 'g"2', client: "Cursor", createdAt: "2026-12-01T00:00:00Z", lastUsedAt: null }
   ];
-  const html = m.movedPageHTML({ user: "Ada <b>", grants, notice: m.movedNotice(new URLSearchParams("billing=success")) });
+  const company = { id: "c1", name: "Acme <b>", slug: "acme", role: "owner", appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app", domains: [{ hostname: "www.acme.test", app: "site", env: "production", live: true }] };
+  const email = "ada<b>@example.com";
+  const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
+  const agents = m.agentsPageHTML({ email, grants });
+  const pages = [html, agents, m.accountPageHTML({ email }), m.companyPageHTML({ email, company })];
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
-  check("moved screen: the title says it moved to Claude", html.includes("<h1>OpenPolsia moved to <em>Claude</em></h1>"));
   check(
-    "moved screen: Add to Claude uses the landing page's own link (new tab), with the Code tab hint",
+    "dashboard: Add to Claude uses the landing page's own link (new tab); with no company the Code tab hint",
     landing.includes(m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")) &&
       html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
-      html.includes("Then ask Claude in a chat or in the Code tab.")
+      m.dashboardHTML({ email, companies: [] }).includes("Then ask Claude in a chat or in the Code tab.")
+  );
+  check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
+  check(
+    "agents: one compact row per agent, escaped, with Revoke",
+    agents.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !agents.includes("<img src=x") && agents.includes('data-grant="g&quot;2"') && agents.includes("not used yet") && agents.includes("used 2026-12-05") && (agents.match(/>Revoke<\/button>/g) || []).length === 2
   );
   check(
-    "moved screen: one compact row per agent, escaped, with Revoke",
-    html.includes("Claude &lt;img src=x onerror=&quot;alert(1)&quot;&gt;") && !html.includes("<img src=x") && html.includes('data-grant="g&quot;2"') && html.includes("not used yet") && html.includes("used 2026-12-05") && (html.match(/>Revoke<\/button>/g) || []).length === 2
+    "every signed-in page: the menu with Billing, Agents, Account and Log out (a POST), the email escaped",
+    pages.every((p) => p.includes('href="/billing"') && p.includes('href="/mcp"') && p.includes('href="/account"') && p.includes('<form method="post" action="/sign-out">') && p.includes("ada&lt;b&gt;@example.com") && !p.includes("ada<b>"))
   );
-  check("moved screen: Billing (Stripe's portal) and Sign out", html.includes("fetch('/api/billing/portal'") && html.includes(">Billing</a>") && html.includes("fetch('/api/auth/sign-out'") && html.includes(">Sign out</a>"));
-  check("moved screen: the user's name escaped", html.includes("Ada &lt;b&gt;") && !html.includes("Ada <b>"));
-  check("moved screen: one notice line, nothing else to read", (html.match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
-  check("moved screen: unknown return values show nothing", m.movedNotice(new URLSearchParams("billing=<script>&payments=x")) === null);
+  check("dashboard: one notice line, nothing else to read", (html.match(/<p[ >]/g) || []).length === 1 && html.includes('<p class="notice">Subscribed. Thank you.</p>'));
+  check("dashboard: unknown return values show nothing", m.movedNotice(new URLSearchParams("billing=<script>&payments=x")) === null);
   let parses = true;
-  for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
-    try {
-      new Function(js);
-    } catch {
-      parses = false;
+  for (const p of pages) {
+    for (const [, js] of p.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+      try {
+        new Function(js);
+      } catch {
+        parses = false;
+      }
     }
   }
-  check("moved screen: its inline script parses", parses);
+  check("signed-in pages: their inline scripts parse", parses);
 }
 
 // ---------- The domain page ----------
@@ -287,7 +297,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   for (const f of ["public/mcp.html", "public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
     check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
   }
-  check("moved screen: the footer links /docs", m.movedPageHTML({ user: "A", grants: [], notice: null }).includes('<a href="/docs">Docs</a>'));
+  check("dashboard: the footer links /docs", m.dashboardHTML({ email: "a@example.com", companies: [] }).includes('<a href="/docs">Docs</a>'));
 }
 
 // ---------- The guides: client pages, capability pages, /agents, comparisons, the sitemap ----------

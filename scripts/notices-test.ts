@@ -35,7 +35,7 @@ import { bracketMonths, monthName } from "../src/capabilities/payments/fee-tiers
 import { renewalPriceCents } from "../src/capabilities/domains/domain-sales";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_BALANCE } from "../src/capabilities/ads/ads-const";
 import { WALLET } from "../src/capabilities/payments/wallet";
-import { movedPageHTML, termsLine } from "../src/platform/pages/moved";
+import { dashboardHTML, termsLine } from "../src/platform/pages/account-pages";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -592,10 +592,10 @@ await test("the dashboard's line: date, Read and OK; the version and link escape
   assert.match(line, /New terms from 1 Feb 2027\. <a href="\/terms"[^>]*>Read<\/a> <button[^>]*data-version="2027-02-01"[^>]*>OK<\/button>/);
   assert.match(termsLine({ id: "x", effectiveAt: "2027-02-01", url: "javascript:alert(1)" }), /href="\/terms"/);
   assert.match(termsLine({ id: "x", effectiveAt: "2027-02-01", url: "//evil.example" }), /href="\/terms"/);
-  const page = movedPageHTML({ user: "Ann", grants: [], terms: { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00.000Z", url: null } });
+  const page = dashboardHTML({ email: "ann@example.com", companies: [], terms: { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00.000Z", url: null } });
   assert.match(page, /id="terms"/);
   assert.match(page, /function acceptTerms/);
-  assert.doesNotMatch(movedPageHTML({ user: "Ann", grants: [] }), /id="terms"/);
+  assert.doesNotMatch(dashboardHTML({ email: "ann@example.com", companies: [] }), /id="terms"/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

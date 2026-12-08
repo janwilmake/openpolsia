@@ -2,9 +2,11 @@ import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, googleSignInRedirect, pruneSessions, type Auth } from "./platform/auth";
+import { createAuth, googleSignInRedirect, pruneSessions, signOutResponse, type Auth } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
-import { movedPageHTML, movedNotice } from "./platform/pages/moved";
+import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice } from "./platform/pages/account-pages";
+import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
+import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
 import { logoResponse } from "./platform/logo";
@@ -154,14 +156,14 @@ export type { Env } from "./platform/types";
  * /transfer/, mcp-members.ts); and the Continue with Stripe button of a
  * client's payments link (/payments-setup/, stripe-client-setup.ts);
  * and the Delete button of an account's deletion link (/account/,
- * account-routes.ts);
+ * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -512,8 +514,9 @@ const worker = {
     if (logo) return logo;
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
-    // browser gets the landing page (a first visit: signup-source.ts) ---
-    if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await handleMcp(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
+    // browser (mcpPageWanted) signed in gets its connected agents, signed
+    // out the landing page (a first visit: signup-source.ts) ---
+    if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
     // ... an agent's trial without a sign-in (AGENT_TRIAL; JSON POSTs only,
     // no cookies: mcp-trial.ts)
     if (url.pathname === TRIAL_PATH) return handleTrialStart(request, env, url);
@@ -721,7 +724,7 @@ const worker = {
       return "error" in out ? Response.json({ error: out.error }, { status: out.status }) : Response.json(out);
     }
 
-    // --- Billing: Stripe's portal (the moved screen's Billing link;
+    // --- Billing: Stripe's portal (the old dashboard's Billing link;
     // subscribing goes through the billing tool over MCP) ---
     if (url.pathname.startsWith("/api/billing")) {
       const session = await auth.api.getSession({ headers: request.headers });
@@ -739,10 +742,11 @@ const worker = {
       return new Response("Not found", { status: 404 });
     }
 
-    // --- The dashboard since the move to Claude (research/mcp-only.md step
-    // 8): /dashboard and /dashboard/:id/... are one screen (pages/moved.ts),
-    // also where Stripe's and Cloudflare's return addresses land. Only
-    // /dashboard/:id/domain stays a page of its own: Connect with Cloudflare
+    // --- The dashboard (pages/account-pages.ts): /dashboard lists the
+    // founder's companies with their live domains, /dashboard/:id (and its
+    // old /documents, /emails, /tasks) is one company's addresses; also
+    // where Stripe's and Cloudflare's return addresses land.
+    // /dashboard/:id/domain is the domain page: Connect with Cloudflare
     // comes back there (its result, the question whether to replace a DNS
     // record, email on the domain; domain-routes.ts) ---
     const dashboardMatch = url.pathname.match(/^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?\/?$/);
@@ -757,12 +761,35 @@ const worker = {
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
         return domainPage(env, url, session.user, company);
       }
-      const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
       // New terms they were notified of and haven't OK'd (terms-versions.ts)
       const terms = await pendingTerms(env.DB, session.user.id);
       // In the host's brand (brand.ts): the page's own text only
-      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms }), {
-        headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }
+      const page = { email: session.user.email, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname), terms };
+      const html = (s: string) => new Response(s, { headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" } });
+      // /dashboard/<company>: one company of theirs (any role), else the list
+      if (dashboardMatch[1]) {
+        const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1]);
+        if (!company) return Response.redirect(url.origin + "/dashboard", 302);
+        return html(companyPageHTML({ ...page, company }));
+      }
+      return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id) }));
+    }
+
+    // --- Log out (the menu's button, account-nav.ts): a form POST, same
+    // origin only (isCrossSiteWrite), then the landing page; a GET signs
+    // nobody out ---
+    if (url.pathname === SIGN_OUT_PATH) {
+      if (request.method !== "POST") return Response.redirect(url.origin + "/dashboard", 302);
+      return signOutResponse(auth, request, url.origin + "/");
+    }
+
+    // --- The account page (pages/account-pages.ts): Export my data and
+    // Delete my account, buttons for the POSTs of account-routes.ts ---
+    if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return withFirstTouch(request, url, (await googleSignInRedirect(auth, request, url.pathname)) || Response.redirect(url.origin, 302));
+      return new Response(accountPageHTML({ email: session.user.email, brand: brandOfHost(hostname) }), {
+        headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
 
@@ -856,6 +883,18 @@ const worker = {
 // The handler in-process, for our own pages read from inside the worker (self-fetch.ts: the ads' landing page check)
 setSelfHandler((request, env, ctx) => worker.fetch(request, env, ctx));
 export default worker;
+
+/** GET /mcp from a browser (mcp.ts mcpPageWanted): signed in, the
+ *  founder's connected agents with Revoke (pages/account-pages.ts); signed
+ *  out, what mcp.ts answers a browser (the landing page). */
+async function mcpBrowserPage(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+  const session = request.headers.has("cookie") ? await createAuth(env, url).api.getSession({ headers: request.headers }).catch(() => null) : null;
+  if (!session) return handleMcp(request, env, ctx, url);
+  const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
+  return new Response(agentsPageHTML({ email: session.user.email, grants, brand: brandOfHost(url.hostname) }), {
+    headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", Vary: "Accept, Cookie", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
+  });
+}
 
 /** A change on a company's page (/api/company/<id>/..., not a GET): in the
  *  company's activity (audit.ts) with the signed-in person, when they are in

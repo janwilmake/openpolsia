@@ -261,6 +261,6 @@ async function render(
   const identity = salesOnFor(env, company) || savedRaw
     ? { values: o.identityForm ? { ...o.identityForm, postalCode: o.identityForm.postal_code } : savedRaw || {}, saved: !!savedRaw, open: !!o.identityForm }
     : null;
-  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity });
+  const html = domainSalesPageHTML({ company: { id: company.id, name: company.name }, brand: brandOfHost(url.hostname), notice: o.notice, buy, renew, regs: items, identity, email: user.email });
   return new Response(html, { status, headers: SALES_PAGE_HEADERS });
 }
