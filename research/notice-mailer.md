@@ -31,10 +31,11 @@
 | `{{first_name}}` | first word of the name if it is one plain word, else "there" |
 | `{{brand}}`, `{{site}}`, `{{apps_domain}}` | Firmkit, firmkit.cc, firmkit.cloud (or OpenPolsia's) |
 | `{{companies}}` | companies they own |
-| `{{plan_companies}}`, `{{plan_monthly_old}}` | companies on their subscription, and its price now ($50 each unless already moved) |
-| `{{plan_companies_new}}`, `{{plan_monthly_new}}` | after the plan move: at least 2, $20 each |
+| `{{plan_companies}}`, `{{plan_monthly_old}}` | companies on their subscription, and its price now |
+| `{{plan_companies_new}}`, `{{plan_monthly_new}}` | the $20 plan move (#221), superseded by pricing v3: not used by the draft below |
+| `{{credit_usd}}` | **to add in notices.ts**: the early-builder credit, 2 months of their current monthly fee (`EARLY_BUILDER_MONTHS` × `{{plan_monthly_old}}`, e.g. $100); only in `{{#if paid}}` text |
 
-Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid`, `paid_one`, `paid_many`, `firmkit`, `openpolsia`. A variant is brand × plan (`firmkit/paid_one`, …). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[move date]") blocks the send.
+Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `free`, `paid`, `paid_one`, `paid_many`, `firmkit`, `openpolsia`. A variant is brand × plan (`firmkit/paid_one`, …). Values go in after the markdown is rendered, so a name can't add a link. Text left in `[brackets]` (an unfilled "[fee date]") blocks the send.
 
 **Steps** (admin token: `scripts/opadmin.sh login`):
 
@@ -54,20 +55,24 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 ## Draft: the combined notice (not approved)
 
-From [pricing-change-email.md](pricing-change-email.md), [ads-terms-draft.md](ads-terms-draft.md), [move-to-bv.md](move-to-bv.md) and the wording in [promises-check.md](promises-check.md). Before sending, fill in the bracketed dates and publish the new terms at a link (`[new terms link]`) as version `2027-02-01`. The send refuses while brackets are left.
+From [pricing-v3.md](pricing-v3.md) (it replaces the $20 plan of [pricing-change-email.md](pricing-change-email.md)), [ads-terms-draft.md](ads-terms-draft.md), [move-to-bv.md](move-to-bv.md) and the wording in [promises-check.md](promises-check.md). Before sending, fill in the bracketed dates and publish the new terms at a link (`[new terms link]`) as version `2027-02-01`. The send refuses while brackets are left. Pricing v3 starts with the notice's date: `PRICING_V3_FROM` = `2027-02-01T00:00:00Z`.
 
-Subject: `{{brand}}: lower prices, ads, and a new company behind {{brand}}`
+Subject: `{{brand}}: new prices, ads, and a new company behind {{brand}}`
 
 ```
 Hi {{first_name}},
 
 Three changes to {{brand}}, all from 1 February 2027 unless a date says otherwise. You don't need to do anything.
 
-**1. Lower prices**
+**1. Companies are free**
 
-{{#if paid_one}}- Your plan now covers {{plan_companies_new}} companies for {{plan_monthly_new}} a month (was {{plan_companies}} for {{plan_monthly_old}}). The second slot is yours: start or activate another company whenever you like. From your first invoice after [move date]; nothing is charged in between.{{/if}}{{#if paid_many}}- Your plan stays at {{plan_companies}} companies, now $20 a month each: {{plan_monthly_new}} a month instead of {{plan_monthly_old}}, from your first invoice after [move date].{{/if}}{{#if free}}- The paid plan becomes $20 a month per company (was $50).{{/if}}
-- Our fee on your sales becomes a flat 10% of each payment, at least €0.30, with Stripe's own fees included, for payments from [fee date]. It was 20% of the first €100 a month and less above. Up to the end of [cap month], no month costs you more than the old fee would have.
-- Each company includes $10 of app usage a month (was $50), from [usage month]. Above it your usage wallet pays, at our cost plus 10%. Most companies use far less than $10.
+- No more plan or trial: every company is free, as many as you like.
+- What your companies use (hosting, AI, email from apps, calls) is paid from your usage wallet at our cost plus 10%. Every account gets $2 of it free a month.
+- Paid things (apps with code, a phone number, ads, domains, email above 20 a day) need a card with auto-recharge, once. Your AI asks for it the first time. Your website and sign-up form stay free without one.
+- With that card your AI can buy a domain or a phone number for you, up to $50 a purchase and $100 a month. Raising a limit takes your own click. You get a receipt for every purchase.
+- Built a company for someone and handed it over? You get half of what we earn from it for 12 months, in your wallet.
+- Our fee on your sales becomes a flat 10% of each payment, at least €0.30, with Stripe's own fees included, for payments from [fee date]. It was 20% of the first €100 a month and less above. Up to the end of [cap month], no month costs you more than the old fee would have.{{#if paid}}
+- Your Company plan ends at the end of the period that runs on 1 February 2027. Nothing more is charged after that. We add {{credit_usd}} to your wallet: 2 months of your fee, as thanks for being early.{{/if}}
 - Prices are shown without VAT.
 
 **2. Ads**

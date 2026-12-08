@@ -1,3 +1,4 @@
+import { GATE_SQL, SUBSCRIBED_SQL, pricingV3On } from "./pricing";
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
@@ -83,6 +84,7 @@ export class CompanyDO extends DurableObject<Env> {
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
       planIncluded: () => this.planIncluded(),
+      allowanceMode: () => this.allowanceMode(),
       agentTrial: () => this.isUnclaimedAgentTrial(),
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
@@ -1611,9 +1613,25 @@ export class CompanyDO extends DurableObject<Env> {
     }
   }
 
+  /** Pricing v3 and the owner has no running subscription: the company's
+   *  included usage comes from the account's free allowance (pricing.ts). */
+  private async allowanceMode(): Promise<boolean> {
+    if (!pricingV3On(this.env)) return false;
+    const companyId = (await this.ctx.storage.get("companyId")) as string;
+    if (!companyId) return false;
+    const r = await this.env.DB.prepare(`SELECT ${SUBSCRIBED_SQL("c.user_id")} AS sub FROM company c WHERE c.id = ?`).bind(companyId).first<{ sub: number }>();
+    return !!r && r.sub !== 1;
+  }
+
   private async isTrialOrPaid(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
+    // Pricing v3 (pricing.ts): a subscription still running, or the owner's
+    // saved card with auto-recharge on
+    if (pricingV3On(this.env)) {
+      const r = await this.env.DB.prepare(`SELECT ${GATE_SQL("c.user_id")} AS ok FROM company c WHERE c.id = ?`).bind(companyId).first<{ ok: number }>();
+      return r?.ok === 1;
+    }
     const row = await this.env.DB.prepare(
       `SELECT b.subscription_status FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`
     )
@@ -1685,6 +1703,8 @@ export class CompanyDO extends DurableObject<Env> {
   private async cronsAllowed(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
+    // Pricing v3: no plan slots; the same gate as worker apps
+    if (pricingV3On(this.env)) return this.isTrialOrPaid();
     const row = await this.env.DB.prepare(
       `SELECT c.active, b.subscription_status FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`
     )

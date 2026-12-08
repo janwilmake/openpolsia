@@ -51,6 +51,7 @@
 //   starts the count again.
 // - sent: user_terms gets the notice's terms version as notified
 //   (terms-versions.ts).
+import { EARLY_BUILDER_MONTHS } from "./pricing";
 import { brandMail, brandOf, type Brand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { sha256Hex } from "./encode";
@@ -90,7 +91,7 @@ export const NOTICE_STOP = { bounces: 5, bounceRate: 0.02, complaints: 2, compla
 /** stripe.ts LIVE_SUBSCRIPTION_STATES (not imported: that module brings Stripe's SDK) */
 const LIVE_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
 
-export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new"] as const;
+export const PLACEHOLDERS = ["first_name", "brand", "site", "apps_domain", "companies", "plan_companies", "plan_monthly_old", "plan_companies_new", "plan_monthly_new", "credit_usd"] as const;
 export const FLAGS = ["free", "paid", "paid_one", "paid_many", "firmkit", "openpolsia"] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 type Flag = (typeof FLAGS)[number];
@@ -154,7 +155,9 @@ export function valuesFor(r: Recipient): { values: Record<Placeholder, string>; 
     plan_companies: String(n),
     plan_monthly_old: usd((r.planUnitCents ?? 5000) * n),
     plan_companies_new: String(newCount),
-    plan_monthly_new: usd(PLAN_MOVE_UNIT_CENTS * newCount)
+    plan_monthly_new: usd(PLAN_MOVE_UNIT_CENTS * newCount),
+    // Pricing v3: the credit when the plan ends (v3-subscribers.ts: EARLY_BUILDER_MONTHS of the fee they pay now)
+    credit_usd: usd((r.planUnitCents ?? 5000) * n * EARLY_BUILDER_MONTHS)
   };
   const flags: Record<Flag, boolean> = {
     free: r.plan === "free",

@@ -26,6 +26,8 @@ import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
 import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
 import { WALLET, companyCap, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
+import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
+import { pricingV3On } from "../../platform/pricing";
 import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
 import type { Env } from "../../platform/types";
 
@@ -82,6 +84,23 @@ export const WALLET_TOOLS: McpToolDef[] = [
 ];
 export const WALLET_TOOL_NAMES = WALLET_TOOLS.map((t) => t.name);
 
+/** Pricing v3 (pricing.ts): setWalletCap also proposes the auto-charge
+ *  limits (agent-spend.ts). mcp-account.ts lists this one instead. */
+export const setWalletCapV3 = (): McpToolDef => ({
+  name: "setWalletCap",
+  description: `The founder's money limits. company + amount: the most the wallet pays for one company's apps in a month (USD, 0 to ${WALLET.capMax}; default ${WALLET.capDefault}). purchaseLimit: the most one purchase you make on your own may cost (domain, phone number; USD, default ${AGENT_SPEND.purchaseCents / 100}). monthlyLimit: the monthly spending limit, everything the founder's account spends in a month (USD, default ${AGENT_SPEND.monthCents / 100}). Lowering is at once; raising gives a confirm link the founder opens signed in and clicks: you can never raise a limit yourself.`,
+  inputSchema: {
+    type: "object",
+    properties: {
+      company: { type: "string", description: "Slug or id (with amount)" },
+      amount: { type: "number", minimum: 0, maximum: WALLET.capMax, description: "USD a month for this company's apps" },
+      purchaseLimit: { type: "number", minimum: 0, maximum: AGENT_SPEND.maxCents / 100, description: "USD per purchase" },
+      monthlyLimit: { type: "number", minimum: 0, maximum: AGENT_SPEND.maxCents / 100, description: "USD a month" }
+    },
+    additionalProperties: false
+  }
+});
+
 /** Who calls (mcp-account.ts McpState, in short). */
 export interface WalletCaller {
   userId: string;
@@ -136,6 +155,34 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
     }
 
     case "setWalletCap": {
+      // The auto-charge limits (pricing v3, agent-spend.ts): lower at once, higher by the founder's link
+      const limitsAsked = a.purchaseLimit !== undefined || a.monthlyLimit !== undefined;
+      if (limitsAsked || (a.company === undefined && a.amount === undefined)) {
+        if (!limitsAsked) return fail("Name what to change: company and amount, purchaseLimit, or monthlyLimit.");
+        const out: Record<string, unknown> = {};
+        const now = await spendLimits(db, c.userId);
+        for (const [arg, kind, have] of [
+          ["purchaseLimit", "purchase", now.purchaseCents],
+          ["monthlyLimit", "month", now.monthCents]
+        ] as const) {
+          if (a[arg] === undefined) continue;
+          const cents = centsIn(a[arg], 0, AGENT_SPEND.maxCents / 100);
+          if (cents === null) return fail(`${arg}: USD, from 0 to ${AGENT_SPEND.maxCents / 100}.`);
+          if (cents === have) out[arg] = { usd: cents / 100, note: "Unchanged." };
+          else if (cents < have) {
+            await setSpendLimit(db, c.userId, kind, cents);
+            out[arg] = { usd: cents / 100, note: "Lower at once." };
+          } else {
+            const link = await makeLink(db, c, { kind: kind === "purchase" ? "purchase_limit" : "month_limit", companyId: null, cents });
+            if ("error" in link) return fail(link.error);
+            out[arg] = { usd: have / 100, asked: cents / 100, url: link.url, expiresInMinutes: MINUTES, note: `Give the founder this link: raising waits for their click (signed in, ${MINUTES} minutes, once). Nothing changes until then.` };
+          }
+        }
+        if (a.company === undefined && a.amount === undefined) return answer(out);
+        const capOut = await runWalletTool(env, c, name, { company: a.company, amount: a.amount });
+        if (!capOut || "unknownTool" in capOut || capOut.isError) return capOut;
+        return answer({ ...out, ...JSON.parse((capOut as any).content[0].text) });
+      }
       const company = await c.findCompany(a.company);
       if (!company) return fail(`No company of the founder's is ${JSON.stringify(String(a.company ?? "")).slice(0, 80)}. listCompanies shows their slugs.`);
       const cents = centsIn(a.amount, 0, WALLET.capMax);
@@ -174,9 +221,15 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
       if ((amount ?? s.amountCents) > maxAfter) {
         return fail(raise ? `amount can't be more than the monthly maximum that holds now (${money(maxAfter / 100)}): raise monthMax first (the founder confirms by a link), then set amount.` : "amount can't be more than monthMax.");
       }
-      await setAutoRecharge(db, c.userId, { on: a.on, belowCents: below, amountCents: amount, monthMaxCents: raise ? undefined : monthMax });
+      // Pricing v3: auto-recharge on makes the account auto-charge ready
+      // (the agent may then buy on the card): turning it on is the
+      // founder's click, as raising a limit is
+      const turnOn = pricingV3On(env) && a.on === true && !s.autoOn;
+      await setAutoRecharge(db, c.userId, { on: turnOn ? undefined : a.on, belowCents: below, amountCents: amount, monthMaxCents: raise ? undefined : monthMax });
       const link = raise ? await makeLink(db, c, { kind: "recharge_max", companyId: null, cents: monthMax! }) : null;
       if (link && "error" in link) return fail(link.error);
+      const onLink = turnOn ? await makeLink(db, c, { kind: "auto_on", companyId: null, cents: amount ?? s.amountCents }) : null;
+      if (onLink && "error" in onLink) return fail(onLink.error);
       const after = await walletSettings(db, c.userId);
       return answer({
         on: after.autoOn,
@@ -185,7 +238,16 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
         monthMaxUsd: maxAfter / 100,
         card: after.card,
         ...(after.autoOn && !after.paymentMethod ? { needsCard: "No saved card yet: a top-up with saveCard: true (topUpLink) saves one; auto-recharge starts after it." } : {}),
-        ...(link ? { url: link.url, expiresInMinutes: MINUTES, note: `Give the founder this link to raise the monthly maximum to ${money(monthMax! / 100)} (signed in, ${MINUTES} minutes, once). Until then it stays ${money(maxAfter / 100)}.` } : {})
+        ...(link ? { url: link.url, expiresInMinutes: MINUTES, note: `Give the founder this link to raise the monthly maximum to ${money(monthMax! / 100)} (signed in, ${MINUTES} minutes, once). Until then it stays ${money(maxAfter / 100)}.` } : {}),
+        ...(onLink
+          ? {
+              turnOn: {
+                url: onLink.url,
+                expiresInMinutes: MINUTES,
+                note: `Still off: turning auto-recharge on waits for the founder's click (signed in, ${MINUTES} minutes, once). Give them this link; with it on, you may buy domains and phone numbers on their card within their limits.`
+              }
+            }
+          : {})
       });
     }
   }
@@ -197,7 +259,7 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
 async function makeLink(
   db: D1Database,
   c: WalletCaller,
-  o: { kind: "cap" | "recharge_max"; companyId: string | null; cents: number }
+  o: { kind: "cap" | "recharge_max" | "purchase_limit" | "month_limit" | "auto_on"; companyId: string | null; cents: number }
 ): Promise<{ url: string } | { error: string }> {
   if (!c.grantId) return { error: "No confirm link from here." };
   if (!(await reserveDailyLimit(db, `wallet_links:${c.grantId}`, LINKS_PER_DAY))) return { error: `This connection made ${LINKS_PER_DAY} confirm links today, the most a day (UTC).` };
@@ -249,9 +311,34 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
   if (link.kind === "cap") {
     company = await env.DB.prepare(`SELECT id, name FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<{ id: string; name: string }>();
     if (!company) return pageOf("Not yours", "This company was deleted, or it isn't yours.", 404);
-  } else if (link.kind !== "recharge_max") return pageOf("Unknown link", "This confirm link doesn't exist.", 404);
+  } else if (link.kind !== "recharge_max" && link.kind !== "purchase_limit" && link.kind !== "month_limit" && link.kind !== "auto_on") return pageOf("Unknown link", "This confirm link doesn't exist.", 404);
   const amount = money(link.cents / 100);
-  const view = company
+  const limitView =
+    link.kind === "purchase_limit"
+      ? {
+          title: `Let your AI buy for up to ${amount} at a time?`,
+          lines: [`Your agent asked to raise the most one purchase it makes on its own (a domain, a phone number) may cost to ${amount}.`, "Above it, you confirm each purchase yourself. Every purchase sends you a receipt. You can lower it any time."],
+          confirm: `Allow ${amount} per purchase`
+        }
+      : link.kind === "month_limit"
+        ? {
+            title: `Let your AI buy for up to ${amount} a month?`,
+            lines: [`Your agent asked to raise your monthly spending limit to ${amount}: everything your account spends in a month (usage from the wallet and what your agent buys on your card), and the most auto-recharge charges in a month.`, "Every purchase sends you a receipt. You can lower it any time."],
+            confirm: `Allow ${amount} a month`
+          }
+        : link.kind === "auto_on"
+          ? {
+              title: "Turn on auto-recharge?",
+              lines: [
+                `When your wallet runs low, your saved card is charged ${amount} at a time, within your monthly spending limit.`,
+                "With it on, your AI may also buy domains and phone numbers on your card within your limits, with a receipt for each. You can turn it off any time on your billing page."
+              ],
+              confirm: "Turn on"
+            }
+          : null;
+  const view = limitView
+    ? limitView
+    : company
     ? {
         title: `Let your wallet pay up to ${amount} a month for ${company.name}?`,
         lines: [
@@ -278,6 +365,14 @@ export async function handleWalletLink(request: Request, env: Env, url: URL, aut
     .first<{ kind: string }>();
   if (!used) return why();
   if (decision === "reject") return pageOf("Nothing changed", "Your agent sees nothing changed.");
+  if (link.kind === "purchase_limit" || link.kind === "month_limit") {
+    await setSpendLimit(env.DB, userId, link.kind === "purchase_limit" ? "purchase" : "month", link.cents, Date.now(), true);
+    return pageOf("Allowed", link.kind === "purchase_limit" ? `Your AI may now buy for up to ${amount} at a time.` : `Your monthly spending limit is now ${amount}.`);
+  }
+  if (link.kind === "auto_on") {
+    await setAutoRecharge(env.DB, userId, { on: true });
+    return pageOf("Turned on", "Auto-recharge is on.");
+  }
   if (company) {
     await setCompanyCap(env.DB, userId, company.id, link.cents);
     await notifyCompanies(env, userId, company.id);

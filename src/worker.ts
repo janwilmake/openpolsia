@@ -1,4 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
+import { creditBuilderShares } from "./capabilities/payments/builder-share";
+import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, googleSignInRedirect, pruneSessions, type Auth } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
@@ -351,6 +353,15 @@ const worker = {
       ctx.waitUntil(reportMonth(env as any).then((n) => n && console.log("ads reports", n)).catch((e) => console.log("ads reports failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets
       if (phoneConfigured(env)) ctx.waitUntil(meterPhoneUsage(env).then((r) => { if (r.micros) console.log("phone usage charged", r.companies, r.micros); }).catch((e) => console.log("phone metering failed", String(e).slice(0, 120))));
+      // Pricing v3 (inert without PRICING_V3_FROM): builder shares credited from the 5th, then the billing notices (billing-cycle.ts)
+      ctx.waitUntil(
+        creditBuilderShares(env)
+          .then((r) => r.credited && console.log("builder shares credited", r.credited, r.micros))
+          .catch((e) => console.log("builder share failed", String(e).slice(0, 120)))
+          .then(() => billingNotices(env))
+          .then((r) => r && r.sent && console.log("billing notices sent", r.sent))
+          .catch((e) => console.log("billing notices failed", String(e).slice(0, 120)))
+      );
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
       ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
       // Live Stripe onboarding unfinished after 48 hours, then 7 days: a reminder to whoever must finish it (stripe-onboarding-reminder.ts)

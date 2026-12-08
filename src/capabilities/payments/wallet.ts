@@ -41,6 +41,7 @@
 // and the ones that hold stop at what they used).
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
 import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
+import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds } from "../../platform/pricing";
 
 export const WALLET = {
   /** A company's monthly wallet cap (USD) without a setting, and the most */
@@ -82,7 +83,7 @@ export const usdOf = (micros: number) => (Number(micros) || 0) / MICROS;
 export const money = (usd: number) => `${usd < 0 ? "-" : ""}$${Math.abs(Math.round(usd * 100) / 100).toFixed(2)}`;
 
 /** Ledger kinds that add credit (expiry counts against these). */
-const CREDIT_KINDS = ["topup", "recharge", "adjustment", "dispute_won"];
+const CREDIT_KINDS = ["topup", "recharge", "adjustment", "dispute_won", "builder_share", "plan_credit"];
 
 const BALANCE = (user: string) => `(SELECT COALESCE(SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${user})`;
 const RESERVED = (user: string) => `(SELECT COALESCE(SUM(MAX(held_micros - booked_micros, 0)), 0) FROM wallet_month WHERE user_id = ${user} AND closed = 0)`;
@@ -150,29 +151,35 @@ export async function rechargedThisMonth(db: D1Database, userId: string, now = D
 
 /** What the company DO needs of D1 for one month: its hold, what was
  *  booked, its cap, and the owner's balance and available credit (below
- *  zero: frozen). */
+ *  zero: frozen). Pricing v3 (`v3`): the available credit includes the
+ *  grace's overdraft (pricing.ts OVERDRAFT_SQL, as drawHold), so a wallet
+ *  below zero in its grace isn't frozen; after the grace it is. */
 export async function companyWalletState(
   db: D1Database,
   companyId: string,
-  month: string
+  month: string,
+  o: { v3?: boolean; now?: number } = {}
 ): Promise<{ held: number; booked: number; capCents: number; balance: number; available: number }> {
+  const now = o.now ?? Date.now();
+  const b = monthBounds(now);
+  const overdraft = o.v3 ? OVERDRAFT_SQL("c.user_id", `'${nowIso(now)}'`, `'${b.last}'`, `'${b.month}'`) : "0";
   const r = await db
     .prepare(
       `SELECT COALESCE(m.held_micros, 0) AS held, COALESCE(m.booked_micros, 0) AS booked,
               COALESCE((SELECT cap_cents FROM wallet_company WHERE company_id = ?1), ${WALLET.capDefault * 100}) AS cap_cents,
-              ${BALANCE("c.user_id")} AS balance, ${RESERVED("c.user_id")} AS reserved
+              ${BALANCE("c.user_id")} AS balance, ${RESERVED("c.user_id")} AS reserved, ${overdraft} AS overdraft
          FROM "company" c LEFT JOIN wallet_month m ON m.company_id = c.id AND m.month = ?2
         WHERE c.id = ?1`
     )
     .bind(companyId, month)
-    .first<{ held: number; booked: number; cap_cents: number; balance: number; reserved: number }>();
+    .first<{ held: number; booked: number; cap_cents: number; balance: number; reserved: number; overdraft: number }>();
   const balance = Number(r?.balance) || 0;
   return {
     held: Number(r?.held) || 0,
     booked: Number(r?.booked) || 0,
     capCents: r ? Number(r.cap_cents) : WALLET.capDefault * 100,
     balance,
-    available: balance - (Number(r?.reserved) || 0)
+    available: balance - (Number(r?.reserved) || 0) + (Number(r?.overdraft) || 0)
   };
 }
 
@@ -187,7 +194,11 @@ export type DrawResult = { held: number; drew: number; userId: string; available
  * companies (or two draws) at once can't hold the same dollar; a draw that
  * lost such a race tries once more with what is left.
  */
-export async function drawHold(db: D1Database, companyId: string, month: string, want: number, now = Date.now()): Promise<DrawResult> {
+export async function drawHold(db: D1Database, companyId: string, month: string, want: number, now = Date.now(), v3 = false): Promise<DrawResult> {
+  // Pricing v3: during the grace after a failed recharge the wallet may go
+  // below zero (pricing.ts OVERDRAFT_SQL); before v3 the column may not exist
+  const b = monthBounds(now);
+  const overdraft = (u: string) => (v3 ? OVERDRAFT_SQL(u, `'${nowIso(now)}'`, `'${b.last}'`, `'${b.month}'`) : "0");
   await db
     .prepare(
       `INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at)
@@ -199,7 +210,7 @@ export async function drawHold(db: D1Database, companyId: string, month: string,
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = await db
       .prepare(
-        `SELECT m.user_id, m.held_micros AS held, m.closed, ${CAP("?1")} AS cap, ${BALANCE("m.user_id")} - ${RESERVED("m.user_id")} AS available
+        `SELECT m.user_id, m.held_micros AS held, m.closed, ${CAP("?1")} AS cap, ${BALANCE("m.user_id")} - ${RESERVED("m.user_id")} + ${overdraft("m.user_id")} AS available
            FROM wallet_month m WHERE m.company_id = ?1 AND m.month = ?2`
       )
       .bind(companyId, month)
@@ -217,7 +228,7 @@ export async function drawHold(db: D1Database, companyId: string, month: string,
         `UPDATE wallet_month SET held_micros = held_micros + ?3, updated_at = ?4
           WHERE company_id = ?1 AND month = ?2 AND closed = 0
             AND held_micros + ?3 <= ${CAP("?1")}
-            AND ${BALANCE("wallet_month.user_id")} - ${RESERVED("wallet_month.user_id")} >= ?3
+            AND ${BALANCE("wallet_month.user_id")} - ${RESERVED("wallet_month.user_id")} + ${overdraft("wallet_month.user_id")} >= ?3
           RETURNING held_micros`
       )
       .bind(companyId, month, amount, nowIso(now))
@@ -226,6 +237,61 @@ export async function drawHold(db: D1Database, companyId: string, month: string,
   }
   const r = await db.prepare(`SELECT user_id, held_micros FROM wallet_month WHERE company_id = ? AND month = ?`).bind(companyId, month).first<{ user_id: string; held_micros: number }>();
   return { error: "empty", held: Number(r?.held_micros) || 0, userId: r?.user_id ?? null };
+}
+
+// ---------- The free allowance (pricing v3: pricing.ts) ----------
+
+/** One draw of the account's monthly allowance (micro-dollars), and how
+ *  close the cost may come to the included amount before the next */
+export const ALLOWANCE = { chunk: 200_000, lowWater: 50_000 } as const;
+
+/**
+ * Take up to `want` micro-dollars of the company owner's free allowance
+ * for `month` (FREE_ALLOWANCE_USD per account, shared by its companies):
+ * the company's included amount grows by what this returns. One
+ * conditional statement takes it, so two companies (or two draws) at once
+ * never pass the allowance; a draw that lost such a race tries once more.
+ * 0: nothing left (or less than a cent).
+ */
+export async function drawAllowance(db: D1Database, companyId: string, month: string, want: number, now = Date.now()): Promise<number> {
+  const max = microsOf(FREE_ALLOWANCE_USD);
+  await db
+    .prepare(
+      `INSERT INTO allowance_month (user_id, month, used_micros, updated_at) SELECT user_id, ?2, 0, ?3 FROM "company" WHERE id = ?1
+       ON CONFLICT(user_id, month) DO NOTHING`
+    )
+    .bind(companyId, month, nowIso(now))
+    .run();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await db
+      .prepare(`SELECT a.used_micros AS used FROM allowance_month a JOIN "company" c ON c.user_id = a.user_id WHERE c.id = ?1 AND a.month = ?2`)
+      .bind(companyId, month)
+      .first<{ used: number }>();
+    if (!r) return 0;
+    const amount = Math.floor(Math.min(want, max - (Number(r.used) || 0)));
+    if (amount < CENT) return 0;
+    const out = await db
+      .prepare(
+        `UPDATE allowance_month SET used_micros = used_micros + ?3, updated_at = ?5
+          WHERE user_id = (SELECT user_id FROM "company" WHERE id = ?1) AND month = ?2 AND used_micros + ?3 <= ?4
+          RETURNING used_micros`
+      )
+      .bind(companyId, month, amount, max, nowIso(now))
+      .first<{ used_micros: number }>();
+    if (out) return amount;
+  }
+  return 0;
+}
+
+/** The account's allowance this month: used and left (USD). */
+export async function allowanceOf(db: D1Database, userId: string, now = Date.now()): Promise<{ usd: number; usedUsd: number; leftUsd: number }> {
+  const r = await db
+    .prepare(`SELECT used_micros FROM allowance_month WHERE user_id = ? AND month = ?`)
+    .bind(userId, monthOf(now))
+    .first<{ used_micros: number }>()
+    .catch(() => null);
+  const used = usdOf(Number(r?.used_micros) || 0);
+  return { usd: FREE_ALLOWANCE_USD, usedUsd: Math.round(used * 100) / 100, leftUsd: Math.round(Math.max(0, FREE_ALLOWANCE_USD - used) * 100) / 100 };
 }
 
 /**
@@ -599,6 +665,11 @@ export interface CompanyWalletDeps {
   usage: CompanyUsage;
   db: () => D1Database | undefined;
   companyId: () => Promise<string>;
+  /** Pricing v3 on (the grace's overdraft: drawHold) */
+  v3?: () => boolean;
+  /** Pricing v3: the owner's account is paused (billing-cycle.ts: the
+   *  grace ended, or past the monthly limit + 10%): no new holds */
+  paused?: () => Promise<boolean>;
   /** After a draw (empty: it found nothing): the owner's side in the
    *  background (auto-recharge, the wallet-low email; wallet-stripe.ts) */
   afterDraw?: (userId: string, empty: boolean) => void;
@@ -652,7 +723,7 @@ export class CompanyWallet {
     if (!db) return;
     this.checked = now;
     try {
-      const s = await companyWalletState(db, await this.d.companyId(), month);
+      const s = await companyWalletState(db, await this.d.companyId(), month, { v3: this.d.v3?.() ?? false, now });
       // Frozen when the available credit is below zero: only after a debit
       // (a refund, a dispute, an adjustment), never by draws
       this.store(month, { held: s.held, capCents: s.capCents, available: s.available });
@@ -676,7 +747,13 @@ export class CompanyWallet {
     if (!w || !db) return false;
     const want = Math.min(w.cap - w.held, Math.max(WALLET.chunk, st.cost - st.cap + WALLET.chunk));
     try {
-      const out = await drawHold(db, await this.d.companyId(), st.month, microsOf(want), now);
+      // Pricing v3: a paused account draws nothing more (its apps stop at
+      // their hold, as with an empty wallet; resumes once paid or raised)
+      if (this.d.v3?.() && (await this.d.paused?.())) {
+        this.d.usage.setWalletValue("empty_at", String(now));
+        return false;
+      }
+      const out = await drawHold(db, await this.d.companyId(), st.month, microsOf(want), now, this.d.v3?.() ?? false);
       this.store(st.month, { held: out.held });
       if ("error" in out) {
         this.d.usage.setWalletValue("empty_at", String(now));
@@ -716,10 +793,13 @@ export class CompanyWallet {
       const current = monthOf(now);
       for (const { month } of results ?? []) {
         if (!/^\d{4}-\d{2}$/.test(month)) continue;
-        const included = Number(u.walletValue(`included:${month}`)) || (month === current ? includedNow : 0);
+        // The included amount the budget used then; one noted as 0 (pricing
+        // v3: the account's allowance was used up) is a real 0
+        const noted = u.walletValue(`included:${month}`);
+        const included = noted !== "" && Number.isFinite(Number(noted)) ? Number(noted) : month === current ? includedNow : 0;
         // Without the included amount of a month (never seen here) nothing
         // is booked: never more than was surely used
-        if (!(included > 0)) {
+        if (!(included > 0) && noted === "") {
           if (month < current) await closeMonth(db, companyId, month);
           continue;
         }

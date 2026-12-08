@@ -16,22 +16,38 @@
 // - VAT only once we collect it (STRIPE_TAX on): "excl. VAT" and reverse
 //   charge then, "no VAT yet" before;
 // - the flat fee's start and the last bracket month (fee-tiers.ts
-//   withFeeDates).
+//   withFeeDates);
+// - pricing v3 (pricing.ts pricingV3On: PRICING_V3_FROM has come): free
+//   companies, usage at cost + 10%, the card gate.
+//   <!--if:v3-->...<!--/if:v3--> and <!--if:plan-->...<!--/if:plan-->
+//   keep one of the two (the plan's while the flag is unset);
+//   {{FREE_ALLOWANCE_USD}} is the free allowance a month ("$2");
+//   {{COST_LINE}} is what it costs in one sentence, for a FAQ answer (the
+//   FAQ's JSON-LD strips tags, so a block there would keep both texts).
 import type { Env } from "../types";
 import { planPriceCheck, stripeTaxOn, usdText } from "../../capabilities/payments/stripe";
 import { withFeeDates } from "../../capabilities/payments/fee-tiers";
 import { flatFeeOn } from "../../capabilities/payments/fee";
 import { includedForPrice, usageMarkupOn } from "../usage";
+import { FREE_ALLOWANCE_USD, pricingV3On } from "../pricing";
 
 /** The fee on sales in one line, before and after the switch */
 export const FEE_SALES_FLAT = "10% of each payment (at least €0.30), Stripe's fees included";
 export const FEE_SALES_BRACKETS = "20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included";
 
+/** What it costs in one sentence (a FAQ answer: no tags, no quotes) */
+export const COST_LINE_PLAN = "The Company plan ({{PLAN_PRICE_TEXT}}) adds apps with code, your own domain and payments.";
+export const COST_LINE_V3 =
+  "Companies are free. Usage above {{FREE_ALLOWANCE_USD}} a month is paid from your wallet at cost + 10%; apps with code, a phone number and ads need a saved card with auto-recharge.";
+
 /** The markers of the public pages filled in. `planCents`: the plan's
- *  price a month per company as Stripe has it, null when unknown. */
-export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: boolean }): Record<string, string> {
+ *  price a month per company as Stripe has it, null when unknown; `v3`:
+ *  pricing v3 is on. */
+export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: boolean; v3?: boolean }): Record<string, string> {
   const p = o.planCents;
   return {
+    // First: it holds markers of its own ({{PLAN_PRICE_TEXT}}, {{FREE_ALLOWANCE_USD}})
+    "{{COST_LINE}}": o.v3 ? COST_LINE_V3 : COST_LINE_PLAN,
     // First: they hold markers of their own ({{VAT_EXCL}})
     "{{PLAN_PRICE_BIG}}": p ? `${usdText(p)} <small>per company / month{{VAT_EXCL}}</small>` : `<small>per company / month, shown at checkout</small>`,
     "{{PLAN_PRICE_TEXT}}": p ? `US${usdText(p)} per company per month` : "a monthly price per company (shown at checkout)",
@@ -40,6 +56,7 @@ export function priceTexts(o: { planCents: number | null; tax: boolean; flat?: b
     // What a new subscriber's apps get included, by that price
     "{{INCLUDED_USD}}": p ? `$${includedForPrice(p)}` : "an amount",
     "{{INCLUDED_DOCS}}": p ? `the $${includedForPrice(p)} a month each paid company includes` : "what each paid company's plan includes",
+    "{{FREE_ALLOWANCE_USD}}": `$${FREE_ALLOWANCE_USD}`,
     "{{FEE_SALES}}": o.flat ? FEE_SALES_FLAT : FEE_SALES_BRACKETS,
     "{{VAT_EXCL}}": o.tax ? ", excl. VAT" : "",
     "{{VAT_PLUS}}": o.tax ? " (plus VAT where applicable)" : "",
@@ -75,12 +92,18 @@ export const feeBlocks = (html: string, flat: boolean): string => pickBlocks(htm
 /** Keep the usage mark-up's blocks or the at-cost ones. */
 export const markupBlocks = (html: string, markup: boolean): string => pickBlocks(html, markup, "markup", "atcost");
 
-/** The page with its markers filled in and the fee's blocks chosen. */
+/** Keep pricing v3's blocks or the plan's. */
+export const v3Blocks = (html: string, v3: boolean): string => pickBlocks(html, v3, "v3", "plan");
+
+/** The page with its markers filled in and the blocks chosen. */
 export async function renderPricePage(path: string, html: string, env: Env): Promise<string> {
   if (!html.includes("{{") && !html.includes("<!--if:")) return html;
   const flat = flatFeeOn(env);
-  const check = /\{\{(PLAN_PRICE_|INCLUDED)/.test(html) ? await planPriceCheck(env).catch(() => null) : null;
+  const v3 = pricingV3On(env);
+  const picked = v3Blocks(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), v3);
+  // Stripe's price only where the page still shows the plan's price
+  const check = /\{\{(PLAN_PRICE_|INCLUDED)/.test(picked) || (!v3 && picked.includes("{{COST_LINE}}")) ? await planPriceCheck(env).catch(() => null) : null;
   const planCents = check?.monthlyUsdCents ?? null;
-  const out = fillMarkers(markupBlocks(feeBlocks(html, flat), usageMarkupOn(env)), priceTexts({ planCents, tax: stripeTaxOn(env), flat }));
+  const out = fillMarkers(picked, priceTexts({ planCents, tax: stripeTaxOn(env), flat, v3 }));
   return path === "/terms" ? withFeeDates(out, env) : out;
 }

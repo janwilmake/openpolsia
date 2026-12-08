@@ -2,6 +2,7 @@
 // and sendToList. The same on both brands. sendToList never sends to the
 // list by itself: it sends a test to the founder, makes a card that only an
 // approval sends (cards.ts founder-only actions), or stops a send.
+import { pausedRefusal } from "../payments/billing-cycle";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { createCard } from "../../platform/cards";
@@ -57,6 +58,10 @@ export function newsletterTools(ctx: ToolContext) {
           return out;
         }
         if (test) return l.test(id);
+        // Pricing v3 (billing-cycle.ts): bulk sending pauses after a declined card's grace or past the monthly limit
+        const owner = ctx.mcp?.ownerId || ctx.mcp?.userId;
+        const paused = ctx.env && owner ? await pausedRefusal(ctx.env, owner) : null;
+        if (paused) return { error: paused };
         const out = await l.requestCard(id, (c) => createCard(ctx.sql, siteOf(ctx), { kind: "newsletter", ...c }, ctx.mcp ? "mcp" : "operator", { allowAction: true }));
         if ("card" in out) ctx.onDataChange?.("card");
         return out;

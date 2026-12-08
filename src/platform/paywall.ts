@@ -33,6 +33,7 @@
 // connection's own host).
 import type { McpCallAnswer } from "../mcp/mcp-tools";
 import { billingUrl, pricingUrl } from "../mcp/mcp-chatgpt";
+import { CARD_HOW, CARD_WHY } from "./pricing";
 
 export const TRIAL_DAYS = 3;
 /** The plan's price in words when Stripe's can't be read: no amount, never a
@@ -53,6 +54,21 @@ export const PAYWALL_WHY = {
   storage: "More than 100 MB of files needs the Company plan."
 } as const;
 export type PaywallFeature = keyof typeof PAYWALL_WHY;
+
+/** Pricing v3 (pricing.ts): no plan; what a free account without a card
+ *  can't do waits for a saved card with auto-recharge (the abuse gate).
+ *  expandPaywall puts these in place of PAYWALL_WHY. */
+export const PAYWALL_WHY_V3: Record<PaywallFeature, string> = {
+  server_code: "Apps with code (index.js) need a saved card with auto-recharge on.",
+  database: "An app with its own database needs a saved card with auto-recharge on.",
+  payments: "Taking payments in an app needs a saved card with auto-recharge on.",
+  own_domain: "Your own domain needs a saved card with auto-recharge on.",
+  mail_domain: "Email on your own domain needs a saved card with auto-recharge on.",
+  more_apps: "More than one app besides the website needs a saved card with auto-recharge on.",
+  crons: "Scheduled jobs need a saved card with auto-recharge on.",
+  more_repos: "More than 2 Git repos need a saved card with auto-recharge on.",
+  storage: "More than 100 MB of files needs a saved card with auto-recharge on."
+};
 export const PAYWALL_FEATURES = Object.keys(PAYWALL_WHY) as PaywallFeature[];
 export const isPaywallFeature = (v: unknown): v is PaywallFeature => typeof v === "string" && Object.prototype.hasOwnProperty.call(PAYWALL_WHY, v);
 
@@ -169,6 +185,25 @@ export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origi
   };
 }
 
+/** Pricing v3's hint for a refusal: the card gate, for this founder and connection. */
+export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }): Record<string, unknown> {
+  const why = PAYWALL_WHY_V3[feature];
+  if (o.claimUrl) {
+    return { feature, why, claim: { link: o.claimUrl, note: "An agent trial: the founder keeps the company first with this link (sign in with Google, one click). Give them the link now." } };
+  }
+  if (o.notOwner) return { feature, why, askOwner: "The company's owner pays for it: tell the founder to ask the owner (members lists who) to add a card with auto-recharge." };
+  if (o.chatgpt) return { feature, why, pricing: pricingUrl(o.origin) };
+  return {
+    feature,
+    why,
+    card: {
+      how: CARD_HOW,
+      note: CARD_WHY
+    },
+    offer: "Ask the founder once, in two lines: add a card with auto-recharge for this step (topUpLink with saveCard: true, then autoRecharge on: true). If they say no, go on with what works without a card (the static website and its sign-up form)."
+  };
+}
+
 /** The feature of an answer's paywall marker, or null. */
 export function paywallOf(out: unknown): PaywallFeature | null {
   const v = out && typeof out === "object" && !Array.isArray(out) ? (out as Record<string, unknown>)[PAYWALL_KEY] : null;
@@ -183,7 +218,7 @@ export async function expandPaywall(
   /** userId: the company's owner (the plan is theirs); notOwner: the
    *  caller is in the team but isn't the owner (members.ts): no offer for
    *  them, only who to ask */
-  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean; price?: () => Promise<string> }
+  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean; price?: () => Promise<string>; v3?: boolean }
 ): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
   if ("unknownTool" in answer) return { answer, feature: null };
   const first = answer.content[0];
@@ -196,6 +231,13 @@ export async function expandPaywall(
   }
   const feature = paywallOf(out);
   if (!feature) return { answer, feature: null };
+  // Pricing v3: the card gate instead of the plan (no trial, no price)
+  if (o.v3) {
+    const rec = { ...(out as Record<string, unknown>) };
+    if (typeof rec.error === "string") rec.error = rec.error.replace(PAYWALL_WHY[feature], PAYWALL_WHY_V3[feature]);
+    rec[PAYWALL_KEY] = cardHint(feature, o);
+    return { answer: { ...answer, content: [{ type: "text", text: JSON.stringify(rec, null, 1) }, ...answer.content.slice(1)] }, feature };
+  }
   const hint = o.notOwner
     ? { feature, why: PAYWALL_WHY[feature], askOwner: "This needs the Company plan, which the company's owner holds: tell the founder to ask the owner (members lists who)." }
     : await (async () => {

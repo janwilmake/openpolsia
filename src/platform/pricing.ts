@@ -1,0 +1,139 @@
+// Pricing v3 (Jan, 8 Dec 2026; research/pricing-v3.md): companies are free
+// and unlimited, usage is paid from the usage wallet at cost + 10% above a
+// small allowance per account, and a saved card with auto-recharge on
+// ("auto-charge ready") is the abuse gate instead of the subscription. One
+// var starts it: PRICING_V3_FROM (an ISO time, UTC). Unset, empty or not a
+// time: everything stays as it was (the plan, the trial, the slots).
+//
+// Existing subscribers keep what they pay for until their subscription
+// ends (tier "paid", their plan's included usage); the gate decides only
+// for accounts without an active subscription.
+import type { Env } from "./types";
+
+/** The free allowance per account and month (USD), shared by all the
+ *  account's companies: what they may use before the wallet pays. Change
+ *  it here only. */
+export const FREE_ALLOWANCE_USD = 2;
+/** The builder's part of our revenue from a company they handed over
+ *  (basis points: 5000 = 50%), and for how long after the handover */
+export const BUILDER_SHARE_BPS = 5000;
+export const BUILDER_SHARE_MONTHS = 12;
+/** Early-builder credit for subscribers when the plan ends: this many
+ *  months of their current monthly fee */
+export const EARLY_BUILDER_MONTHS = 2;
+
+/** When v3 starts (ms), or Infinity (off). */
+export function pricingV3Start(env: { PRICING_V3_FROM?: string }): number {
+  const raw = String(env?.PRICING_V3_FROM || "").trim();
+  const t = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(t) ? t : Infinity;
+}
+
+/** v3 is on now. */
+export const pricingV3On = (env: { PRICING_V3_FROM?: string } | null | undefined, nowMs = Date.now()): boolean => !!env && pricingV3Start(env) <= nowMs;
+
+/** SQL: user ?u's saved card with auto-recharge on (the gate). */
+export const AUTO_CHARGE_READY_SQL = (u: string) => `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.auto_on = 1 AND w.payment_method_id IS NOT NULL)`;
+/** SQL: user ?u has an active subscription (trial or paid, as before). */
+export const SUBSCRIBED_SQL = (u: string) => `EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status = 'active')`;
+/** SQL: user ?u passes the v3 gate: a subscription still running, or auto-charge ready. */
+export const GATE_SQL = (u: string) => `(${SUBSCRIBED_SQL(u)} OR ${AUTO_CHARGE_READY_SQL(u)})`;
+
+/** The founder's card and auto-recharge: whether the agent may charge. */
+export interface AutoCharge {
+  ready: boolean;
+  card: string | null;
+  autoRecharge: boolean;
+}
+
+/** Auto-charge state of a user (a failed read: not ready). */
+export async function autoChargeOf(db: D1Database, userId: string): Promise<AutoCharge> {
+  try {
+    const r = await db.prepare(`SELECT auto_on, payment_method_id, card_label FROM wallet WHERE user_id = ?`).bind(userId).first<{ auto_on: number; payment_method_id: string | null; card_label: string | null }>();
+    const card = r?.payment_method_id ? r.card_label || "saved card" : null;
+    return { ready: r?.auto_on === 1 && !!r.payment_method_id, card, autoRecharge: r?.auto_on === 1 };
+  } catch {
+    return { ready: false, card: null, autoRecharge: false };
+  }
+}
+
+/** The owner passes the v3 gate: subscribed (until it ends) or auto-charge ready. */
+export async function ownerGate(db: D1Database, userId: string): Promise<boolean> {
+  try {
+    const r = await db.prepare(`SELECT ${GATE_SQL("?1")} AS ok`).bind(userId).first<{ ok: number }>();
+    return r?.ok === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** How to pass the gate, in one line for the agent. */
+export const CARD_HOW =
+  "Add a card once: topUpLink with saveCard: true (the founder pays the top-up on Stripe's page and the card is saved), then autoRecharge on: true (the founder confirms it by a link). Nothing is charged for having a card; usage above the free allowance is paid from the wallet at cost + 10%.";
+/** Why the gate exists, in one line. */
+export const CARD_WHY = "Companies are free; a saved card with auto-recharge keeps abuse out of what costs money or risks shared reputation.";
+/** The gate in words, inside a refusal ("Phone needs …"). */
+export const CARD_GATE = "a saved card with auto-recharge on (topUpLink with saveCard: true, then autoRecharge on: true)";
+
+/** What needs the gate, in words. */
+export const PAID_THINGS = "apps with code, a phone number, ads, a domain bought here or email on its own domain";
+
+/** SQL: company ?c uses something paid now (PAID_THINGS): a phone number,
+ *  ads under way, a domain bought here, a mail domain, or apps with code
+ *  that ran this month or last (company_usage: CPU, databases, outbound
+ *  requests). ?m: last month (YYYY-MM). */
+export const USES_PAID_SQL = (c: string, m: string) => `(
+  EXISTS (SELECT 1 FROM phone_number WHERE company_id = ${c} AND released_at IS NULL)
+  OR EXISTS (SELECT 1 FROM ad_campaign WHERE company_id = ${c} AND status IN ('approved', 'launching', 'active', 'paused'))
+  OR EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ${c} AND state = 'registered')
+  OR EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ${c})
+  OR EXISTS (SELECT 1 FROM company_usage WHERE company_id = ${c} AND metric IN ('cpu_ms', 'do_requests', 'fetches') AND amount > 0 AND month >= ${m}))`;
+
+/** USES_PAID_SQL for one company; a table missing (an old database) counts as unused. */
+export async function usesPaidThings(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+  const d = new Date(now);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  try {
+    const r = await db.prepare(`SELECT ${USES_PAID_SQL("?1", "?2")} AS x`).bind(companyId, last).first<{ x: number }>();
+    return r?.x === 1;
+  } catch {
+    return false;
+  }
+}
+
+// ---------- The billing lifecycle (research/pricing-v3.md "Running out") ----------
+
+export const LIFECYCLE = {
+  /** After a failed recharge: days everything keeps running */
+  graceDays: 7,
+  /** ... and how far below zero the wallet may go meanwhile: last month's
+   *  spend, at most this (USD) */
+  overdraftMaxUsd: 50,
+  /** The monthly spending limit: other usage may go this far over it (basis points) before it pauses */
+  overLimitBps: 1000,
+  /** The notice before the limit: at this part of it */
+  warnAt: 0.8,
+  /** The monthly spending limit without a setting (USD) */
+  monthLimitUsd: 100
+} as const;
+
+/** Ledger kinds that are spend (usage, phone). */
+export const SPEND_KINDS_SQL = `('spend', 'phone')`;
+/** SQL: what user ?u spent from the wallet in [?from, ?to) (micro-dollars, positive). */
+export const WALLET_SPEND_SQL = (u: string, from: string, to: string) =>
+  `(SELECT COALESCE(-SUM(amount_micros), 0) FROM wallet_ledger WHERE user_id = ${u} AND kind IN ${SPEND_KINDS_SQL} AND created_at >= ${from} AND created_at < ${to})`;
+
+/** SQL (pricing v3 only: it reads migration 0094's column): how far below
+ *  zero user ?u's wallet may go now (micro-dollars): during the grace
+ *  after a failed recharge (?now within graceDays of it), last month's
+ *  spend ([?last, ?month)), at most overdraftMaxUsd; else 0. */
+export const OVERDRAFT_SQL = (u: string, now: string, last: string, month: string) =>
+  `(CASE WHEN EXISTS (SELECT 1 FROM wallet WHERE user_id = ${u} AND recharge_failed_at IS NOT NULL AND recharge_failed_at > strftime('%Y-%m-%dT%H:%M:%fZ', ${now}, '-${LIFECYCLE.graceDays} days'))
+     THEN MIN(${WALLET_SPEND_SQL(u, last, month)}, ${LIFECYCLE.overdraftMaxUsd * 1_000_000}) ELSE 0 END)`;
+
+/** ISO starts of this month and last month (UTC). */
+export function monthBounds(now = Date.now()): { month: string; last: string; next: string } {
+  const d = new Date(now);
+  const at = (m: number) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + m, 1)).toISOString();
+  return { month: at(0), last: at(-1), next: at(1) };
+}

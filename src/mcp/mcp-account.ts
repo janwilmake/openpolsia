@@ -57,12 +57,19 @@ import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isEvalGran
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
-import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
+import { NO_SLOTS, activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
+import { CARD_HOW, autoChargeOf, pricingV3On } from "../platform/pricing";
+import { WALLET, allowanceOf, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
+import { setWalletCapV3 } from "../capabilities/payments/wallet-tools";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
-import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../capabilities/payments/pages/billing";
+import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
+import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
+import { billingState, statementOf } from "../capabilities/payments/billing-cycle";
+import { prevMonth } from "../capabilities/payments/builder-share";
+import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { MEMBERS_TOOL, runMembersTool } from "./mcp-members";
@@ -354,8 +361,26 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
-export const accountTools = (chatgpt = false): McpToolDef[] =>
-  ACCOUNT_TOOLS.map((t) => (chatgpt && t.name === "createCompany" ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") } : { ...t }));
+export const accountTools = (chatgpt = false, v3 = false): McpToolDef[] =>
+  ACCOUNT_TOOLS.map((t) => (v3 && t.name === "setWalletCap" ? setWalletCapV3() : v3 && ACCOUNT_TOOLS_V3[t.name] ? { ...t, ...ACCOUNT_TOOLS_V3[t.name] } : t)).map((t) =>
+    chatgpt && t.name === "createCompany" ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") } : { ...t }
+  );
+
+/** Pricing v3 (pricing.ts): the account tools whose words change (no plan,
+ *  no slots, no trial). */
+const ACCOUNT_TOOLS_V3: Record<string, Partial<McpToolDef>> = {
+  createCompany: {
+    description:
+      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Companies are free and unlimited.'
+  },
+  activateCompany: {
+    description: "Companies are free and every company is active: there are no plan slots. Kept for older chats; it changes nothing."
+  },
+  billing: {
+    description:
+      'The founder\'s OpenPolsia billing (not the company\'s own Stripe). Companies are free: there is no plan to subscribe to. action "portal": a link to Stripe\'s billing portal (invoices, the card, an old subscription still running). The card and money limits: topUpLink (saveCard), autoRecharge, setWalletCap, wallet. Every answer has settings: the founder\'s billing page at /billing on this site (card, auto-recharge, limits).'
+  }
+};
 
 /** Stripe for billing, replaced in the checks (no network there). */
 export const billingApi = {
@@ -465,6 +490,19 @@ function newCompanyPlan(subscribed: boolean, state: McpState, trialUsed = false,
       };
 }
 
+/** Pricing v3's plan line (listCompanies, createCompany): companies are
+ *  free; the card gate, the allowance, and a subscription still running. */
+async function v3Plan(env: Env, userId: string, subscribed: boolean): Promise<Record<string, unknown>> {
+  const [auto, allowance] = await Promise.all([autoChargeOf(env.DB, userId), allowanceOf(env.DB, userId)]);
+  return {
+    name: "free",
+    means: `Companies are free and unlimited. Apps' use: $${allowance.usd} a month free for the whole account, then from the usage wallet at cost + 10%.`,
+    autoCharge: { ready: auto.ready, card: auto.card },
+    ...(subscribed ? { subscription: "An old Company plan subscription still runs until the end of its paid period." } : {}),
+    ...(auto.ready ? {} : { next: `Worker apps, phone, ads and email on an own domain need a card: ask the founder once, early. ${CARD_HOW}` })
+  };
+}
+
 /** One of the account tools, or null when name isn't one (whoami without
  *  a company is answered here too). state.company follows a switch. */
 export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
@@ -524,13 +562,15 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         // (an eval run's grant: only its eval company)
         companies: (results ?? []).filter((c) => !isEvalGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
           ...companyView(c),
-          active: !(c.owner_subscribed && c.active !== 1),
-          paid: !!c.owner_subscribed && c.active === 1,
+          active: plan.free || !(c.owner_subscribed && c.active !== 1),
+          ...(plan.free ? {} : { paid: !!c.owner_subscribed && c.active === 1 }),
           current: c.id === state.company?.id,
           // Someone else's company: the caller's role there (members)
           ...(c.role !== "owner" ? { role: c.role } : {})
         })),
-        plan: plan.subscribed
+        plan: plan.free
+          ? await v3Plan(env, userId, plan.subscribed)
+          : plan.subscribed
           ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan), ...(state.chatgpt ? {} : { settings: billingUrl(state.origin) }) }
           : { subscribed: false, note: planHint("Free plan: every company is usable, within the free plan's limits. The founder's billing page: <billing> (billing subscribe gives a Checkout link).", "Free plan: every company is usable, within the free plan's limits. The plans: <pricing>.") },
         workingOn: state.company ? state.company.slug : null
@@ -609,7 +649,9 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
             ? sessionlessNote(c, stays, state.lost)
             : "Calls without company from this connection work on it now (it had no company).",
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
-        ...(isInactive(plan, c)
+        ...(plan.free
+          ? { plan: await v3Plan(env, userId, plan.subscribed) }
+          : isInactive(plan, c)
           ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
           : { plan: newCompanyPlan(plan.subscribed, state, !plan.subscribed && (await trialUsedOf(db, userId)), plan.subscribed ? PLAN_PRICE : await planPriceText(env)) })
       });
@@ -634,6 +676,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "activateCompany": {
       const c = await ownedOrRefusal(db, userId, a.company, "make it active (it is on the owner's plan)");
       if (isAnswer(c)) return c;
+      // Pricing v3: no slots, every company is active
+      if (pricingV3On(env)) return answer({ company: companyView(c), active: true, note: NO_SLOTS });
       let replaceId: string | undefined;
       if (a.replace !== undefined) {
         const r = await ownedOrRefusal(db, userId, a.replace, "pause it");
@@ -669,6 +713,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!user) return no("The founder's account couldn't be read. Try again in a minute.");
       const returnUrl = state.origin + "/dashboard";
       const plan = await getPlan(env, userId);
+      // Pricing v3: no plan to subscribe to or resize; the portal stays (invoices, a subscription still running)
+      if (plan.free && action !== "portal") {
+        return no(`There is no plan any more: companies are free. ${CARD_HOW} The portal (billing portal) has invoices and a subscription that is still running.`);
+      }
       if (action === "subscribe") {
         if (plan.subscribed) return no("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
         // A failed payment: fix the card, never a second subscription
@@ -895,6 +943,8 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     return (await googleSignInRedirect(auth, request, back)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
   }
   const userId = session.user.id;
+  // Pricing v3: the card, auto-recharge and limits instead of the plan
+  if (pricingV3On(env)) return billingV3(request, env, url, { id: userId, email: session.user.email });
   const plan = await getPlan(env, userId);
   // A subscription whose payment failed (past_due, unpaid) has the portal
   // to fix the card, never a second checkout
@@ -923,4 +973,86 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     console.error("billing page: stripe failed", String((e as Error)?.message || e).slice(0, 200));
     return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
   }
+}
+
+/** /billing under pricing v3 (billing.ts billingV3HTML). GET: the page.
+ *  POST (same-origin only, worker.ts; the founder's own click, signed in):
+ *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
+ *  its defaults), auto (on/off), limits (both limits, up or down: this is
+ *  the founder's confirmation), portal (an old subscription's invoices). */
+async function billingV3(request: Request, env: Env, url: URL, user: { id: string; email: string }): Promise<Response> {
+  const db = env.DB;
+  const brand = brandOfHost(url.hostname);
+  let done: string | undefined;
+  if (request.method === "POST") {
+    const f = await request.formData().catch(() => null);
+    const op = String(f?.get("op") || "");
+    const num = (k: string) => Number(String(f?.get(k) ?? "").trim());
+    if (op === "topup") {
+      const cents = Math.round(num("amount") * 100);
+      if (!Number.isFinite(cents) || cents < WALLET.topUpMin * 100 || cents > WALLET.topUpMax * 100) return billingPage("Billing", `An amount from $${WALLET.topUpMin} to $${WALLET.topUpMax}.`, 400);
+      if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Payments aren't available right now. Try again later.", 503);
+      if (!(await reserveDailyLimit(db, `billing_topup:${user.id}`, 10))) return billingPage("Billing", "Limit: 10 payment pages a day. Try again tomorrow (UTC).", 429);
+      if (f?.get("auto") === "1") {
+        const w = await walletSettings(db, user.id);
+        await setAutoRecharge(db, user.id, w.autoOn ? { on: true } : { on: true, belowCents: WALLET.autoBelow * 100, amountCents: WALLET.autoAmount * 100 });
+      }
+      try {
+        const customer = await walletStripe.customer(env, user.id, user.email);
+        return toStripe(await walletStripe.topUpSession(env, { customer, cents, userId: user.id, saveCard: true, returnUrl: url.origin + "/billing", brand }));
+      } catch (e) {
+        console.error("billing v3: top-up failed", String((e as Error)?.message || e).slice(0, 200));
+        return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
+      }
+    }
+    if (op === "auto") {
+      await setAutoRecharge(db, user.id, { on: f?.get("on") === "1" });
+      done = f?.get("on") === "1" ? "Auto-recharge is on." : "Auto-recharge is off. Apps with code, phone and ads need it on.";
+    } else if (op === "limits") {
+      const max = AGENT_SPEND.maxCents / 100;
+      const monthly = num("monthly");
+      const purchase = num("purchase");
+      if (![monthly, purchase].every((n) => Number.isFinite(n) && n >= 0 && n <= max)) return billingPage("Billing", `Limits: from $0 to $${max}.`, 400);
+      await setSpendLimit(db, user.id, "month", Math.round(monthly * 100), Date.now(), true);
+      await setSpendLimit(db, user.id, "purchase", Math.round(purchase * 100), Date.now(), true);
+      done = "Limits saved.";
+    } else if (op === "portal") {
+      if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
+      const customer = await billingApi.customer(env, user.id, user.email);
+      return toStripe(await billingApi.portal(env, customer, url.origin + "/billing"));
+    } else return billingPage("Billing", "Unknown action.", 400);
+  }
+  const [w, nums, allowance, limits, state, now, last, sub] = await Promise.all([
+    walletSettings(db, user.id),
+    walletNumbers(db, user.id),
+    allowanceOf(db, user.id),
+    spendLimits(db, user.id),
+    billingState(env, user.id),
+    statementOf(db, user.id, new Date().toISOString().slice(0, 7)),
+    statementOf(db, user.id, prevMonth()),
+    planState(db, user.id, null).catch(() => null)
+  ]);
+  const html = billingV3HTML(
+    {
+      email: user.email,
+      card: w.paymentMethod ? w.card || "saved card" : null,
+      autoOn: w.autoOn,
+      belowUsd: w.belowCents / 100,
+      amountUsd: w.amountCents / 100,
+      balanceUsd: nums.balance / 1_000_000,
+      allowance: { usd: allowance.usd, usedUsd: allowance.usedUsd },
+      purchaseLimitUsd: limits.purchaseCents / 100,
+      monthlyLimitUsd: limits.monthCents / 100,
+      spentUsd: limits.spentCents / 100,
+      maxLimitUsd: AGENT_SPEND.maxCents / 100,
+      failed: state?.failedAt ? { at: state.failedAt, graceEndsAt: state.graceEndsAt } : null,
+      paused: state?.paused ? state.why : null,
+      companies: now.companies,
+      statement: last.companies.length || last.earnedUsd ? { month: prevMonth(), costUsd: last.costUsd, earnedUsd: last.earnedUsd, netUsd: last.netUsd } : null,
+      subscribed: !!sub && sub.status !== "none" && !!sub.status,
+      done
+    },
+    brand
+  );
+  return new Response(html, { headers: BILLING_PAGE_HEADERS });
 }

@@ -48,6 +48,8 @@
 // Registrar's sandbox, and the page's button registers without a payment.
 // A row remembers which registrar it is on (sandbox): the crons only take
 // rows of the mode the worker is in, and never call the other registrar.
+import { pricingV3On } from "../../platform/pricing";
+import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/agent-spend";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -457,6 +459,8 @@ export async function eligibility(env: Env, companyId: string): Promise<{ ok: tr
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(companyId).first<Company>();
   if (!company) return { ok: false, error: "No such company." };
   const plan = await getPlan(env, company.user_id);
+  // Pricing v3: every company may buy one (the purchase is paid on its own)
+  if (plan.free) return { ok: true, company };
   if (!plan.subscribed) return { ok: false, error: "Buying a domain comes with the Company plan (billing gives the founder the link)." };
   if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)." };
   return { ok: true, company };
@@ -732,8 +736,8 @@ export const ONE_CLICK_BUSY_MS = 30 * 60_000;
  */
 export async function startPurchase(
   env: Env,
-  o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null }
-): Promise<PurchaseResult> {
+  o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null; agent?: boolean }
+): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string }> {
   if (!(await salesOnForId(env, o.companyId))) return { ok: false, error: "Buying domains isn't available yet." };
   const el = await eligibility(env, o.companyId);
   if (!el.ok) return el;
@@ -744,7 +748,7 @@ export async function startPurchase(
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to accept the registration agreement." };
   const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
   const doneUrl = (id: string, done = "paid") => `${page}?done=${done}&purchase=${encodeURIComponent(id)}`;
-  const oneClick = o.form.pay === "saved" && !taxOn(env) && !sandboxOn(env);
+  const oneClick = (o.form.pay === "saved" || !!o.agent) && !taxOn(env) && !sandboxOn(env);
 
   // The same form sent again (a double click, a reload): the same purchase
   const formId = typeof o.form.purchase === "string" && PURCHASE_ID.test(o.form.purchase) ? o.form.purchase : null;
@@ -877,13 +881,39 @@ export async function startPurchase(
     return { ok: true, url: doneUrl(id, "bought") };
   }
   const metadata = purchaseMetadata(id, c.domain, o);
+  // Auto-charge (pricing v3, agent-spend.ts): the founder's agent buys on
+  // the saved card off-session, within the founder's limits; above them,
+  // or a card the bank refuses, the Checkout page below (a link for the
+  // founder) and the answer says why
+  let declined = false;
+  let limitNote: string | null = null;
+  // While Stripe Tax is on, VAT is added on Stripe's page: no off-session charge
+  if (o.agent && taxOn(env)) limitNote = "VAT is added on the payment page: the founder pays there.";
+  else if (o.agent) {
+    const r = await reservePurchase(env.DB, { userId: o.userId, companyId: o.companyId, kind: "domain", ref: `domain:${id}`, what: `${c.domain} (${years} year${years > 1 ? "s" : ""})`, cents: q.priceCents });
+    const card = r.ok ? await savedCard(env, o.userId) : null;
+    if (r.ok && card) {
+      const paid = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years, offSession: true });
+      if (paid === "paid") {
+        await settleAgentPurchase(env.DB, r.id, "charged", { paidWith: "card" });
+        await sendReceipt(env, r.id, { card: card.label }).catch((e) => console.error("domain: receipt not sent", String(e).slice(0, 120)));
+        return { ok: true, url: doneUrl(id), charged: true, spendId: r.id };
+      }
+      // Stripe didn't say: the reservation stays (it counts), the webhook settles the payment
+      if (paid === "unknown") return { ok: true, url: doneUrl(id, "pending"), spendId: r.id };
+      await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "card declined or needs the founder's confirmation" });
+      declined = true;
+    } else if (r.ok) {
+      await settleAgentPurchase(env.DB, r.id, "fallback", { reason: "no saved card" });
+      limitNote = "No saved card to charge: the founder pays on this page.";
+    } else limitNote = r.text;
+  }
   // One click with a card saved from an earlier purchase (the founder's
   // click on our page, never a tool call; not while Stripe Tax is on: the
   // total would differ from the button). Declined or 3D Secure: Stripe's
   // Checkout page instead. Any other Stripe trouble: the payment's status
   // is unknown, the webhook settles it (no second payment is started)
-  let declined = false;
-  if (oneClick) {
+  if (oneClick && !o.agent) {
     const card = await savedCard(env, o.userId);
     if (card) {
       const r = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years });
@@ -906,12 +936,40 @@ export async function startPurchase(
       ...(declined ? { note: "Your saved card couldn't be charged (declined, or it needs your confirmation): pay here." } : {})
     });
     await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, s.url, customer, nowIso(), id).run();
-    return { ok: true, url: s.url };
+    return { ok: true, url: s.url, ...(o.agent ? { fallback: true, ...(declined ? { error: "The saved card couldn't be charged (declined, or the bank wants the founder to confirm it)." } : limitNote ? { error: limitNote } : {}) } : {}) } as PurchaseResult;
   } catch (e) {
     console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
     await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout' AND oneclick_at IS NULL`).bind(nowIso(), id).run();
     return { ok: false, error: "Stripe's payment page couldn't be made. Try again in a minute." };
   }
+}
+
+/**
+ * Auto-charge (pricing v3): the founder's agent buys a domain itself, on
+ * the owner's saved card, in the owner's own name from the company's saved
+ * details, within the limits (agent-spend.ts). The answer says plainly
+ * whether it was charged, or gives the founder Stripe's page and why.
+ */
+export async function agentBuyDomain(
+  env: Env,
+  o: { userId: string; userEmail: string; companyId: string; domain: string; years: number; origin: string; brand: Brand; price?: number }
+): Promise<Record<string, unknown>> {
+  if (!pricingV3On(env)) return { error: "Buying on its own isn't on: give the founder buyUrl (checkDomain with name)." };
+  if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
+  const r = await startPurchase(env, {
+    userId: o.userId,
+    userEmail: o.userEmail,
+    companyId: o.companyId,
+    form: { domain: o.domain, years: String(o.years), agree: "1", use_saved: "1", ...(o.price !== undefined ? { price: String(o.price) } : {}) },
+    origin: o.origin,
+    brand: o.brand,
+    ip: "agent",
+    agent: true
+  });
+  if (!r.ok) return { error: r.error };
+  if (r.charged) return { bought: o.domain, years: o.years, charged: true, status: r.url, note: "Charged to the founder's saved card; a receipt was emailed. It is registered and put on the website by itself in a few minutes (checkDomain with name shows it)." };
+  if (r.fallback) return { bought: false, url: r.url, why: (r as { error?: string }).error || "The founder pays on this page.", note: "Nothing was charged. Give the founder this link (Stripe's page) and say why in one line." };
+  return { bought: o.domain, charged: "pending", status: r.url, note: "The payment is being confirmed by Stripe: checkDomain with name shows when it is registered." };
 }
 
 /** The same purchase form sent again: paid or settled, its page; a
@@ -978,7 +1036,7 @@ export async function savedCard(env: Env, userId: string): Promise<SavedCard | n
  *  settled at once, as the webhook would; "fallback": the card was declined
  *  or needs 3D Secure, nothing charged (Checkout instead); "unknown": Stripe
  *  didn't say (a timeout, an error of its own): the webhook settles it. */
-async function payWithSavedCard(env: Env, o: { regId: string; card: SavedCard; cents: number; metadata: Record<string, string>; domain: string; years: number }): Promise<"paid" | "fallback" | "unknown"> {
+async function payWithSavedCard(env: Env, o: { regId: string; card: SavedCard; cents: number; metadata: Record<string, string>; domain: string; years: number; offSession?: boolean }): Promise<"paid" | "fallback" | "unknown"> {
   await env.DB.prepare(`UPDATE domain_registration SET stripe_customer_id = ?, oneclick_at = COALESCE(oneclick_at, ?) WHERE id = ?`).bind(o.card.customer, nowIso(), o.regId).run();
   let pi: StripePayment;
   try {
@@ -989,7 +1047,7 @@ async function payWithSavedCard(env: Env, o: { regId: string; card: SavedCard; c
       description: `Registration of ${o.domain} for ${o.years} year${o.years > 1 ? "s" : ""} (registrar: Cloudflare, Inc.)`,
       metadata: o.metadata,
       key: `domain-buy-${o.regId}`,
-      onSession: true
+      onSession: !o.offSession
     });
   } catch (e) {
     const err = e as { type?: string; code?: string; param?: string; message?: string };
@@ -1087,6 +1145,13 @@ export async function handleDomainSaleEvent(env: Env, event: { type: string; dat
       if (kind === RENEWAL_CHARGE_KIND) {
         const row = await getReg(env.DB, String(o.metadata.registration_id || ""));
         if (row) await renewalFailed(env, row, String(o.last_payment_error?.code || o.last_payment_error?.decline_code || "declined"));
+      } else if (kind === PURCHASE_KIND && o.metadata.registration_id) {
+        // An agent purchase whose answer was unknown: failed, so it no
+        // longer counts against the founder's monthly limit
+        await env.DB.prepare(`UPDATE agent_purchase SET status = 'failed', updated_at = ? WHERE ref = ? AND status = 'pending'`)
+          .bind(nowIso(), `domain:${String(o.metadata.registration_id)}`)
+          .run()
+          .catch(() => null);
       }
       return true;
     }
@@ -1135,6 +1200,12 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     if (pi.status === "succeeded") await alertOwner(env, `domain_pay_mismatch:${row.id}`, `Domain ${row.domain}: payment doesn't match`, `<p>${escapeHtml(paymentIntent)}: ${pi.amount_received} ${escapeHtml(pi.currency)} for ${row.price_cents} usd cents. Not registered; refund by hand.</p>`, 60_000);
     return;
   }
+  // A purchase by the founder's agent whose payment Stripe confirmed only now: charged, its receipt (once)
+  const spend = await env.DB.prepare(`UPDATE agent_purchase SET status = 'charged', paid_with = 'card', updated_at = ? WHERE ref = ? AND status = 'pending' RETURNING id`)
+    .bind(nowIso(), `domain:${row.id}`)
+    .first<{ id: string }>()
+    .catch(() => null);
+  if (spend) await sendReceipt(env, spend.id).catch(() => false);
   const pm = typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null;
   const now = nowIso();
   const day0 = todayStart();

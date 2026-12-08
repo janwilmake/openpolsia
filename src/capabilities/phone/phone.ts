@@ -29,13 +29,15 @@
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
 import type { Env } from "../../platform/types";
-import { getPlan, isInactive } from "../../platform/plan";
+import { getPlan, isInactive, passesGate } from "../../platform/plan";
+import { CARD_GATE, pricingV3On } from "../../platform/pricing";
 import { seal, open } from "../../platform/secrets";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
 import { companyBrand, brandOf, ALL_BRANDS } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import { chargeWallet, companyCap, walletNumbers, MICROS, money } from "../payments/wallet";
-import { walletCheck } from "../payments/wallet-stripe";
+import { rechargeNow, walletCheck } from "../payments/wallet-stripe";
+import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/agent-spend";
 import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
@@ -235,7 +237,8 @@ async function eligible(env: PhoneEnv, companyId: string): Promise<{ ok: true; c
     .first<{ id: string; slug: string; user_id: string; name: string; active: number | null }>();
   if (!company) return { ok: false, error: "No such company." };
   const plan = await getPlan(env as Env, company.user_id);
-  if (!plan.subscribed) return { ok: false, error: "Phone comes with the Company plan (billing gives the founder the link)." };
+  if (plan.free && !passesGate(plan, company)) return { ok: false, error: `Phone needs ${CARD_GATE}.` };
+  if (!plan.subscribed && !plan.free) return { ok: false, error: "Phone comes with the Company plan (billing gives the founder the link)." };
   if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)." };
   return { ok: true, company };
 }
@@ -835,18 +838,47 @@ export async function buyNumber(
   if (!price) return { ok: false, error: `No price for ${type} numbers in ${country}.` };
   if (!(await reserveDailyLimit(env.DB, `phone_buy:${companyId}`, PHONE.buysPerDay))) return { ok: false, error: `At most ${PHONE.buysPerDay} numbers a day.` };
   const buyId = crypto.randomUUID();
-  const charged = await chargeWallet(env.DB, {
-    userId: a.row.user_id,
-    companyId,
-    kind: "phone",
-    micros: price,
-    ref: `phone:buy:${buyId}`,
-    note: `phone number ${number}, first month`,
-    prepaid: true,
-    now
-  });
+  // Pricing v3 (agent-spend.ts): the founder's limits for what their AI
+  // buys, and the wallet recharged from the saved card when it is short
+  const v3 = pricingV3On(env);
+  const cents = Math.ceil(price / 10_000);
+  let spend: string | null = null;
+  if (v3) {
+    const r = await reservePurchase(env.DB, { userId: a.row.user_id, companyId, kind: "phone_number", ref: `phone:buy:${buyId}`, what: `phone number ${number}, first month`, cents, now });
+    // Not auto-charge ready (a subscriber still running, a card in its
+    // grace): the wallet pays as before, without a recharge
+    if (!r.ok && r.reason !== "not_ready") {
+      const raise = r.reason === "purchase_limit" ? " To buy it, the founder raises purchaseLimit (setWalletCap gives a confirm link they click)." : r.reason === "month_limit" ? " To buy it, the founder raises monthlyLimit (setWalletCap gives a confirm link they click)." : "";
+      return { ok: false, error: r.text.replace(/: the founder confirms it on the page instead\.$/, ".") + raise };
+    }
+    if (r.ok) spend = r.id;
+  }
+  const charge = () =>
+    chargeWallet(env.DB, {
+      userId: a.row.user_id,
+      companyId,
+      kind: "phone",
+      micros: price,
+      ref: `phone:buy:${buyId}`,
+      note: `phone number ${number}, first month`,
+      prepaid: true,
+      now
+    });
+  let charged = await charge();
+  if (charged === "short" && spend) {
+    // One recharge of at least the shortfall, off-session; then once more
+    const rc = await rechargeNow(env as Env, a.row.user_id, Date.now(), { needCents: cents }).catch(() => "failed" as const);
+    if (rc === "charged") charged = await charge();
+  }
   if (charged === "short") {
     const left = await availableUsd(env.DB, a.row.user_id);
+    if (spend) {
+      await settleAgentPurchase(env.DB, spend, "fallback", { reason: "wallet short, the saved card not charged" });
+      return {
+        ok: false,
+        error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} and the saved card couldn't be charged now (declined, or the bank wants the founder to confirm). Nothing was bought. Give the founder a payment page (topUpLink), then try again.`
+      };
+    }
     return { ok: false, error: `The first month costs ${money(price / MICROS)}; the usage wallet has ${money(Math.max(0, left))} available. Add credit with topUpLink, then try again.` };
   }
   let bought: any;
@@ -869,8 +901,13 @@ export async function buyNumber(
     else {
       if (had === undefined) console.error("phone: a refused buy couldn't be checked", companyId);
       await chargeWallet(env.DB, { userId: a.row.user_id, companyId, kind: "phone", micros: -price, ref: `phone:buy-back:${buyId}`, note: `phone number ${number} not bought: given back`, prepaid: false, now });
+      if (spend) await settleAgentPurchase(env.DB, spend, "failed", { reason: "Twilio refused" });
       return { ok: false, error: `${String((e as Error).message).slice(0, 300)} Nothing was charged.` };
     }
+  }
+  if (spend) {
+    await settleAgentPurchase(env.DB, spend, "charged", { paidWith: "wallet" });
+    await sendReceipt(env, spend).catch((e) => console.error("phone: receipt not sent", String(e).slice(0, 120)));
   }
   const paidUntil = addMonth(now);
   await env.DB.prepare(

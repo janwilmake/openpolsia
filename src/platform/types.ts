@@ -88,6 +88,10 @@ export interface Env {
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
    *  that starts then or later); unset or empty: at cost, as before */
   USAGE_MARKUP_FROM?: string;
+  /** From when (ISO time, UTC) pricing v3 holds (pricing.ts): free
+   *  companies, the card gate, the shared allowance, auto-charge, the
+   *  builder share; unset or empty: the plan as before */
+  PRICING_V3_FROM?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */

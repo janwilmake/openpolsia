@@ -31,8 +31,10 @@
 //   ad balance (one ledger row) and the campaign is removed at the network.
 // The first test campaigns reserved from W's usage wallet (funding
 // "wallet"); theirs goes back there. New ones never touch the wallet.
+import { billingState } from "../payments/billing-cycle";
 import type { Env } from "../../platform/types";
-import { getPlan, isInactive } from "../../platform/plan";
+import { getPlan, isInactive, passesGate } from "../../platform/plan";
+import { CARD_GATE } from "../../platform/pricing";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
 import { brandOf } from "../../platform/brand";
 import { sha256Hex } from "../../platform/encode";
@@ -205,6 +207,7 @@ const PAUSE_TEXT: Record<string, string> = {
   start: "it starts on its start date",
   admin: "stopped by support",
   plan: "the company isn't on the Company plan",
+  billing: "the founder's card was declined or the monthly spending limit was reached: pay or raise it on the billing page, then resume it",
   stale: "its numbers couldn't be read from the network for a while, so it was switched off; resume it",
   ended: "the ads service of the company ended",
   transfer: "the company changed owner",
@@ -462,7 +465,8 @@ export async function eligible(env: AdsEnv, companyId: string): Promise<{ ok: tr
   if (!company) return { ok: false, error: "No such company." };
   if (!adsOpenFor(env, company)) return { ok: false, error: "Ads aren't open for this company yet." };
   const plan = await getPlan(env as Env, company.user_id);
-  if (!plan.subscribed) return { ok: false, error: "Ads come with the Company plan (billing gives the founder the link)." };
+  if (plan.free && !passesGate(plan, company)) return { ok: false, error: `Ads need ${CARD_GATE}.` };
+  if (!plan.subscribed && !plan.free) return { ok: false, error: "Ads come with the Company plan (billing gives the founder the link)." };
   if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now (activateCompany)." };
   return { ok: true, company };
 }
@@ -872,6 +876,8 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   }
   if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
   if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
+  // Pricing v3 (billing-cycle.ts): a declined card or the monthly spending limit reached stops ads at once
+  if (person && (await billingState(env as Parameters<typeof billingState>[0], person, now))?.adsStop) return void (await pauseCampaign(env, r, "billing", now));
   if (gross(r, r.spent_micros) >= capLine(r)) {
     await stopCampaign(env, r, "cap", now);
     return tell(env, r, "Your ad campaign reached its cap", [`The campaign "${r.name}" on ${AD_NETWORK_LABEL[r.network]} used its total cap (${money(r.total_cap_cents / 100)}) and stopped. What it didn't use goes back to the company's ad balance in ${ADS.settleDays} days, once the network's numbers are final.`]);

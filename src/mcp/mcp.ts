@@ -72,6 +72,7 @@ import { isAuditedCall, withToolMeta } from "./mcp-tool-meta";
 import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import { expandPaywall, recordFunnel } from "../platform/paywall";
+import { pricingV3On } from "../platform/pricing";
 import { planPriceText } from "../capabilities/payments/stripe";
 import { ROLE_NOTE, atLeast, liveRuleBlock, roleRefusal, toolRole } from "../platform/members";
 import { emailOf, recordAudit } from "../platform/audit";
@@ -153,6 +154,14 @@ const CORS = {
   "Access-Control-Max-Age": "86400"
 };
 
+/** Pricing v3 (pricing.ts): the account and the money, instead of the plan's lines. */
+const V3_ACCOUNT = (chatgpt: boolean) =>
+  `The founder's account: companies are free and unlimited (no plan, no slots). ${chatgpt ? "" : "The usage wallet (wallet: credit that pays usage above the free allowance, at cost + 10%; topUpLink, autoRecharge, setWalletCap) and the founder's billing page (/billing: card, auto-recharge, limits). "}listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free); the owner pays for what a company uses. Building it for a client: put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.`;
+const V3_PLANS = (chatgpt: boolean) =>
+  chatgpt
+    ? "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's card with auto-recharge (a tool that needs it answers with paywall: tell the founder why in one line)."
+    : "Money: companies are free. The static website and its sign-up form are free; apps with code, a phone number, ads, a domain and email above the free daily limit need the founder's saved card with auto-recharge (whoami autoCharge). Ask for it once, early, at the first paid thing: topUpLink with saveCard: true, then autoRecharge on (a confirm link the founder clicks). With it you may buy a domain (checkDomain buy) or a phone number on the card without a link, within the founder's limits (whoami autoCharge); each purchase emails a receipt; above a limit or when the card is refused you get a link for the founder instead. You can never raise a limit: setWalletCap gives a confirm link the founder clicks. whoami billing says when the card was declined or a limit is near: tell the founder in one line, with the link.";
+
 /** The preface every client gets with initialize: the founder's own agent
  *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
  *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
@@ -170,7 +179,8 @@ export function mcpInstructions(
     onboarding = null as Onboarding | null,
     trial = null as { claimUrl: string; expiresAt: string } | null,
     trialMadeAt = null as string | null,
-    sessionless = false
+    sessionless = false,
+    v3 = false
   } = {}
 ): string {
   // The skill for the company's stage: without a company always the start;
@@ -194,10 +204,14 @@ export function mcpInstructions(
     chatgpt
       ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, stripeEvents). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded, with who made it, in the company's activity (members activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`
       : `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). Posts wait too: a post card (proposeCard kind post) goes out on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page only when the founder approves it (or, with scheduledAt, at the time they approved), from the accounts they connected (connectSocial; a colleague's own account, inviteSocial: also when that colleague approves it from their email); listPosts shows what went out, with its numbers; TikTok also needs the founder's own choices for the post (listSocialAccounts shows them: ask, never assume). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded, with who made it, in the company's activity (members activity), which the founder doesn't read on their own: tell the founder yourself what you changed.`,
-    chatgpt
+    v3
+      ? V3_ACCOUNT(chatgpt)
+      : chatgpt
       ? `The founder's account: activateCompany (which companies the paid plan covers; the plans: ${pricingUrl(origin)}), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free).`
       : "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), the usage wallet (wallet: prepaid credit that pays apps' use above the usage each paid company's plan includes (whoami appBudget.includedUsd); topUpLink, setWalletCap and autoRecharge, where adding money and raising limits are links the founder opens), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks); exportAccount and deleteAccount (the founder's data, their whole account: links emailed to the founder only). members: the company's team (invite people by email as member or admin, remove them; invite with role owner hands the company over in one step; seats are free). Building it for a client: put live payments (setupPayments for) and bought domains (the page's registrant choice) in the client's name from day 1, so they move with the handover.",
-    chatgpt
+    v3
+      ? V3_PLANS(chatgpt)
+      : chatgpt
       ? "Plans: the free plan has a static website whose sign-up form saves sign-ups, one static app and 20 emails a day. A tool that needs the Company plan answers with paywall (why, plans): tell the founder why in one line."
       : "Plans: the free plan has a static website whose sign-up form saves sign-ups, one static app and 20 emails a day. A tool that needs the Company plan answers with paywall (why; trial: link, days, price, or subscribe: link, price once the founder's one trial is used): offer it to the founder then, with the link. First session: the website live on the free plan first; then propose the next step the business needs (payments, its own domain, an app with data) and offer the trial (or the plan, whoami trial says which) for it in the same session. During the trial (whoami trial) do its firstDay steps: own domain connected, a Stripe test payment, a first real sign-up.",
     `An app is a folder of documents, apps/<app>/ (the website is "site"). The usual flow: uploadLink for apps/<app>/ (replace: true when the folder should match yours exactly), send the folder from your shell (tar czf - -C <folder> . | curl -sS -T - '<url>'; without a shell, as in claude.ai chat, uploadFiles shows the founder a drop zone instead), deployApp (a preview), testApp on the important paths and testAppWrite for forms and POSTs (appLogs when something fails), then promoteApp to put it live; rollbackApp puts the previous live version back. writeFile changes one text document. Keep an app's assets small enough to be documents (images up to about 1.4 MB): a larger or non-text file in an app folder goes to the app's preview files only (env.FILES in the preview), and promoteApp doesn't copy it to the live app: copyFile does (apps/<app>/preview/<path> to apps/<app>/production/<path>). An app sends email (sign-up confirmations, receipts) with "email": true in its openpolsia.json and Resend's API (deployApp says how), from the company address, one recipient per email; preview email goes only to the founder, and appEmailLog shows what was sent. An app signs its customers in (Sign in with Google on our Google sign-in, and email links) with "auth": {"google": true} in its openpolsia.json (deployApp says how; the start-my-business skill, customer-login.md).`,
@@ -497,7 +511,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null, sessionless: !started.id, v3: pricingV3On(env) }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -552,7 +566,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null, sessionless: !session, v3: pricingV3On(env) }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -560,7 +574,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
       // host's brand; a ChatGPT connection's without the hidden ones
-      const all = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      const all = [...accountTools(chatgpt, pricingV3On(env)), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
       // An agent trial: its own tool, and only the trial's (mcp-trial.ts)
       const tools = trial ? [{ ...CLAIM_TOOL }, ...all.filter((t) => TRIAL_TOOLS.includes(t.name))] : all;
       return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
@@ -698,7 +712,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       try {
         // An unclaimed agent trial (mcp-trial.ts): its claim link instead,
         // and no funnel hit for its placeholder user
-        const x = await expandPaywall(answer, { db: env.DB, userId: worked?.owner_id || grant.user_id, companyId: companyId || null, origin: issuer, chatgpt, notOwner, price: () => planPriceText(env), ...(trialInfo ? { claimUrl: trialInfo.claimUrl } : {}) });
+        const x = await expandPaywall(answer, { db: env.DB, userId: worked?.owner_id || grant.user_id, companyId: companyId || null, origin: issuer, chatgpt, notOwner, price: () => planPriceText(env), v3: pricingV3On(env), ...(trialInfo ? { claimUrl: trialInfo.claimUrl } : {}) });
         answer = x.answer;
         if (x.feature && !trial && !notOwner) ctx.waitUntil(recordFunnel(env.DB, grant.user_id, "paywall", { feature: x.feature, companyId }));
       } catch (e) {

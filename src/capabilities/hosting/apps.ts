@@ -101,6 +101,8 @@
 // Rendering, app-browser.ts); both billed to the monthly budget, with a
 // daily cap per company.
 
+import { pricingV3On } from "../../platform/pricing";
+import { billingState } from "../payments/billing-cycle";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -134,7 +136,7 @@ import {
   type CloudAnswer,
   type UsageStatus
 } from "../../platform/usage";
-import { CompanyWallet, WALLET } from "../payments/wallet";
+import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { BROWSER_DAILY } from "./app-browser";
@@ -1102,6 +1104,9 @@ export interface AppsHostOptions {
   /** A paid company's included usage (USD) by its plan's price (usage.ts
    *  includedForPrice); without it the current plan's */
   planIncluded?: () => Promise<number>;
+  /** Pricing v3 (pricing.ts) and the owner has no running subscription:
+   *  the included amount is drawn from the account's free allowance */
+  allowanceMode?: () => Promise<boolean>;
   /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
    *  apps never go live (liveLocked) */
   agentTrial?: () => Promise<boolean>;
@@ -1314,6 +1319,12 @@ export class CompanyApps {
       usage: this.usage,
       db: () => this.o.env.DB as D1Database | undefined,
       companyId: o.companyId,
+      v3: () => pricingV3On(this.o.env as { PRICING_V3_FROM?: string }),
+      paused: async () => {
+        const env = this.o.env as Env;
+        const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(await o.companyId()).first<{ user_id: string }>();
+        return !!owner && !!(await billingState(env, owner.user_id))?.paused;
+      },
       afterDraw: (userId, empty) => this.o.onWalletDraw?.(userId, empty)
     });
     this.mail = new CompanyAppMail({
@@ -1438,6 +1449,7 @@ export class CompanyApps {
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
     await this.refreshPlanIncluded(tier);
+    await this.refreshAllowanceMode();
     const raise = this.raiseAllowed(tier);
     const enforce = cloudEnforced(this.o.env);
     const month = monthOf(now);
@@ -1446,6 +1458,10 @@ export class CompanyApps {
     // as the cost nears the limit (wallet.ts)
     const walletOn = tier === "paid";
     let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    // Pricing v3: the account's free allowance first, in small draws
+    if (this.usage.allowanceMode && (await this.drawAllowanceFor(status, month, now))) {
+      status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    }
     if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
       await this.wallet.refresh(month, false, now);
       status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
@@ -1691,6 +1707,8 @@ export class CompanyApps {
       const now = Date.now();
       await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
         counted_usd: st.cost,
+        // Our 10% above the included amount (builder-share.ts reads it)
+        markup_usd: st.markup,
         ...(st.wallet ? { wallet_usd: st.wallet.used } : {})
       });
       // What the wallet paid, to its ledger (once a day; wallet.ts)
@@ -2092,6 +2110,39 @@ export class CompanyApps {
    *  read, see ownDomains). */
   address(name: string, slug: string, env: AppEnv, token?: string | null): string {
     return appAddress(name, slug, env, token, this.ownCache?.value, this.sitesDomain());
+  }
+
+  private allowanceModeAt = 0;
+  /** Pricing v3 without a subscription (allowanceMode), read at most every 5 minutes. */
+  private async refreshAllowanceMode(): Promise<void> {
+    if (!this.o.allowanceMode || Date.now() - this.allowanceModeAt < 5 * 60_000) return;
+    this.allowanceModeAt = Date.now();
+    try {
+      this.usage.allowanceMode = await this.o.allowanceMode();
+    } catch (e) {
+      console.error("apps: allowance mode not read", String(e).slice(0, 200));
+    }
+  }
+
+  /** Draw from the account's allowance (wallet.ts drawAllowance) when this
+   *  month's cost nears what the company drew: true when it drew. Once the
+   *  allowance is used up, no more tries this month. */
+  private async drawAllowanceFor(st: UsageStatus, month: string, now: number): Promise<boolean> {
+    const db = this.o.env.DB as D1Database | undefined;
+    if (!db || this.usage.allowanceEmpty(month)) return false;
+    if (!(st.cost > 0) || st.cost < st.included - ALLOWANCE.lowWater / 1e6) return false;
+    try {
+      const want = Math.max(ALLOWANCE.chunk, Math.ceil((st.cost - st.included) * 1e6) + ALLOWANCE.chunk);
+      const drew = await drawAllowance(db, await this.o.companyId(), month, want, now);
+      if (drew > 0) {
+        this.usage.addAllowance(month, drew / 1e6);
+        return true;
+      }
+      this.usage.noteAllowanceEmpty(month);
+    } catch (e) {
+      console.error("apps: allowance not drawn", String(e).slice(0, 200));
+    }
+    return false;
   }
 
   private planIncludedAt = 0;

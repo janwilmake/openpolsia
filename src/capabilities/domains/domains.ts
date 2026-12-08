@@ -19,6 +19,7 @@
 
 import { reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
+import { pricingV3On } from "../../platform/pricing";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 
@@ -489,6 +490,11 @@ export const DOMAIN_CONNECTS_PER_DAY = 20;
 export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
   WHERE c.id = ?2 AND c.active = 1 AND b.subscription_status = 'active')`;
 
+/** Pricing v3 (pricing.ts): an own domain for every company. */
+const ELIGIBLE_V3_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)`;
+/** The rule in force (company ?2). */
+export const eligibleSql = (env: { PRICING_V3_FROM?: string }) => (pricingV3On(env) ? ELIGIBLE_V3_SQL : ELIGIBLE_SQL);
+
 const NOT_ELIGIBLE = "Your own domain is available for active companies on the Company plan.";
 
 /**
@@ -565,7 +571,7 @@ export async function connectDomain(
     const inserted = await env.DB.prepare(
       `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7
-       WHERE ${ELIGIBLE_SQL}`
+       WHERE ${eligibleSql(env)}`
     )
       .bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now)
       .run();
@@ -599,7 +605,8 @@ export async function sweepDomains(env: Env): Promise<void> {
     if (!row.owner_id) reason = "company deleted";
     // past_due: Stripe is still retrying the payment, keep the domain until
     // the subscription is really deleted (that webhook releases it)
-    else if (row.sub_status !== "active" && row.sub_status !== "past_due") reason = "not subscribed";
+    // (pricing v3: an own domain needs no plan, nothing to release for it)
+    else if (!pricingV3On(env) && row.sub_status !== "active" && row.sub_status !== "past_due") reason = "not subscribed";
     // Domains that never went live are not released here: the domain check
     // (domain-setup.ts, checkPendingDomains) emails a warning first and
     // releases only after a further grace period, with a second email.

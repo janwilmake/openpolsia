@@ -8,6 +8,7 @@
 // leaves ADMIN_EMAILS, and DELETE /admin/api/token revokes it (opadmin.sh
 // logout). Every admin call is written to admin_audit.
 
+import { v3Subscribers } from "../capabilities/payments/v3-subscribers";
 import { forgetAudit } from "./audit";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
@@ -461,6 +462,21 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     try {
       const out = await planMove(env, { apply: b?.apply === true, includePastDue: b?.includePastDue === true });
       return json(out, out.error && out.apply ? 409 : 200);
+    } catch (e) {
+      return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
+    }
+  }
+  // POST /admin/api/billing/v3-subscribers {apply?: true}: pricing v3's
+  // end of the Company plan (v3-subscribers.ts): each subscription
+  // cancelled at the end of its paid period, plus 2 months of its fee as
+  // wallet credit. A dry run by default; refused before PRICING_V3_FROM is set.
+  if (path === "/admin/api/billing/v3-subscribers" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return json({ error: "Stripe isn't set up here" }, 400);
+    try {
+      const out = await v3Subscribers(env, { apply: b?.apply === true });
+      return json(out, out.error ? 409 : 200);
     } catch (e) {
       return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
     }

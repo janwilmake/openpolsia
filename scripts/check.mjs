@@ -48,7 +48,7 @@ const TESTS = {
   "payments-reminder": ["stripe-onboarding-reminder-test"], // the reminder to finish live Stripe onboarding (stripe-onboarding-reminder.ts), Stripe and Resend faked
   trash: ["trash-test"],
   usage: ["usage-test"],
-  wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  wallet: ["wallet-test", "pricing-v3-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
   ads: ["ads-test"], // first-party ads: drafts, the card, the wallet reservation and release, Google, Meta and Snapchat faked, the tick, caps, kill switch, currency, Snap sign-in
   phone: ["phone-test"], // phone on Twilio: subaccounts, the restricted key, numbers and the wallet, metering, stops, the webhook proxy, compliance, the add-phone template (Twilio and Resend faked)
   support: ["support-test"], // the add-support skill's app template (contact form and the assistant), deployed and run
@@ -65,6 +65,7 @@ const TESTS = {
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   trust: ["trust-test"], // security.txt, /security, /dpa, /status (live checks, incidents, 503), the footers' trust links; the real worker
+  pricing: ["pricing-v3-test"], // pricing v3 (PRICING_V3_FROM): the flag inert unset, the card gate, the shared allowance, auto-charge limits only the founder raises, reservations, a failed recharge's grace and overdraft, the monthly limit, the builder share, domains + 10%, the paywall, the handover, the subscribers' route
   notices: ["notices-test"] //the notice mailer and terms versions: the template, recipients, the dry run, batches, retries, the stop on bounces (the real webhook), the dashboard OK
 };
 
