@@ -58,7 +58,7 @@
 // - The company's own emails (weekly review, alerts) go to the new owner.
 import { PAID_THINGS, autoChargeOf, pricingV3On, usesPaidThings } from "../platform/pricing";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
-import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAuth, googleSignInRedirect, switchGoogleAccount, type Auth } from "../platform/auth";
+import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, signsInWithGoogle, switchGoogleAccount, type Auth } from "../platform/auth";
 import { recordCountry } from "../platform/founder-country";
 import { reserveDailyLimit } from "../platform/caps";
 import { b64url, sha256Hex } from "../platform/encode";
@@ -544,6 +544,8 @@ async function signedIn(request: Request, url: URL, auth: Auth): Promise<{ id: s
 /** Sign-in links one invite may email a day (the invite page's "Email me a
  *  sign-in link"): all to the invited address only */
 export const EMAIL_LINKS_PER_INVITE_DAY = 5;
+/** ... and one address a day, over all its invites (new invites don't add more) */
+export const EMAIL_LINKS_PER_ADDRESS_DAY = 10;
 
 /** GET and POST /invite/<token> (the POST: same-origin only, worker.ts).
  *  Signed out, two ways to sign in as the invited address: Google, or a
@@ -597,14 +599,27 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     if (intent === "email-link") return emailSignInLink(env, url, token, row);
     const again = { box: `Sign-in links work ${EMAIL_LINK_MINUTES} minutes, once.`, button: { label: "Email me a new link", action: url.pathname, intent: "email-link" } };
     if (!link || !EMAIL_LINK_TOKEN.test(link)) return pageOf("Link expired", "This sign-in link doesn't work.", 410, again);
-    // The link as opened from the email: a button, nothing used yet
+    // Only a link made for this invite's address, and never into an
+    // account that signs in with Google (checked before it is used up)
+    if ((await emailLinkAddress(env.DB, link)) !== row.email.toLowerCase()) return pageOf("Link expired", "This sign-in link was used, is too old or isn't for this invite.", 410, again);
+    if (await signsInWithGoogle(env.DB, row.email)) return pageOf("Sign in with Google", `${row.email} signs in with Google here.`, 403, { button: google });
+    // The link as opened from the email: a button, nothing used yet. The
+    // whole address, and who it signs out: a link someone forwarded can't
+    // quietly swap the account in this browser
     if (request.method === "GET") {
-      return pageOf(`${owner ? "Take over" : "Join"} ${row.name}?`, `Sign in as ${mask(row.email)} to ${what}.`, 200, {
+      const now = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+      const other = now && String(now.user.email || "").toLowerCase() !== row.email.toLowerCase() ? ` You're signed in as ${now.user.email}: this signs you out.` : "";
+      return pageOf(`${owner ? "Take over" : "Join"} ${row.name}?`, `Sign in as ${row.email} to ${what}.${other}`, 200, {
         button: { label: owner ? "Sign in" : `Sign in and join ${row.name}`, action: url.pathname, intent: "email-signin", fields: { link } }
       });
     }
     const signed = await signInWithEmailLink(env, url, request, link);
     if (!signed) return pageOf("Link expired", "This sign-in link was used or is too old.", 410, again);
+    // (checked above; a session for any other address is ended at once, no cookies)
+    if (signed.user.email.toLowerCase() !== row.email.toLowerCase()) {
+      await env.DB.prepare(`DELETE FROM "session" WHERE token = ?`).bind(signed.token).run().catch(() => null);
+      return pageOf("Link expired", "This sign-in link isn't for this invite.", 410, again);
+    }
     // Whoever was signed in here before is signed out (that session ends)
     if (request.headers.has("cookie")) await auth.api.signOut({ headers: request.headers }).catch(() => null);
     ctx.waitUntil(recordCountry(env.DB, signed.user.id, request));
@@ -693,52 +708,53 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   }
 }
 
-/** "Email me a sign-in link" on an open invite's page: a sign-in link to
- *  the invited address, never another (EMAIL_LINKS_PER_INVITE_DAY). The
- *  page says the same whether that address has an account or not. */
+/** "Email me a sign-in link" on an open invite's page: an email to the
+ *  invited address, never another (EMAIL_LINKS_PER_INVITE_DAY per invite,
+ *  EMAIL_LINKS_PER_ADDRESS_DAY per address over all invites). Its account
+ *  signs in with Google: the email says so, with no sign-in link (a
+ *  mailbox alone never opens a Google account). The page says the same
+ *  either way, and whether the address has an account or not. */
 async function emailSignInLink(env: Env, url: URL, token: string, row: { id: string; company_id: string; email: string; role: string; name: string }): Promise<Response> {
   const to = mask(row.email);
   const google = { label: "Sign in with Google", action: url.pathname, intent: "google" };
-  if (!(await reserveDailyLimit(env.DB, `invite_email_link:${row.id}`, EMAIL_LINKS_PER_INVITE_DAY))) {
-    return pageOf("Check your email", `We sent ${to} sign-in links today already: use the newest one, or try again tomorrow.`, 429, { button: google });
+  const limited =
+    !(await reserveDailyLimit(env.DB, `invite_email_link:${row.id}`, EMAIL_LINKS_PER_INVITE_DAY)) ||
+    !(await reserveDailyLimit(env.DB, `invite_email_link_to:${row.email.toLowerCase()}`, EMAIL_LINKS_PER_ADDRESS_DAY));
+  if (limited) return pageOf("Check your email", `We emailed ${to} today already: use the newest email, or try again tomorrow.`, 429, { button: google });
+  const what = `${row.role === "owner" ? "take over" : "join"} ${row.name} on OpenPolsia`;
+  // The links on the brand's own site (authBaseURL: a fixed host, never the request's)
+  const base = authBaseURL(env, url).baseURL;
+  let text: string[];
+  if (await signsInWithGoogle(env.DB, row.email)) {
+    text = [`${row.email} signs in with Google here. To ${what}, open the invite and choose Sign in with Google:`, base + INVITE_PATH + token];
+  } else {
+    let minted = "";
+    await emailLinkAuth(env, url, (t) => (minted = t))
+      .api.signInMagicLink({ body: { email: row.email }, headers: new Headers() })
+      .catch((e) => console.log("invite email link not made", String((e as Error)?.message || e).slice(0, 120)));
+    if (!minted) return pageOf("Not sent", "The email didn't go out. Try again in a minute, or sign in with Google.", 503, { button: google });
+    text = [`Sign in as ${row.email} to ${what}:`, `${base}${INVITE_PATH}${token}?link=${minted}`, "", `The link works ${EMAIL_LINK_MINUTES} minutes, once.`];
   }
-  let minted = "";
-  await emailLinkAuth(env, url, (t) => (minted = t))
-    .api.signInMagicLink({ body: { email: row.email }, headers: new Headers() })
-    .catch((e) => console.log("invite email link not made", String((e as Error)?.message || e).slice(0, 120)));
-  // The link on the brand's own site (authBaseURL: a fixed host, never the request's)
-  const link = minted ? `${authBaseURL(env, url).baseURL}${INVITE_PATH}${token}?link=${minted}` : "";
-  const sent =
-    !!link &&
-    (await sendMail(env.RESEND_API_KEY, {
-      to: row.email,
-      subject: `Your sign-in link for ${row.name}`,
-      text: [
-        "Hi,",
-        "",
-        `Sign in as ${row.email} to ${row.role === "owner" ? "take over" : "join"} ${row.name} on OpenPolsia:`,
-        link,
-        "",
-        `The link works ${EMAIL_LINK_MINUTES} minutes, once. Didn't ask for it? Ignore this email.`,
-        "",
-        "OpenPolsia"
-      ].join("\n"),
-      brand: await companyBrand(env.DB, row.company_id)
-    }).catch(() => false));
+  const sent = await sendMail(env.RESEND_API_KEY, {
+    to: row.email,
+    subject: `Sign in to ${row.name}`,
+    text: ["Hi,", "", ...text, "", "Didn't ask for it? Ignore this email.", "", "OpenPolsia"].join("\n"),
+    brand: await companyBrand(env.DB, row.company_id)
+  }).catch(() => false);
   if (!sent) return pageOf("Not sent", "The email didn't go out. Try again in a minute, or sign in with Google.", 503, { button: google });
-  return pageOf("Check your email", `We sent a sign-in link to ${to}. It works ${EMAIL_LINK_MINUTES} minutes, once.`);
+  return pageOf("Check your email", `We emailed ${to} how to sign in. A sign-in link works ${EMAIL_LINK_MINUTES} minutes, once.`);
 }
 
 /** An emailed sign-in link, used up: the user it signed in (that email's
  *  account, or a new one) and the session's cookies. Null: unknown, used
  *  or expired. */
-async function signInWithEmailLink(env: Env, url: URL, request: Request, link: string): Promise<{ user: { id: string; email: string; name: string | null }; cookies: string[] } | null> {
+async function signInWithEmailLink(env: Env, url: URL, request: Request, link: string): Promise<{ user: { id: string; email: string; name: string | null }; token: string; cookies: string[] } | null> {
   const r = await emailLinkAuth(env, url, () => {})
     .api.magicLinkVerify({ query: { token: link }, headers: request.headers, returnHeaders: true })
     .catch(() => null);
   const u = r?.response && "user" in r.response ? r.response.user : null;
-  if (!u?.id || !u.email) return null;
-  return { user: { id: u.id, email: String(u.email), name: u.name || null }, cookies: r!.headers.getSetCookie() };
+  if (!u?.id || !u.email || !r?.response || !("token" in r.response)) return null;
+  return { user: { id: u.id, email: String(u.email), name: u.name || null }, token: String(r.response.token), cookies: r.headers.getSetCookie() };
 }
 
 

@@ -1362,12 +1362,12 @@ await test("email link: the invited address only; stored hashed; the page says t
   assert.equal(sent.status, 200);
   const html = await sent.text();
   assert.match(html, /Check your email/);
-  assert.match(html, /We sent a sign-in link to e\*\*\*@example\.net\. It works 15 minutes, once\./);
+  assert.match(html, /We emailed e\*\*\*@example\.net how to sign in\. A sign-in link works 15 minutes, once\./);
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, "erin@example.net", "never an address from the form");
-  assert.equal(mails[0].subject, "Your sign-in link for Echo");
+  assert.equal(mails[0].subject, "Sign in to Echo");
   assert.match(mails[0].text, /Sign in as erin@example\.net to join Echo on OpenPolsia:\nhttps:\/\/openpolsia\.com\/invite\/opiv_/);
-  assert.match(mails[0].text, /The link works 15 minutes, once\. Didn't ask for it\? Ignore this email\./);
+  assert.match(mails[0].text, /\n\nThe link works 15 minutes, once\.\n\nDidn't ask for it\? Ignore this email\./);
   erinLink = emailLinkIn(mails[0].text)!;
   assert.ok(erinLink, mails[0].text);
   assert.ok(erinLink.startsWith(ORIGIN + erinInvite + "?link="));
@@ -1401,7 +1401,7 @@ await test("email link: opening it (a mail scanner too) only shows a button; ano
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /Join Echo\?/);
-    assert.match(html, /Sign in as e\*\*\*@example\.net to join Echo\./);
+    assert.match(html, /Sign in as erin@example\.net to join Echo\.</);
     const raw = new URL(erinLink).searchParams.get("link")!;
     assert.match(html, new RegExp(`<form method="post" action="${erinInvite}"><input type="hidden" name="link" value="${raw}"><div class="actions"><button type="submit" class="primary" name="intent" value="email-signin">Sign in and join Echo</button>`));
     assert.equal(page.headers.get("referrer-policy"), "no-referrer");
@@ -1476,7 +1476,7 @@ await test("email link: expired, forged, too many: refused; a fresh one for an e
   const sentBefore = mails.length;
   const tooMany = await call(ORIGIN + path, form("intent=email-link"));
   assert.equal(tooMany.status, 429);
-  assert.match(await tooMany.text(), /use the newest one, or try again tomorrow/);
+  assert.match(await tooMany.text(), /use the newest email, or try again tomorrow/);
   assert.equal(mails.length, sentBefore, "no email");
   // Withdrawn: no link, no sign-in
   await tool(ed.token, "members", { action: "revoke", email: "gus@example.net", company: "echo" });
@@ -1512,6 +1512,76 @@ await test("email link, then Google with the same address: the same account", as
   assert.deepEqual(q(`SELECT "providerId" AS p, "accountId" AS a FROM "account" WHERE "userId" = ?`, erin.id), [{ p: "google", a: "google-erin-1" }]);
   const page = await call(ORIGIN + erinInvite, { headers: { cookie: cookiesOf(back) } });
   assert.match(await page.text(), /You&#39;re in Echo|You're in Echo/, "signed in as the member");
+});
+
+await test("email link: never into an account that signs in with Google; a link for another invite does nothing; a forwarded link says whom it signs out", async () => {
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c22', 'u20', 'Golf', 'golf', 'describe', ?)`).run(nowIso);
+  const links = () => q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier LIKE 'magic-link:%'`)[0].n;
+  // erin signs in with Google now: her email has no link, the page is the same
+  const e = await tool(ed.token, "members", { action: "invite", email: "erin@example.net", company: "golf" });
+  const ePath = new URL(e.data.url).pathname;
+  mails.length = 0;
+  const before = links();
+  const page = await call(ORIGIN + ePath, form("intent=email-link"));
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /We emailed e\*\*\*@example\.net how to sign in\./);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "erin@example.net");
+  assert.ok(!mails[0].text.includes("?link="), "no sign-in link");
+  assert.match(mails[0].text, /erin@example\.net signs in with Google here\. To join Golf on OpenPolsia, open the invite and choose Sign in with Google:\nhttps:\/\/openpolsia\.com\/invite\/opiv_/);
+  assert.equal(links(), before, "nothing minted");
+  // A link made before hal's address got a Google account: refused, not used up
+  const h = await tool(ed.token, "members", { action: "invite", email: "hal@example.net", company: "golf" });
+  const hPath = new URL(h.data.url).pathname;
+  mails.length = 0;
+  await call(ORIGIN + hPath, form("intent=email-link"));
+  const hRaw = new URL(emailLinkIn(mails[0].text)!).searchParams.get("link")!;
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u30', 'Hal', 'hal@example.net', 1, ?, ?)`).run(nowIso, nowIso);
+  main.prepare(`INSERT INTO "account" (id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES ('a30', 'google-hal', 'google', 'u30', ?, ?)`).run(nowIso, nowIso);
+  for (const res of [await call(ORIGIN + hPath + `?link=${hRaw}`), await call(ORIGIN + hPath, form(`intent=email-signin&link=${hRaw}`))]) {
+    assert.equal(res.status, 403);
+    assert.match(await res.text(), /hal@example\.net signs in with Google here\./);
+    assert.equal(res.headers.getSetCookie().length, 0);
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM session WHERE userId = 'u30'`)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "verification" WHERE identifier = ?`, "magic-link:" + createHash("sha256").update(hRaw).digest("base64url"))[0].n, 1, "not used up");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u30'`)[0].n, 0);
+  // ivy's link on hal's invite: refused, and still works on ivy's own
+  const i = await tool(ed.token, "members", { action: "invite", email: "ivy@example.net", company: "golf" });
+  const iPath = new URL(i.data.url).pathname;
+  mails.length = 0;
+  await call(ORIGIN + iPath, form("intent=email-link"));
+  const iRaw = new URL(emailLinkIn(mails[0].text)!).searchParams.get("link")!;
+  const wrong = await call(ORIGIN + hPath, form(`intent=email-signin&link=${iRaw}`));
+  assert.equal(wrong.status, 410);
+  assert.match(await wrong.text(), /isn&#39;t for this invite|isn't for this invite/);
+  assert.equal(wrong.headers.getSetCookie().length, 0);
+  assert.equal(usersOf("ivy@example.net").length, 0);
+  // Opened in a browser signed in as carol: the whole address, and that it signs carol out
+  const fwd = await call(ORIGIN + iPath + "?link=" + iRaw, { headers: { cookie: await sessionCookie("u3") } });
+  assert.equal(fwd.status, 200);
+  assert.match(await fwd.text(), /Sign in as ivy@example\.net to join Golf\. You&#39;re signed in as carol@example\.com: this signs you out\.|Sign in as ivy@example\.net to join Golf\. You're signed in as carol@example\.com: this signs you out\./);
+  const ok = await call(ORIGIN + iPath, form(`intent=email-signin&link=${iRaw}`));
+  assert.equal(ok.status, 200, "unused by the wrong page");
+  assert.equal(usersOf("ivy@example.net").length, 1);
+});
+
+await test("email link: at most EMAIL_LINKS_PER_ADDRESS_DAY a day to one address, over all its invites", async () => {
+  const sendFor = async () => {
+    const r = await tool(ed.token, "members", { action: "invite", email: "jo@example.net", company: "golf" });
+    return new URL(r.data.url).pathname;
+  };
+  mails.length = 0;
+  for (let round = 0; round < 2; round++) {
+    const p = await sendFor();
+    for (let n = 0; n < 5; n++) assert.equal((await call(ORIGIN + p, form("intent=email-link"))).status, 200);
+    assert.equal((await call(ORIGIN + p, form("intent=email-link"))).status, 429, "the invite's 5");
+    // A new invite to the same address
+    await tool(ed.token, "members", { action: "revoke", email: "jo@example.net", company: "golf" });
+  }
+  const p = await sendFor();
+  assert.equal((await call(ORIGIN + p, form("intent=email-link"))).status, 429, "the address's 10");
+  assert.equal(mails.filter((m) => m.to === "jo@example.net" && m.subject === "Sign in to Golf").length, 10);
 });
 
 await test("email link, owner invite: signed in, then the handover's own page (what moves, Take over)", async () => {
