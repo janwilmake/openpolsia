@@ -428,7 +428,27 @@ export const GUIDE_PAGES: Record<string, string> = {
 
 /** Every page of the brand sites for search engines: the static pages in
  *  public/ and the guides */
-export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/terms", "/privacy", ...Object.keys(GUIDE_PAGES)];
+export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES)];
+
+/** Where security reports go (security.txt, public/security.html): the
+ *  support address the terms name for abuse reports, then the owner's.
+ *  No separate security mailbox exists. */
+export const SECURITY_CONTACTS = ["mailto:support@firmkit.cc", "mailto:jan@wilmake.com"];
+/** security.txt's Expires (RFC 9116: at most a year ahead). Renew it, and
+ *  re-read the file, before this date: the trust check fails after it. */
+export const SECURITY_TXT_EXPIRES = "2027-12-08T00:00:00.000Z";
+
+/** /.well-known/security.txt of a brand's site (https://<siteDomain>) */
+export function securityTxt(origin: string): string {
+  return [
+    ...SECURITY_CONTACTS.map((c) => `Contact: ${c}`),
+    `Expires: ${SECURITY_TXT_EXPIRES}`,
+    `Policy: ${origin}/security`,
+    "Preferred-Languages: en, nl",
+    `Canonical: ${origin}/.well-known/security.txt`,
+    ""
+  ].join("\n");
+}
 
 /** /sitemap.xml of a brand's site (https://<siteDomain>) */
 export function sitemapXml(origin: string): string {

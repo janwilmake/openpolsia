@@ -41,6 +41,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 - [ ] **LinkedIn company pages** ([#186](https://github.com/janwilmake/openpolsia/pull/186)): a second LinkedIn app, request the Community Management API; once granted, secrets `LINKEDIN_PAGES_CLIENT_ID`/`_SECRET` and `LINKEDIN_PAGES` = `1`.
 - [ ] **Google Business Profile API**: make sure the access request is sent; Claude builds it once granted.
 - [ ] **ChatGPT app**: OpenAI ID check (Organization settings → Verifications); a Google account for OpenAI's reviewers (send Claude the address).
+- [ ] **Trust pages** (/security, /dpa, /status, security.txt; PR "Trust pack"): approve the DPA text and the security page's promises (open questions in the PR), then merge.
 - [ ] **Legal text**: OK the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits; self-serve export and account deletion, live since 8 Dec but the pages still say "email support"); Claude puts it live with the notice.
 - [ ] **Stores, your login needed** (Claude has the values): Gemini Connected Apps form, Perplexity connector form, Meta Muse, ClawHub publish script, Kimi, Rakazo, n8n template. Later: Copilot Studio, awesome-copilot.
 - [ ] **Listings**: check the MCP Bundles page is published; tick "tested in Cline" ([cline#4515](https://github.com/cline/mcp-marketplace/issues/4515)); awesome-claude-code form opens 20 Dec ([distribution-plan.md](research/distribution-plan.md)).

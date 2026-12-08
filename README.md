@@ -54,6 +54,18 @@ What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about i
 - Checks: `npx tsc --noEmit -p .`, `node scripts/check.mjs <suite>`, `node scripts/check-dashboard.mjs`.
 - Deploy: apply each new migration by hand (`npx wrangler d1 execute openpolsia-db --remote --file=migrations/<new>.sql`), then `npm run deploy` (`wrangler deploy --env prod`).
 
+## Run it yourself
+
+The code is the hosted service, so you can run your own copy. You need:
+
+- **A Cloudflare account** on Workers Paid, and `wrangler` (`npm install`). Worker Loaders and Artifacts are Cloudflare betas your account may need access to.
+- **Bindings** (`wrangler.json`): D1 `DB` (apply every file in `migrations/`, in order), R2 `FILES`, Durable Objects `COMPANY_DO` and `APP_HOST`, Workers AI `AI`, Images `IMAGES`, Worker Loader `LOADER`, Artifacts `ARTIFACTS`, rate limits `APP_RATE` and `MEET_RATE`.
+- **Your own domains**: the brands and hosts are in `src/platform/brand.ts` and `src/platform/hosts.ts`, the routes in `wrangler.json`.
+- **Required secrets**: `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (sign-in), `RESEND_API_KEY` (all email), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PRICE_COMPANY` (the paid plan).
+- **Optional**, each turns on one feature: Stripe Connect keys (payments in apps), `CF_SAAS_TOKEN` + `CF_ZONE_ID` (own domains), `AI_GATEWAY_*` (frontier models in apps), `TWILIO_*` (phone), the social networks' app keys, `TURNSTILE_*`, `OUTREACH_HASH_KEY`. Every one is described in `src/platform/types.ts` (`Env`); unset, the feature says it isn't available.
+
+What doesn't come with the code: our accounts and approvals. Ads run on our ad accounts; email sends from our domain and its reputation (bring your own Resend domain); domain sales, phone (Twilio's business profile), Stripe Connect and each social network need your own account and their review; the store listings are ours.
+
 Listed on [Glama](https://glama.ai/mcp/connectors/cc.firmkit/firmkit) and the [official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=cc.firmkit/firmkit) (`cc.firmkit/firmkit`).
 
 AGPL-3.0-only, see [LICENSE](LICENSE). Companies own what they make on it.
