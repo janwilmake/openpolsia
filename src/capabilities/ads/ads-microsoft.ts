@@ -367,6 +367,13 @@ export const microsoftAds: AdNetwork = {
     if (!ID.test(ext.campaign || "")) throw new Error("Microsoft Advertising: no campaign id");
     await ms(env, CAMPAIGN_API, "DELETE", "/Campaigns", { AccountId: acct.external_id, CampaignIds: [ext.campaign] });
   },
+  async state(env, acct, ext) {
+    if (!ID.test(ext.campaign || "")) throw new Error("Microsoft Advertising: no campaign id");
+    // A deleted campaign comes back as null (with a partial error)
+    const r = await ms(env, CAMPAIGN_API, "POST", "/Campaigns/QueryByIds", { AccountId: acct.external_id, CampaignIds: [ext.campaign], CampaignType: "Search" });
+    const c = Array.isArray(r?.Campaigns) ? r.Campaigns[0] : undefined;
+    return c ? { campaign: c.Id, status: c.Status } : { campaign: ext.campaign, found: false, partialErrors: (r?.PartialErrors || []).map((x: any) => x?.ErrorCode || x?.Message).slice(0, 3) };
+  },
   async stats(env, acct, ext) {
     if (!ID.test(ext.campaign || "")) throw new Error("Microsoft Advertising: no campaign id");
     const day = (d: Date) => ({ Day: d.getUTCDate(), Month: d.getUTCMonth() + 1, Year: d.getUTCFullYear() });

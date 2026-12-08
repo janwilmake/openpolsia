@@ -140,6 +140,9 @@ export interface AdNetwork {
   stats(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<AdStats>;
   /** The network's review of the ad (ext.ad): rejected (disapproved) or not, and its words why */
   review?(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<{ rejected: boolean; reason?: string }>;
+  /** Read only (admin network-state): the campaign's (and its ad's) status at the network as the network says it,
+   *  e.g. after a stop, to see it is paused or removed there */
+  state?(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<Record<string, unknown>>;
 }
 
 /** Our shared accounts carry one advertiser's ads only (the networks'
