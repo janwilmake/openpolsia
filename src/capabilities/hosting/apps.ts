@@ -57,10 +57,12 @@
 // env.FILES: its own folder of files in R2 for its environment (AppFiles,
 // app-files.ts and files.ts).
 //
-// Secrets (secrets.ts): a worker app gets the company secrets named in its
+// Secrets (secrets.ts): a worker app gets the secrets named in its
 // settings file, apps/<app>/openpolsia.json {"secrets": ["OPENAI_API_KEY"]}, as
 // plain strings in its env (env.OPENAI_API_KEY), like Cloudflare Workers
-// secrets. deployApp checks the file (valid, the names exist); the values
+// secrets, each from its most specific level (the app's own, the company's,
+// the owner's account's when they reach this company: resolveSecrets).
+// deployApp checks the file (valid, the names exist); the values
 // are decrypted when the sandbox starts, never stored with the version. The
 // sandbox id includes a hash of those secrets' dates, so a replaced or
 // deleted secret takes effect on the next request without a deploy (a
@@ -145,7 +147,7 @@ import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
 import { appPhoneSecret, phoneHookSignature } from "../phone/twilio";
-import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "../../platform/secrets";
+import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
@@ -1379,6 +1381,9 @@ const SIGNUP_CACHE_MS = 60_000;
 const CLASS_GONE_DAYS = 7;
 /** A kept record (CompanyApps.record) is built again after this at the latest */
 const RECORD_REBUILD_MS = 60_000;
+/** The owner's account secrets (secrets.ts) are read again after this for
+ *  sandbox ids and masks (an app's env and deployApp read them each time) */
+const ACCOUNT_SECRETS_TTL_MS = 60_000;
 /** Log lines taken per app environment from one edge report */
 const EDGE_REPORT_LINES = 1000;
 const EDGE_LOG_LEVELS = new Set(["debug", "log", "info", "warn", "error", "exception", "request"]);
@@ -1871,7 +1876,7 @@ export class CompanyApps {
   async masker(): Promise<(text: string) => string> {
     let version = "";
     try {
-      version = maskVersion(this.sql) + "|" + this.stripe.version() + "|" + (this.phoneKeyCache?.key?.version || "");
+      version = maskVersion(this.sql, await this.accountSecrets().catch(() => null)) + "|" + this.stripe.version() + "|" + (this.phoneKeyCache?.key?.version || "");
     } catch {}
     if (!version || version === "||") return (t) => t;
     if (this.maskCache?.version === version) return this.maskCache.mask;
@@ -1881,7 +1886,7 @@ export class CompanyApps {
       const phone = await this.phoneKey().catch(() => null);
       const all = {
         ...(await this.stripe.maskValues()),
-        ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId())),
+        ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), this.accountCache?.state || null)),
         ...(phone ? { TWILIO_API_SECRET: phone.keySecret } : {})
       };
       values = Object.values(all);
@@ -2597,11 +2602,18 @@ export class CompanyApps {
       if (appSecrets.length && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} lists secrets, but only worker apps (index.js) get them: a static app's files are public. Make it a worker app, or remove the file.` };
       }
-      const have = secretNames(this.sql);
-      const missing = appSecrets.filter((n) => !have.includes(n));
+      // Each from its most specific level (the app's, the company's, the
+      // owner's account's when they reach this company: resolveSecrets)
+      const account = await this.accountSecrets(true);
+      const got = resolveSecrets(this.sql, account, name, appSecrets);
+      const missing = appSecrets.filter((n) => !got.has(n));
       if (missing.length) {
+        const have = [...resolveSecrets(this.sql, account, name).values()].map((r) => (r.level === "company" ? r.name : `${r.name} (${levelText(r.level)})`));
+        const offHere = missing.filter((n) => !account.on && account.rows.some((r) => r.name === n));
         return {
-          error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again. Existing secrets: ${have.join(", ") || "none"}.`
+          error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again. Existing secrets: ${have.join(", ") || "none"}.${
+            offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others can deploy here); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with moveSecret.` : ""
+          }`
         };
       }
     }
@@ -3442,8 +3454,11 @@ export class CompanyApps {
    *  hashed in) or a new payment key starts a new sandbox. Synchronous;
    *  call after stripe.ensureApp. */
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
+    // Each listed name's level and date (resolveSecrets; the owner's
+    // account secrets as last read: accountSecrets() runs before this)
     const wanted = this.secretsOf(v);
-    const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
+    const account = this.accountCache?.state || null;
+    const secretsTag = wanted.length ? `:s${syncHash([resolvedVersion(resolveSecrets(this.sql, account, name, wanted), account)])}` : "";
     const paymentsTag = this.stripeOf(v) ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
     // Its objects' mode is fixed in env.OBJECTS: a new sandbox when it changes
     const fullTag = this.metaOf(v).classes.length && this.objectsFull(tier) ? ":full" : "";
@@ -3495,8 +3510,7 @@ export class CompanyApps {
     const lim = APP_OBJECT_LIMITS[await this.tier()];
     modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2, queues: config?.queues }) };
     if (script) modules[script.path] = { js: script.source };
-    const wanted = this.secretsOf(v);
-    const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
+    const secretEnv = await this.appSecretValues(name, this.secretsOf(v));
     // STRIPE_KEY and friends (an app that asks for "stripe" can't also
     // list secrets of those names: deployApp refuses it). A data script's
     // sandbox has them too: while a script runs, the app's own requests
@@ -3567,8 +3581,10 @@ export class CompanyApps {
    *  with its stamp every few seconds (edgeRecord), this DO uses it for
    *  each request it serves itself. */
   async record(name: string, env: AppEnv): Promise<AppRecord> {
-    // The phone key the sandbox id names (read from D1 at most once a minute)
+    // The phone key and the owner's account secrets the sandbox id names
+    // (read from D1 at most once a minute)
     await this.phoneKey().catch(() => null);
+    await this.accountSecrets().catch(() => null);
     const tier = await this.tier();
     const companyId = await this.o.companyId();
     let used = 0;
@@ -3685,6 +3701,7 @@ export class CompanyApps {
       env: this.o.env,
       companyId: () => this.o.companyId(),
       authSecret: () => String(this.o.env?.BETTER_AUTH_SECRET || ""),
+      accountSecrets: () => this.accountSecrets(true),
       tier: () => this.tier(),
       app: (name) => this.app(name) as any,
       version: (id) => this.version(id) as any,
@@ -3750,6 +3767,7 @@ export class CompanyApps {
   private async specFor(a: AppRow, env: AppEnv, v: VersionRow, cls: string, name: string, script?: SandboxScript): Promise<HostSpec> {
     const companyId = await this.o.companyId();
     const tier = await this.tier();
+    await this.accountSecrets().catch(() => null);
     return {
       ...this.hostRef(a, env, companyId),
       cls,
@@ -4057,6 +4075,42 @@ export class CompanyApps {
     return key;
   }
 
+  /** The owner's account secrets as this company sees them (secrets.ts
+   *  accountSecretsFor: whether they reach its apps, their rows), kept
+   *  ACCOUNT_SECRETS_TTL_MS for sandbox ids, records and masks; fresh: read
+   *  D1 now (a sandbox's env and deployApp's check always are, so a member
+   *  who just joined never gets them from an older read). A change builds
+   *  the records again. */
+  private accountCache: { state: AccountSecrets; at: number } | null = null;
+  async accountSecrets(fresh = false): Promise<AccountSecrets> {
+    if (!fresh && this.accountCache && Date.now() - this.accountCache.at < ACCOUNT_SECRETS_TTL_MS) return this.accountCache.state;
+    const state = await accountSecretsFor(this.o.env?.DB, this.sql, await this.o.companyId()).catch(() => NO_ACCOUNT_SECRETS);
+    const was = this.accountCache?.state.version;
+    this.accountCache = { state, at: Date.now() };
+    if (was !== undefined && was !== state.version) {
+      this.maskCache = null;
+      this.recordsChanged();
+    }
+    return state;
+  }
+
+  /** The owner's account secrets, this company's setting for them or its
+   *  owner changed (secrets.ts accountSecretsChanged, a handover): read
+   *  again on next use; sandboxes that get them start again. */
+  accountSecretsChanged() {
+    this.accountCache = null;
+    this.maskCache = null;
+    this.recordsChanged();
+  }
+
+  /** The secrets one app gets (openpolsia.json's names, each from its most
+   *  specific level: secrets.ts resolveSecrets), decrypted: for its env
+   *  and a platform import's token only. */
+  private async appSecretValues(app: string, names: string[]): Promise<Record<string, string>> {
+    if (!names.length) return {};
+    return secretValuesFor(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId(), await this.accountSecrets(true), app, names);
+  }
+
   /** phone.ts made, replaced or removed the key: every sandbox with
    *  "phone" starts again with the new one. */
   phoneChanged() {
@@ -4351,6 +4405,7 @@ export class CompanyApps {
     const name = a.name;
     const companyId = await this.o.companyId();
     const tier = await this.tier();
+    await this.accountSecrets().catch(() => null);
     // Payments: its key is made on first use (stripe-apps.ts; a failure
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
@@ -5455,7 +5510,7 @@ export class CompanyApps {
     if (from === "cloudflare") {
       const name = String(input.tokenSecret || "CLOUDFLARE_IMPORT_TOKEN");
       if (secretNameError(name)) return { error: `tokenSecret ${JSON.stringify(name).slice(0, 70)} isn't a secret name.` };
-      token = (await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, [name]))[name] || "";
+      token = (await this.appSecretValues(a.name, [name]))[name] || "";
       if (!token) {
         return {
           error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with ${kv ? "Account > Workers KV Storage > Read" : "Account > Workers R2 Storage > Read"}) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete the secret after the import (deleteSecret).`
@@ -5542,7 +5597,7 @@ export class CompanyApps {
     if (this.moveOut.isMoving(a.name)) return { error: MOVING_ERROR(a.name) };
     const companyId = await this.o.companyId();
     const head = { app: a.name, env, binding, class: cls };
-    const readSecret = async (name: string) => (await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, [name]))[name] || "";
+    const readSecret = async (name: string) => (await this.appSecretValues(a.name, [name]))[name] || "";
     const cursor = input.cursor ? String(input.cursor).slice(0, 2000) : undefined;
 
     if (input.list) {

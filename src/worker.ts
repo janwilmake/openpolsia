@@ -4,7 +4,7 @@ import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, googleSignInRedirect, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
 import type { Env, Company } from "./platform/types";
-import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice } from "./platform/pages/account-pages";
+import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -628,6 +628,22 @@ const worker = {
     const domainRes = await handleDomainRoutes(request, env, url, auth);
     if (domainRes) return auditPage(request, env, url, auth, ctx, domainRes);
 
+    // --- The company page's Secrets card (account-pages.ts): Move to… and
+    // the owner's account secrets here; names and levels only, never a
+    // value. Admins and the owner (members.ts); the account level: the owner
+    // (the DO checks: CompanyDO.secretsCardAction). Same origin only (above) ---
+    const secretsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/secrets\/(move|account)$/);
+    if (secretsMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole(env.DB, secretsMatch[1], session.user.id, "admin");
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(secretsMatch[1])) as unknown as { secretsCardAction(userId: string, input: Record<string, unknown>): Promise<{ ok: true } | { error: string }> };
+      const out = await stub.secretsCardAction(session.user.id, { ...(body && typeof body === "object" ? body : {}), op: secretsMatch[2] });
+      return auditPage(request, env, url, auth, ctx, Response.json(out, { status: "error" in out ? 400 : 200 }));
+    }
+
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
     if (mailRes) return auditPage(request, env, url, auth, ctx, mailRes);
@@ -787,7 +803,14 @@ const worker = {
       if (dashboardMatch[1]) {
         const company = await companyOverview(env.DB, session.user.id, dashboardMatch[1]);
         if (!company) return Response.redirect(url.origin + "/dashboard", 302);
-        return html(companyPageHTML({ ...page, company }));
+        // Its secrets' names and levels, for admins and the owner (members.ts)
+        const secrets =
+          company.role === "owner" || company.role === "admin"
+            ? await Promise.resolve()
+                .then(() => (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id)) as unknown as { secretsCard(userId: string): Promise<SecretsCardView> }).secretsCard(session.user.id))
+                .catch(() => null)
+            : null;
+        return html(companyPageHTML({ ...page, company, secrets }));
       }
       return html(dashboardHTML({ ...page, companies: await accountOverview(env.DB, session.user.id) }));
     }

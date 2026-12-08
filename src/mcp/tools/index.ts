@@ -32,7 +32,7 @@ import { companyTrash, type ToolContext } from "./context";
 import { linkSite } from "../../platform/brand";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
-import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
+import { companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
 import { businessFitTool } from "./fit";
 import { readSkillTool } from "./skill";
@@ -92,6 +92,7 @@ export const MCP_TOOL_NAMES = [
   "sendMessage",
   "uploadSecretLink",
   "deleteSecret",
+  "moveSecret",
   "checkDomain",
   "assignDomain",
   "updateCompany",
@@ -193,6 +194,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),
+    moveSecret: moveSecretTool(ctx),
     stripeRead: stripeReadTool(stripeApi),
     stripeWrite: stripeWriteTool(stripeApi),
     // Events start the founder's Claude routines (routine-triggers.ts)

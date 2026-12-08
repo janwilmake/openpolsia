@@ -100,7 +100,7 @@ export interface McpDeps {
   onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;
   /** A secret saved by link (mcp-secret.ts) or deleted (deleteSecret):
    *  what the DO does after the dashboard's */
-  onSecretChange?: (name: string, saved: boolean) => Promise<void>;
+  onSecretChange?: (name: string, saved: boolean, accountOf?: string) => Promise<void>;
 }
 
 /** A tool result longer than this is cut (the agent's context is the limit). */
@@ -194,7 +194,8 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
   sendWeeklyUpdate: (_a, out) => `emailed you the weekly update${out?.dryRun ? " (dry run)" : ""}`,
   // Only the name (uploadSecretLink is noted when the value arrives)
-  deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}` : null),
+  deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}${out.level ? ` (${short(out.level, 40)})` : ""}` : null),
+  moveSecret: (_a, out) => (out?.name ? `${out.copied ? "copied" : "moved"} the secret ${q(out.name)} from ${short(out.from, 40)} to ${short(out.to, 40)}` : null),
   assignDomain: (_a, out) => `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`,
   updateCompany: (a) =>
     `changed the company's ${[a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean).join(", ")}`,

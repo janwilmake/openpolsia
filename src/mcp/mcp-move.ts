@@ -266,7 +266,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
     if ("error" in p) return { ok: false, answer: fail(p.error), what };
     domains = p;
   }
-  const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id });
+  const sec = await src("outSecrets", { names: plan.secrets, to: c.to.id, name });
   if (isErr(sec)) return { ok: false, answer: fail(sec.error), what };
   const check = await dst("inCheck", { plan, sealed: sec.sealed });
   if (isErr(check)) return { ok: false, answer: fail(check.error), what };
@@ -290,6 +290,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
   ];
   const stays = [
     ...(sec.missing.length ? [`secrets ${sec.missing.join(", ")}: listed by the app but not set in ${c.from.slug} (set them in ${c.to.slug} with uploadSecretLink)`] : []),
+    ...(sec.account?.length ? [`secrets ${sec.account.join(", ")}: the owner's account secrets, not copied (they reach ${c.to.slug}'s apps only as account secrets do there: listSecrets)`] : []),
     ...plan.orphans.map((o) => `the data of ${o.cls} "${o.name}" (${o.env}): its class isn't in the app's version anymore, so it can't be read to copy (it stays with the old copy in ${c.from.slug}'s trash)`),
     ...regs.map((r) => `the registration of ${r.domain} (renewals) stays in ${c.from.slug}: move {kind: "domain", name: "${r.domain}", from: "${c.from.slug}", to: "${c.to.slug}"} to move it too`),
     ...(plan.repos || []).map((r) => `repo ${r} (mirrors ${plan.folder}/) stays in ${c.from.slug}: move {kind: "repo", name: "${r}", from: "${c.from.slug}", to: "${c.to.slug}"} next`)
@@ -309,14 +310,14 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
 
   // ----- The copy -----
   const incarnation = new Date().toISOString();
-  const added = { documents: [] as string[], secrets: [] as string[] };
+  const added = { documents: [] as string[], secrets: [] as string[], appSecrets: [] as string[] };
   let began = false;
   let held = false;
   let frozenAt = 0;
   let signupsAfter = 0;
   const alarms: { env: string; cls: string; name: string; at: number }[] = [];
   const abort = async (why: string) => {
-    if (began) await dst("inAbort", { name, incarnation, documents: added.documents, secrets: added.secrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
+    if (began) await dst("inAbort", { name, incarnation, documents: added.documents, secrets: added.secrets, appSecrets: added.appSecrets, files: true }).catch((e: unknown) => console.error("move abort failed", String(e).slice(0, 200)));
     if (held) await src("outUnfreeze", { name }).catch(() => {});
     return { ok: false, what, answer: fail(`Not moved: ${why} ${c.from.slug}'s ${name} is as it was${frozenAt ? " (writes work again)" : ""}, and nothing of it is left in ${c.to.slug}.`) };
   };
@@ -357,9 +358,10 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
       cursor = page.cursor;
       if (!cursor) break;
     }
-    const s = await dst("inSecrets", { sealed: sec.sealed });
+    const s = await dst("inSecrets", { sealed: sec.sealed, name });
     if (isErr(s)) return abort(s.error);
     added.secrets.push(...s.added);
+    added.appSecrets.push(...(s.addedApp || []));
     // The files, a first pass while the app still runs
     await copyFiles(false);
 

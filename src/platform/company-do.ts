@@ -44,7 +44,8 @@ import {
   type RepoCtx
 } from "../capabilities/git/repos";
 import { repoIndexKey, repoNames, writeRepoIndex } from "../capabilities/git/repo-index";
-import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
+import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, moveSecret, parseLevel, setAccountSecretsFor } from "./secrets";
+import type { SecretsCardView } from "./pages/account-pages";
 import { socialPublisher } from "../capabilities/social/social";
 import { colleagueCards, colleagueDecide, colleaguePost, type ColleaguePost } from "../capabilities/social/social-team";
 import { docImage } from "../capabilities/social/social-meta";
@@ -603,17 +604,82 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.slug) await storage.put("companySlug", updates.slug);
         if (updates.name) await storage.put("companyName", updates.name);
       },
-      onSecretChange: (name, saved) => this.afterSecretChange(name, saved)
+      onSecretChange: (name, saved, accountOf) => this.afterSecretChange(name, saved, accountOf)
     };
   }
 
-  /** After a secret was added, replaced or deleted (by link or
-   *  deleteSecret over MCP): apps that get it start a new sandbox; a new
-   *  value also closes the "Add key" cards left for that name. */
-  private async afterSecretChange(name: string, saved: boolean): Promise<void> {
+  /** After a secret was added, replaced, moved or deleted (by link, or
+   *  deleteSecret and moveSecret over MCP): apps that get it start a new
+   *  sandbox; a new value also closes the "Add key" cards left for that
+   *  name. One of the owner's account secrets (accountOf: their id): every
+   *  company they own hears it. */
+  private async afterSecretChange(name: string, saved: boolean, accountOf?: string): Promise<void> {
     this.apps.recordsChanged();
+    if (accountOf) {
+      this.apps.accountSecretsChanged();
+      this.ctx.waitUntil(accountSecretsChanged(this.env, accountOf, ((await this.ctx.storage.get("companyId")) as string) || undefined));
+    }
     if (!saved) return;
     closeSecretRequests(this.ctx.storage.sql, name);
+  }
+
+  /** The owner's account secrets changed in another of their companies
+   *  (secrets.ts accountSecretsChanged): this one's apps read them again. */
+  async accountSecretsChanged(): Promise<void> {
+    await this.ensureInit();
+    this.apps.accountSecretsChanged();
+  }
+
+  /** The company page's Secrets card (account-pages.ts), after the worker
+   *  checked the session is an admin or the owner here: names, levels and
+   *  the apps, never a value; the owner's account secrets for the owner. */
+  async secretsCard(userId: string): Promise<SecretsCardView> {
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    const account = await this.apps.accountSecrets(true);
+    const owner = !!account.ownerId && account.ownerId === String(userId);
+    let apps: string[] = [];
+    try {
+      apps = ([...sql.exec("SELECT name FROM app ORDER BY name")] as { name: string }[]).map((a) => String(a.name));
+    } catch {}
+    return {
+      secrets: listSecrets(sql, account, owner).map((s) => ({ name: s.name, level: s.level, apps: s.apps })),
+      apps,
+      owner,
+      accountOn: account.on,
+      others: account.others
+    };
+  }
+
+  /** The card's Move to… (move: copy false) and the owner's switch for
+   *  their account secrets here, after the worker checked the session is an
+   *  admin or the owner; the account level the owner only. */
+  async secretsCardAction(userId: string, input: { op?: unknown; name?: unknown; from?: unknown; to?: unknown; on?: unknown }): Promise<{ ok: true } | { error: string }> {
+    await this.ensureInit();
+    const sql = this.ctx.storage.sql;
+    const account = await this.apps.accountSecrets(true);
+    const owner = !!account.ownerId && account.ownerId === String(userId);
+    if (input?.op === "account") {
+      if (!owner) return { error: "Only the owner turns their account secrets on here." };
+      setAccountSecretsFor(sql, input.on === true ? account.ownerId : null);
+      this.apps.accountSecretsChanged();
+      this.onTaskData("secrets");
+      return { ok: true };
+    }
+    if (input?.op !== "move") return { error: "Unknown action." };
+    const from = parseLevel(input.from);
+    const to = parseLevel(input.to);
+    if (typeof from !== "string" || typeof to !== "string") return { error: "Unknown level." };
+    if ((from === "account" || to === "account") && !owner) return { error: "Account secrets are the owner's own: only the owner moves them." };
+    const out = await moveSecret({ sql, db: this.env.DB, authSecret: this.env.BETTER_AUTH_SECRET, companyId: await this.companyIdNow(), ownerId: account.ownerId, name: String(input.name ?? ""), from, to });
+    if ("error" in out) return out;
+    await this.afterSecretChange(out.name, true, from === "account" || to === "account" ? account.ownerId! : undefined);
+    this.onTaskData("secrets");
+    return { ok: true };
+  }
+
+  private async companyIdNow(): Promise<string> {
+    return ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
   }
 
   /** tools/list for an MCP grant (mcp-tools.ts). */
@@ -938,6 +1004,8 @@ export class CompanyDO extends DurableObject<Env> {
   async teamOwner(email: string, name: string): Promise<void> {
     await this.ensureInit();
     await this.ctx.storage.put({ userEmail: String(email || "").slice(0, 320), userName: String(name || "").slice(0, 200) });
+    // Only the new owner's account secrets count here now (secrets.ts)
+    this.apps.accountSecretsChanged();
   }
 
   /** An upload over MCP (mcp-upload.ts), after the worker checked its link
@@ -955,8 +1023,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker
    *  checked the link and its grant: stored as the dashboard stores it. */
-  async mcpSecret(name: string, value: string, onlyNew?: boolean): Promise<SecretSaveAnswer> {
-    return receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true);
+  async mcpSecret(name: string, value: string, onlyNew?: boolean, level?: string, userId?: string): Promise<SecretSaveAnswer> {
+    return receiveSecret(await this.mcpDeps(), String(name), String(value), onlyNew === true, level ? String(level) : undefined, userId ? String(userId) : undefined);
   }
 
   private analyticsReady = false;
@@ -1084,6 +1152,8 @@ export class CompanyDO extends DurableObject<Env> {
       ...REPO_COLUMN_MIGRATIONS,
       // Who proposed and who decided a card (cards.ts)
       ...CARD_PEOPLE_COLUMNS,
+      // A retired secret's app (secret levels: secrets.ts)
+      ...SECRET_COLUMN_MIGRATIONS,
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -1263,6 +1333,8 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM company_secret");
       sql.exec("DELETE FROM company_secret_use");
       sql.exec("DELETE FROM company_secret_retired");
+      sql.exec("DELETE FROM app_secret");
+      sql.exec("DELETE FROM secret_setting");
       sql.exec("DELETE FROM bash_net_log");
       // The old repos host's sign-in handoffs (no longer made: repos-host.ts)
       sql.exec("DROP TABLE IF EXISTS repo_handoff");

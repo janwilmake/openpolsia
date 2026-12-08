@@ -622,7 +622,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
-      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
+      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret", "moveSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
@@ -2417,8 +2417,8 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
   assert.deepEqual(out.handoff.body, { secrets: out.links.map((l: any) => ({ env: l.name, url: l.url })) });
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["GOOD_ONE", "PATH"] })).result.content[0].text, /PATH: .*the shell uses itself/);
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: Array.from({ length: 21 }, (_, i) => `K_${i}`) })).result.content[0].text, /At most 20 names/);
-  fillSecrets(19 - Number(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n));
-  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["NEW_1", "NEW_2"] })).result.content[0].text, /would add 2: at most 20/);
+  fillSecrets(999 - Number(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n));
+  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["NEW_1", "NEW_2"] })).result.content[0].text, /would add 2: at most 1000/);
   unfillSecrets();
   assert.equal(used(), before + 2, "no link made for refused batches");
 
@@ -2629,7 +2629,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const names = list.result.tools.map((t: any) => t.name);
   assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
   const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names"], "no value argument");
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name", "names", "level", "app"], "no value argument");
   assert.match(tool.description, /never ask for a value in the chat/);
   // The call log: a line per save with the name only
   const saves = callArgs("secretLink");

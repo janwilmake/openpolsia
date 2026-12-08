@@ -29,7 +29,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "outRows":
       return read(apps.moveOut.rowsPage(s(a.name), s(a.incarnation), Array.isArray(a.cursor) ? [Number(a.cursor[0]) || 0, Number(a.cursor[1]) || 0] : null));
     case "outSecrets":
-      return read(await apps.moveOut.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to)));
+      return read(await apps.moveOut.secrets((Array.isArray(a.names) ? a.names : []).map(s), s(a.to), s(a.name)));
     case "outHold":
       return read(apps.moveOut.hold(s(a.name), s(a.incarnation), s(a.fingerprint)));
     case "outFreeze":
@@ -49,7 +49,7 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
     case "inRows":
       return read(apps.moveIn.rows(s(a.name), s(a.text), a.late === true));
     case "inSecrets":
-      return read(await apps.moveIn.secrets(Array.isArray(a.sealed) ? a.sealed : []));
+      return read(await apps.moveIn.secrets(Array.isArray(a.sealed) ? a.sealed : [], s(a.name)));
     case "inObject":
       return read(await apps.moveIn.objectOp(s(a.name), objectOf(a.object), a.body && typeof a.body === "object" ? a.body : {}));
     case "inEnable":
@@ -64,7 +64,8 @@ export async function runMoveStep(d: MoveStepDeps, step: string, a: Record<strin
       const out = apps.moveIn.abort(s(a.name), {
         incarnation: a.incarnation ? s(a.incarnation) : undefined,
         documents: Array.isArray(a.documents) ? a.documents.map(s) : [],
-        secrets: Array.isArray(a.secrets) ? a.secrets.map(s) : []
+        secrets: Array.isArray(a.secrets) ? a.secrets.map(s) : [],
+        appSecrets: Array.isArray(a.appSecrets) ? a.appSecrets.map(s) : []
       });
       // The files copied so far go too (queued: the cron finishes it)
       if (a.files) await cleanupFiles(d.env, cleanupPrefix(d.companyId, s(a.name)));

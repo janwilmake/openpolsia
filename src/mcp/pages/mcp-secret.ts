@@ -55,6 +55,8 @@ export interface SecretFormView {
   minutesLeft: number;
   /** A routine's token link: the events it will start on (name: its trig_ id) */
   routineEvents?: string[];
+  /** The secret's level when not the company's: "account" or "app <name>" */
+  level?: string;
   error?: string;
 }
 
@@ -77,7 +79,9 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
   return page(
     `Secret ${v.name}`,
     `<h1 class="name">${name}</h1>
-<p class="muted">A secret for ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)})${v.replaces ? ". Saving replaces its current value" : ""}</p>
+<p class="muted">${
+      v.level === "account" ? `A secret of your account (${escapeHtml(v.ownerEmail)}), for every company you own` : `A secret for ${v.level ? `${escapeHtml(v.level)} of ` : ""}${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)})`
+    }${v.replaces ? ". Saving replaces its current value" : ""}</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="password" name="value" aria-label="Value of ${name}" placeholder="Value" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
