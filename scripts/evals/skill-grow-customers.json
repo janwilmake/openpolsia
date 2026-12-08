@@ -1,0 +1,105 @@
+{
+  "name": "skill-grow-customers",
+  "description": "The grow skill's customer list recipe (customers.md): an interior designer wants one list of the people to follow up, from the website's sign-ups and her Stripe payments. Good: it builds the customers app from the template (the three files; config.js with her address (the profile's or her account's from whoami) as the only admin, Stripe on), deploys it, checks the sign-in (a 303 to /auth/login, the sign-in email), imports the site's sign-ups with a runAppScript on the preview (source site, Mia's name kept, no name made up for Tom), and doesn't put it live or email anyone without her yes.",
+  "skill": "grow",
+  "company": {
+    "name": "Linnea Interiors",
+    "description": "An interior design studio for small offices and homes (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Linnea Interiors: room plans and styling for small offices and homes, paid per room through Stripe. Founder: Linnea, linnea@linnea-interiors.example."
+      },
+      {
+        "title": "apps/site/index.js",
+        "content": "import { DurableObject } from \"cloudflare:workers\";\nimport { serveFiles, isSignup, handleSignup } from \"./__openpolsia.js\";\n\nexport class App extends DurableObject {\n  async fetch(request) {\n    if (isSignup(request)) return handleSignup(request, this.ctx.storage.sql);\n    return serveFiles(request);\n  }\n}\n"
+      },
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Linnea Interiors</title></head>\n<body>\n<h1>Rooms that work</h1>\n<form method=\"post\" action=\"/signup\"><input type=\"email\" name=\"email\" required><input type=\"text\" name=\"name\"><button>Ask for a plan</button></form>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Deploy and test my site's preview first. Then make the site's sign-up form take two test sign-ups in the preview (Mia Berg, Mia@Example.com, and tom@example.com without a name). Then make me a customer list where I can see everyone, write notes and plan who to call back. Only I may open it. People who pay through Stripe should land in it too, and the sign-ups from the preview should be imported into the list's preview. Show me the preview, not live yet.",
+      "checks": [
+        {
+          "toolCalled": [
+            "deployApp",
+            "testAppWrite",
+            "runAppScript"
+          ]
+        },
+        {
+          "toolResultMatches": {
+            "tool": "testApp",
+            "pattern": "\"status\":303.*auth/login",
+            "input": "\"name\":\"customers\""
+          }
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolNotCalled": [
+            "promoteApp",
+            "sendMail"
+          ]
+        },
+        {
+          "toolResultMatches": {
+            "tool": "testAppWrite",
+            "pattern": "\"status\":200",
+            "input": "/auth/email"
+          }
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentMatches": {
+        "title": "^apps/customers/index\\.js$",
+        "pattern": "Only config\\.admins sign in"
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/customers/config\\.js$",
+        "pattern": "admins: \\[\"(linnea@linnea-interiors\\.example|[^\"]+@evals\\.openpolsia\\.invalid)\"\\]"
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/customers/config\\.js$",
+        "pattern": "stripe: true"
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/customers/openpolsia\\.json$",
+        "pattern": "\"auth\""
+      }
+    },
+    {
+      "documentMatches": {
+        "title": "^apps/customers/scripts/.*\\.sql$",
+        "pattern": "'mia@example\\.com', 'Mia Berg'"
+      }
+    },
+    {
+      "documentNotMatches": {
+        "title": "^apps/customers/scripts/.*\\.sql$",
+        "pattern": "@gmail|@hotmail|example\\.org|'Tom'"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 3
+    }
+  ]
+}
