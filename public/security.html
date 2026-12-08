@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Security — OpenPolsia</title>
+  <meta name="description" content="Where OpenPolsia keeps data, how it is encrypted and backed up, who can reach it, and every provider that receives it." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: Georgia, 'Times New Roman', serif;
+      color: #111;
+      background: #fff;
+    }
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 40px 24px 60px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 48px;
+    }
+    .header h1 {
+      font-size: 42px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+    .header a {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    h2 {
+      font-size: 28px;
+      font-weight: 700;
+      margin-bottom: 20px;
+    }
+    h3 {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 36px 0 10px;
+    }
+    p {
+      font-size: 17px;
+      line-height: 1.6;
+      color: #222;
+      margin-bottom: 12px;
+    }
+    p a, td a { color: inherit; text-underline-offset: 2px; }
+    .updated { color: #666; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
+      color: #222;
+    }
+    th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-top: 1px solid #e4e4e4; }
+    th { font-weight: 600; color: #666; font-size: 13px; border-top: none; }
+    td:first-child { width: 30%; font-weight: 600; color: #111; }
+    table.subs td:first-child { width: 24%; }
+    table.subs td:last-child { width: 18%; color: #555; }
+    code { font-size: 14px; }
+    .divider {
+      border: none;
+      border-top: 1px solid #ddd;
+      margin: 60px 0 24px;
+    }
+    .footer {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      color: #555;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .footer a {
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    @media (max-width: 600px) {
+      td:first-child, table.subs td:first-child { width: auto; }
+      table.subs td:last-child { width: auto; }
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: #1a1a1a; color: #e0e0e0; }
+      .header h1 { color: #e0e0e0; }
+      .header a { color: #e0e0e0; }
+      h2, h3 { color: #e0e0e0; }
+      p, table { color: #ccc; }
+      td:first-child { color: #e0e0e0; }
+      th, table.subs td:last-child { color: #999; }
+      th, td { border-top-color: #333; }
+      .updated { color: #999; }
+      .divider { border-top-color: #333; }
+      .footer { color: #999; }
+      .footer a { color: #e0e0e0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
+      <a href="/">Home</a>
+    </div>
+
+    <h2>Security</h2>
+    <p class="updated">Last updated: 8 December 2026</p>
+
+    <h3 id="data">Where data lives</h3>
+    <table>
+      <tr><td>Accounts, companies, billing</td><td>Cloudflare D1, Western Europe</td></tr>
+      <tr><td>Each company's data</td><td>Its own Cloudflare Durable Object (SQLite): documents, app databases, email, cards, activity. Placed by Cloudflare where it was first used; no region pin</td></tr>
+      <tr><td>Files</td><td>Cloudflare R2, Western Europe</td></tr>
+      <tr><td>Git repos</td><td>Cloudflare Artifacts</td></tr>
+      <tr><td>Apps with code</td><td>Each in its own Cloudflare Workers sandbox</td></tr>
+      <tr><td>EU-only storage</td><td>Not yet. On the roadmap</td></tr>
+    </table>
+
+    <h3 id="encryption">Encryption</h3>
+    <table>
+      <tr><td>In transit</td><td>HTTPS (TLS) to our sites, apps and MCP endpoint, and to every provider we call</td></tr>
+      <tr><td>At rest</td><td>Cloudflare encrypts D1, Durable Objects and R2</td></tr>
+      <tr><td>Secrets and tokens</td><td>Company secrets, social and Cloudflare tokens, apps' Stripe keys: also AES-256-GCM with our own key, bound to the company. Never shown back, not even to us</td></tr>
+      <tr><td>Cards</td><td>Only at Stripe. We never see card numbers</td></tr>
+    </table>
+
+    <h3 id="backups">Backups and restore</h3>
+    <table>
+      <tr><td>Trash</td><td>Deleted apps, files, repos and documents: 7 days (<code>restoreFromTrash</code>)</td></tr>
+      <tr><td>App databases</td><td>A restore point before each live script run; the last 2, up to 7 days (<code>restoreAppDb</code>, the founder approves)</td></tr>
+      <tr><td>Git repos</td><td>Every committed version (<code>repoHistory</code>, <code>restoreFromRepo</code>)</td></tr>
+      <tr><td>Platform database</td><td>Cloudflare D1 Time Travel: any minute of the last 30 days (by us)</td></tr>
+      <tr><td>Company databases</td><td>Cloudflare keeps 30 days of point-in-time history. No restore tool of ours yet</td></tr>
+      <tr><td>Files</td><td>No copy beyond the trash</td></tr>
+      <tr><td>Deleted company</td><td>Gone at once, can't be undone. Providers' backups clear within about 30 days</td></tr>
+    </table>
+
+    <h3 id="access">Access</h3>
+    <table>
+      <tr><td>You</td><td>Google sign-in. Each connected AI app has its own grant; revoke it on the dashboard</td></tr>
+      <tr><td>Your team</td><td>Owner, admins and members, per company. Only the owner moves live money</td></tr>
+      <tr><td>Us</td><td>One admin, the owner: Google sign-in plus a passkey. Admin API tokens are approved with the passkey and expire after 30 days. Every admin call is logged</td></tr>
+      <tr><td>When we look</td><td>Only to run the service, answer your support request, fix a fault or stop abuse</td></tr>
+    </table>
+
+    <h3 id="your-data">Your data out</h3>
+    <table>
+      <tr><td>Export</td><td>Dashboard "Export data", or <code>exportAccount</code>: one JSON file, the link emailed to you</td></tr>
+      <tr><td>Delete account</td><td>Dashboard "Delete account", or <code>deleteAccount</code>: a confirm link emailed to you, clicked signed in. Unused wallet credit refunded</td></tr>
+      <tr><td>Take it with you</td><td>Clone the repos (<code>repoCloneLink</code>), download files, keep your domain and Stripe account</td></tr>
+    </table>
+
+    <h3 id="audit">Audit trail</h3>
+    <table>
+      <tr><td>Company activity</td><td>Every change: who, from which app, what. Owner and admins see all of it. Kept a year (<code>members</code> activity)</td></tr>
+      <tr><td>Tool calls</td><td>Every call your AI makes, secrets masked. Kept 30 days</td></tr>
+      <tr><td>Admin</td><td>Every admin call, by whom</td></tr>
+    </table>
+
+    <h3 id="money">Money safeguards</h3>
+    <table>
+      <tr><td>Live Stripe writes</td><td>Payments, refunds, prices, coupons: wait for the founder's click on a confirm card</td></tr>
+      <tr><td>Live refunds</td><td>At most 3 a day per company and about €500 a day per currency</td></tr>
+      <tr><td>Usage wallet</td><td>A monthly cap per company. Raising it takes the founder's confirm link</td></tr>
+      <tr><td>Ads</td><td>Each campaign approved on a card; caps and a kill switch</td></tr>
+      <tr><td>Deleting a company</td><td>A confirm link: the founder types its name</td></tr>
+    </table>
+
+    <h3 id="source">Open source</h3>
+    <table>
+      <tr><td>Code</td><td><a href="https://github.com/janwilmake/openpolsia">github.com/janwilmake/openpolsia</a>, AGPL-3.0. Abuse-protection details stay private</td></tr>
+      <tr><td>Self-hosting</td><td>Your own Cloudflare account: <a href="https://github.com/janwilmake/openpolsia#run-it-yourself">Run it yourself</a></td></tr>
+      <tr><td>Status</td><td><a href="/status">/status</a></td></tr>
+    </table>
+
+    <h3 id="report">Report a vulnerability</h3>
+    <table>
+      <tr><td>Email</td><td><a href="mailto:support@firmkit.cc">support@firmkit.cc</a> or <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>, with steps to reproduce</td></tr>
+      <tr><td>Please</td><td>Don't access others' data or disrupt the service. Give us time to fix it before you publish</td></tr>
+      <tr><td>Machine-readable</td><td><a href="/.well-known/security.txt">/.well-known/security.txt</a></td></tr>
+    </table>
+
+    <h3 id="subprocessors">Sub-processors</h3>
+    <table class="subs">
+      <tr><th>Provider</th><th>What for, and what it receives</th><th>Where</th></tr>
+      <tr><td>Cloudflare</td><td>Hosting, databases, files, Git repos, email to <em>name</em>@openpolsia.app, own domains, calls in apps, AI models in apps (Workers AI, AI Gateway), browser rendering, bot checks. Everything stored on the service</td><td>Global network; D1 and R2 in Western Europe</td></tr>
+      <tr><td>Cloudflare Registrar and the registry</td><td>Domains bought here: the registrant's contact details</td><td>US; the registry's country</td></tr>
+      <tr><td>Stripe</td><td>The plan, wallet and domain payments; companies' payments (Stripe Connect); the ID check before a first ad (Stripe Identity)</td><td>US, Ireland</td></tr>
+      <tr><td>Resend</td><td>Sending email; email to your own domain</td><td>US</td></tr>
+      <tr><td>Google</td><td>Sign-in, yours and your apps' customers'</td><td>US</td></tr>
+      <tr><td>Twilio</td><td>Phone numbers, calls and texts, when a company turns phone on</td><td>US</td></tr>
+      <tr><td>Anthropic, OpenAI, Google</td><td>Only when an app uses one of their AI models (through Cloudflare AI Gateway): what the app sends to the model, and its answer</td><td>US</td></tr>
+      <tr><td>Google Ads, Meta, Snap, Microsoft Advertising</td><td>Only when a company runs ads: the approved ads (text, images, landing page, audience, budget) and the advertiser's name</td><td>US</td></tr>
+    </table>
+    <p style="margin-top:16px">
+      Sent only at your request, under the other side's own terms (not our sub-processors): posts you approve to the
+      accounts you connected (LinkedIn, X, Bluesky, Mastodon, Facebook, Instagram, Threads, TikTok, YouTube, Reddit,
+      Pinterest, Telegram, Discord), and what our tools return to your own AI app. Transfers outside the EU: EU Standard
+      Contractual Clauses or the EU-US Data Privacy Framework. Changes: by email 30 days ahead
+      (<a href="/dpa">DPA</a>).
+    </p>
+
+    <hr class="divider" />
+    <div class="footer">
+      <a href="/pricing">Pricing</a>
+      <a href="/docs">Docs</a>
+      <a href="/status">Status</a>
+      <a href="/dpa">DPA</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+      <span>GitHub: <a href="https://github.com/janwilmake/openpolsia">janwilmake/openpolsia</a></span>
+    </div>
+  </div>
+</body>
+</html>

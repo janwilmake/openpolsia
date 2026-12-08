@@ -136,8 +136,11 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
       <a onclick="account(this, '/api/account/delete-link', 'Delete link emailed')">Delete account</a>
       <a href="/pricing">Pricing</a>
       <a href="/docs">Docs</a>
-      <a href="/terms">Terms</a>
+      <a href="/security">Security</a>
+      <a href="/status">Status</a>
       <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+      <a href="https://github.com/janwilmake/openpolsia">Source</a>
     </footer>
   </div>
   <script>

@@ -63,7 +63,8 @@ const TESTS = {
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
-  notices: ["notices-test"] // the notice mailer and terms versions: the template, recipients, the dry run, batches, retries, the stop on bounces (the real webhook), the dashboard OK
+  trust: ["trust-test"], // security.txt, /security, /dpa, /status (live checks, incidents, 503), the footers' trust links; the real worker
+  notices: ["notices-test"] //the notice mailer and terms versions: the template, recipients, the dry run, batches, retries, the stop on bounces (the real webhook), the dashboard OK
 };
 
 const name = process.argv[2];

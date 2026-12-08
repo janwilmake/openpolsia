@@ -97,9 +97,12 @@ const CALL_URL = "https://book--firmkit.openpolsia.app/";
 import mcpPageHTML from "../public/mcp.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
+import securityPageHTML from "../public/security.html";
+import dpaPageHTML from "../public/dpa.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
-import { GUIDE_PAGES, robotsTxt, sitemapXml } from "./platform/pages/guides";
+import { GUIDE_PAGES, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
+import { STATUS_JSON_PATH, STATUS_PATH, handleStatus } from "./platform/status";
 import { landingHTML } from "./platform/pages/landing";
 /** The landing page with its shared parts (pages/landing.ts), once */
 const LANDING_HTML = landingHTML(mcpPageHTML);
@@ -474,6 +477,18 @@ const worker = {
       });
     }
 
+    // security.txt (RFC 9116) of the brand's site: where to report a
+    // vulnerability, the policy on /security (pages/guides.ts)
+    if (url.pathname === "/.well-known/security.txt") {
+      return new Response(securityTxt(`https://${brandOfHost(hostname).siteDomain}`), {
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" }
+      });
+    }
+    // The live status and the incident history (status.ts), on both brands
+    if ((url.pathname === STATUS_PATH || url.pathname === STATUS_JSON_PATH) && (request.method === "GET" || request.method === "HEAD")) {
+      return handleStatus(env, url.pathname, brandOfHost(hostname));
+    }
+
     // Favicon (main domain only; company subdomains are handled above)
     if (url.pathname === "/favicon.svg" || url.pathname === "/favicon.ico") {
       return faviconResponse();
@@ -754,6 +769,9 @@ const worker = {
       "/": LANDING_HTML,
       "/terms": termsPageHTML,
       "/privacy": privacyPageHTML,
+      // Where data lives, backups, access, sub-processors; the DPA (GDPR art. 28)
+      "/security": securityPageHTML,
+      "/dpa": dpaPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
       "/docs": docsPageHTML,
