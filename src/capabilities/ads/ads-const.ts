@@ -34,6 +34,8 @@ export const AD_BALANCE = {
   topUpMaxUsd: 2000,
   capPerFounderUsd: 5000,
   refundDays: 14,
+  /** A bank transfer not arrived after this many days: its payment is cancelled (it counts in the cap until then) */
+  awaitDays: 14,
   /** Stripe's product tax code for advertising services */
   taxCode: "txcd_10701000"
 } as const;
@@ -67,6 +69,41 @@ export const ADS = {
   /** Campaigns read per 15-minute tick */
   perTick: 200
 } as const;
+
+/** Limits that rise with history (research/ads-legal.md "Fraud rules"), in
+ *  euros, on top of ADS (in dollars, whichever is lower): the most a
+ *  company's running campaigns may spend a day together, and the most open
+ *  (reserved, not used) for a founder across their companies. Tier 0: not
+ *  verified, or held for a person's review (a dispute, a fraud warning, a
+ *  network's suspension, 2 rejected ads in 7 days), or banned: nothing. Tier
+ *  1: ID verified and the sanctions lists clear. Tiers 2 and 3: days since
+ *  the ID check, network spend settled (closed or invoiced), no dispute ever
+ *  and no rejected ad in the last 30 days. */
+export const AD_TIERS = [
+  { tier: 0, dailyEur: 0, openEur: 0, days: 0, settledEur: 0 },
+  { tier: 1, dailyEur: 20, openEur: 200, days: 0, settledEur: 0 },
+  { tier: 2, dailyEur: 75, openEur: 750, days: 30, settledEur: 150 },
+  { tier: 3, dailyEur: 200, openEur: 2000, days: 90, settledEur: 1000 }
+] as const;
+
+/** Card money (chargebacks for 120 days or more): what card top-ups of the
+ *  last 120 days may add up to per founder, by history. iDEAL and bank
+ *  transfers (no chargebacks) have no limit of their own. No prepaid cards;
+ *  3D Secure asked on every card top-up. (No auto-recharge of the ad balance
+ *  is built; when it is, Tier 3 only.) */
+export const AD_CARD_CAP = [
+  { eur: 50, days: 0, settledEur: 0 },
+  { eur: 250, days: 60, settledEur: 0 },
+  { eur: 1000, days: 120, settledEur: 500 }
+] as const;
+export const AD_CARD_WINDOW_DAYS = 120;
+
+/** Automatic stops: a running campaign that spent more than this times its
+ *  daily budget since the UTC day began is paused; this many rejected ads
+ *  in AD_STRIKE_DAYS stop every campaign of the founder. */
+export const AD_OVERSPEND_X = 1.5;
+export const AD_STRIKES = 2;
+export const AD_STRIKE_DAYS = 7;
 
 export const AD_NETWORKS = ["google", "meta", "snapchat", "microsoft", "tiktok"] as const;
 export type AdNetworkId = (typeof AD_NETWORKS)[number];

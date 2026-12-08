@@ -28,6 +28,37 @@ Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balan
 - **UK and Swiss consumers:** no ads (business customers only), enforced on the page, at the click and at top-up.
 - **The banned list** is extended. A job, housing or credit ad (`category`) reaches all adults (18+).
 
+## The fraud rules (since PR D)
+
+`ads-risk.ts`, migration `0089_ads_risk.sql`, numbers in `ads-const.ts` (`AD_TIERS`, `AD_CARD_CAP`):
+- **Tiers**, on top of `ADS` and checked at every launch (`ads` status shows them as `limits`):
+  - Tier 0: not verified, held for a review, or banned. Nothing launches or resumes.
+  - Tier 1: €20 a day per company (all its running daily budgets together), €200 open per founder.
+  - Tier 2: €75 / €750, after 30 days and €150 of settled network spend.
+  - Tier 3: €200 / €2,000, after 90 days and €1,000 settled.
+  - Tiers 2 and 3 need no dispute ever and no rejected ad in 30 days. Days count from the ID check.
+- **Paying** (`adBalance topup method`):
+  - iDEAL and SEPA bank transfers come first: in euros at the ECB's rate, credited in dollars, with no limit of their own. A bank transfer waits (`awaiting`) until the money arrives.
+  - Cards: 3D Secure always. Card top-ups of the last 120 days stay within €50; €250 after 60 days without a dispute; €1,000 after 120 days and €500 settled.
+  - A prepaid card is refused: refunded whole, nothing credited.
+  - Refunds go back in the payment's currency, at its rate. A bank transfer's refund asks the founder for their IBAN by email (Stripe's `instructions_email`; not tried end to end yet).
+  - No auto-recharge of the ad balance exists. If one is built, it is for Tier 3 only.
+  - A bank transfer that hasn't arrived after 14 days is cancelled at Stripe. Until then it counts toward the $5,000 cap.
+  - A refund that fails is not put back on the ad balance when it is a bank transfer's (Stripe keeps that money on the customer's cash balance) or a refused card's. An admin gets an email instead.
+- **The person** (`ad_person_key`): their ID (document number, and name with date of birth), card fingerprints (live mode only) and their verified email, hashed with `ADS_PERSON_SECRET`. That secret must never be rotated: a new one unlinks every ban. Accounts that share a key are one person:
+  - a ban (`ad_ban`) follows them: no top-up, launch or resume, and their identity check goes to a person;
+  - so does a network's suspension: no new account at that network.
+- **Automatic stops**: every campaign of the founder is paused and they drop to Tier 0 until an admin runs `hold-clear`. Admins and the founder get an email. The triggers:
+  - a dispute (lost: a ban);
+  - Stripe's early fraud warning (the balance frozen too);
+  - a network's suspension or warning (admin `suspended` or `stop-founder`);
+  - 2 rejected ads in 7 days.
+- **One campaign paused**, with only support able to resume it (admin `resume`):
+  - one rejected ad (the networks' review: Google's policy summary, Meta's `effective_status`, Snapchat's `review_status`, Microsoft's `EditorialStatus`);
+  - spend over 1.5× the daily budget since the UTC day began.
+- A sanctions hit freezes and pauses as before (PR C); a confirmed match is also a ban.
+- Admin: `standing`, `hold-clear`, `stop-founder`, `ban`, `unban`; `GET /admin/api/ads` lists the holds and bans.
+
 ## Flow
 
 1. `adCampaign` draft: network, countries, landing page (only the company's own pages: its live addresses here or its own domains), texts, keywords (Google), image (Meta, Snapchat; its SHA-256 is kept, and a file changed later isn't launched), daily budget at the network, total cap including our fee. Each network's text limits are checked. The founder's AI attests that the ad isn't in a banned category. The company identity is required, because each ad names the business.

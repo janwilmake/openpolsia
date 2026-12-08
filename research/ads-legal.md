@@ -141,20 +141,20 @@ All five: a new account for someone a network suspended is circumvention, and th
 
 Code: `src/capabilities/ads/`, `src/mcp/pages/mcp-consent.ts` (`adsApprovalPageHTML`), `stripe-approval-link.ts`, migrations `0081_ads.sql`, `0082_ads_suspensions.sql`.
 
-- [ ] **Ad balance per company, held by the BV**, instead of reserving from W's usage wallet: a ledger like the wallet's (top-up, reserve, release, monthly invoice, VAT, refund), in USD (EUR for EU customers later), cap $5,000 per founder account. New migration, additive.
-- [ ] **The BV's Stripe:** env `ADS_STRIPE_SECRET_KEY`, `ADS_STRIPE_WEBHOOK_SECRET` (own webhook path), `ADS_STRIPE_TAX`; the seller's name, KvK, VAT number and address as constants beside `ADS_PAYOR`. Top-ups by Checkout with no tax; monthly Stripe invoice "paid out of band" with `txcd_10701000`, fee as its own line.
-- [ ] **Refunds** only in the four cases, to the original payment method; none on a sanctions match.
-- [ ] **Card wording:** seller named; "for [advertiser] · paid for by [BV]" and the ad-library notice; the price incl. VAT; button "Confirm and pay up to $X"; remove "the right of withdrawal ends once it starts".
-- [ ] **Declarations box** (always, required, unticked): own business, true, rights, **not political** (TTPA art. 7), not banned, job/housing/credit 18+, **not sanctioned**, not established in Russia or Belarus. **Consumer box** per campaign when the identity has no registration number. Both enforced in the POST handler and stored with the approval.
-- [ ] **Confirmation email** at approval: the card's lines, declarations, consent, withdrawal information and model form, the terms link.
-- [ ] **KYC before the first campaign:** reuse a verified Stripe Connect person, else Stripe Identity; 18+; name match.
-- [ ] **Sanctions:** country blocks (billing, IP, identity) and list screening at first campaign, each launch and daily; a possible match pauses and goes to an admin.
-- [ ] **Limits that rise with history** (tiers 0–3) on top of `ADS`; **funding rules:** only iDEAL, Wero and bank transfer money without limit; card-funded spend within the exposure cap; no SEPA Direct Debit or prepaid cards.
+- [x] **Ad balance per company, held by the BV**, instead of reserving from W's usage wallet: a ledger like the wallet's (top-up, reserve, release, monthly invoice, VAT, refund), in USD (EUR for EU customers later), cap $5,000 per founder account. New migration, additive.
+- [x] **The BV's Stripe:** env `ADS_STRIPE_SECRET_KEY`, `ADS_STRIPE_WEBHOOK_SECRET` (own webhook path), `ADS_STRIPE_TAX`; the seller's name, KvK, VAT number and address as constants beside `ADS_PAYOR`. Top-ups by Checkout with no tax; monthly Stripe invoice "paid out of band" with `txcd_10701000`, fee as its own line.
+- [x] **Refunds** only in the four cases, to the original payment method; none on a sanctions match.
+- [x] **Card wording:** seller named; "for [advertiser] · paid for by [BV]" and the ad-library notice; the price incl. VAT; button "Confirm and pay up to $X"; remove "the right of withdrawal ends once it starts".
+- [x] **Declarations box** (always, required, unticked): own business, true, rights, **not political** (TTPA art. 7), not banned, job/housing/credit 18+, **not sanctioned**, not established in Russia or Belarus. **Consumer box** per campaign when the identity has no registration number. Both enforced in the POST handler and stored with the approval.
+- [x] **Confirmation email** at approval: the card's lines, declarations, consent, withdrawal information and model form, the terms link.
+- [x] **KYC before the first campaign:** reuse a verified Stripe Connect person, else Stripe Identity; 18+; name match.
+- [x] **Sanctions:** country blocks (billing, IP, identity) and list screening at first campaign, each launch and daily; a possible match pauses and goes to an admin.
+- [x] **Limits that rise with history** (tiers 0–3) on top of `ADS`; **funding rules:** only iDEAL, Wero and bank transfer money without limit; card-funded spend within the exposure cap; no SEPA Direct Debit or prepaid cards.
 - [ ] **Landing snapshot** at approval; a material change while running pauses the campaign.
-- [ ] **Automatic stops** as listed, and the dispute handler (`charge.dispute.created` on the BV's account).
-- [ ] **Suspended-person ban:** extend `ad_suspension` from company and owner (#269) to the person's ID, card fingerprints and email.
-- [ ] **Shared accounts only for Firmkit:** done (#269); keep founders off them until each network gives per-company accounts.
-- [ ] **Banned list** in `notRestricted`'s message extended; `ageMin` forced to 18 for job, housing and credit ads.
+- [x] **Automatic stops** as listed, and the dispute handler (`charge.dispute.created` on the BV's account).
+- [x] **Suspended-person ban:** extend `ad_suspension` from company and owner (#269) to the person's ID, card fingerprints and email.
+- [x] **Shared accounts only for Firmkit:** done (#269); keep founders off them until each network gives per-company accounts.
+- [x] **Banned list** in `notRestricted`'s message extended; `ageMin` forced to 18 for job, housing and credit ads.
 - [ ] **Notice channel** for ads and hosted pages (a form with DSA art. 16(2)'s fields), with a pause within 24 hours and a decision to both sides.
 - [ ] **Reports:** network cost apart from the fee, per network (Google, Meta); customer or account id on request.
 

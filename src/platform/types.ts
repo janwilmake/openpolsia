@@ -160,6 +160,8 @@ export interface Env {
   ADS_STRIPE_PUBLISHABLE_KEY?: string;
   ADS_STRIPE_WEBHOOK_SECRET?: string;
   ADS_STRIPE_TAX?: string;
+  /** The ads' person keys (ads-risk.ts: ID, cards, email hashed with it). Never rotated: a new one unlinks every ban */
+  ADS_PERSON_SECRET?: string;
   /** Google Ads: the service account's JSON key (secret) of the Cloud
    *  project with Google Ads API access, our manager account (no dashes),
    *  and, while the project can't create client accounts (Explorer

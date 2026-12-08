@@ -10,7 +10,10 @@
 //        probe (Microsoft: the signed-in user, its roles and accounts); invoice {company, period}; topup {company, usd}; balance-adjust {company, usd, reason, ref};
 //        sanctions-load; sanctions-decide {hit, decision: cleared|confirmed}; kyc-decide {user, decision: verified|failed|reset};
 //        sanctions-upload {source: ofac|ofac_alt, text}: OFAC's file pushed from outside Workers (scripts/ofac-push.mjs), then everyone screened;
-//        stripe-webhook-events
+//        stripe-webhook-events;
+//        the fraud rules (ads-risk.ts): standing {user} (tier, limits, hold, ban, keys); hold-clear {user};
+//        stop-founder {user, reason} (every campaign paused, Tier 0 until hold-clear); ban {user, reason}
+//        (and stopped); unban {user}. resume (an admin's) also resumes what only support may (rejected, overspend)
 //   GET  /admin/api/ads/<snapchat|microsoft>/connect   the network's sign-in (302; with a bearer token: {url})
 //   GET  /api/ads/<snapchat|microsoft>/callback        back from it: the refresh token stored sealed
 //
@@ -39,8 +42,11 @@ import {
   stopCampaign,
   adsLive,
   adsKilled,
+  holdAndStop,
   type CampaignRow
 } from "./ads";
+import { ADS_STRIPE_EVENTS } from "./ads-stripe-hook";
+import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from "./ads-risk";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
 import { msAuthorizeUrl, msExchangeCode, msProbe } from "./ads-microsoft";
 import { bvStripe, createTopUp, invoiceCompany } from "./ads-balance";
@@ -86,6 +92,8 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         open: (await env.DB.prepare(`SELECT id, user_id, company_id, screened, matched, created_at FROM ad_sanction_hit WHERE status = 'open' ORDER BY id DESC LIMIT 50`).all()).results
       },
       kyc: (await env.DB.prepare(`SELECT user_id, status, method, country, reason, verified_at FROM ad_kyc ORDER BY updated_at DESC LIMIT 50`).all()).results,
+      holds: (await env.DB.prepare(`SELECT user_id, reason, created_at FROM ad_hold WHERE cleared_at IS NULL ORDER BY created_at DESC LIMIT 50`).all()).results,
+      bans: (await env.DB.prepare(`SELECT user_id, reason, actor, created_at FROM ad_ban WHERE lifted_at IS NULL ORDER BY id DESC LIMIT 50`).all()).results,
       campaigns: (results ?? []).map((r) => ({ company: r.company_id, ...campaignView(r), ext: JSON.parse(r.ext || "{}"), reservedMicros: r.reserved_micros, chargedMicros: r.charged_micros, spentMicros: r.spent_micros, overageMicros: r.overage_micros })),
       accounts
     });
@@ -141,6 +149,8 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const hit = await env.DB.prepare(`SELECT * FROM ad_sanction_hit WHERE id = ? AND status = 'open'`).bind(Number(b.hit) || 0).first<{ id: number; user_id: string }>();
       if (!hit || (b.decision !== "cleared" && b.decision !== "confirmed")) return json({ error: "hit (an open one) and decision: cleared | confirmed" }, 400);
       await env.DB.prepare(`UPDATE ad_sanction_hit SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?`).bind(b.decision, actor.label, new Date().toISOString(), hit.id).run();
+      // A true match: the person is banned from ads too (every account that shares their ID, a card or their email)
+      if (b.decision === "confirmed") await banPerson(env.DB, hit.user_id, `a confirmed sanctions match (${actor.label})`, actor.label);
       if (b.decision === "cleared") {
         const other = await env.DB.prepare(`SELECT 1 AS x FROM ad_sanction_hit WHERE user_id = ? AND status IN ('open', 'confirmed')`).bind(hit.user_id).first();
         if (!other) await env.DB.prepare(`UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL WHERE frozen_reason = 'sanctions' AND company_id IN (SELECT id FROM "company" WHERE user_id = ?)`).bind(hit.user_id).run();
@@ -152,9 +162,42 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       const list = await bvStripe(e as any, "GET", "/v1/webhook_endpoints", { limit: 20 });
       const ep = (list?.data || []).find((w: any) => String(w?.url || "").endsWith("/api/webhooks/ads-stripe"));
       if (!ep) return json({ error: "No endpoint for /api/webhooks/ads-stripe" }, 404);
-      const events = ["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.expired", "charge.refunded", "charge.refund.updated", "charge.dispute.created", "charge.dispute.closed", "identity.verification_session.verified", "identity.verification_session.requires_input", "identity.verification_session.canceled"];
+      const events = ADS_STRIPE_EVENTS;
       const up = await bvStripe(e as any, "POST", `/v1/webhook_endpoints/${ep.id}`, { enabled_events: events });
       return json({ endpoint: up.id, events: up.enabled_events, livemode: up.livemode });
+    }
+    if (action === "standing" || action === "hold-clear" || action === "stop-founder" || action === "ban" || action === "unban") {
+      const user = await env.DB.prepare(`SELECT id FROM "user" WHERE id = ?`).bind(String(b.user || "")).first<{ id: string }>();
+      if (!user) return json({ error: "user: a user id" }, 400);
+      const now = new Date().toISOString();
+      if (action === "hold-clear") {
+        const r = await env.DB.prepare(`UPDATE ad_hold SET cleared_at = ?, cleared_by = ? WHERE user_id = ? AND cleared_at IS NULL`).bind(now, actor.label, user.id).run();
+        return json({ cleared: r.meta?.changes || 0, note: "Paused campaigns stay paused: the founder (or an admin) resumes them." });
+      }
+      if (action === "unban") {
+        const r = await env.DB.prepare(`UPDATE ad_ban SET lifted_at = ?, lifted_by = ? WHERE user_id = ? AND lifted_at IS NULL`).bind(now, actor.label, user.id).run();
+        return json({ lifted: r.meta?.changes || 0 });
+      }
+      const reason = String(b.reason || "").trim().slice(0, 300);
+      if (action === "ban") {
+        if (!reason) return json({ error: "reason" }, 400);
+        await banPerson(env.DB, user.id, reason, actor.label);
+        // Every account of the same person stops too
+        let paused = 0;
+        for (const u of await linkedUsers(env.DB, user.id)) paused += await holdAndStop(e, u, "banned", `banned from ads: ${reason}`);
+        return json({ banned: true, paused });
+      }
+      if (action === "stop-founder") {
+        if (!reason) return json({ error: "reason (e.g. a network's warning)" }, 400);
+        return json({ paused: await holdAndStop(e, user.id, "review", reason) });
+      }
+      return json({
+        standing: await founderStanding(e, user.id),
+        hold: await holdOf(env.DB, user.id),
+        banned: await bannedReason(env.DB, user.id),
+        sameperson: (await linkedUsers(env.DB, user.id)).filter((u) => u !== user.id),
+        strikes: (await env.DB.prepare(`SELECT campaign_id, network, detail, created_at FROM ad_strike WHERE user_id = ? ORDER BY id DESC LIMIT 20`).bind(user.id).all()).results
+      });
     }
     if (action === "probe") {
       // Microsoft: who the signed-in user is and what it may use (nothing changed)
@@ -164,7 +207,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
       // A payment link for the company's owner to add money to its ad balance (as adBalance topup; for checks)
       const company = await env.DB.prepare(`SELECT id, user_id FROM "company" WHERE id = ?1 OR slug = ?1`).bind(String(b.company || "")).first<{ id: string; user_id: string }>();
       if (!company) return json({ error: "No such company" }, 404);
-      return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin }));
+      return json(await createTopUp(e as any, { companyId: company.id, userId: company.user_id, usd: Number(b.usd), returnOrigin: url.origin, ...(b.method ? { method: b.method } : {}) }));
     }
     if (action === "balance-adjust") {
       // An admin's correction of a company's ad balance (our error, a test): booked once per call, with its reason; never refunded to a card
@@ -238,7 +281,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         return json(out.ok ? { campaign: campaignView(out.row) } : { error: out.error }, out.ok ? 200 : 400);
       }
       if (action === "pause" || action === "resume" || action === "stop") {
-        const out = action === "pause" ? await pauseCampaign(e, row, "admin") : action === "resume" ? await resumeCampaign(e, row) : await stopCampaign(e, row, "admin");
+        const out = action === "pause" ? await pauseCampaign(e, row, "admin") : action === "resume" ? await resumeCampaign(e, row, Date.now(), "admin") : await stopCampaign(e, row, "admin");
         if (!out.ok) return json({ error: out.error }, 400);
       } else if (action === "read") {
         // The network's own lifetime numbers now, read only (nothing saved)

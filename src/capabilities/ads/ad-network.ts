@@ -136,6 +136,8 @@ export interface AdNetwork {
   /** Remove it at the network (a closed campaign; the numbers stay) */
   remove(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<void>;
   stats(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<AdStats>;
+  /** The network's review of the ad (ext.ad): rejected (disapproved) or not, and its words why */
+  review?(env: AdsEnv, account: AdAccountRow, ext: AdExt): Promise<{ rejected: boolean; reason?: string }>;
 }
 
 /** Our shared accounts carry one advertiser's ads only (the networks'

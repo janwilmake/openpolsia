@@ -263,5 +263,12 @@ export const snapAds: AdNetwork = {
       clicks: Number(s.swipes) || 0,
       conversions: (Number(s.conversion_purchases) || 0) + (Number(s.conversion_sign_ups) || 0)
     };
+  },
+  async review(env, _account, ext) {
+    // review_status REJECTED, with its reasons
+    const r = await snap(env, "GET", `ads/${idOf(ext.ad, "ad")}`);
+    const ad = r?.ads?.[0]?.ad || {};
+    const why = (Array.isArray(ad.review_status_reasons) ? ad.review_status_reasons : []).map(String).join("; ");
+    return { rejected: ad.review_status === "REJECTED", ...(why ? { reason: why.slice(0, 200) } : {}) };
   }
 };

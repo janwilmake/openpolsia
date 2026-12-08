@@ -214,5 +214,15 @@ export const googleAds: AdNetwork = {
       out.conversions += Number(row?.metrics?.conversions) || 0;
     }
     return out;
+  },
+  async review(env, account, ext) {
+    // The ad's policy review: DISAPPROVED is rejected (its topics say why)
+    const cid = customerOf(ext, account);
+    const r = await gads(env, `customers/${cid}/googleAds:search`, {
+      query: `SELECT ad_group_ad.ad.id, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.policy_topic_entries FROM ad_group_ad WHERE campaign.id = ${campaignOf(ext)} AND ad_group_ad.status != 'REMOVED'`
+    });
+    const bad = (r?.results || []).find((x: any) => x?.adGroupAd?.policySummary?.approvalStatus === "DISAPPROVED");
+    const topics = (bad?.adGroupAd?.policySummary?.policyTopicEntries || []).map((t: any) => String(t?.topic || "")).filter(Boolean);
+    return { rejected: !!bad, ...(topics.length ? { reason: topics.join(", ").slice(0, 200) } : {}) };
   }
 };

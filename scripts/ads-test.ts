@@ -12,9 +12,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany } from "../src/capabilities/ads/ads-balance";
+import { createTopUp, refundTopUps, markEnded, vatBpsFor, setBusinessNumbers, invoiceCompany, balanceView } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
 import { handleAdsAdmin } from "../src/capabilities/ads/ads-admin";
+import { recordKey, founderStanding, normEmail, linkedUsers } from "../src/capabilities/ads/ads-risk";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
@@ -84,6 +85,8 @@ class FakeR2 {
 
 function fresh(walletUsd = 500, walletAgeDays = 10) {
   const db = new DatabaseSync(":memory:");
+  // The ECB's rate for euro top-ups and the tiers (a test that needs another sets its own)
+  setRatesForTests({ USD: 1.1 });
   const dir = join(ROOT, "migrations");
   for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
   const now = new Date().toISOString();
@@ -93,7 +96,10 @@ function fresh(walletUsd = 500, walletAgeDays = 10) {
     INSERT INTO user_billing (user_id, stripe_customer_id, subscription_status, subscribed_company_count) VALUES ('u1', 'cus_ada', 'active', 1);
     INSERT INTO company_identity (company_id, name, organization, country, updated_at) VALUES ('c1', 'Ada Lovelace', 'Acme B.V.', 'NL', '${now}');
     -- The founder verified who they are (ads-kyc.ts), and the sanctions lists are loaded (no one on them here)
-    INSERT INTO ad_kyc (user_id, status, method, name, country, verified_at, updated_at) VALUES ('u1', 'verified', 'identity', 'Ada Lovelace', 'NL', '${now}', '${now}');
+    INSERT INTO ad_kyc (user_id, status, method, name, country, verified_at, updated_at) VALUES ('u1', 'verified', 'identity', 'Ada Lovelace', 'NL', '${new Date(Date.now() - 130 * DAY).toISOString()}', '${now}');
+    -- Their history (ads-risk.ts): verified 130 days ago, $1,200 of settled network spend: Tier 3, a card limit of €1,000
+    INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, funding, spent_micros, charged_micros, launched_at, closed_at, created_at, updated_at)
+      VALUES ('adc_history', 'c_old', 'u1', 'google', 'old', 'closed', '{}', 'h', 1000, 150000, 1000, 'balance', 1200000000, 1320000000, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
     INSERT INTO ad_sanction_source (source, version, names, loaded_at) VALUES ('ofac', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('ofac_alt', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('eu', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('uk', '2026-01-01T00:00:00.000Z', 1, '${now}'), ('un', '2026-01-01T00:00:00.000Z', 1, '${now}');
   `);
   // The company's ad balance at the BV (ads-balance.ts), paid some days ago
@@ -137,7 +143,7 @@ interface Call {
 }
 let calls: Call[] = [];
 const emails: any[] = [];
-const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string } = { calls: [], refunds: [] };
+const stripe: { calls: { method: string; path: string; form: URLSearchParams; key: string | null }[]; refunds: any[]; cutOff?: boolean; identity?: any; docCountry?: string; card?: { fingerprint: string; funding: string }; docNumber?: string } = { calls: [], refunds: [] };
 /** A Stripe-signed webhook request for the BV's endpoint */
 async function stripeHook(event: unknown, secret = "whsec_bv"): Promise<Request> {
   const payload = JSON.stringify(event);
@@ -162,7 +168,7 @@ function zipOf(name: string, text: string): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
   return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
 }
-let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
+let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; msEditorial?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
 const reset = () => {
   calls = [];
   net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false };
@@ -196,6 +202,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ resourceName: "customers/7777777777" });
     }
     if (url.pathname.endsWith("/googleAds:search")) {
+      if (String(j.query).includes("FROM ad_group_ad")) return Response.json({ results: [{ adGroupAd: { policySummary: { approvalStatus: net.googleApproval || "APPROVED", policyTopicEntries: net.googleApproval === "DISAPPROVED" ? [{ topic: "MISLEADING" }] : [] } } }] });
       if (String(j.query).includes("FROM customer")) return Response.json({ results: [{ customer: { currencyCode: net.googleCurrency } }] });
       return Response.json({ results: [{ metrics: { costMicros: String(net.googleSpend), impressions: "1000", clicks: "40", conversions: 2 } }] });
     }
@@ -278,6 +285,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p.endsWith("/CampaignCriterions")) return Response.json({ CampaignCriterionIds: ["1"], PartialErrors: [] });
     if (p.endsWith("/AdGroups")) return Response.json({ AdGroupIds: ["5552"], PartialErrors: [] });
     if (p.endsWith("/Keywords")) return Response.json({ KeywordIds: ["1", "2"], PartialErrors: [] });
+    if (p.endsWith("/Ads/QueryByIds")) return Response.json({ Ads: [{ Id: "5553", EditorialStatus: net.msEditorial || "Active" }] });
     if (p.endsWith("/Ads")) return Response.json({ AdIds: ["5553"], PartialErrors: [] });
     if (p.endsWith("/Campaigns") && (req.method === "PUT" || req.method === "DELETE")) return Response.json({ PartialErrors: [] });
     if (p.endsWith("/GenerateReport/Submit")) return Response.json({ ReportRequestId: "r1" });
@@ -296,7 +304,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     const p = url.pathname;
     if (p === "/v1/customers") return Response.json({ id: "cus_bv1" });
     if (p === "/v1/identity/verification_sessions") return Response.json({ id: "vs_1", url: "https://verify.stripe.com/x" });
-    if (p === "/v1/identity/verification_sessions/vs_1") return Response.json({ id: "vs_1", status: "verified", verified_outputs: stripe.identity, last_verification_report: { document: { issuing_country: stripe.docCountry || "NL" } } });
+    if (p === "/v1/identity/verification_sessions/vs_1") return Response.json({ id: "vs_1", status: "verified", verified_outputs: stripe.identity, last_verification_report: { document: { issuing_country: stripe.docCountry || "NL", ...(stripe.docNumber ? { number: stripe.docNumber } : {}) } } });
     if (p === "/v1/identity/verification_sessions/vs_1/redact") return Response.json({ id: "vs_1", redaction: { status: "processing" } });
     if (p.startsWith("/v1/customers/") && p.endsWith("/tax_ids")) return Response.json({ id: "txi_1" });
     if (p === "/v1/checkout/sessions") return Response.json({ id: `cs_${stripe.calls.length}`, url: "https://checkout.stripe.com/c/pay/x" });
@@ -307,13 +315,13 @@ globalThis.fetch = (async (input: any, init?: any) => {
       if (stripe.cutOff) throw new Error("network lost");
       return Response.json(r);
     }
-    if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds });
+    if (p === "/v1/refunds" && req.method === "GET") return Response.json({ data: stripe.refunds.filter((r) => !url.searchParams.get("payment_intent") || r.payment_intent === url.searchParams.get("payment_intent")) });
     if (p === "/v1/invoices/search") return Response.json({ data: [] });
     if (p === "/v1/invoices") return Response.json({ id: "in_1", status: "draft" });
     if (p === "/v1/invoiceitems") return Response.json({ id: `ii_${stripe.calls.length}` });
     if (p === "/v1/invoices/in_1/lines") return Response.json({ data: [] });
     if (p === "/v1/invoices/in_1" && req.method === "GET") return Response.json({ id: "in_1", status: "draft", customer: "cus_bv1" });
-    if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {} });
+    if (p.startsWith("/v1/payment_intents/")) return Response.json({ id: p.split("/").pop(), metadata: p.includes("ads") ? { ads_topup: "1" } : {}, latest_charge: { id: "ch_x", payment_method_details: { type: "card", card: stripe.card || { fingerprint: "fp_test", funding: "credit" } } } });
     if (p === "/v1/invoiceitems" && req.method === "GET") return Response.json({ data: [], has_more: false });
     if (p === "/v1/invoices/in_1/finalize") return Response.json({ id: "in_1", status: "open", total: 1310, total_excluding_tax: 1100 });
     if (p === "/v1/invoices/in_1/pay") return Response.json({ id: "in_1", status: "paid", total: 1310, total_excluding_tax: 1100 });
@@ -561,6 +569,9 @@ await test("ADS_LIVE on: switched on; the tick reads the cost and charges networ
   assert.equal(c.live, 1);
   const on = calls.filter((x) => x.url.pathname.endsWith("/campaigns:mutate")).map((x) => JSON.parse(x.body).operations[0]);
   assert.equal(on[0].update.status, "ENABLED");
+  // Spend over many days here (the overspend stop has its own test): today's start well above
+  const manyDays = () => d.db.exec(`UPDATE ad_campaign SET spend_day = '${new Date().toISOString().slice(0, 10)}', spend_day_start_micros = 10000000000 WHERE id = '${row.id}'`);
+  manyDays();
   net.googleSpend = 20_000_000;
   await adsTick(e);
   c = (await getCampaign(e.DB, "c1", row.id))!;
@@ -573,6 +584,7 @@ await test("ADS_LIVE on: switched on; the tick reads the cost and charges networ
   assert.equal((rep.campaigns[0] as any).networkAccountId, "6154542647", "the customer gets their account id (Google's third-party policy)");
   // Near the cap (110 reserved; stops 6 hours of the $11 day early): 97/1.1 at the network
   net.googleSpend = 98_000_000;
+  manyDays();
   await adsTick(e);
   c = (await getCampaign(e.DB, "c1", row.id))!;
   assert.equal(c.status, "stopped");
@@ -624,8 +636,8 @@ await test("the kill switch and ADS_LIVE off pause running campaigns; a new wall
 
 await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend back in dollars), the DSA fields, no ad without our Page; with a Page the image, creative and ad", async () => {
   reset();
-  setRatesForTests({ USD: 1.25 });
   const d = fresh(500);
+  setRatesForTests({ USD: 1.25 });
   const metaDraft = { ...googleDraft, network: "meta", headlines: ["Your first invoice in 5 minutes"], descriptions: ["Chasing payments again? Try it free."], keywords: undefined, image: "ads/hero.jpg" };
   const e = env(d);
   const row = await approved(e, metaDraft);
@@ -779,8 +791,8 @@ await test("a running campaign whose numbers can't be read for 2 hours is switch
   assert.equal(c.pause_reason, "stale");
   // Meta: the file changed after the approval: not launched
   reset();
-  setRatesForTests({ USD: 1.25 });
   const d2 = fresh(500);
+  setRatesForTests({ USD: 1.25 });
   const e2 = env(d2, { META_ADS_PAGE_ID: "999" });
   const r2 = await approved(e2, { ...googleDraft, network: "meta", headlines: ["Hi there"], descriptions: ["Text"], keywords: undefined, image: "ads/hero.jpg" });
   assert.match(JSON.parse(r2.spec).imageSha256, /^[0-9a-f]{64}$/);
@@ -874,17 +886,28 @@ await test("our shared accounts carry only our own company's ads: another compan
   assert.equal((await getCampaign(e.DB, "c3", (g as any).row.id))!.status, "closed");
   d.db.exec(`DELETE FROM ad_account WHERE company_id = 'c1'`);
   const r = await approved(e);
-  const again = await approveCampaign(e, "c1", r.id, r.spec_hash);
-  assert.match((again as any).result, /Google Ads suspended this advertiser.*new account would get around the suspension/);
+  // The person is held for a review first (every campaign paused, Tier 0)
+  assert.match(((await approveCampaign(e, "c1", r.id, r.spec_hash)) as any).result, /paused for a person's review \(Google Ads suspended or warned/);
+  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date().toISOString()}'`);
+  const again = await launchCampaign(e, "c1", r.id);
+  assert.match((again as any).error, /Google Ads suspended this advertiser.*new account would get around the suspension/);
   assert.equal(balance(d.db) <= 500, true);
+  // The same person under another account (a shared card): no Google account there either
+  d.db.exec(`UPDATE ad_suspension SET user_id = 'u9', company_id = 'c9'`);
+  assert.ok((await launchCampaign(e, "c1", r.id)).ok, "another person's suspension doesn't block");
+  const r2 = await approved(e);
+  d.db.exec(`DELETE FROM ad_account WHERE company_id = 'c1'`);
+  await recordKey(e, "u9", "card", "fp_shared");
+  await recordKey(e, "u1", "card", "fp_shared");
+  assert.match(((await approveCampaign(e, "c1", r2.id, r2.spec_hash)) as any).result, /Google Ads suspended this advertiser/);
 });
 
 // ---------- Microsoft Advertising ----------
 
 await test("Microsoft: the admin's code gives a refresh token stored sealed, rolled at each refresh; our account for our own company only; campaign PAUSED with countries from the geo file, ad group, keywords, responsive search ad; numbers from the zipped report; pause and delete", async () => {
   reset();
-  setRatesForTests({ USD: 1.25 });
   const d = fresh(500);
+  setRatesForTests({ USD: 1.25 });
   const e = env(d, { MSADS_CLIENT_ID: "ms-app", MSADS_CLIENT_SECRET: "ms-secret", MSADS_DEVELOPER_TOKEN: "ms-dev-token" });
   assert.equal((await adsStatus(env(d), company)).networks.find((n) => n.network === "microsoft")!.available, false);
   await msExchangeCode(e, "the-code", "https://openpolsia.com/api/ads/microsoft/callback");
@@ -948,18 +971,20 @@ await test("the ad balance: a top-up by the BV's Checkout (a deposit, no VAT), c
   // Only the owner, within the cap
   assert.match(((await createTopUp(e, { companyId: "c1", userId: "u2", usd: 100, returnOrigin: "https://openpolsia.com" })) as any).error, /Only the company's owner/);
   assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 5 })) as any).error, /amountUsd: 10 to 2000/);
-  const t = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "https://openpolsia.com" });
+  const t = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "https://openpolsia.com", method: "card" });
   assert.ok(t.ok, (t as any).error);
   const cs = stripe.calls.find((x) => x.path === "/v1/checkout/sessions")!.form;
   assert.equal(cs.get("line_items[0][price_data][unit_amount]"), "20000");
   assert.equal(cs.get("line_items[0][price_data][currency]"), "usd");
+  assert.equal(cs.get("payment_method_types[0]"), "card");
+  assert.equal(cs.get("payment_method_options[card][request_three_d_secure]"), "any", "3D Secure on every card top-up");
   assert.equal(cs.get("metadata[ads_topup]"), "1");
   assert.match(String(cs.get("payment_intent_data[description]")), /VAT is invoiced monthly on use/);
   assert.equal(cs.get("customer"), "cus_bv1");
   const sid = (d.db.prepare(`SELECT id FROM ad_topup`).get() as any).id;
   // The cap counts open top-ups too
   d.db.prepare(`UPDATE ad_topup SET amount_cents = 490000 WHERE id = ?`).run(sid);
-  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "x" })) as any).error, /At most \$5000/);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "x", method: "ideal" })) as any).error, /At most \$5000/);
   d.db.prepare(`UPDATE ad_topup SET amount_cents = 20000 WHERE id = ?`).run(sid);
   // A forged webhook does nothing; the signed one credits once
   assert.equal((await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: sid, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 20000, payment_intent: "pi_1" } } }, "whsec_wrong"), e)).status, 400);
@@ -989,7 +1014,7 @@ await test("the ad balance: a top-up by the BV's Checkout (a deposit, no VAT), c
   // A dispute: debited, frozen, running campaigns paused, nothing launches or refunds
   d.db.prepare(`UPDATE ad_campaign SET status = 'active', live = 1, pause_reason = NULL WHERE id = ?`).run(row.id);
   await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_1", payment_intent: "pi_1", amount: 20000 } } }), e);
-  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "frozen");
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.pause_reason, "dispute");
   await assert.rejects(refundTopUps(e, "c1", "u1", { reason: "ended", recentOnly: false }), /frozen/);
   // Won: credited back, unfrozen by a person (here: the test)
   await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.closed", data: { object: { id: "dp_1", payment_intent: "pi_1", status: "won" } } }), e);
@@ -1352,6 +1377,299 @@ await test("OFAC interim: the EU, UN and UK lists are required, OFAC isn't; a pu
   assert.equal((await admin({ action: "sanctions-upload", source: "ofac" }))!.status, 400);
 });
 
+// ---------- The fraud rules (PR D: tiers, funding, bans, automatic stops) ----------
+
+await test("tiers rise with history: none before the ID check, €20 a day and €200 open at first, €75 after 30 days and €150 settled, €200 after 90 days and €1,000; a dispute or a rejected ad keeps a founder down", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d);
+  // The seed: 130 days, $1,200 settled (= €1,091 at 1.1): Tier 3
+  assert.equal((await founderStanding(e, "u1")).tier, 3);
+  // New: verified today, nothing settled
+  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date().toISOString()}'; DELETE FROM ad_campaign WHERE id = 'adc_history'`);
+  let st = await founderStanding(e, "u1");
+  assert.deepEqual([st.tier, st.dailyEur, st.openEur, st.cardCapEur, st.dailyUsd], [1, 20, 200, 50, 22]);
+  assert.match(String(st.next), /Tier 2.*30 days.*€150/);
+  // 30 days and €150 settled (closed campaigns' network cost, or invoiced): Tier 2
+  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date(Date.now() - 31 * DAY).toISOString()}'`);
+  d.db.exec(`INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, funding, spent_micros, charged_micros, invoiced_micros, launched_at, created_at, updated_at)
+    VALUES ('adc_h2', 'c_old', 'u1', 'google', 'h', 'paused', '{}', 'h', 1000, 50000, 1000, 'balance', 400000000, 440000000, 170000000, '2026-01-01', '2026-01-01', '2026-01-01')`);
+  st = await founderStanding(e, "u1");
+  assert.deepEqual([st.tier, st.dailyEur, st.cardCapEur], [2, 75, 50]);
+  // 60 days without a dispute: €250 by card
+  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date(Date.now() - 61 * DAY).toISOString()}'`);
+  assert.equal((await founderStanding(e, "u1")).cardCapEur, 250);
+  // A rejected ad in the last 30 days: back to Tier 1
+  d.db.exec(`INSERT INTO ad_strike (user_id, company_id, campaign_id, network, kind, created_at) VALUES ('u1', 'c1', 'adc_x', 'google', 'rejected', '${new Date().toISOString()}')`);
+  assert.equal((await founderStanding(e, "u1")).tier, 1);
+  d.db.exec(`DELETE FROM ad_strike`);
+  // A dispute ever: Tier 1 and the €50 card limit
+  d.db.exec(`INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'dispute', -1000000, 'dispute:dp_old', '2026-01-01')`);
+  st = await founderStanding(e, "u1");
+  assert.deepEqual([st.tier, st.cardCapEur], [1, 50]);
+  d.db.exec(`DELETE FROM ad_balance_ledger WHERE kind = 'dispute'; DELETE FROM ad_campaign WHERE id = 'adc_h2'`);
+  // Tier 1 at launch: the company's daily budgets together within €20, the founder's open money within €200
+  const big = await approved(e, { ...googleDraft, dailyBudgetUsd: 25, totalCapUsd: 100 });
+  assert.match(((await approveCampaign(e, "c1", big.id, big.spec_hash)) as any).result, /Tier 1: a company's running campaigns may spend €20/);
+  const wide = await approved(e, { ...googleDraft, dailyBudgetUsd: 10, totalCapUsd: 300 });
+  assert.match(((await approveCampaign(e, "c1", wide.id, wide.spec_hash)) as any).result, /Tier 1: at most €200/);
+  const fits = await approved(e, { ...googleDraft, dailyBudgetUsd: 15, totalCapUsd: 150 });
+  assert.match(((await approveCampaign(e, "c1", fits.id, fits.spec_hash)) as any).result, /Approved/);
+  const second = await approved(e, { ...googleDraft, dailyBudgetUsd: 10, totalCapUsd: 50 });
+  assert.match(((await approveCampaign(e, "c1", second.id, second.spec_hash)) as any).result, /€20 \(about \$22\.00\) a day together/, "15 + 10 a day is over €20");
+  // Not verified: Tier 0
+  d.db.exec(`UPDATE ad_kyc SET status = 'pending'`);
+  assert.equal((await founderStanding(e, "u1")).tier, 0);
+  // The tools show it
+  d.db.exec(`UPDATE ad_kyc SET status = 'verified'`);
+  assert.equal(((await adsStatus(e, company)) as any).limits.tier, 1);
+});
+
+await test("funding: iDEAL and bank transfers in euros first (no limit of their own), cards within the founder's card limit with 3D Secure, no prepaid cards; a bank transfer waits, then credits; refunds in the payment's currency", async () => {
+  reset();
+  stripe.calls = [];
+  stripe.refunds = [];
+  const d = fresh(0);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv" });
+  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date().toISOString()}'; DELETE FROM ad_campaign WHERE id = 'adc_history'`);
+  // A new founder: €50 by card (about $55)
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 100, returnOrigin: "x", method: "card" })) as any).error, /Card top-ups are limited to €50.*iDEAL/);
+  const c1 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x", method: "card" });
+  assert.ok(c1.ok);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 10, returnOrigin: "x", method: "card" })) as any).error, /limited to €50/, "the open card top-up counts");
+  // iDEAL by default in the Netherlands: in euros at the ECB's rate
+  // (a new session)
+  const i1 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 100, returnOrigin: "x" });
+  assert.ok(i1.ok && i1.method === "ideal" && i1.chargeEur === 90.91, JSON.stringify(i1));
+  let cs = stripe.calls.filter((x) => x.path === "/v1/checkout/sessions").at(-1)!.form;
+  assert.deepEqual([cs.get("payment_method_types[0]"), cs.get("line_items[0][price_data][currency]"), cs.get("line_items[0][price_data][unit_amount]")], ["ideal", "eur", "9091"]);
+  // A bank transfer: the customer's balance, a Dutch IBAN
+  // (a new session)
+  const b1 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 200, returnOrigin: "x", method: "bank_transfer" });
+  assert.ok(b1.ok);
+  cs = stripe.calls.filter((x) => x.path === "/v1/checkout/sessions").at(-1)!.form;
+  assert.deepEqual([cs.get("payment_method_types[0]"), cs.get("payment_method_options[customer_balance][funding_type]"), cs.get("payment_method_options[customer_balance][bank_transfer][type]"), cs.get("payment_method_options[customer_balance][bank_transfer][eu_bank_transfer][country]")], ["customer_balance", "bank_transfer", "eu_bank_transfer", "NL"]);
+  const rows = d.db.prepare(`SELECT id, method, charge_currency, charge_cents, amount_cents FROM ad_topup ORDER BY created_at`).all() as any[];
+  const [card, ideal, bank] = rows;
+  // The bank transfer: instructions shown (unpaid: waits, counted in the cap), then paid
+  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: bank.id, metadata: { ads_topup: "1" }, payment_status: "unpaid", amount_total: bank.charge_cents, payment_intent: "pi_bank" } } }), e);
+  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = ?`).get(bank.id) as any).status, "awaiting");
+  assert.equal(balance(d.db), 0);
+  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.async_payment_succeeded", data: { object: { id: bank.id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: bank.charge_cents, payment_intent: "pi_bank" } } }), e);
+  assert.equal(balance(d.db), 200, "credited in dollars");
+  // iDEAL paid: credited $100 for €90.91
+  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: ideal.id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 9091, payment_intent: "pi_ideal" } } }), e);
+  assert.equal(balance(d.db), 300);
+  // A prepaid card: refused, refunded whole, nothing credited; the refund webhook books nothing
+  stripe.card = { fingerprint: "fp_pre", funding: "prepaid" };
+  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: card.id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 5000, payment_intent: "pi_card" } } }), e);
+  assert.equal((d.db.prepare(`SELECT status, card_funding FROM ad_topup WHERE id = ?`).get(card.id) as any).status, "refused");
+  assert.equal(stripe.refunds.at(-1).payment_intent, "pi_card");
+  assert.ok(!stripe.refunds.at(-1).amount, "the whole payment (no amount)");
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_card", payment_intent: "pi_card" } } }), e);
+  assert.equal(balance(d.db), 300);
+  assert.match(JSON.stringify((await balanceView(e, "c1", "u1")).topUpsWaiting), /refused/);
+  // A credit card: credited, its fingerprint kept as a key
+  stripe.card = { fingerprint: "fp_ok", funding: "credit" };
+  const c2 = await createTopUp(e, { companyId: "c1", userId: "u1", usd: 20, returnOrigin: "x", method: "card" });
+  assert.ok(c2.ok, (c2 as any).error);
+  const c2id = (d.db.prepare(`SELECT id FROM ad_topup WHERE amount_cents = 2000`).get() as any).id;
+  await handleAdsStripeWebhook(await stripeHook({ type: "checkout.session.completed", data: { object: { id: c2id, metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 2000, payment_intent: "pi_card2" } } }), e);
+  assert.equal(balance(d.db), 320);
+  d.db.prepare(`UPDATE ad_topup SET paid_at = ? WHERE id = ?`).run(new Date(Date.now() + 1000).toISOString(), c2id); // (the newest)
+  assert.equal((d.db.prepare(`SELECT COUNT(*) AS n FROM ad_person_key WHERE user_id = 'u1' AND kind = 'card'`).get() as any).n, 2);
+  // Refunds within 14 days: each in its payment's currency (newest first: the card's $20, then the iDEAL's euros)
+  stripe.refunds = [];
+  const r = await refundTopUps(e, "c1", "u1", { reason: "within14days", recentOnly: true, maxMicros: 70_000_000 });
+  assert.equal(r.refundedUsd, 70);
+  assert.deepEqual(stripe.refunds.map((x) => [x.payment_intent, x.amount]), [["pi_card2", 2000], ["pi_ideal", 4545]]);
+  // The webhook later: the same refunds, booked once, the top-up's total in dollars
+  stripe.refunds = stripe.refunds.filter((x) => x.payment_intent === "pi_ideal"); // (Stripe lists one charge's refunds)
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refunded", data: { object: { id: "ch_ideal", payment_intent: "pi_ideal" } } }), e);
+  assert.equal(balance(d.db), 250);
+  assert.equal((d.db.prepare(`SELECT refunded_cents FROM ad_topup WHERE id = ?`).get(ideal.id) as any).refunded_cents, 5000);
+  stripe.card = undefined;
+});
+
+await test("automatic stops: a dispute or a fraud warning stops every campaign of the founder (Tier 0 until a person clears it), a lost dispute bans the person (their ID, cards and email under any account); 2 rejected ads in 7 days stop them; spend over 1.5x the daily budget pauses", async () => {
+  reset();
+  // (a new session)
+  stripe.refunds = [];
+  const d = fresh(500);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  d.db.prepare(`UPDATE ad_balance_ledger SET created_at = ? WHERE ref = 'topup:cs_test'`).run(new Date(Date.now() - 10 * DAY).toISOString());
+  const live = async (input: Record<string, unknown> = googleDraft) => {
+    const r = await approved(e, input);
+    await approveCampaign(e, "c1", r.id, r.spec_hash);
+    const c = (await getCampaign(e.DB, "c1", r.id))!;
+    assert.equal(c.status, "active", c.last_error || "");
+    return c;
+  };
+  // Rejected by the network: paused, a strike; the founder can't resume it
+  const a = await live();
+  net.googleApproval = "DISAPPROVED";
+  emails.length = 0;
+  await adsTick(e);
+  let ca = (await getCampaign(e.DB, "c1", a.id))!;
+  assert.deepEqual([ca.status, ca.pause_reason], ["paused", "rejected"]);
+  assert.match(String(ca.last_error), /MISLEADING/);
+  assert.match(((await resumeCampaign(e, ca)) as any).error, /only support resumes it/);
+  assert.ok(emails.some((m) => /rejected/.test(m.subject)));
+  assert.equal((await founderStanding(e, "u1")).tier, 1, "a rejected ad in 30 days: Tier 1");
+  // A second rejection within 7 days: every campaign stops, Tier 0 pending review
+  net.googleApproval = "APPROVED";
+  d.db.exec(`DELETE FROM ad_strike`);
+  d.db.exec(`INSERT INTO ad_strike (user_id, company_id, campaign_id, network, kind, created_at) VALUES ('u1', 'c1', 'adc_other', 'google', 'rejected', '${new Date().toISOString()}')`);
+  const b = await approved(e, { ...googleDraft, dailyBudgetUsd: 5, totalCapUsd: 60 });
+  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date(Date.now() - 130 * DAY).toISOString()}'`);
+  // (launched before the strike came in)
+  d.db.exec(`DELETE FROM ad_strike`);
+  await approveCampaign(e, "c1", b.id, b.spec_hash);
+  d.db.exec(`INSERT INTO ad_strike (user_id, company_id, campaign_id, network, kind, created_at) VALUES ('u1', 'c1', 'adc_other', 'google', 'rejected', '${new Date().toISOString()}')`);
+  // The network rejects the first campaign's ad again (read hourly: due for it, not for the new one)
+  d.db.exec(`UPDATE ad_campaign SET pause_reason = NULL, status = 'active', reviewed_at = NULL WHERE id = '${a.id}'; UPDATE ad_campaign SET reviewed_at = '${new Date().toISOString()}' WHERE id = '${b.id}'`);
+  net.googleApproval = "DISAPPROVED";
+  await adsTick(e);
+  net.googleApproval = "APPROVED";
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.pause_reason, "strikes");
+  assert.equal((await getCampaign(e.DB, "c1", a.id))!.pause_reason, "rejected", "a reason only support resumes stays");
+  assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get(), "held");
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "paused");
+  assert.equal((await founderStanding(e, "u1")).tier, 0);
+  assert.match(((await resumeCampaign(e, (await getCampaign(e.DB, "c1", b.id))!)) as any).error, /person's review/);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 50, returnOrigin: "x" })) as any).error, /review/);
+  // An admin clears it: the founder resumes what was only paused
+  const admin = (body: unknown) => handleAdsAdmin(new Request("https://openpolsia.com/admin/api/ads/campaign", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), e, new URL("https://openpolsia.com/admin/api/ads/campaign"), { userId: "u1", label: "token:t1" });
+  assert.equal((await (await admin({ action: "hold-clear", user: "u1" }))!.json()).cleared, 1);
+  d.db.exec(`DELETE FROM ad_strike`);
+  assert.ok((await resumeCampaign(e, (await getCampaign(e.DB, "c1", b.id))!)).ok);
+  // Spend over 1.5x the daily budget since the day began: paused, the founder can't resume, an admin can
+  net.googleSpend = 8_000_000;
+  await adsTick(e);
+  const cb = (await getCampaign(e.DB, "c1", b.id))!;
+  assert.deepEqual([cb.status, cb.pause_reason], ["paused", "overspend"]);
+  assert.match(((await resumeCampaign(e, cb)) as any).error, /only support/);
+  // A hold meanwhile keeps the overspend reason (only support resumes it)
+  await (await admin({ action: "stop-founder", user: "u1", reason: "Meta warned this advertiser" }))!.json();
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.pause_reason, "overspend");
+  assert.equal((await (await admin({ action: "hold-clear", user: "u1" }))!.json()).cleared, 1);
+  assert.ok((await resumeCampaign(e, cb, Date.now(), "admin")).ok);
+  // Resumed by an admin: today's spend counts from now (the next tick doesn't pause it again)
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.status, "active");
+  // A dispute: every campaign of the founder paused, the balance frozen, held
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_d', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_d', '2026-01-01', '2026-01-01')`);
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.created", data: { object: { id: "dp_9", payment_intent: "pi_d", amount: 10000 } } }), e);
+  assert.equal((await getCampaign(e.DB, "c1", b.id))!.pause_reason, "dispute");
+  assert.equal((d.db.prepare(`SELECT reason FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get() as any).reason.includes("disputed"), true);
+  // Lost: the person is banned; another account of theirs (the same email, Gmail dots aside) too
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.dispute.closed", data: { object: { id: "dp_9", payment_intent: "pi_d", status: "lost" } } }), e);
+  assert.match(String((await founderStanding(e, "u1")).why), /lost dispute/);
+  d.db.exec(`UPDATE "user" SET email = 'ada.lovelace+ads@gmail.com' WHERE id = 'u1'`);
+  await recordKey(e, "u1", "email", "ada.lovelace+ads@gmail.com");
+  assert.equal(normEmail("Ada.Lovelace+x@googlemail.com"), "adalovelace@gmail.com");
+  await recordKey(e, "u2", "email", "adalovelace@gmail.com");
+  assert.deepEqual((await linkedUsers(e.DB, "u2")).sort(), ["u1", "u2"]);
+  const s2 = await founderStanding(e, "u2");
+  assert.equal(s2.tier, 0);
+  assert.match(String(s2.why), /the same person as a banned account/);
+  // Their ID under another account: the identity check goes to a person
+  d.db.exec(`DELETE FROM ad_person_key WHERE user_id = 'u2'`);
+  await recordKey(e, "u1", "id", "doc:NL:XY1234567");
+  d.db.exec(`INSERT INTO ad_kyc (user_id, status, method, session_id, updated_at) VALUES ('u2', 'pending', 'identity', 'vs_1', '${new Date().toISOString()}')`);
+  stripe.identity = { first_name: "Bob", last_name: "Free", dob: { year: 1990, month: 5, day: 1 }, address: { country: "NL" } };
+  stripe.docNumber = "XY 1234567";
+  d.db.exec(`UPDATE "user" SET name = 'Bob Free' WHERE id = 'u2'`);
+  await handleAdsStripeWebhook(await stripeHook({ type: "identity.verification_session.verified", data: { object: { id: "vs_1", status: "verified", metadata: { ads_kyc: "1", user_id: "u2" } } } }), e);
+  assert.match((d.db.prepare(`SELECT status, reason FROM ad_kyc WHERE user_id = 'u2'`).get() as any).reason, /banned from ads/);
+  stripe.docNumber = undefined;
+  // A fraud warning: frozen and held
+  d.db.exec(`DELETE FROM ad_ban; DELETE FROM ad_hold; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_w', 'c1', 'u1', 10000, 'usd', 'paid', 'pi_w', '2026-01-01', '2026-01-01')`);
+  await handleAdsStripeWebhook(await stripeHook({ type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_1", payment_intent: "pi_w", charge: "ch_w" } } }), e);
+  assert.equal((d.db.prepare(`SELECT frozen_reason FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_reason, "fraud warning");
+  assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get());
+  // A network's suspension or warning recorded by an admin: held too (the suspension test covers the account)
+  const ban = await (await admin({ action: "ban", user: "u2", reason: "fake documents" }))!.json();
+  assert.equal(ban.banned, true);
+  assert.match(String((await (await admin({ action: "standing", user: "u2" }))!.json()).banned), /fake documents/);
+});
+await test("the fraud rules' review cases: a refused card's refund that failed is sent again on the retry; a ban stops the same person's other account on the next tick; a bank transfer that never comes is cancelled; a failed bank-transfer refund isn't put back; a redelivered fraud warning after a person cleared it changes nothing; Microsoft's review", async () => {
+  reset();
+  stripe.calls = [];
+  stripe.refunds = [];
+  const d = fresh(500);
+  const e = env(d, { ADS_STRIPE_SECRET_KEY: "sk_test_bv", ADS_STRIPE_WEBHOOK_SECRET: "whsec_bv", ADS_LIVE: "1", ADMIN_EMAILS: "admin@firmkit.cc", RESEND_API_KEY: "re_test" });
+  // A prepaid card whose refund fails at Stripe: the webhook asks for a retry; the retry refunds (once)
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, method) VALUES ('cs_pre', 'c1', 'u1', 3000, 'usd', 'open', '${new Date().toISOString()}', 'card')`);
+  stripe.card = { fingerprint: "fp_pre2", funding: "prepaid" };
+  const prepaid = { type: "checkout.session.completed", data: { object: { id: "cs_pre", metadata: { ads_topup: "1" }, payment_status: "paid", amount_total: 3000, payment_intent: "pi_pre" } } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init?: any) => {
+    const r = new Request(i, init);
+    return r.method === "POST" && r.url.endsWith("/v1/refunds") ? Response.json({ error: { message: "temporary" } }, { status: 500 }) : realFetch(i, init);
+  }) as typeof fetch;
+  assert.equal((await handleAdsStripeWebhook(await stripeHook(prepaid), e)).status, 500);
+  globalThis.fetch = realFetch;
+  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = 'cs_pre'`).get() as any).status, "refused", "never credited");
+  assert.equal(stripe.refunds.length, 0);
+  assert.equal((await handleAdsStripeWebhook(await stripeHook(prepaid), e)).status, 200);
+  assert.deepEqual(stripe.refunds.map((r) => r.payment_intent), ["pi_pre"]);
+  await handleAdsStripeWebhook(await stripeHook(prepaid), e);
+  assert.equal(stripe.refunds.length, 1, "refunded once");
+  assert.equal(balance(d.db), 500);
+  // A failed refund of a refused top-up: an admin hears of it, nothing goes on the balance
+  emails.length = 0;
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refund.updated", data: { object: { id: stripe.refunds[0].id, status: "failed", payment_intent: "pi_pre", amount: 3000 } } }), e);
+  assert.equal(balance(d.db), 500);
+  assert.ok(emails.some((m) => m.subject === "Ads: a refund failed"));
+  stripe.card = undefined;
+  // A bank transfer's refund that failed: not back on the ad balance (Stripe keeps it on the cash balance)
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at, method, charge_currency, charge_cents, refunded_cents) VALUES ('cs_bt', 'c1', 'u1', 11000, 'usd', 'paid', 'pi_bt', '2026-01-01', '2026-01-01', 'bank_transfer', 'eur', 10000, 11000);
+    INSERT INTO ad_balance_ledger (company_id, user_id, kind, amount_micros, ref, created_at) VALUES ('c1', 'u1', 'refund', -110000000, 'refund:re_bt', '2026-01-02')`);
+  const before = balance(d.db);
+  await handleAdsStripeWebhook(await stripeHook({ type: "charge.refund.updated", data: { object: { id: "re_bt", status: "failed", payment_intent: "pi_bt", amount: 10000 } } }), e);
+  assert.equal(balance(d.db), before);
+  // A bank transfer that never came: counted in the cap at any age, then cancelled after 14 days
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, method) VALUES ('cs_wait', 'c1', 'u1', 450000, 'usd', 'awaiting', 'pi_wait', '${new Date(Date.now() - 20 * DAY).toISOString()}', 'bank_transfer')`);
+  assert.match(((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 600, returnOrigin: "x" })) as any).error, /At most \$5000/);
+  await adsTick(e);
+  assert.ok(stripe.calls.some((c) => c.path === "/v1/payment_intents/pi_wait/cancel"));
+  assert.equal((d.db.prepare(`SELECT status FROM ad_topup WHERE id = 'cs_wait'`).get() as any).status, "expired");
+  assert.ok((await createTopUp(e, { companyId: "c1", userId: "u1", usd: 600, returnOrigin: "x" })).ok);
+  // A fraud warning: held; cleared by a person; the same warning again changes nothing
+  d.db.exec(`INSERT INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, payment_intent, created_at, paid_at) VALUES ('cs_f', 'c1', 'u1', 1000, 'usd', 'paid', 'pi_f', '2026-01-01', '2026-01-01')`);
+  const efw = { type: "radar.early_fraud_warning.created", data: { object: { id: "issfr_9", payment_intent: "pi_f" } } };
+  await handleAdsStripeWebhook(await stripeHook(efw), e);
+  assert.ok(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get());
+  d.db.exec(`UPDATE ad_hold SET cleared_at = '${new Date().toISOString()}'; UPDATE ad_profile SET frozen_at = NULL, frozen_reason = NULL`);
+  await handleAdsStripeWebhook(await stripeHook(efw), e);
+  assert.equal(d.db.prepare(`SELECT 1 FROM ad_hold WHERE user_id = 'u1' AND cleared_at IS NULL`).get(), undefined);
+  assert.equal((d.db.prepare(`SELECT frozen_at FROM ad_profile WHERE company_id = 'c1'`).get() as any).frozen_at, null);
+  // A ban of another account of the same person: this account's running campaign stops on the next tick
+  const r = await approved(e);
+  await approveCampaign(e, "c1", r.id, r.spec_hash);
+  d.db.prepare(`UPDATE ad_balance_ledger SET created_at = ? WHERE kind = 'topup'`).run(new Date(Date.now() - 10 * DAY).toISOString());
+  await resumeCampaign(e, (await getCampaign(e.DB, "c1", r.id))!).catch(() => null);
+  d.db.exec(`UPDATE ad_campaign SET status = 'active', pause_reason = NULL WHERE id = '${r.id}'`);
+  await recordKey(e, "u1", "id", "doc:NL:SAME1");
+  await recordKey(e, "u2", "id", "doc:NL:SAME1");
+  d.db.exec(`INSERT INTO ad_ban (user_id, reason, actor, created_at) VALUES ('u2', 'fraud', 'admin', '${new Date().toISOString()}')`);
+  await adsTick(e);
+  assert.deepEqual([(await getCampaign(e.DB, "c1", r.id))!.status, (await getCampaign(e.DB, "c1", r.id))!.pause_reason], ["paused", "banned"]);
+});
+
+await test("Microsoft's review: Disapproved is rejected", async () => {
+  reset();
+  const d = fresh(0);
+  const e = env(d, { MSADS_CLIENT_ID: "ms-app", MSADS_CLIENT_SECRET: "ms-secret", MSADS_DEVELOPER_TOKEN: "ms-dev-token" });
+  await msExchangeCode(e, "the-code", "https://openpolsia.com/api/ads/microsoft/callback");
+  const ext = { campaign: "5551", adGroup: "5552", ad: "5553" };
+  assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: false });
+  net.msEditorial = "Disapproved";
+  assert.deepEqual(await NETWORKS.microsoft.review!(e, { external_id: "189418403" } as any, ext), { rejected: true });
+  net.msEditorial = undefined;
+});
 // ---------- Status and the stubs ----------
 
 await test("status: networks with why not, the fee, the switches; Microsoft and TikTok are stubs that refuse; country ids", async () => {
