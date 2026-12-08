@@ -34,6 +34,8 @@ export const IMPORT_LIMITS = {
   objects: 50_000,
   /** Branches and tags (Artifacts: 1 MiB of ref updates per push) */
   refs: 5_000,
+  /** The ref update lines together (Artifacts: 1 MiB per push) */
+  refUpdateBytes: 1_000_000,
   /** The source's ref advertisement */
   advertBytes: 16 * MB,
   /** A bundle's header (its list of refs) */
@@ -85,7 +87,13 @@ function checkRefs(refs: SourceRef[]): SourceRef[] {
   for (const r of refs) if (wantedRef(r.name) && SHA.test(r.sha) && !seen.has(r.name)) seen.set(r.name, r);
   const out = [...seen.values()];
   if (!out.some((r) => r.name.startsWith("refs/heads/"))) throw new ImportError("The repository has no branches to import (it is empty).");
-  if (out.length > IMPORT_LIMITS.refs) throw new ImportError(`The repository has ${out.length} branches and tags; at most ${IMPORT_LIMITS.refs} can be imported at once.`);
+  // Artifacts takes 1 MiB of ref updates per push ("<old> <new> <ref>" a line)
+  const updateBytes = out.reduce((n, r) => n + 90 + r.name.length, 0);
+  if (out.length > IMPORT_LIMITS.refs || updateBytes > IMPORT_LIMITS.refUpdateBytes) {
+    throw new ImportError(
+      `The repository has ${out.length} branches and tags, more than one import can take (at most ${IMPORT_LIMITS.refs}, ${IMPORT_LIMITS.refUpdateBytes / MB} MB of names). Push the rest with repoPushLink after importing a bundle of the main branches.`
+    );
+  }
   return out;
 }
 
@@ -178,16 +186,27 @@ export function sourceUrl(raw: string): string | { error: string } {
   return `https://${u.hostname}${path}`;
 }
 
-/** The refs and pack of a public repository over smart HTTP (v1). `target`
- *  says whether the pack may use offset deltas (the receiving server's
- *  ofs-delta capability). */
+/** The refs and pack of a public repository over smart HTTP (v1). ofsDelta:
+ *  the pack may use offset deltas (the receiving server's ofs-delta
+ *  capability; Artifacts has it). A redirect (a renamed GitHub repo) is
+ *  followed once, to another public https address. */
 export async function remoteSource(base: string, opts: { fetch: typeof fetch; ofsDelta: boolean }): Promise<ImportSource> {
   const headers = { "User-Agent": "git/2.47.0 (firmkit-import)" };
   const signal = AbortSignal.timeout(IMPORT_LIMITS.timeoutMs);
   let res: Response;
   try {
-    res = await opts.fetch(`${base}/info/refs?service=git-upload-pack`, { headers, signal, redirect: "follow" });
-  } catch {
+    res = await opts.fetch(`${base}/info/refs?service=git-upload-pack`, { headers, signal, redirect: "manual" });
+    const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (to) {
+      await res.body?.cancel().catch(() => {});
+      const next = new URL(to, `${base}/info/refs`);
+      const moved = sourceUrl(`https://${next.host}${next.pathname.replace(/\/info\/refs$/, "")}`);
+      if (next.protocol !== "https:" || typeof moved !== "string") throw new ImportError("The repository's address redirects somewhere that can't be imported.");
+      base = moved;
+      res = await opts.fetch(`${base}/info/refs?service=git-upload-pack`, { headers, signal, redirect: "manual" });
+    }
+  } catch (e) {
+    if (e instanceof ImportError) throw e;
     throw new ImportError("The repository's server didn't answer. Check the url and try again.");
   }
   const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
@@ -206,26 +225,33 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
   let caps = new Set<string>();
   let head: string | null = null;
   let first = true;
-  for (;;) {
-    const p = await readPkt(advert);
-    if (p === null) break;
-    if (p === "flush" || p === "delim") {
-      if (first) continue;
-      break;
+  try {
+    for (;;) {
+      const p = await readPkt(advert);
+      if (p === null) break;
+      if (p === "flush" || p === "delim") {
+        if (first) continue;
+        break;
+      }
+      const line = dec.decode(p).replace(/\n$/, "");
+      if (line.startsWith("# service=")) continue;
+      const [refPart, capPart] = line.split("\0");
+      if (capPart !== undefined) {
+        caps = new Set(capPart.trim().split(" ").filter(Boolean));
+        for (const c of caps) if (c.startsWith("symref=HEAD:")) head = c.slice("symref=HEAD:".length);
+      }
+      first = false;
+      if (line.startsWith("ERR ")) throw new ImportError(`The repository's server refused: ${line.slice(4, 200)}`);
+      if (line.startsWith("version 2")) throw new ImportError("The server only speaks Git protocol v2, which isn't supported for imports yet.");
+      const m = refPart.match(/^([0-9a-f]{40}) (.+)$/);
+      if (m && !m[2].endsWith("^{}") && m[2] !== "capabilities^{}") refs.push({ name: m[2], sha: m[1] });
     }
-    const line = dec.decode(p).replace(/\n$/, "");
-    if (line.startsWith("# service=")) continue;
-    const [refPart, capPart] = line.split("\0");
-    if (capPart !== undefined) {
-      caps = new Set(capPart.trim().split(" ").filter(Boolean));
-      for (const c of caps) if (c.startsWith("symref=HEAD:")) head = c.slice("symref=HEAD:".length);
-    }
-    first = false;
-    if (line.startsWith("version 2")) throw new ImportError("The server only speaks Git protocol v2, which isn't supported for imports yet.");
-    const m = refPart.match(/^([0-9a-f]{40}) (.+)$/);
-    if (m && !m[2].endsWith("^{}") && m[2] !== "capabilities^{}") refs.push({ name: m[2], sha: m[1] });
+  } finally {
+    await advert
+      .rest()
+      .cancel()
+      .catch(() => {});
   }
-  await advert.rest().cancel().catch(() => {});
   const wanted = checkRefs(refs);
 
   // One request: every ref's object, no haves, done
@@ -240,7 +266,7 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
       headers: { ...headers, "Content-Type": "application/x-git-upload-pack-request", Accept: "application/x-git-upload-pack-result" },
       body: new Blob(body as Uint8Array<ArrayBuffer>[]),
       signal,
-      redirect: "follow"
+      redirect: "manual"
     });
   } catch {
     throw new ImportError("The repository's server didn't answer. Try again in a minute.");
@@ -250,12 +276,20 @@ export async function remoteSource(base: string, opts: { fetch: typeof fetch; of
     throw new ImportError(`The repository's server refused to send it (HTTP ${packRes.status}).`);
   }
   const r = new ByteReader(packRes.body.getReader());
-  // NAK (no common commits), or an error
-  const ack = await readPkt(r);
-  if (ack === null || ack === "flush" || ack === "delim") throw new ImportError("The repository's server sent nothing.");
-  const ackText = dec.decode(ack).trim();
-  if (ackText.startsWith("ERR ")) throw new ImportError(`The repository's server refused: ${ackText.slice(4, 200)}`);
-  if (ackText !== "NAK" && !ackText.startsWith("ACK")) throw new ImportError("The repository's server didn't answer as expected.");
+  try {
+    // NAK (no common commits), or an error
+    const ack = await readPkt(r);
+    if (ack === null || ack === "flush" || ack === "delim") throw new ImportError("The repository's server sent nothing.");
+    const ackText = dec.decode(ack).trim();
+    if (ackText.startsWith("ERR ")) throw new ImportError(`The repository's server refused: ${ackText.slice(4, 200)}`);
+    if (ackText !== "NAK" && !ackText.startsWith("ACK")) throw new ImportError("The repository's server didn't answer as expected.");
+  } catch (e) {
+    await r
+      .rest()
+      .cancel()
+      .catch(() => {});
+    throw e;
+  }
   return { refs: wanted, head, pack: checkedPack(band ? sideBand(r) : r.rest()) };
 }
 
@@ -310,7 +344,10 @@ export async function bundleSource(stream: ReadableStream<Uint8Array>): Promise<
   const r = new ByteReader(stream.getReader());
   const budget = { left: IMPORT_LIMITS.bundleHeaderBytes };
   const fail = async (msg: string): Promise<never> => {
-    await r.rest().cancel().catch(() => {});
+    await r
+      .rest()
+      .cancel()
+      .catch(() => {});
     throw new ImportError(msg);
   };
   const sig = await readLine(r, budget);
@@ -331,9 +368,7 @@ export async function bundleSource(stream: ReadableStream<Uint8Array>): Promise<
       return fail(`The bundle has an unknown capability (${line.slice(0, 60)}).`);
     }
     if (line.startsWith("-")) {
-      return fail(
-        "The bundle needs commits it doesn't contain (it was made from a range). Make it with `git bundle create repo.bundle --all` so the whole history is in it."
-      );
+      return fail("The bundle needs commits it doesn't contain (it was made from a range). Make it with `git bundle create repo.bundle --all` so the whole history is in it.");
     }
     const m = line.match(/^([0-9a-f]{40}) (\S+)/);
     if (!m) return fail("The bundle's header has a line that isn't a ref.");

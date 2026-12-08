@@ -92,7 +92,8 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
   public INTEGER NOT NULL DEFAULT 0,
   branch TEXT NOT NULL DEFAULT 'main',
   docs_commit TEXT,
-  push_until INTEGER
+  push_until INTEGER,
+  exec TEXT
 )`;
 /** Columns added after the table first shipped: [table, column, definition]
  *  for the DO's "add missing columns" step (company-do.ts).
@@ -103,12 +104,15 @@ export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
  *  from before: then it is last_commit. commitFolder only builds on it, so
  *  it never overwrites what came in by git.
  *  push_until: when the last push link expires (ms); until a sync after
- *  that, the pages first read the branch head (syncRow). */
+ *  that, the pages first read the branch head (syncRow).
+ *  exec: the last commit's executable files (JSON list), kept executable
+ *  by commitFolder (a document has no mode). */
 export const REPO_COLUMN_MIGRATIONS: [string, string, string][] = [
   ["repo", "public", "INTEGER NOT NULL DEFAULT 0"],
   ["repo", "branch", "TEXT NOT NULL DEFAULT 'main'"],
   ["repo", "docs_commit", "TEXT"],
-  ["repo", "push_until", "INTEGER"]
+  ["repo", "push_until", "INTEGER"],
+  ["repo", "exec", "TEXT"]
 ];
 
 /** Single-use owner sign-in handoffs to the repos host (see repos-host.ts):
@@ -162,6 +166,7 @@ interface RepoRow {
   branch?: string | null;
   docs_commit?: string | null;
   push_until?: number | null;
+  exec?: string | null;
 }
 
 const branchOf = (r: RepoRow) => r.branch || "main";
@@ -447,7 +452,6 @@ export async function importRepo(
   fetcher: typeof fetch = (i, init) => fetch(i, init)
 ): Promise<ImportResult | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const artifacts = ctx.artifacts;
   const url = String(input.url ?? "").trim();
   const bundle = String(input.bundle ?? "").trim();
   if (!url === !bundle) return fail("Give url (a public https repository) or bundle (the path of an uploaded git bundle in the company files): one of them.");
@@ -458,9 +462,21 @@ export async function importRepo(
     base = b;
   }
   if (bundle && (!ctx.env?.FILES || !ctx.db)) return fail("Company files aren't available here, so a bundle can't be read.");
-  const placed = reserveRow(ctx, input.name, input.folder ?? `repos/${normalizeRepoName(input.name)}`);
+  // No folder (or "") is repos/<name>: never all of the company's documents
+  const placed = reserveRow(ctx, input.name, String(input.folder ?? "").trim() || `repos/${normalizeRepoName(input.name)}`);
   if ("error" in placed) return placed;
   const { name, artifactName } = placed;
+  // The repo's lock from here on (taken before any await): a commit, a
+  // delete or a push link waits until the import is done
+  return serialized(artifactName, () => importInto(ctx, { name, artifactName, base, bundle, fetcher }));
+}
+
+async function importInto(
+  ctx: RepoCtx,
+  o: { name: string; artifactName: string; base: string | null; bundle: string; fetcher: typeof fetch }
+): Promise<ImportResult | Err> {
+  const { name, artifactName, base, bundle, fetcher } = o;
+  const artifacts = ctx.artifacts!;
   const capped = await reserveToday(ctx, "repo_commit");
   if (capped) {
     ctx.sql.exec("DELETE FROM repo WHERE name = ?", name);
@@ -512,7 +528,15 @@ export async function importRepo(
       await withRepo(artifacts, artifactName, (r) => r.revokeToken(made.token)).catch((e) => console.log("import token revoke failed", errText(e)));
     }
     ctx.sql.exec("UPDATE repo SET remote = ?, branch = ?, docs_commit = '' WHERE name = ?", made.remote, branch, name);
-    const row = await syncRow(ctx, name);
+    // The import is done: reading it back may fail (then the pages read it later)
+    let row: RepoRow | undefined;
+    try {
+      row = await syncRow(ctx, name);
+    } catch (e) {
+      console.log("import sync failed", errText(e));
+      ctx.sql.exec("UPDATE repo SET push_until = ? WHERE name = ?", Date.now(), name);
+      row = getRow(ctx.sql, name);
+    }
     let commits = 0;
     try {
       commits = (await withRepo(artifacts, artifactName, (r) => r.log({ ref: branch, limit: IMPORT_COUNT_LIMIT }))).length;
@@ -555,9 +579,19 @@ export interface PushLink {
  *  `hours`. The pages and commitFolder follow what is pushed (syncRow). */
 export async function pushLink(ctx: RepoCtx, input: { repo: string; hours?: number }): Promise<PushLink | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
-  const row = getRow(ctx.sql, input.repo);
-  if (!row) return fail(`No repo named "${input.repo}".`);
-  const hours = Math.min(Math.max(Math.round(input.hours || 1), 1), MAX_PUSH_LINK_HOURS);
+  const found = getRow(ctx.sql, input.repo);
+  if (!found) return fail(`No repo named "${input.repo}".`);
+  // After a running import or commit (its lock): the row is complete then
+  return serialized(found.artifact_name, async () => {
+    const row = getRow(ctx.sql, found.name);
+    if (!row || row.artifact_name !== found.artifact_name) return fail(`No repo named "${input.repo}".`);
+    return mintPushLink(ctx, row, input.hours);
+  });
+}
+
+async function mintPushLink(ctx: RepoCtx, row: RepoRow, rawHours?: number): Promise<PushLink | Err> {
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const hours = Math.min(Math.max(Math.round(rawHours || 1), 1), MAX_PUSH_LINK_HOURS);
   const capped = await reserveToday(ctx, "repo_link");
   if (capped) return capped;
   try {
@@ -618,8 +652,9 @@ function outOfSyncError(row: RepoRow, head: string): Err {
 }
 
 /** onHead: build on the branch's head even when the documents don't come
- *  from it (a restore: the founder chose those files). */
-async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { onHead?: boolean } = {}): Promise<CommitResult> {
+ *  from it (a restore: the founder chose those files). exec: the
+ *  executable files (default: the last commit's). */
+async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { onHead?: boolean; exec?: Set<string> } = {}): Promise<CommitResult> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const row = getRow(ctx.sql, name);
   if (!row) return fail(`No repo named "${name}".`);
@@ -639,7 +674,9 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
     blobs.push(b);
     shaByPath.set(path, b.sha);
   }
-  const { root, trees } = await buildTrees(shaByPath);
+  // A document has no mode: files that were executable stay so
+  const exec = new Set([...(opts.exec || execOf(row))].filter((p) => shaByPath.has(p)));
+  const { root, trees } = await buildTrees(shaByPath, exec);
   if (row.last_commit && row.tree_sha === root) {
     // The documents are that commit's files (again)
     if (docsCommitOf(row) !== row.last_commit) ctx.sql.exec("UPDATE repo SET docs_commit = ? WHERE name = ?", row.last_commit, row.name);
@@ -679,13 +716,14 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
         const pack = await buildPack([commit, ...trees, ...blobs.filter((b) => !known.has(b.sha))]);
         await pushPack(target, ref, head, commit.sha, pack, caps);
         ctx.sql.exec(
-          "UPDATE repo SET last_commit = ?, docs_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, remote = ? WHERE name = ?",
+          "UPDATE repo SET last_commit = ?, docs_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, exec = ?, remote = ? WHERE name = ?",
           commit.sha,
           commit.sha,
           new Date().toISOString(),
           String(message || "Update").split("\n")[0].slice(0, 200),
           root,
           JSON.stringify(Object.fromEntries(shaByPath)),
+          JSON.stringify([...exec]),
           target.remote,
           row.name
         );
@@ -705,24 +743,47 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
 // ---------- Git pushes and imports: the row follows the branch ----------
 
 /** The files of a commit: path -> blob sha (regular and executable files),
- *  at most `cap` of them (truncated: there were more). */
-async function treeFiles(repo: ArtifactsRepo, treeHash: string, cap: number): Promise<{ files: Map<string, string>; truncated: boolean }> {
+ *  which of them are executable, and the entries a document can't be
+ *  (symlinks, submodules). At most `cap` files: more throws with strict,
+ *  else the rest is left out (truncated). */
+async function treeFiles(
+  repo: ArtifactsRepo,
+  treeHash: string,
+  cap: number,
+  strict = false
+): Promise<{ files: Map<string, string>; exec: Set<string>; special: string[]; truncated: boolean }> {
   const files = new Map<string, string>();
+  const exec = new Set<string>();
+  const special: string[] = [];
   let truncated = false;
   async function walk(hash: string, prefix: string) {
     const entries = (await repo.readTree(hash)) || [];
     for (const e of entries) {
       if (files.size >= cap) {
+        if (strict) throw new Error(`More than ${cap} files in that commit.`);
         truncated = true;
         return;
       }
       const path = prefix + e.name;
       if (e.type === "tree") await walk(e.hash, path + "/");
-      else if (e.type === "blob" || e.type === "exec") files.set(path, e.hash);
+      else if (e.type === "blob" || e.type === "exec") {
+        files.set(path, e.hash);
+        if (e.type === "exec") exec.add(path);
+      } else special.push(path);
     }
   }
   await walk(treeHash, "");
-  return { files, truncated };
+  return { files, exec, special, truncated };
+}
+
+/** The executable files of the last commit (exec column) */
+function execOf(row: RepoRow): Set<string> {
+  try {
+    const a = JSON.parse(row.exec || "[]");
+    return new Set(Array.isArray(a) ? a.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
 }
 
 /** Read the branch's head from Artifacts and, when it moved (a git push,
@@ -734,23 +795,24 @@ async function syncRow(ctx: RepoCtx, name: string): Promise<RepoRow | undefined>
   const row = getRow(ctx.sql, name);
   if (!row || !ctx.artifacts) return row;
   const branch = branchOf(row);
-  const update = (c: ArtifactsCommitMetadata | null, tree: string | null, files: string | null) =>
+  const update = (c: ArtifactsCommitMetadata | null, tree: string | null, files: string | null, exec: string | null) =>
     ctx.sql.exec(
-      "UPDATE repo SET docs_commit = COALESCE(docs_commit, last_commit, ''), last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ? WHERE name = ? AND artifact_name = ?",
+      "UPDATE repo SET docs_commit = COALESCE(docs_commit, last_commit, ''), last_commit = ?, last_commit_at = ?, last_message = ?, tree_sha = ?, files = ?, exec = ? WHERE name = ? AND artifact_name = ?",
       c?.hash ?? null,
       c ? new Date(c.committedAt * 1000).toISOString() : null,
       c ? c.message.split("\n")[0].slice(0, 200) : null,
       tree,
       files,
+      exec,
       row.name,
       row.artifact_name
     );
   await withRepo(ctx.artifacts, row.artifact_name, async (r) => {
     const head = (await r.log({ ref: branch, limit: 1 }))[0] || null;
     if ((head?.hash ?? null) === (row.last_commit ?? null)) return;
-    if (!head) return update(null, null, null);
-    const { files } = await treeFiles(r, head.treeHash, MAX_COMMIT_FILES);
-    update(head, head.treeHash, JSON.stringify(Object.fromEntries(files)));
+    if (!head) return update(null, null, null, null);
+    const t = await treeFiles(r, head.treeHash, MAX_COMMIT_FILES);
+    update(head, head.treeHash, JSON.stringify(Object.fromEntries(t.files)), JSON.stringify([...t.exec]));
   });
   return getRow(ctx.sql, name);
 }
@@ -835,22 +897,6 @@ function cardRoom(sql: any): Err | null {
   return pendingCardCount(sql) >= MAX_PENDING_CARDS
     ? fail(`There are already ${MAX_PENDING_CARDS} cards waiting for the founder. Don't add more until they handle some.`)
     : null;
-}
-
-/** The files of a commit: path -> blob sha (regular and executable files). */
-async function commitFiles(repo: ArtifactsRepo, treeHash: string): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  async function walk(hash: string, prefix: string) {
-    const entries = (await repo.readTree(hash)) || [];
-    for (const e of entries) {
-      const path = prefix + e.name;
-      if (e.type === "tree") await walk(e.hash, path + "/");
-      else if (e.type === "blob" || e.type === "exec") out.set(path, e.hash);
-      if (out.size > MAX_COMMIT_FILES) throw new Error(`More than ${MAX_COMMIT_FILES} files in that commit.`);
-    }
-  }
-  await walk(treeHash, "");
-  return out;
 }
 
 /** restoreFromRepo: put a repo's folder back to an earlier commit, now.
@@ -950,6 +996,8 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
 
   // 2. Read the commit's files; only blobs that differ from the documents
   let wanted = new Map<string, string>();
+  let wantedExec = new Set<string>();
+  let special: string[] = [];
   const contents = new Map<string, Uint8Array>();
   // Files a document can't hold as they are (binary, not an image): written
   // back as text they would break, and the restore's commit with them
@@ -958,7 +1006,11 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
     await withRepo(ctx.artifacts, row.artifact_name, async (repo) => {
       const commit = await repo.readCommit(hash);
       if (!commit) throw new Error("That commit isn't in this repo.");
-      wanted = await commitFiles(repo, commit.treeHash);
+      const t = await treeFiles(repo, commit.treeHash, MAX_COMMIT_FILES, true);
+      wanted = t.files;
+      wantedExec = t.exec;
+      special = t.special;
+      if (special.length) return;
       const have = new Map<string, string>();
       for (const [path, f] of current) have.set(path, await blobSha(f.bytes));
       let total = 0;
@@ -975,6 +1027,11 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
     });
   } catch (e) {
     return fail("Restore failed: " + errText(e));
+  }
+  if (special.length) {
+    return fail(
+      `Didn't restore: that commit has symlinks or submodules, which documents can't hold: ${special.slice(0, 5).join(", ")}${special.length > 5 ? ", …" : ""}. Work on this repo with git instead (repoPushLink).`
+    );
   }
   if (binary.length) {
     return fail(
@@ -1024,7 +1081,7 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   const written = writes.length;
 
   // 4. Record the restore as a commit, so the repo matches the documents again
-  const after = await commitRow(ctx, row.name, `Restore to ${short}`, { onHead: true });
+  const after = await commitRow(ctx, row.name, `Restore to ${short}`, { onHead: true, exec: wantedExec });
   const note = "error" in after ? ` (The repo wasn't updated: ${after.error})` : "";
   return {
     summary: `Restored ${row.folder || "all files"} to ${short}: ${written} file${written === 1 ? "" : "s"} written, ${removed} removed.${note}`,
@@ -1064,20 +1121,23 @@ export async function cloneLink(ctx: RepoCtx, input: { repo: string; expiresInDa
   return mintCloneLink(ctx, row, input.expiresInDays || 7);
 }
 
-/** Revoke every read token (clone link) of a repo. Push tokens are left
- *  alone (they live minutes and a push may be using one), and so are the
- *  clone proxy's (a public repo's permanent address isn't a link; going
- *  private revokes those). */
+/** Revoke every clone link and push link of a repo. Not the clone proxy's
+ *  tokens (a public repo's permanent address isn't a link; going private
+ *  revokes those). Under the repo's lock, so no commit's own push token is
+ *  in use. */
 export async function revokeCloneLinks(ctx: RepoCtx, input: { repo: string }): Promise<{ repo: string; revoked: number } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
+  const artifacts = ctx.artifacts;
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
-  try {
-    const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name)] as { id: string }[]).map((t) => t.id));
-    return { repo: row.name, revoked: await revokeReadTokens(ctx.artifacts, row.artifact_name, proxy) };
-  } catch (e) {
-    return fail("Couldn't revoke the links: " + errText(e));
-  }
+  return serialized(row.artifact_name, async () => {
+    try {
+      const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name)] as { id: string }[]).map((t) => t.id));
+      return { repo: row.name, revoked: await revokeReadTokens(artifacts, row.artifact_name, proxy, true) };
+    } catch (e) {
+      return fail("Couldn't revoke the links: " + errText(e));
+    }
+  });
 }
 
 /** Revoke a repo's active read tokens (with writeToo, push links too)
@@ -1515,7 +1575,7 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       const limit = repoLimit(ctx.paidSubscriber);
       if (count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
       ctx.sql.exec(
-        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until, exec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         r.name,
         r.artifact_name,
         r.folder || "",
@@ -1530,7 +1590,8 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
         typeof r.branch === "string" && r.branch ? r.branch : BRANCH,
         r.docs_commit ?? null,
         // Pushed to before it went to the trash: the pages read its head once
-        r.push_until ? Date.now() : null
+        r.push_until ? Date.now() : null,
+        typeof r.exec === "string" ? r.exec : null
       );
       return {
         restored: `repo ${r.name}`,

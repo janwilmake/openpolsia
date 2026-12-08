@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, hostRepoPage, listRepos, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, hostRepoPage, listRepos, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 import { TRASH_SQL } from "../src/platform/trash";
@@ -228,6 +228,9 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
   }
   const key = url.hostname + url.pathname.replace(/\/(info\/refs|git-upload-pack)$/, "");
   if (url.hostname === "private.example.com") return new Response("auth", { status: 401 });
+  // A renamed repository, and one that redirects to a private address
+  if (key === "git.example.com/acme/moved") return new Response(null, { status: 301, headers: { Location: "/acme/shop/info/refs?service=git-upload-pack" } });
+  if (key === "git.example.com/acme/sneaky") return new Response(null, { status: 302, headers: { Location: "https://127.0.0.1/x/info/refs?service=git-upload-pack" } });
   const dir = SOURCES.get(key);
   if (dir) return serveGit(dir, url, init);
   return new Response("not found", { status: 404 });
@@ -353,7 +356,7 @@ await test("importRepo url: every branch and tag with the whole history, no pull
   assert.ok(!isErr(h) && h.commits.length === 3 && h.commits[0].message === "Commit 5");
 });
 
-await test("importRepo url: a source on master opens on master, and commitFolder writes there", async () => {
+await test("importRepo url: a source on master opens on master", async () => {
   const { ctx, sql, companyId } = company();
   const res = await importRepo(ctx, { name: "old", url: "https://git.example.com/acme/old" });
   assert.ok(!isErr(res), JSON.stringify(res));
@@ -372,6 +375,15 @@ await test("importRepo url: a private or missing repo says to use a bundle; noth
   assert.ok(isErr(bad) && /https/.test(bad.error));
   const both = await importRepo(ctx, { name: "x", url: "https://git.example.com/acme/shop", bundle: "a.bundle" });
   assert.ok(isErr(both) && /one of them/.test(both.error));
+  const sneaky = await importRepo(ctx, { name: "x", url: "https://git.example.com/acme/sneaky" });
+  assert.ok(isErr(sneaky) && /redirects/.test(sneaky.error), JSON.stringify(sneaky));
+});
+
+await test("importRepo url: a renamed repository's redirect is followed", async () => {
+  const { ctx, sql } = company();
+  const res = await importRepo(ctx, { name: "moved", url: "https://git.example.com/acme/moved" });
+  assert.ok(!isErr(res) && res.commits === 5, JSON.stringify(res));
+  assert.equal(rowOf(sql, "moved").last_commit, out(SRC, ["rev-parse", "main"]));
 });
 
 await test("importRepo: a push the server refuses leaves no row and no storage behind", async () => {
@@ -437,13 +449,32 @@ await test("commitFolder won't build on what came in by git; restoreFromRepo of 
   const docs = [...sql.exec("SELECT title FROM document WHERE title LIKE 'apps/text/%' ORDER BY title")].map((d: any) => d.title);
   assert.deepEqual(docs, ["apps/text/README.md", "apps/text/run.sh", "apps/text/src/index.js"]);
   const textDir = artDir(companyId, "text");
-  // The restore's commit sits on the imported head (history kept)
-  assert.equal(out(textDir, ["rev-list", "--count", "main"]), "6");
-  assert.equal(rowOf(sql, "text").docs_commit, rowOf(sql, "text").last_commit);
+  // The documents are exactly the head (the executable stays executable): no new commit
+  assert.equal(out(textDir, ["rev-list", "--count", "main"]), "5");
+  assert.equal(out(textDir, ["rev-parse", "main"]), textHead);
+  assert.equal(rowOf(sql, "text").docs_commit, textHead);
   sql.exec("UPDATE document SET content = '# Changed' WHERE title = 'apps/text/README.md'");
   const c = await commitFolder(ctx, { repo: "text", message: "Edit README" });
   assert.ok(!isErr(c) && "commit" in c, JSON.stringify(c));
   assert.equal(out(textDir, ["log", "-1", "--format=%s", "main"]), "Edit README");
+  assert.equal(out(textDir, ["rev-parse", "main~1"]), textHead, "on top of the imported history");
+  assert.match(out(textDir, ["ls-tree", "main", "run.sh"]), /^100755 /, "run.sh stays executable");
+});
+
+await test("restoreFromRepo refuses a commit with a symlink (documents can't hold one)", async () => {
+  const { ctx, sql } = company();
+  const dir = join(ROOT, "src-link");
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  spawnSync("ln", ["-s", "a.txt", "link.txt"], { cwd: dir });
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "With a link"]);
+  SOURCES.set("git.example.com/acme/link", dir);
+  assert.ok(!isErr(await importRepo(ctx, { name: "link", url: "https://git.example.com/acme/link", folder: "" })));
+  assert.equal(rowOf(sql, "link").folder, "repos/link", 'folder "" is the default, never all documents');
+  const res = await restoreFromRepo(ctx, { repo: "link", commit: rowOf(sql, "link").last_commit });
+  assert.ok(isErr(res) && /symlinks/.test(res.error) && /link\.txt/.test(res.error), JSON.stringify(res));
 });
 
 await test("repoPushLink: a write URL for git push; the pages follow the push, commitFolder then refuses", async () => {
@@ -501,6 +532,24 @@ await test("deleteRepo (the trash) revokes push links too", async () => {
   const tokens = ART.repos.get(`${companyId}--shop`)!.tokens;
   assert.ok(tokens.every((t) => t.state !== "active"), "no token works after the delete");
   assert.equal(listRepos(ctx.sql).length, 0);
+});
+
+await test("Revoke all links (the repo page) revokes push links too", async () => {
+  const { ctx, companyId } = company();
+  assert.ok(!isErr(await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  assert.ok(!isErr(await pushLink(ctx, { repo: "shop" })));
+  const res = await revokeCloneLinks(ctx, { repo: "shop" });
+  assert.ok(!isErr(res) && res.revoked === 1, JSON.stringify(res));
+  assert.ok(ART.repos.get(`${companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
+});
+
+await test("importRepo holds the repo's lock: a commit at the same time waits for it", async () => {
+  const { ctx, sql } = company();
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d1', 'repos/shop/x.txt', 'x', ?)", new Date().toISOString());
+  const [imp, commit] = await Promise.all([importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" }), commitFolder(ctx, { repo: "shop", message: "Race" })]);
+  assert.ok(!isErr(imp), JSON.stringify(imp));
+  // The commit ran after the import and refused to undo it
+  assert.ok(isErr(commit) && /restoreFromRepo/.test(commit.error), JSON.stringify(commit));
 });
 
 globalThis.fetch = realFetch;

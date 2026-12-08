@@ -95,7 +95,7 @@ export function isValidGitPath(path: string): boolean {
 }
 
 interface Dir {
-  files: Map<string, string>; // name -> blob sha
+  files: Map<string, { sha: string; exec: boolean }>; // name -> blob
   dirs: Map<string, Dir>;
 }
 
@@ -112,8 +112,9 @@ function compareEntries(a: { name: string; dir: boolean }, b: { name: string; di
  * Build the tree objects for a set of files (path -> blob sha). Returns the
  * root tree sha and every tree object. Paths must pass isValidGitPath, and no
  * path may be both a file and a folder (the caller filters those out).
+ * Paths in `exec` are executable files (mode 100755), the rest 100644.
  */
-export async function buildTrees(files: Map<string, string>): Promise<{ root: string; trees: GitObject[] }> {
+export async function buildTrees(files: Map<string, string>, exec?: Set<string>): Promise<{ root: string; trees: GitObject[] }> {
   const root: Dir = { files: new Map(), dirs: new Map() };
   for (const [path, sha] of files) {
     const parts = path.split("/");
@@ -126,13 +127,13 @@ export async function buildTrees(files: Map<string, string>): Promise<{ root: st
       }
       d = next;
     }
-    d.files.set(parts[parts.length - 1], sha);
+    d.files.set(parts[parts.length - 1], { sha, exec: !!exec?.has(path) });
   }
   const trees: GitObject[] = [];
   async function write(d: Dir): Promise<string> {
     const entries: { name: string; dir: boolean; mode: string; sha: string }[] = [];
     for (const [name, sub] of d.dirs) entries.push({ name, dir: true, mode: "40000", sha: await write(sub) });
-    for (const [name, sha] of d.files) entries.push({ name, dir: false, mode: "100644", sha });
+    for (const [name, f] of d.files) entries.push({ name, dir: false, mode: f.exec ? "100755" : "100644", sha: f.sha });
     entries.sort(compareEntries);
     const body = concat(entries.flatMap((e) => [enc.encode(`${e.mode} ${e.name}\0`), hexToBytes(e.sha)]));
     const obj = await gitObject("tree", body);
@@ -281,9 +282,13 @@ export async function pushRefs(t: PushTarget, updates: RefUpdate[], pack: Blob |
   let body: Blob | ReadableStream<Uint8Array>;
   // The pack stream's own error (a size limit, a broken source): reported as it is
   let packError: unknown = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  // The source stops when the push ends early (an error, a refusal)
+  const stopSource = (why: unknown) => reader?.cancel(why).catch(() => {});
   if (pack instanceof Blob) body = new Blob([commands, pack]);
   else {
-    const reader = pack.getReader();
+    const r = pack.getReader();
+    reader = r;
     let started = false;
     body = new ReadableStream<Uint8Array>({
       async pull(c) {
@@ -292,7 +297,7 @@ export async function pushRefs(t: PushTarget, updates: RefUpdate[], pack: Blob |
           return c.enqueue(commands);
         }
         try {
-          const { value, done } = await reader.read();
+          const { value, done } = await r.read();
           if (done) c.close();
           else c.enqueue(value);
         } catch (e) {
@@ -301,29 +306,38 @@ export async function pushRefs(t: PushTarget, updates: RefUpdate[], pack: Blob |
         }
       },
       cancel(reason) {
-        return reader.cancel(reason);
+        return r.cancel(reason);
       }
     });
   }
   let res: Response;
   try {
-    res = await fetch(`${t.remote}/git-receive-pack`, {
-      method: "POST",
-      headers: gitHeaders(t, {
-        "Content-Type": "application/x-git-receive-pack-request",
-        Accept: "application/x-git-receive-pack-result"
-      }),
-      body,
-      signal: AbortSignal.timeout(timeoutMs),
-      // Node's fetch needs this for a stream body; Workers ignore it
-      ...(body instanceof ReadableStream ? { duplex: "half" } : {})
-    } as RequestInit);
-  } catch (e) {
-    throw packError || e;
+    try {
+      res = await fetch(`${t.remote}/git-receive-pack`, {
+        method: "POST",
+        headers: gitHeaders(t, {
+          "Content-Type": "application/x-git-receive-pack-request",
+          Accept: "application/x-git-receive-pack-result"
+        }),
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+        // Node's fetch needs this for a stream body; Workers ignore it
+        ...(body instanceof ReadableStream ? { duplex: "half" } : {})
+      } as RequestInit);
+    } catch (e) {
+      throw packError || e;
+    }
+    const out = new Uint8Array(await res.arrayBuffer());
+    if (packError) throw packError;
+    if (!res.ok) throw new Error(`Git push failed (HTTP ${res.status}): ${dec.decode(out.subarray(0, 200))}`);
+    return checkReport(out, updates, want);
+  } finally {
+    // Read to the end on success; on any early end the source must stop too
+    await stopSource(new Error("push ended"));
   }
-  const out = new Uint8Array(await res.arrayBuffer());
-  if (packError) throw packError;
-  if (!res.ok) throw new Error(`Git push failed (HTTP ${res.status}): ${dec.decode(out.subarray(0, 200))}`);
+}
+
+function checkReport(out: Uint8Array, updates: RefUpdate[], want: string[]): void {
   if (!want.includes("report-status")) return;
   const lines = readPktLines(out).map((l) => l.replace(/\n$/, ""));
   const unpack = lines.find((l) => l.startsWith("unpack "));
