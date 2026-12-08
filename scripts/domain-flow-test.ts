@@ -958,6 +958,7 @@ async function main() {
   await claimRace();
   await formerOwner();
   await quietUnderWildcard();
+  await liveEmailsTogether();
   await moveWithoutDowntime();
   await staleUnderV3();
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
@@ -1557,9 +1558,10 @@ async function quietUnderWildcard() {
   sqlite.exec(`UPDATE domain_wildcard SET dns_ok_at = seen_at`);
 
   console.log("\n# the live email as before");
+  // (www first: with the zone's own email sent first, www.<zone> would only be marked: liveEmailsTogether)
   const cases: [string, string, string, string][] = [
-    ["example.com", "c1", "api", "the zone itself"],
     ["www.example.com", "c1", "web", "www of the zone"],
+    ["example.com", "c1", "api", "the zone itself"],
     ["home.example.com", "c1", "site", "the website's address under *"],
     ["shop.example.org", "c1", "store", "a zone without *"],
     ["shop.example.io", "c1", "cart", "under the company's * that isn't live"],
@@ -1582,6 +1584,115 @@ async function quietUnderWildcard() {
   const m = mails().slice(before);
   ok(m.length === 1 && m[0].subject === "*.example.com is live" && JSON.stringify(m[0].to).includes("founder@example.org") && m[0].text.includes("by themselves"), "one email: " + m[0]?.subject);
   wildcardDns = false;
+}
+
+/** Fewer "is live" emails: a domain and its www in one, a company's
+ *  domains of one cron pass in one, and nothing sent twice. */
+async function liveEmailsTogether() {
+  for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap", "domain_history"]) sqlite.exec(`DELETE FROM ${t}`);
+  cfRecords = [];
+  wildcardDns = false;
+  wildcardAsAddresses = null;
+  ownRecordNames.clear();
+  txtAnswers.clear();
+  resendFails = false;
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
+  const start = log.length;
+  const mails = () => log.slice(start).filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed && l.body).map((l) => JSON.parse(l.body)).filter((b) => b.to);
+  const told: string[] = [];
+  const liveEnv = { ...env, COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appDomainLive: async (app: string) => (told.push(id + ":" + app), 0) }) } };
+  const addr = (hostname: string, company: string, app: string, o: { live?: boolean; at?: string; domainEnv?: string } = {}) => {
+    const live = o.live !== false;
+    sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, active_at, created_at, updated_at)
+      VALUES ('${hostname}', '${company}', '${app}', '${o.domainEnv || "production"}', 't', '${now()}', 'ch_${hostname}', '${live ? "active" : "pending"}', '${live ? "active" : "pending_validation"}',
+      ${live ? `'${o.at || now()}'` : "NULL"}, '${now()}', '${now()}')`);
+  };
+  const goLive = (hostname: string) => sqlite.exec(`UPDATE custom_domain SET status = 'active', ssl_status = 'active', active_at = '${now()}' WHERE hostname = '${hostname}'`);
+  const rowOf = (h: string) => sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).get(h) as any;
+  const marked = (...hs: string[]) => hs.every((h) => !!rowOf(h).live_emailed_at);
+
+  console.log("\n# apex + www: one email");
+  addr("example.com", "c1", "site");
+  addr("www.example.com", "c1", "www"); // a small redirect app
+  await maybeEmailLive(liveEnv, rowOf("example.com"));
+  await maybeEmailLive(liveEnv, rowOf("www.example.com"));
+  let m = mails();
+  ok(m.length === 1 && m[0].subject === "example.com is live", "one email: " + m.map((x) => x.subject).join(" | "));
+  ok(m[0]?.text.includes("https://example.com\nhttps://www.example.com") && m[0]?.text.includes("Both work"), "it names both addresses");
+  ok(marked("example.com", "www.example.com"), "both marked as told");
+  ok(told.includes("c1:site") && told.includes("c1:www"), "IndexNow told for both apps");
+
+  console.log("\n# www first, then apex: one email");
+  addr("example.org", "c1", "org", { live: false });
+  addr("www.example.org", "c1", "org-www");
+  await maybeEmailLive(liveEnv, rowOf("www.example.org"));
+  ok(mails().length === 1 && !rowOf("www.example.org").live_emailed_at, "www live, its bare domain still pending: no email yet, not marked");
+  goLive("example.org");
+  await maybeEmailLive(liveEnv, rowOf("example.org"));
+  m = mails().slice(1);
+  ok(m.length === 1 && m[0].subject === "example.org is live" && m[0].text.includes("https://www.example.org"), "the bare domain's email names the www too: " + m.map((x) => x.subject).join(" | "));
+  ok(marked("example.org", "www.example.org"), "both marked");
+
+  console.log("\n# www after the apex's email: marked, no email");
+  addr("example.io", "c1", "io");
+  await maybeEmailLive(liveEnv, rowOf("example.io"));
+  addr("www.example.io", "c1", "io-www");
+  await maybeEmailLive(liveEnv, rowOf("www.example.io"));
+  m = mails().slice(2);
+  ok(m.length === 1 && m[0].subject === "example.io is live" && marked("www.example.io"), "one email (the bare domain's), the www marked: " + m.map((x) => x.subject).join(" | "));
+
+  console.log("\n# www waits only so long, and only for its own company's bare domain");
+  addr("example.dev", "c1", "dev", { live: false });
+  addr("www.example.dev", "c1", "dev-www", { at: ago(2 * 86_400_000 - 30 * 60_000) });
+  await maybeEmailLive(liveEnv, rowOf("www.example.dev"));
+  addr("example.app", "c2", "site", { live: false });
+  addr("www.example.app", "c1", "app-www");
+  await maybeEmailLive(liveEnv, rowOf("www.example.app"));
+  m = mails().slice(3);
+  ok(m.map((x) => x.subject).join(" | ") === "www.example.dev is live | www.example.app is live", "near the end of the window, and next to another company's bare domain: the www alone (" + m.map((x) => x.subject).join(" | ") + ")");
+
+  console.log("\n# a company's domains in one cron pass: one email");
+  sqlite.exec(`DELETE FROM custom_domain`);
+  const before = mails().length;
+  addr("shop.example.net", "c1", "shop", { at: ago(5 * 60_000) });
+  addr("blog.example.net", "c1", "blog", { at: ago(4 * 60_000) });
+  addr("example.net", "c1", "site", { at: ago(3 * 60_000) });
+  addr("www.example.net", "c1", "www", { at: ago(3 * 60_000) });
+  addr("shop-preview.example.net", "c1", "shop", { at: ago(2 * 60_000), domainEnv: "preview" });
+  addr("other.example.net", "c2", "site", { at: ago(60_000) }); // another company: its own email
+  await checkPendingDomains(liveEnv);
+  m = mails().slice(before);
+  const mine = m.filter((x) => JSON.stringify(x.to).includes("founder@example.org"));
+  ok(m.length === 2 && mine.length === 1, "one email per company: " + m.map((x) => x.subject).join(" | "));
+  ok(mine[0]?.subject === "4 domains are live", "subject counts the domains (the www goes with its domain): " + mine[0]?.subject);
+  const text: string = mine[0]?.text || "";
+  for (const line of [
+    "https://shop.example.net: the shop app",
+    "https://blog.example.net: the blog app",
+    "https://example.net: the website",
+    "https://www.example.net: the www app",
+    "https://shop-preview.example.net: the shop app's preview",
+  ])
+    ok(text.includes(line), "lists " + line);
+  ok(m.find((x) => x !== mine[0])?.subject === "other.example.net is live", "the other company: its own one-domain email");
+  ok(marked("shop.example.net", "blog.example.net", "example.net", "www.example.net", "shop-preview.example.net", "other.example.net"), "every row marked as told");
+
+  console.log("\n# nothing sent twice");
+  const sentSoFar = mails().length;
+  await checkPendingDomains(liveEnv);
+  for (const h of ["shop.example.net", "example.net", "www.example.net", "other.example.net"]) await maybeEmailLive(liveEnv, rowOf(h));
+  ok(mails().length === sentSoFar, "the next pass and the founder's own checks: no email");
+  addr("a.example.net", "c1", "a", { at: ago(60_000) });
+  addr("b.example.net", "c1", "b", { at: ago(60_000) });
+  resendFails = true;
+  await checkPendingDomains(liveEnv);
+  resendFails = false;
+  ok(mails().length === sentSoFar && !rowOf("a.example.net").live_emailed_at && !rowOf("b.example.net").live_emailed_at, "a failed send: both claims given back");
+  await checkPendingDomains(liveEnv);
+  await checkPendingDomains(liveEnv);
+  m = mails().slice(sentSoFar);
+  ok(m.length === 1 && m[0].subject === "2 domains are live" && marked("a.example.net", "b.example.net"), "sent once by the next pass: " + m.map((x) => x.subject).join(" | "));
+  sqlite.exec(`DELETE FROM custom_domain`);
 }
 
 main().catch((e) => {
