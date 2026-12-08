@@ -925,7 +925,20 @@ function dashboardUrl(env: Env, row: DomainRow): string {
   return `${base}/dashboard/${row.company_id}/domain?app=${encodeURIComponent(row.app_name)}`;
 }
 
-/** "Your domain is live" (once, for domains that went live recently). */
+/** An address under the company's own live "*" (shop.example.com, its
+ *  preview too), however it was connected: the AI puts apps there by itself
+ *  and says so in the chat, so it gets no "is live" email of its own (20
+ *  apps would be 20 emails). The zone itself, www.<zone> and the website's
+ *  addresses keep theirs; another company's "*", or one that isn't live,
+ *  changes nothing. */
+export async function underOwnLiveWildcard(db: D1Database, row: Pick<DomainRow, "hostname" | "company_id" | "app_name">): Promise<boolean> {
+  if ((row.app_name || MAIN_APP) === MAIN_APP) return false;
+  const host = row.hostname.toLowerCase();
+  return (await companyWildcards(db, row.company_id)).some((w) => wildcardLive(w) && host.endsWith("." + w.zone) && host !== "www." + w.zone);
+}
+
+/** "Your domain is live" (once, for domains that went live recently; none
+ *  under the company's live "*": underOwnLiveWildcard). */
 export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
   if (!isLive(row) || !row.active_at || row.live_emailed_at) return;
   if (Date.now() - Date.parse(row.active_at) > LIVE_EMAIL_WINDOW_MS) return;
@@ -948,6 +961,11 @@ export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
     } catch (e) {
       console.log("indexnow on live domain failed", String(e).slice(0, 120));
     }
+  }
+  // Under the company's live "*": no email, but marked, so the cron doesn't try again
+  if (await underOwnLiveWildcard(env.DB, row).catch(() => false)) {
+    await env.DB.prepare(`UPDATE custom_domain SET live_emailed_at = ? WHERE hostname = ? AND live_emailed_at IS NULL`).bind(new Date().toISOString(), row.hostname).run();
+    return;
   }
   await emailOnce(env, row, "live_emailed_at", `${row.hostname} is live`, (name, company) =>
     [

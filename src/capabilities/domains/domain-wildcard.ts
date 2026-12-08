@@ -278,11 +278,50 @@ export async function markWildcardProven(env: Env, zone: string, companyId: stri
   for (const [company, hosts] of byCompany) await emailReleased(env, company, zone, hosts).catch((e) => console.log("wildcard release email failed", String(e).slice(0, 120)));
 }
 
-/** "We removed these addresses": the owner of the domain proved it. */
-async function emailReleased(env: Env, companyId: string, zone: string, hostnames: string[]) {
-  const f = await env.DB.prepare(`SELECT u.email AS email, u.name AS user_name, c.name AS company_name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
+function founderOf(db: D1Database, companyId: string) {
+  return db
+    .prepare(`SELECT u.email AS email, u.name AS user_name, c.name AS company_name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
     .bind(companyId)
     .first<{ email: string; user_name: string | null; company_name: string }>();
+}
+
+/** "*" seen live for the first time (seen_at still empty): claimed in one
+ *  step, so two checks at once send one email. The one email for "*": its
+ *  addresses get none of their own (underOwnLiveWildcard in domain-setup.ts). */
+async function noteFirstSeen(env: Env, zone: string, companyId: string, at: string) {
+  const claimed = await env.DB.prepare(`UPDATE domain_wildcard SET seen_at = ? WHERE zone = ? AND company_id = ? AND seen_at IS NULL RETURNING zone`)
+    .bind(at, zone, companyId)
+    .first();
+  if (claimed) await emailWildcardLive(env, companyId, zone).catch((e) => console.log("wildcard live email failed", String(e).slice(0, 120)));
+}
+
+/** "*.<zone> is live": new apps get an address there by themselves. */
+async function emailWildcardLive(env: Env, companyId: string, zone: string) {
+  const f = await founderOf(env.DB, companyId);
+  if (!f?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
+  const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+  await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    {
+      brand: await companyBrand(env.DB, companyId),
+      to: f.email,
+      subject: `${wildcardName(zone)} is live`,
+      text: [
+        `Hi ${first},`,
+        "",
+        `New apps of ${f.company_name} now get their own address on ${zone} by themselves, like shop.${zone}.`,
+        "The AI tells you each address in the chat, so there's no email for each one.",
+        "",
+        "OpenPolsia",
+      ].join("\n"),
+    },
+    `wildcard-live-${companyId}-${zone}`
+  );
+}
+
+/** "We removed these addresses": the owner of the domain proved it. */
+async function emailReleased(env: Env, companyId: string, zone: string, hostnames: string[]) {
+  const f = await founderOf(env.DB, companyId);
   if (!f?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
   const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
   await sendPlatformEmail(
@@ -326,6 +365,7 @@ export async function checkWildcard(env: Env, row: WildcardRow, force = false): 
   }
   const held = await heldByOther(db, row.zone, row.company_id);
   const dnsOk = row.verified_at && !held && (await cnamesToUs(probeName(row.zone))) ? now : null;
+  if (dnsOk && !row.seen_at) await noteFirstSeen(env, row.zone, row.company_id, now);
   await db
     .prepare(`UPDATE domain_wildcard SET dns_ok_at = ?, seen_at = COALESCE(seen_at, ?), checked_at = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(dnsOk, dnsOk, now, now, row.zone, row.company_id)
@@ -338,6 +378,7 @@ export async function checkWildcard(env: Env, row: WildcardRow, force = false): 
 export async function markWildcardDone(env: Env, zone: string, companyId: string) {
   await markWildcardProven(env, zone, companyId, "cloudflare");
   const now = new Date().toISOString();
+  await noteFirstSeen(env, zone, companyId, now);
   await env.DB
     .prepare(`UPDATE domain_wildcard SET dns_ok_at = ?, seen_at = COALESCE(seen_at, ?), setup_method = 'cloudflare', checked_at = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(now, now, now, now, zone, companyId)

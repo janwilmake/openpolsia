@@ -6,7 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { handleDomainRoutes, domainPage } from "../src/capabilities/domains/domain-routes";
-import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries, recheckLiveDomains } from "../src/capabilities/domains/domain-setup";
+import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, maybeEmailLive, storedDomainSummaries, recheckLiveDomains } from "../src/capabilities/domains/domain-setup";
 import { domainStepsPage } from "../src/capabilities/domains/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/capabilities/domains/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/capabilities/domains/domain-guide";
@@ -16,7 +16,7 @@ import { connectDomain, DOMAIN_CONNECTS_PER_DAY } from "../src/capabilities/doma
 import { parseAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
 import { activeOwnDomains } from "../src/capabilities/hosting/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/capabilities/domains/domain-cloudflare";
-import { assignSubdomain, getWildcard } from "../src/capabilities/domains/domain-wildcard";
+import { assignSubdomain, checkWildcard, getWildcard } from "../src/capabilities/domains/domain-wildcard";
 import { ownZones } from "../src/capabilities/hosting/app-address";
 
 let failures = 0;
@@ -884,6 +884,7 @@ async function main() {
   await reviewRegressions();
   await claimRace();
   await formerOwner();
+  await quietUnderWildcard();
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }
@@ -1316,8 +1317,10 @@ async function claimRace() {
   txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c1").token);
   ok((await check("c1")).live === true && !wildOf("c2"), "A's TXT proof: A is live, B's claim gone");
   ok(!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'login.example.com'`).get() && deletes() === delBefore + 1 && !hostnames.has(cfId), "B's login.example.com released, its Cloudflare hostname deleted");
-  const mail = log.filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed).slice(mailsBefore).map((l) => JSON.parse(l.body));
+  const newMail = log.filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed).slice(mailsBefore).map((l) => JSON.parse(l.body));
+  const mail = newMail.filter((x) => x.subject !== "*.example.com is live");
   ok(mail.length === 1 && JSON.stringify(mail[0].to).includes("other@example.org") && mail[0].text.includes("login.example.com"), "B's founder gets an email naming it");
+  ok(newMail.filter((x) => x.subject === "*.example.com is live" && JSON.stringify(x.to).includes("founder@example.org")).length === 1, "A's founder: one email that * is live");
   const b = await assignSubdomain(env, "c1", "shop", "production", "login.example.com");
   ok(b.ok, "A can use login.example.com now (the zone's TXT proof covers names B had): " + (!b.ok ? b.error : ""));
 
@@ -1432,6 +1435,78 @@ async function formerOwner() {
   ok(!failed.ok && capN() === 5, "an address that isn't made (company inactive) is given back to the cap");
   fresh();
   as("c1");
+}
+
+/** No "is live" email per address under the company's own live "*" (only
+ *  marked, IndexNow still told); one email when "*" itself goes live. */
+async function quietUnderWildcard() {
+  for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap", "domain_history"]) sqlite.exec(`DELETE FROM ${t}`);
+  cfRecords = [];
+  wildcardDns = false;
+  wildcardAsAddresses = null;
+  ownRecordNames.clear();
+  txtAnswers.clear();
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
+  const start = log.length; // earlier sections sent "www.example.com is live" too
+  const mails = () => log.slice(start).filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed && l.body).map((l) => JSON.parse(l.body)).filter((b) => b.to);
+  const told: string[] = [];
+  const quietEnv = { ...env, COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => ({ appDomainLive: async (app: string) => (told.push(id + ":" + app), 0) }) } };
+  const wild = (zone: string, company: string, live: boolean) =>
+    sqlite.exec(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, dns_ok_at, seen_at, created_at, updated_at)
+      VALUES ('${zone}', '${company}', 't', '${now()}', 'txt', ${live ? `'${now()}'` : "NULL"}, ${live ? `'${now()}'` : "NULL"}, '${now()}', '${now()}')`);
+  const addr = (hostname: string, company: string, app: string, domainEnv = "production", setup = "wildcard") =>
+    sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, setup_method, active_at, created_at, updated_at)
+      VALUES ('${hostname}', '${company}', '${app}', '${domainEnv}', 't', '${now()}', 'ch_${hostname}', 'active', 'active', ${setup ? `'${setup}'` : "NULL"}, '${now()}', '${now()}', '${now()}')`);
+  const rowOf = (h: string) => sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).get(h) as any;
+  const liveMails = (h: string) => mails().filter((m) => m.subject === `${h} is live`).length;
+  wild("example.com", "c1", true);
+  wild("example.net", "c2", true); // another company's live "*"
+  wild("example.io", "c1", false); // c1's "*" that isn't live
+
+  console.log("\n# no live email per address under the company's live *");
+  addr("shop.example.com", "c1", "shop");
+  await maybeEmailLive(quietEnv, rowOf("shop.example.com"));
+  ok(liveMails("shop.example.com") === 0 && !!rowOf("shop.example.com").live_emailed_at, "assigned under * (assignDomain): no email, marked as told");
+  ok(told.includes("c1:shop"), "IndexNow still told about the live domain");
+  addr("blog.example.com", "c1", "blog", "production", ""); // connected on the domain page, not by assignDomain
+  await maybeEmailLive(quietEnv, rowOf("blog.example.com"));
+  ok(liveMails("blog.example.com") === 0 && !!rowOf("blog.example.com").live_emailed_at, "connected on the domain page, under the live *: no email either");
+  addr("shop-preview.example.com", "c1", "shop", "preview");
+  await maybeEmailLive(quietEnv, rowOf("shop-preview.example.com"));
+  ok(liveMails("shop-preview.example.com") === 0 && !!rowOf("shop-preview.example.com").live_emailed_at, "a preview address under *: no email");
+  addr("docs.example.com", "c1", "docs");
+  sqlite.exec(`UPDATE custom_domain SET active_at = '${ago(60_000)}' WHERE hostname = 'docs.example.com'`);
+  await checkPendingDomains(quietEnv);
+  ok(liveMails("docs.example.com") === 0 && !!rowOf("docs.example.com").live_emailed_at, "the cron (just live): no email, marked, so it isn't tried again");
+  // The cron read the "*" rows again in real DNS: live again as they were
+  sqlite.exec(`UPDATE domain_wildcard SET dns_ok_at = seen_at`);
+
+  console.log("\n# the live email as before");
+  const cases: [string, string, string, string][] = [
+    ["example.com", "c1", "api", "the zone itself"],
+    ["www.example.com", "c1", "web", "www of the zone"],
+    ["home.example.com", "c1", "site", "the website's address under *"],
+    ["shop.example.org", "c1", "store", "a zone without *"],
+    ["shop.example.io", "c1", "cart", "under the company's * that isn't live"],
+    ["shop.example.net", "c1", "deals", "under another company's live *"],
+  ];
+  for (const [h, c, app, why] of cases) {
+    addr(h, c, app, "production", "");
+    await maybeEmailLive(quietEnv, rowOf(h));
+    ok(liveMails(h) === 1, `${why} (${h}): live email`);
+  }
+
+  console.log('\n# one email when "*" itself goes live');
+  sqlite.exec(`DELETE FROM domain_wildcard`);
+  const before = mails().length;
+  wildcardDns = true;
+  sqlite.exec(`INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at) VALUES ('example.com', 'c1', 't', '${now()}', 'new', '${now()}', '${now()}')`);
+  const w = await checkWildcard(quietEnv, await getWildcard(DB, "example.com", "c1") as any, true);
+  ok(w.dns_ok_at && w.seen_at, "* seen: live");
+  await checkWildcard(quietEnv, (await getWildcard(DB, "example.com", "c1")) as any, true);
+  const m = mails().slice(before);
+  ok(m.length === 1 && m[0].subject === "*.example.com is live" && JSON.stringify(m[0].to).includes("founder@example.org") && m[0].text.includes("by themselves"), "one email: " + m[0]?.subject);
+  wildcardDns = false;
 }
 
 main().catch((e) => {
