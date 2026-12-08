@@ -2417,8 +2417,8 @@ await test("uploadSecretLink names: one link per name, each counted; the move ki
   assert.deepEqual(out.handoff.body, { secrets: out.links.map((l: any) => ({ env: l.name, url: l.url })) });
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["GOOD_ONE", "PATH"] })).result.content[0].text, /PATH: .*the shell uses itself/);
   assert.match((await callTool(build.access_token, "uploadSecretLink", { names: Array.from({ length: 21 }, (_, i) => `K_${i}`) })).result.content[0].text, /At most 20 names/);
-  fillSecrets(19 - Number(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n));
-  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["NEW_1", "NEW_2"] })).result.content[0].text, /would add 2: at most 20/);
+  fillSecrets(999 - Number(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM company_secret")][0] as any).n));
+  assert.match((await callTool(build.access_token, "uploadSecretLink", { names: ["NEW_1", "NEW_2"] })).result.content[0].text, /would add 2: at most 1000/);
   unfillSecrets();
   assert.equal(used(), before + 2, "no link made for refused batches");
 
