@@ -102,15 +102,41 @@ export type Auth = ReturnType<typeof createAuth>;
  *  against a cookie it sets here, so that cookie must go out with the
  *  redirect; without it the callback fails with state_mismatch. Null when no
  *  sign-in URL came back. */
-export async function googleSignInRedirect(auth: Auth, request: Request, callbackURL: string): Promise<Response | null> {
+export async function googleSignInRedirect(
+  auth: Auth,
+  request: Request,
+  callbackURL: string,
+  opts: { loginHint?: string; selectAccount?: boolean } = {}
+): Promise<Response | null> {
   const { headers, response } = await auth.api.signInSocial({
-    body: { provider: "google", callbackURL },
+    body: {
+      provider: "google",
+      callbackURL,
+      ...(opts.loginHint ? { loginHint: opts.loginHint } : {}),
+      // Google's account chooser, also when one account is signed in there
+      ...(opts.selectAccount ? { additionalParams: { prompt: "select_account" } } : {})
+    },
     headers: request.headers,
     returnHeaders: true
   });
   if (!response?.url) return null;
   const res = new Response(null, { status: 302, headers: { Location: response.url, "Cache-Control": "no-store" } });
   for (const cookie of headers.getSetCookie()) res.headers.append("Set-Cookie", cookie);
+  return res;
+}
+
+/** Sign out here, then Google's account chooser (loginHint: the address
+ *  to pick), back to `callbackURL`: for a link page opened in the wrong
+ *  account. The sign-out is the server's, so a form POST on the page (same
+ *  origin only, worker.ts isCrossSiteWrite) is all it takes: no script. */
+export async function switchGoogleAccount(auth: Auth, request: Request, callbackURL: string, loginHint?: string): Promise<Response | null> {
+  const out = await auth.api.signOut({ headers: request.headers, returnHeaders: true }).catch(() => null);
+  const res = await googleSignInRedirect(auth, request, callbackURL, { loginHint, selectAccount: true });
+  if (!res) return null;
+  // The cleared session cookies first, then the sign-in's state cookie
+  const signIn = res.headers.getSetCookie();
+  res.headers.delete("Set-Cookie");
+  for (const cookie of [...(out?.headers.getSetCookie() ?? []), ...signIn]) res.headers.append("Set-Cookie", cookie);
   return res;
 }
 

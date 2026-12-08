@@ -20,7 +20,9 @@
 // name (sendPlatformEmail: "Firmkit <noreply@openpolsia.com>" until
 // firmkit.cloud is a verified sending domain), subject "Weekly
 // update: <company name>"; the model's text is sent as written, with one
-// footer line of ours. At most UPDATES_PER_DAY per company and UTC day,
+// footer line of ours. A text that names a domain bought here in the last
+// day is refused (newDomainIn: Spamhaus ZRD would send it to Spam). At
+// most UPDATES_PER_DAY per company and UTC day,
 // within the platform cap (caps.ts weekly_update_email).
 //
 // The reminders (sendWeeklyNudges, the daily cron at 07:00 UTC), in the
@@ -57,6 +59,7 @@ import { escapeHtml } from "./types";
 import type { Env } from "./types";
 import type { ToolContext } from "../mcp/tools/context";
 import { isChatGptClient } from "../mcp/mcp-chatgpt";
+import { NEW_DOMAIN_QUIET_MS } from "../capabilities/domains/domain-setup";
 
 /** A weekly update this recent: the weekly review counts as set up. */
 export const FRESH_DAYS = 8;
@@ -134,6 +137,20 @@ export function isWeeklyUpdateMail(to: string, subject: string, founderEmail: st
   return !!f && (a === f || a.endsWith(`<${f}>`)) && /^\s*weekly update\b/i.test(String(subject || ""));
 }
 
+/** A domain of the company bought here less than NEW_DOMAIN_QUIET_MS ago
+ *  that the text names (as a link or as text: spam filters read both), with
+ *  when it may be named; else null. */
+export async function newDomainIn(db: D1Database, companyId: string, text: string, now = Date.now()): Promise<{ domain: string; after: string } | null> {
+  const { results } = await db
+    .prepare(`SELECT domain, registered_at FROM domain_registration WHERE company_id = ? AND state = 'registered' AND registered_at > ?`)
+    .bind(companyId, new Date(now - NEW_DOMAIN_QUIET_MS).toISOString())
+    .all<{ domain: string; registered_at: string }>()
+    .catch(() => ({ results: [] as { domain: string; registered_at: string }[] }));
+  const t = text.toLowerCase();
+  const hit = (results || []).find((r) => new RegExp(`(^|[^a-z0-9.-])([a-z0-9-]+\\.)*${r.domain.replace(/\./g, "\\.")}($|[^a-z0-9-])`).test(t));
+  return hit ? { domain: hit.domain, after: new Date(Date.parse(hit.registered_at) + NEW_DOMAIN_QUIET_MS).toUTCString().slice(5, 22) + " UTC" } : null;
+}
+
 async function ownerOf(db: D1Database, companyId: string) {
   return db
     .prepare(`SELECT u.id AS user_id, u.email AS email, u.name AS user_name, c.name AS company_name, c.brand AS brand FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
@@ -161,6 +178,12 @@ export function weeklyUpdateTool(ctx: ToolContext) {
       if (body.length < 20) return { error: "text: the weekly update itself (plain text)." };
       const owner = await ownerOf(ctx.db, ctx.companyId).catch(() => null);
       if (!owner?.email) return { error: "The company's owner has no email address on their account." };
+      const fresh = await newDomainIn(ctx.db, ctx.companyId, body);
+      if (fresh) {
+        return {
+          error: `The update names ${fresh.domain}, registered less than a day ago: spam filters send an email that names a domain that new to Spam. Send it without the domain's name (say "your new domain"), or after ${fresh.after}.`
+        };
+      }
       const subject = updateSubject(owner.company_name || ctx.companyName);
       // Eval companies: stored as sent, never delivered (as sendMail)
       if (ctx.mailDryRun) {

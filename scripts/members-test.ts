@@ -346,7 +346,31 @@ await test("invite page: signed out goes to Google; another account is told; ano
   const carolCookie = await sessionCookie("u3");
   const wrong = await call(ORIGIN + path, { headers: { cookie: carolCookie } });
   assert.equal(wrong.status, 403);
-  assert.match(await wrong.text(), /This invite is for b\*\*\*@example\.com/);
+  const wrongHtml = await wrong.text();
+  assert.match(wrongHtml, /This invite is for b\*\*\*@example\.com/);
+  // No dead end: a button (a form POST, the page has no script) to the invited account
+  assert.match(wrongHtml, new RegExp(`<form method="post" action="${path}">.*name="intent" value="switch">Sign in as b\\*\\*\\*@example\\.com`, "s"));
+  const sessions = () => q(`SELECT COUNT(*) AS n FROM session WHERE userId = 'u3'`)[0].n;
+  const before = sessions();
+  // A Join click (no intent) in the wrong account signs nobody out
+  const join = await call(ORIGIN + path, { method: "POST", headers: sameSite(carolCookie) });
+  assert.equal(join.status, 403);
+  assert.equal(sessions(), before);
+  const sw = await call(ORIGIN + path, { method: "POST", headers: sameSite(carolCookie), body: "intent=switch" });
+  assert.equal(sw.status, 302, "signs out and goes to Google");
+  const google = new URL(sw.headers.get("location") || "");
+  assert.equal(google.hostname, "accounts.google.com");
+  assert.equal(google.searchParams.get("prompt"), "select_account", "Google's account chooser");
+  assert.equal(google.searchParams.get("login_hint"), "bob@example.com");
+  const cookies = sw.headers.getSetCookie().join("\n");
+  assert.match(cookies, /better-auth\.session_token=;.*Max-Age=0/i, "the session cookie is cleared");
+  assert.match(cookies, /better-auth\.state=/, "the sign-in's state cookie is set");
+  assert.equal(sessions(), before - 1, "carol's session is gone");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM company_member`)[0].n, 0, "nothing joined");
+  // Another site's form can't sign anyone out
+  const carol2 = await sessionCookie("u3");
+  assert.equal((await call(ORIGIN + path, { method: "POST", headers: { cookie: carol2, "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" }, body: "intent=switch" })).status, 403);
+  assert.equal(sessions(), before);
   const bobCookie = await sessionCookie("u2");
   const cross = await call(ORIGIN + path, { method: "POST", headers: { cookie: bobCookie, "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" } });
   assert.equal(cross.status, 403);
@@ -379,8 +403,13 @@ await test("invite page: an account whose email Google didn't verify can't join"
   const cookie = await sessionCookie("u5");
   const page = await call(ORIGIN + path, { headers: { cookie } });
   assert.equal(page.status, 403);
-  assert.match(await page.text(), /Email not verified/);
-  assert.equal((await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) })).status, 403);
+  const html = await page.text();
+  assert.match(html, /Email not verified/);
+  assert.match(html, /Sign in as u\*\*\*@example\.com/);
+  assert.equal((await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) })).status, 403, "Join: refused, still signed in");
+  const post = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie), body: "intent=switch" });
+  assert.equal(post.status, 302, "the button: signed out, to Google's chooser; not joined");
+  assert.match(post.headers.get("location") || "", /accounts\.google\.com/);
   // The batch checks it too, whatever the page did
   assert.equal(await acceptInvite(DB, q(`SELECT token_hash FROM company_invite WHERE email = 'unverified@example.com'`)[0].token_hash, { id: "u5" }), false);
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE user_id = 'u5'`)[0].n, 0);
