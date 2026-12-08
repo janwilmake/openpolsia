@@ -219,6 +219,46 @@ await test("upgradeRuntime: the preview is checked on A and on B, then moves; li
   }
 });
 
+await test("upgradeRuntime after a rollback: a preview already on the current runtime is checked again from live's runtime before live moves; a turned-off app isn't moved", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  try {
+    await t.deploy(SITE, true);
+    reg.builds.rB = marked("B");
+    reg.current = "rB";
+    assert.equal((await t.c.apps.upgradeRuntime("demo")).error, undefined);
+    t.c.apps.rollback("demo", "acme");
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rB", "rA"]);
+    // The current runtime C breaks this app, and the preview is already on
+    // it (as after the upgrade and rollback above): the check catches it
+    reg.builds.rC = marked("C", true);
+    reg.current = "rC";
+    t.c.sql.exec("UPDATE app_version SET runtime = 'rC' WHERE env = 'preview'");
+    const bad = (await t.c.apps.upgradeRuntime("demo")) as any;
+    assert.match(bad.error, /On rC the preview answers differently than on rA, so demo stays as it was\. Live stays on rA\./);
+    assert.deepEqual([bad.before[0].status, bad.after[0].status], [200, 500]);
+    assert.deepEqual([t.stored("preview"), t.stored("production")], ["rC", "rA"]);
+    // With a current runtime that works: checked again (A, then D), then live moves
+    reg.builds.rD = marked("D");
+    reg.current = "rD";
+    t.c.sql.exec("UPDATE app_version SET runtime = 'rD' WHERE env = 'preview'");
+    const ok = (await t.c.apps.upgradeRuntime("demo")) as any;
+    assert.equal(ok.error, undefined, JSON.stringify(ok));
+    assert.deepEqual(ok.check, [{ path: "/", status: 200 }]);
+    assert.equal(ok.preview, undefined);
+    assert.deepEqual(ok.live, { from: "rA", to: "rD" });
+    assert.equal(t.stored("production"), "rD");
+    // Turned off: refused, as promote refuses
+    t.c.apps.rollback("demo", "acme");
+    assert.equal(t.stored("production"), "rB", "the live version before (the first upgrade's)");
+    t.c.apps.setDisabled("demo", true);
+    assert.match((await t.c.apps.upgradeRuntime("demo")).error as string, /demo was turned off by OpenPolsia, so its runtime isn't moved/);
+    assert.equal(t.stored("production"), "rB");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("upgradeRuntime: a check that answers differently on B keeps the app on A; live other than the preview moves only with force", async () => {
   const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A"), rBad: marked("Bad", true) }, insecure: {} };
   const t = await company(reg);
@@ -227,7 +267,7 @@ await test("upgradeRuntime: a check that answers differently on B keeps the app 
     t.c.sql.exec("UPDATE app_version SET runtime = NULL WHERE env = 'preview'");
     reg.current = "rBad";
     const bad = (await t.c.apps.upgradeRuntime("demo")) as any;
-    assert.match(bad.error, /On rBad the preview answers differently, so demo stays on rA/);
+    assert.match(bad.error, /On rBad the preview answers differently than on rA, so demo stays as it was/);
     assert.deepEqual([bad.before[0].status, bad.after[0].status], [200, 500]);
     assert.deepEqual([t.stored("preview"), t.stored("production")], [null, "rA"], "the preview's own value is back");
     assert.equal((await t.get("preview")).text, "v1 /");

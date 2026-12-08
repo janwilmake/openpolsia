@@ -3518,52 +3518,89 @@ export class CompanyApps {
     return out;
   }
 
+  /** upgradeRuntime's check of the preview: its paths (GET) on the runtime
+   *  `from` (a stored value), then on the current one. It is left on the
+   *  current one when every path answers the same status, else on what it
+   *  had before. */
+  private async checkPreviewRuntime(a: AppRow, prev: VersionRow, from: string | null, paths: string[]): Promise<{ ok: true; after: unknown[] } | { error: string; before: unknown[]; after: unknown[] }> {
+    const cur = this.runtimes.current;
+    const had = prev.runtime ?? null;
+    const set = (runtime: string | null) => {
+      this.sql.exec("UPDATE app_version SET runtime = ? WHERE id = ?", runtime, prev.id);
+      this.changed();
+      return this.version(prev.id)!;
+    };
+    const fromId = runtimeFor(this.runtimes, from).id;
+    const before = await this.runtimeCheck(a, "preview", had === from ? prev : set(from), paths);
+    // Synchronous from the re-read to the move: the preview it checked
+    const still = this.app(a.name);
+    if (!still || still.preview_version !== prev.id) {
+      set(had);
+      return { error: `${a.name} changed while its runtime was checked; try again.`, before, after: [] };
+    }
+    const after = await this.runtimeCheck(a, "preview", set(cur), paths);
+    const failed = after.filter((r, i) => r.status !== before[i].status || (r.error && !before[i].error));
+    if (failed.length) {
+      set(had);
+      console.warn(`apps: runtime check of ${a.name} from ${fromId} to ${cur} failed: ${JSON.stringify(failed).slice(0, 300)}`);
+      return { error: `On ${cur} the preview answers differently than on ${fromId}, so ${a.name} stays as it was.`, before, after };
+    }
+    return { ok: true, after };
+  }
+
   /** Move an app to the current runtime (admin, opadmin.sh runtime-upgrade).
    *  The preview: its paths (GET, default "/") run on its runtime and then
    *  on the current one, and it moves only when every path answers the
    *  same status (else it stays). The live version: when it is that
-   *  preview's, the tested preview goes live again (a new live version on
-   *  the current runtime: rollbackApp goes back); when live has other
-   *  files than the preview, only with force. force: no check (a security
-   *  fix). Static apps run no code: they just move. */
+   *  preview's, the checked preview goes live again (a new live version on
+   *  the current runtime: rollbackApp goes back); a preview already on the
+   *  current runtime (a rollback since) is checked again from live's
+   *  runtime first. When live has other files than the preview, only with
+   *  force. force: no check (a security fix). Static apps run no code:
+   *  they just move. A turned-off app isn't moved. */
   async upgradeRuntime(name: string, opts: { force?: boolean; paths?: string[] } = {}): Promise<Record<string, unknown>> {
     if (this.moveOut.isMoving(name)) return { error: MOVING_ERROR(name) };
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a) return { error: noApp(name) };
+    if (a.disabled_at) return { error: `${offLine(a)}, so its runtime isn't moved.` };
     const cur = this.runtimes.current;
     const paths = [...new Set((opts.paths?.length ? opts.paths : ["/"]).filter((p) => typeof p === "string" && p.startsWith("/") && p.length <= 500))].slice(0, 10);
     if (!paths.length) return { error: 'paths are paths of the app, e.g. ["/", "/api/health"].' };
     const out: Record<string, unknown> = { name, runtime: cur };
     let prev = this.version(a.preview_version);
+    // The preview was checked (or moved by force) in this call
+    let checked = false;
     if (prev && this.runtimeOf(prev).id !== cur) {
       const from = this.runtimeOf(prev).id;
-      const stored = prev.runtime ?? null;
-      const check = !opts.force && prev.kind === "worker";
-      const before = check ? await this.runtimeCheck(a, "preview", prev, paths) : [];
-      // Synchronous from the re-read to the move: the preview it tested
-      const still = this.app(name);
-      if (!still || still.preview_version !== prev.id) return { error: `${name} changed while its runtime was checked; try again.` };
-      this.sql.exec("UPDATE app_version SET runtime = ? WHERE id = ?", cur, prev.id);
-      this.changed();
-      prev = this.version(prev.id)!;
-      if (check) {
-        const after = await this.runtimeCheck(a, "preview", prev, paths);
-        const failed = after.filter((r, i) => r.status !== before[i].status || (r.error && !before[i].error));
-        if (failed.length) {
-          this.sql.exec("UPDATE app_version SET runtime = ? WHERE id = ?", stored, prev.id);
-          this.changed();
-          console.warn(`apps: runtime upgrade of ${name} to ${cur} failed its check: ${JSON.stringify(failed).slice(0, 300)}`);
-          return { error: `On ${cur} the preview answers differently, so ${name} stays on ${from}.`, before, after };
-        }
-        out.check = after;
+      if (!opts.force && prev.kind === "worker") {
+        const r = await this.checkPreviewRuntime(a, prev, prev.runtime ?? null, paths);
+        if ("error" in r) return r;
+        out.check = r.after;
+      } else {
+        this.sql.exec("UPDATE app_version SET runtime = ? WHERE id = ?", cur, prev.id);
+        this.changed();
       }
+      checked = true;
+      prev = this.version(prev.id)!;
       out.preview = { from, to: cur };
     }
     const live = this.version(this.app(name)?.production_version ?? null);
     if (live && this.runtimeOf(live).id !== cur) {
       const from = this.runtimeOf(live).id;
-      if (prev && live.source_version === prev.id) this.makeLive(name, prev);
-      else if (opts.force) this.makeLive(name, live, cur);
+      if (prev && live.source_version === prev.id) {
+        // A preview already on the current runtime (an earlier upgrade or
+        // deploy, then a rollback): checked again, from live's runtime
+        if (!checked && !opts.force && prev.kind === "worker") {
+          const r = await this.checkPreviewRuntime(a, prev, live.runtime ?? null, paths);
+          if ("error" in r) return { ...r, error: `${r.error} Live stays on ${from}.` };
+          out.check = r.after;
+          prev = this.version(prev.id)!;
+        }
+        // (re-read: the checks awaited)
+        const now = this.app(name);
+        if (!now || now.preview_version !== prev.id || now.production_version !== live.id) return { ...out, error: `${name} changed while its runtime was checked; try again.` };
+        this.makeLive(name, prev);
+      } else if (opts.force) this.makeLive(name, live, cur);
       else return { ...out, error: `Live isn't the current preview, so it wasn't checked and stays on ${from}: promoteApp puts the preview (on ${cur}) live, or force: true moves live without a check.` };
       console.log(`apps: ${name} live moved from runtime ${from} to ${cur}${opts.force ? " (forced)" : ""}`);
       out.live = { from, to: cur };

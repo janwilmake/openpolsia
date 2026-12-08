@@ -126,7 +126,9 @@ case "${1:-}" in
       [ -n "$after" ] || break
     done
     echo "$companies companies, $failed not reached"
-    echo "$kept" | jq -r --argjson t "$total" '.kept[] as $k | "  \($k)  \($t[$k] // 0) versions" + (if ($t[$k] // 0) == 0 and $k != .current and $k != .baseline then "  (can be retired)" else "" end)'
+    # A company not reached may still use a runtime: nothing is retirable then
+    echo "$kept" | jq -r --argjson t "$total" --argjson f "$failed" '.kept[] as $k | "  \($k)  \($t[$k] // 0) versions" + (if $f == 0 and ($t[$k] // 0) == 0 and $k != .current and $k != .baseline then "  (can be retired)" else "" end)'
+    [ "$failed" = 0 ] || echo "Not every company was reached: run it again before retiring a runtime."
     [ "$moved" = '{}' ] || echo "moved to the current runtime: $moved" ;;
   runtime-upgrade)
     [ $# -ge 3 ] || { echo "Usage: $0 runtime-upgrade <company> <app> [--force] [--path /x ...]" >&2; exit 1; }

@@ -321,9 +321,6 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.usageCloud(input || {});
   }
 
-  /** The apps' monthly budget, set from the admin API only (founders have no
-   *  field for it): lower than the plan's default, or above it up to $500
-   *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
   /** Admin: the app versions per runtime (runtimes/index.ts), after moving
    *  those on an insecure or retired runtime to the current one. */
   async appRuntimes(): Promise<{ runtimes: Record<string, number>; moved: Record<string, number> }> {
@@ -339,6 +336,9 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.upgradeRuntime(String(app), { force: opts?.force === true, paths: Array.isArray(opts?.paths) ? opts.paths.map(String) : undefined });
   }
 
+  /** The apps' monthly budget, set from the admin API only (founders have no
+   *  field for it): lower than the plan's default, or above it up to $500
+   *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
   async appSetBudget(value: unknown, force = false): Promise<{ usage: UsageStatus } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
