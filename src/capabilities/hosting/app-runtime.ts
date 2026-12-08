@@ -28,7 +28,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r15";
+export const RUNTIME_VERSION = "r16";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -773,7 +773,8 @@ export const OBJECT_HEADER = "x-openpolsia-object";
 export const OBJECT_TARGET_HEADER = "x-openpolsia-object-target";
 /** How the AppHost lets an object write now: "" (normally), "full" (the
  *  company's objects are over their total: only deleting data), "ro"
- *  (read-only: an object besides App "main" on the free plan). */
+ *  (read-only: an object besides App "main" on the free plan), "moving" (read-only
+ *  while the app moves to another company). */
 export const OBJECT_MODE_HEADER = "x-openpolsia-mode";
 
 /** Method names an app's object can't be called by through env.OBJECTS
@@ -1078,6 +1079,7 @@ function __writeKinds(q, exists) {
 function __guard(self, kind) {
   if (!kind || !self) return;
   if (self.budget) throw new Error("This app's monthly budget is reached: it can't save data until next month.");
+  if (self.mode === "moving") throw new Error("This app is moving to another company: its data is read-only for a few seconds. Try again in a moment.");
   if (self.mode === "ro") throw new Error("This object is read-only now: on the free plan, Durable Objects besides the app's main one can only be read.");
   if (kind === "grow" && (self.mode === "full" || __sizeOf(self.ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
 }

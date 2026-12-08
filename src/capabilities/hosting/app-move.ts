@@ -43,6 +43,8 @@ export const MOVE_LIMITS = {
   freezeMs: 10 * 60_000,
   /** From the start of the copy to the switch: no deploys, scripts or new objects */
   holdMs: 30 * 60_000,
+  /** The old copy's objects stay read-only this long after the switch */
+  afterMs: 5 * 60_000,
   /** A target app left "moving" by an interrupted move is cleared after this */
   staleMs: 60 * 60_000
 };
@@ -371,6 +373,14 @@ export class MoveOut {
   }
 
   /** Writes work again (the move stopped, or is done). */
+  /** The old copy's objects read-only for a while longer (past the edge's
+   *  cached records), from the switch on. */
+  private async refreeze(a: MoveAppRow): Promise<void> {
+    const companyId = await this.p.companyId();
+    const rows = [...this.p.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ? AND incarnation = ?", a.name, a.created_at)] as any[];
+    await Promise.all(rows.map((r) => this.p.host(a, r.env, companyId, String(r.cls), String(r.name)).freeze(a.created_at, MOVE_LIMITS.afterMs).catch(() => {})));
+  }
+
   async unfreeze(name: string, row?: MoveAppRow): Promise<void> {
     this.moving.delete(name);
     const a = row || this.p.app(name);
@@ -424,8 +434,11 @@ export class MoveOut {
     try {
       late = [...this.p.sql.exec("SELECT * FROM static_signup WHERE app = ? AND id > ? ORDER BY id", name, signupsAfter)] as Record<string, unknown>[];
     } catch {}
-    // Its objects (stopped by takeOut) write again only for a restore from the trash
-    await this.unfreeze(name, a);
+    // Its objects stay read-only: for a minute the edge may still send a
+    // visitor here (its cached record of the app), and a write then would
+    // be in the old copy only. A restore from the trash unfreezes them.
+    this.moving.delete(name);
+    await this.refreeze(a);
     let documentsTrashId: string | undefined;
     if (!("error" in plan) && plan.documents && !plan.folderShared) {
       const d = trashDocuments(this.p.sql, { folder: a.folder }, "move", { name: `${a.folder}/ (moved to ${to.name})` });

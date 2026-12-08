@@ -18,6 +18,7 @@ import type { Env } from "../platform/types";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
 import { findCompany, notFound, type McpCompany, type McpState } from "./mcp-account";
 import { applyDomainMove, planDomainMove, reverseDomainMove, type DomainMovePlan } from "../capabilities/domains/domain-manage";
+import { EDGE_LIMITS } from "../capabilities/hosting/app-edge";
 import { recordAudit, emailOf } from "../platform/audit";
 import { repoPageUrl } from "../capabilities/git/repos";
 import { brandOfHost } from "../platform/brand";
@@ -228,6 +229,10 @@ async function moveRepoKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallAnswe
 
 // ---------- App ----------
 
+/** After its domains switch, the old copy keeps answering this long: the
+ *  edge's host cache, then one record check (null: that; tests set 0) */
+export const MOVE_SWITCH: { waitMs: number | null } = { waitMs: null };
+
 async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean; answer: McpCallAnswer; what: string }> {
   const src = stepsOf(c.env, c.from.id);
   const dst = stepsOf(c.env, c.to.id);
@@ -410,6 +415,10 @@ async function moveAppKind(c: Ctx, withDomains: boolean): Promise<{ ok: boolean;
       const d = await applyDomainMove(c.env, domains, c.from, c.to);
       if (!d.ok) return abort(`its domains couldn't switch (${d.error})`);
       switched = true;
+      // The edge keeps a hostname's company for a few seconds: the old copy
+      // answers until every isolate asks again (else a visitor gets a 404)
+      const wait = MOVE_SWITCH.waitMs ?? EDGE_LIMITS.hostMs + EDGE_LIMITS.freshMs + 1_000;
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
     fin = await src("outFinish", { name, incarnation: plan.incarnation, toSlug: c.to.slug, toName: c.to.name, signupsAfter, fingerprint: plan.fingerprint });
   } catch (e) {

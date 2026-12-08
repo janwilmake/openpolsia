@@ -3095,6 +3095,8 @@ export class CompanyApps {
     const cols = Object.keys(back).filter((c) => have.has(c));
     this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (back as any)[c] ?? null));
     if (trashId) this.sql.exec("DELETE FROM trash WHERE id = ? AND kind = 'app'", trashId);
+    // Its objects were left read-only by the move: they write again
+    if (movedTo) await this.moveOut.unfreeze(row.name, row as any).catch((e) => console.error("restore: objects not unfrozen", String(e).slice(0, 200)));
     // The rest can't undo that, and a failure doesn't fail the restore
     for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
       try {

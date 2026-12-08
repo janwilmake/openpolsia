@@ -19,13 +19,24 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
-import { runMoveTool } from "../src/mcp/mcp-move";
+import { runMoveTool, MOVE_SWITCH } from "../src/mcp/mcp-move";
 import { runMoveStep } from "../src/platform/move-steps";
 import { saveSecret } from "../src/platform/secrets";
 import { CompanyTrash } from "../src/platform/trash";
 import { STATIC_SIGNUP_SQL } from "../src/capabilities/hosting/static-signups";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
+// No wait for the edge's host cache after a domain switch here
+MOVE_SWITCH.waitMs = 0;
+/** Objects of a fake company's AppHosts that are read-only for a move now */
+const frozenHosts = (c: any) =>
+  [...c.hosts.storages.values()].filter((st: any) => {
+    try {
+      return [...st.sql.exec("SELECT until FROM host_freeze WHERE id = 1")].some((r: any) => Number(r.until) > Date.now());
+    } catch {
+      return false;
+    }
+  }).length;
 let passed = 0;
 let failed = 0;
 async function test(name: string, fn: () => unknown | Promise<unknown>) {
@@ -428,6 +439,9 @@ await test("a restore from the trash of a moved app brings the old copy back tur
     const c1 = w.companies.c1;
     const out = await w.move({ name: "notes" });
     assert.equal(out.error, false, out.text);
+    // The old copy's object stays read-only after the switch (the edge may
+    // still send a visitor there for a minute)
+    assert.ok(frozenHosts(c1) >= 1, "the old copy's object is still read-only");
     const id = String(out.body.oldCopy.match(/trash id ([^,)]+)/)[1]);
     const r = (await new CompanyTrash(c1.sql, { app: c1.apps.trashHandler(() => "acme") }).restore(id)) as any;
     assert.ok(!r.error, JSON.stringify(r));
@@ -435,6 +449,7 @@ await test("a restore from the trash of a moved app brings the old copy back tur
     const row = [...c1.sql.exec("SELECT disabled_at, disabled_by FROM app WHERE name = 'notes'")][0] as any;
     assert.ok(row.disabled_at);
     assert.equal(row.disabled_by, "founder");
+    assert.equal(frozenHosts(c1), 0, "restored: its objects write again");
   } finally {
     w.cleanup();
   }
