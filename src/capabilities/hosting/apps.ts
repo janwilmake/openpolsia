@@ -214,6 +214,8 @@ import {
   RUNTIME_VERSION,
   KV_CLASS,
   KV_LIMITS,
+  QUEUE_CLASS,
+  QUEUE_LIMITS,
   WRAPPER_MODULE,
   RUNTIME_MODULE,
   OP_HEADER,
@@ -280,7 +282,7 @@ import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, han
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
-import { appConfigOf, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
+import { appConfigOf, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
 import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -1070,6 +1072,7 @@ function configEnvError(
     ...Object.keys(c.objects || {}).map((n): [string, string] => [n, "a Durable Object binding"]),
     ...(c.kv || []).map((n): [string, string] => [n, "a KV namespace"]),
     ...Object.keys(c.r2 || {}).map((n): [string, string] => [n, "an R2 bucket"]),
+    ...Object.keys(c.queues?.producers || {}).map((n): [string, string] => [n, "a queue producer"]),
     ...(c.assets?.binding ? [[c.assets.binding, "the assets binding"] as [string, string]] : [])
   ];
   for (const [n, what] of named) {
@@ -1104,14 +1107,19 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
     ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
     ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object: about 1,000 calls a second, every read current, billed as its requests, rows and storage)`),
     ...Object.entries(c.r2 || {}).map(([n, b]) => `${n}: R2 bucket ${b} on env.FILES (folder r2/${b}/; get, head, put, delete, list; only contentType is kept of httpMetadata, no customMetadata; keys follow file names: letters, digits, spaces and . _ - ( ) + , = @ ~ and /; env.FILES' limits)`),
+    ...Object.entries(c.queues?.producers || {}).map(([n, p]) => `${n}: queue ${p.queue} (send, sendBatch; contentType v8, json, text or bytes; a message up to ${QUEUE_LIMITS.messageBytes / 1000} KB, a batch ${QUEUE_LIMITS.batchMessages} messages and ${QUEUE_LIMITS.batchBytes / 1000} KB, delaySeconds up to ${QUEUE_LIMITS.maxDelaySeconds / 3600} h${p.delay ? `, ${p.delay} s by default` : ""}; kept ${QUEUE_LIMITS.retentionMs / 86_400_000} days)`),
     ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
   ];
+  const consumers = Object.entries(c.queues?.consumers || {}).map(
+    ([q, s]) =>
+      `${q}: batches of up to ${s.batchSize} (or after ${s.timeout} s) to the queue handler, one batch at a time; ${s.retries} retries${s.retryDelay ? ` ${s.retryDelay} s apart` : ""}, then ${s.dlq ? `the dead-letter queue ${s.dlq}` : "dropped"} (appLogs says so). One Durable Object per queue, billed as its requests, rows and storage; its backlog: queryAppDb className "${QUEUE_CLASS}", objectName "${q}", SELECT COUNT(*) FROM msg`
+  );
   const assets = a
     ? `${a.dir ? a.dir + "/" : "The app folder's files"}${a.dir ? " is served" : " are served"} before the code${a.first === true ? " (run_worker_first: the code goes first)" : Array.isArray(a.first) ? ` (the code first for ${a.first.join(", ")})` : ""}${a.notFound === "single-page-application" ? "; page loads of other paths get index.html" : a.notFound === "404-page" ? "; missing pages get the nearest 404.html" : ""}`
     : null;
   const redirect = c.redirect ? `Every request goes on to ${c.redirect} (301, path and query kept). Put the old domain on this app: setupDomain.` : null;
-  if (!assets && !env.length && !notes.length && !redirect) return {};
-  return { config: { ...(redirect ? { redirect } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(notes.length ? { notes } : {}) } };
+  if (!assets && !env.length && !consumers.length && !notes.length && !redirect) return {};
+  return { config: { ...(redirect ? { redirect } : {}), ...(assets ? { assets } : {}), ...(env.length ? { env } : {}), ...(consumers.length ? { queues: consumers } : {}), ...(notes.length ? { notes } : {}) } };
 }
 
 /** deployApp's note on a built app (app-build.ts): the entry, TypeScript,
@@ -2501,7 +2509,8 @@ export class CompanyApps {
     const configNotes = [...cfg.notes];
     if (kind === "static") {
       // Nothing runs: only the files count
-      if (config.vars || config.objects || config.kv || config.r2 || config.crons) configNotes.push("vars, bindings and cron triggers are left out: a static app runs no code.");
+      if (config.vars || config.objects || config.kv || config.r2 || config.crons || config.queues) configNotes.push("vars, bindings, queues and cron triggers are left out: a static app runs no code.");
+      delete config.queues;
       delete config.vars;
       delete config.objects;
       delete config.kv;
@@ -2640,6 +2649,11 @@ export class CompanyApps {
         // The static check can miss a handler (a framework's): the wrangler
         // config's crons stay, with a note (a run without one says so)
         if (!hasScheduledHandler(serverCode)) configNotes.push(`${cfg.file} has cron triggers, but no scheduled handler was found in the code: export default { fetch, async scheduled(event, env, ctx) { ... } }. Test one with runAppCron.`);
+      }
+      // A queue consumer needs a queue handler (a static look: a framework's
+      // can be missed, so a note; the queue's log says so when it runs)
+      if (config.queues?.consumers && !hasQueueHandler(serverCode)) {
+        configNotes.push(`${cfg.file} has queue consumers (${Object.keys(config.queues.consumers).join(", ")}), but no queue handler was found in the code: export default { fetch, async queue(batch, env, ctx) { ... } }. Until there is one, messages wait.`);
       }
       // The company's live crons with this app's (Cloudflare: 1,000 per
       // account): this app's own live ones are replaced on promote
@@ -3374,8 +3388,8 @@ export class CompanyApps {
         // A worker's exported classes: its Durable Object classes (App
         // first when it has one), env.OBJECTS; and the classes its
         // wrangler config binds (app-config.ts)
-        // (and KV namespaces' own class, app-runtime.ts)
-        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {}), ...(config?.kv?.length ? [KV_CLASS] : [])])].filter((c) => c !== "Main").sort() : []
+        // (and KV namespaces' and queues' own classes, app-runtime.ts)
+        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {}), ...(config?.kv?.length ? [KV_CLASS] : []), ...(config?.queues ? [QUEUE_CLASS] : [])])].filter((c) => c !== "Main").sort() : []
       };
       if (this.versionMeta.size >= 100) this.versionMeta.clear();
       this.versionMeta.set(filesId, m);
@@ -3449,7 +3463,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2 }) };
+    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2, queues: config?.queues }) };
     if (script) modules[script.path] = { js: script.source };
     const wanted = this.secretsOf(v);
     const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
@@ -5668,7 +5682,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES) and [triggers] crons (down to every minute, as on Cloudflare) work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1, queues and service bindings don't exist here (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1 and service bindings don't exist here, nor a queue shared by two apps (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +

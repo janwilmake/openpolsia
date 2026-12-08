@@ -20,16 +20,23 @@
 //   env.FILES (its files under r2/<bucket_name>/; app-runtime.ts R2_JS).
 // - [triggers] crons: the app's crons (app-crons.ts wranglerCrons), unless
 //   openpolsia.json lists "crons".
+// - queues.producers [{binding, queue, delivery_delay}] and
+//   queues.consumers [{queue, max_batch_size, max_batch_timeout,
+//   max_retries, dead_letter_queue, retry_delay}]: env.<binding> sends to
+//   the queue, a Durable Object of the app per queue (app-runtime.ts
+//   QUEUE_STORE_JS), which delivers batches to the app's own queue handler
+//   (research/queues.md). Producer and consumer are in the same app.
 //
 // The result is stored with the version (app_version.config): a version
 // deployed before this existed has none and is served as before. Other
-// bindings of the wrangler config (D1, queues, services, ...) aren't set
-// up here: deployApp names them.
+// bindings of the wrangler config (D1, services, ...) aren't set up here:
+// deployApp names them.
 
 import { parse as parseToml } from "smol-toml";
 import { parseJsonc } from "./app-build";
 import type { AssetsSetting, NotFoundHandling } from "./app-assets";
 import { wranglerCrons, type CronSpec } from "./app-crons";
+import { QUEUE_LIMITS } from "./app-runtime";
 
 export const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 
@@ -53,6 +60,29 @@ export interface AppConfig {
   r2?: Record<string, string>;
   /** The wrangler config's cron triggers (used when openpolsia.json lists none) */
   crons?: CronSpec[];
+  /** Queues: producers (env name -> queue) and consumers (queue -> settings);
+   *  one Durable Object of class QUEUE_CLASS per queue */
+  queues?: QueuesConfig;
+}
+
+/** A queue producer binding: the queue, and its delivery_delay (seconds) */
+export interface QueueProducer {
+  queue: string;
+  delay?: number;
+}
+/** A queue consumer's settings (wrangler's names: max_batch_size,
+ *  max_batch_timeout in seconds, max_retries, dead_letter_queue,
+ *  retry_delay in seconds) */
+export interface QueueConsumer {
+  batchSize: number;
+  timeout: number;
+  retries: number;
+  dlq?: string;
+  retryDelay?: number;
+}
+export interface QueuesConfig {
+  producers?: Record<string, QueueProducer>;
+  consumers?: Record<string, QueueConsumer>;
 }
 
 /** KV namespaces and R2 buckets per app */
@@ -127,8 +157,6 @@ const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
  *  and what they are, for deployApp's note. */
 const OTHER_BINDINGS: [string, string][] = [
   ["d1_databases", "D1 database"],
-  ["queues.producers", "queue"],
-  ["queues.consumers", "queue consumer"],
   ["services", "service"],
   ["analytics_engine_datasets", "Analytics Engine dataset"],
   ["hyperdrive", "Hyperdrive"],
@@ -271,6 +299,103 @@ export function parseR2(raw: unknown, file: string): { value: Record<string, str
   return { value: out };
 }
 
+/** A queue's name (also the name of its object): Cloudflare's letters,
+ *  digits and -, and _ and . as object names allow; at most 63. */
+const QUEUE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+/** The queues of a wrangler config: [[queues.producers]] {binding, queue,
+ *  delivery_delay} and [[queues.consumers]] {queue, max_batch_size,
+ *  max_batch_timeout, max_retries, dead_letter_queue, retry_delay}, with
+ *  Cloudflare's defaults and limits (QUEUE_LIMITS). max_concurrency is
+ *  taken as 1 (one delivery at a time per queue); a pull consumer
+ *  (type "http_pull") isn't set up (a note). */
+export function parseQueues(raw: unknown, file: string): { value: QueuesConfig; notes: string[] } | { error: string } {
+  const L = QUEUE_LIMITS;
+  const example = `[[queues.producers]] binding = "JOBS" queue = "jobs" and [[queues.consumers]] queue = "jobs"`;
+  if (!isPlainObject(raw)) return { error: `queues in ${file} has producers and consumers, like ${example}.` };
+  const notes: string[] = [];
+  const producers: Record<string, QueueProducer> = {};
+  const consumers: Record<string, QueueConsumer> = {};
+  const queueName = (v: unknown, what: string): string | { error: string } =>
+    typeof v === "string" && QUEUE_NAME.test(v) ? v : { error: `${what} in ${file} needs the queue's name (queue = "jobs": letters, digits and -, at most 63).` };
+  /** A whole number setting within limits, or its default */
+  const num = (v: unknown, key: string, q: string, min: number, max: number, dflt: number, whole = true): number | { error: string } => {
+    if (v === undefined || v === null) return dflt;
+    const n = Number(v);
+    if (typeof v === "boolean" || !Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) return { error: `${key} of queue ${q} in ${file} is ${whole ? "a whole number" : "a number"} from ${min} to ${max}.` };
+    return n;
+  };
+  if (raw.producers !== undefined) {
+    if (!Array.isArray(raw.producers)) return { error: `queues.producers in ${file} must be a list, like ${example}.` };
+    for (const p of raw.producers) {
+      if (!isPlainObject(p) || typeof p.binding !== "string" || !BINDING_NAME.test(p.binding)) return { error: `A queue producer in ${file} needs a binding name for env (a letter, then letters, digits and _), like ${example}.` };
+      const queue = queueName(p.queue, `The queue producer ${p.binding}`);
+      if (typeof queue !== "string") return queue;
+      const delay = num(p.delivery_delay, "delivery_delay", queue, 0, L.maxDelaySeconds, 0);
+      if (typeof delay !== "number") return delay;
+      if (producers[p.binding]) return { error: `${file} has two queue producers named ${p.binding}: rename one.` };
+      producers[p.binding] = delay ? { queue, delay } : { queue };
+    }
+  }
+  if (raw.consumers !== undefined) {
+    if (!Array.isArray(raw.consumers)) return { error: `queues.consumers in ${file} must be a list, like ${example}.` };
+    for (const c of raw.consumers) {
+      if (!isPlainObject(c)) return { error: `queues.consumers in ${file} must be a list, like ${example}.` };
+      const queue = queueName(c.queue, "A queue consumer");
+      if (typeof queue !== "string") return queue;
+      if (c.type === "http_pull") {
+        notes.push(`${file}: the pull consumer of queue ${queue} (type = "http_pull") isn't set up: here a queue delivers to the app's own queue handler.`);
+        continue;
+      }
+      if (consumers[queue]) return { error: `${file} consumes queue ${queue} twice: keep one [[queues.consumers]] for it.` };
+      const batchSize = num(c.max_batch_size, "max_batch_size", queue, 1, L.maxBatchSize, L.defaultBatchSize);
+      if (typeof batchSize !== "number") return batchSize;
+      const timeout = num(c.max_batch_timeout, "max_batch_timeout", queue, 0, L.maxBatchTimeout, L.defaultBatchTimeout, false);
+      if (typeof timeout !== "number") return timeout;
+      const retries = num(c.max_retries, "max_retries", queue, 0, L.maxRetries, L.defaultRetries);
+      if (typeof retries !== "number") return retries;
+      const retryDelay = num(c.retry_delay, "retry_delay", queue, 0, L.maxDelaySeconds, 0);
+      if (typeof retryDelay !== "number") return retryDelay;
+      const out: QueueConsumer = { batchSize, timeout, retries };
+      if (retryDelay) out.retryDelay = retryDelay;
+      if (c.dead_letter_queue !== undefined && c.dead_letter_queue !== null && c.dead_letter_queue !== "") {
+        const dlq = queueName(c.dead_letter_queue, `dead_letter_queue of queue ${queue}`);
+        if (typeof dlq !== "string") return dlq;
+        if (dlq === queue) return { error: `Queue ${queue} in ${file} is its own dead_letter_queue: name another queue.` };
+        out.dlq = dlq;
+      }
+      consumers[queue] = out;
+    }
+  }
+  // Dead-letter queues must end: a ring (a → b → a) would pass messages
+  // round for ever, each delivery billed
+  for (const start of Object.keys(consumers)) {
+    const path = [start];
+    for (let q = consumers[start].dlq; q; q = consumers[q]?.dlq) {
+      if (path.includes(q)) return { error: `The dead-letter queues in ${file} go round in a circle (${[...path.slice(path.indexOf(q)), q].join(" → ")}): the last queue of a chain needs no dead_letter_queue.` };
+      path.push(q);
+    }
+  }
+  const all = new Set([...Object.values(producers).map((p) => p.queue), ...Object.keys(consumers), ...Object.values(consumers).flatMap((c) => (c.dlq ? [c.dlq] : []))]);
+  if (all.size > L.perApp) return { error: `${file} uses ${all.size} queues; at most ${L.perApp} per app.` };
+  const sent = new Set([...Object.values(producers).map((p) => p.queue), ...Object.values(consumers).flatMap((c) => (c.dlq ? [c.dlq] : []))]);
+  const noConsumer = [...new Set(Object.values(producers).map((p) => p.queue))].filter((q) => !consumers[q]);
+  if (noConsumer.length) notes.push(`${file}: no consumer here for queue ${noConsumer.join(", ")}: messages sent to it wait (at most 4 days) until this app consumes it ([[queues.consumers]] and a queue handler). Another app can't consume this app's queues yet.`);
+  const noProducer = Object.keys(consumers).filter((q) => !sent.has(q));
+  if (noProducer.length) notes.push(`${file}: nothing in this app sends to queue ${noProducer.join(", ")}. Another app can't send to this app's queues yet: put the producer in this app.`);
+  const value: QueuesConfig = {};
+  if (Object.keys(producers).length) value.producers = producers;
+  if (Object.keys(consumers).length) value.consumers = consumers;
+  return { value, notes };
+}
+
+/** Whether the code has a queue handler (export default { queue }, a
+ *  method queue, queue: fn): a static look, like hasScheduledHandler
+ *  (app-crons.ts), that skips a property read (batch.queue). */
+export function hasQueueHandler(files: { path: string; content: string }[]): boolean {
+  return files.some((f) => /\.m?[jt]sx?$/i.test(f.path) && /(?<![.\w$])queue\s*(\(|:|=[^=>]|,|\})/.test(f.content));
+}
+
 /** A dotted key of an object ("queues.producers"). */
 function at(o: Record<string, any>, key: string): unknown {
   return key.split(".").reduce<any>((v, k) => (v && typeof v === "object" ? v[k] : undefined), o);
@@ -321,13 +446,19 @@ export function appConfigOf(
       if ("error" in r) return r;
       if (Object.keys(r.value).length) config.r2 = r.value;
     }
+    if (d.queues !== undefined) {
+      const q = parseQueues(d.queues, w.file);
+      if ("error" in q) return q;
+      if (q.value.producers || q.value.consumers) config.queues = q.value;
+      notes.push(...q.notes);
+    }
     const other: string[] = [];
     for (const [key, what] of OTHER_BINDINGS) {
       const list = at(d, key);
       for (const b of Array.isArray(list) ? list : []) other.push(`${what} ${String(b?.binding || b?.name || b?.queue || "?")}`);
     }
     for (const key of ["ai", "browser"]) if (isPlainObject(d[key]) && d[key].binding) other.push(`${key} ${String(d[key].binding)} (use "${key}": true in openpolsia.json: env.${key.toUpperCase()})`);
-    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. A Durable Object (class App or env.OBJECTS, SQLite) takes the place of D1; queues and service bindings don't exist here yet.`);
+    if (other.length) notes.push(`${w.file}: not set up here, so not in env: ${other.join(", ")}. A Durable Object (class App or env.OBJECTS, SQLite) takes the place of D1; service bindings don't exist here yet.`);
     if (at(d, "triggers.crons") !== undefined) {
       const c = wranglerCrons(at(d, "triggers.crons"), w.file);
       if (c.crons.length) config.crons = c.crons;

@@ -70,6 +70,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
+- [ ] Queues ([queues.md](research/queues.md)), once deployed: a live smoke test on a moved worker that uses them (send, a batch by size and by timeout, a retry, the dead-letter queue, appLogs, appUsage), then move the ~12 workers with queues; one that consumes another worker's queue waits for service bindings.
 
 ## Waiting for others
 
@@ -93,7 +94,7 @@ Goals: 10 WAF two weeks running by 31 Dec 2026; 10 paying companies and a first 
 - Jan, when there's time: **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
 - Jan, when there's time: **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
 - Ads at scale: a client account per company, credit lines, Meta 2-tier, Microsoft Aggregator, Paved ([ads.md](research/ads.md)).
-- App platform, in order: Vectorize, Queues ([queues.md](research/queues.md)) and Workflows, page content and scraping, apps calling each other (service bindings, also in queues.md; the customer list imports sign-ups with `runAppScript` until then), Cache, Turnstile per app (the survey, waitlist and support recipes use a hidden field and limits until then), contact-form messages as customer email in the company inbox (so `draftReply` and the email routine work for them), Analytics Engine, Email Routing per app, TCP and Hyperdrive, Containers, EU data residency, document processing.
+- App platform, in order: Vectorize, Workflows, page content and scraping, apps calling each other (service bindings in [queues.md](research/queues.md), also a queue shared by two apps; the customer list imports sign-ups with `runAppScript` until then), Cache, Turnstile per app (the survey, waitlist and support recipes use a hidden field and limits until then), contact-form messages as customer email in the company inbox (so `draftReply` and the email routine work for them), Analytics Engine, Email Routing per app, TCP and Hyperdrive, Containers, EU data residency, document processing.
 - Developer workflow: Git as source of truth, a preview per branch, checks in `openpolsia.json`, PRs as cards, merge = live, issues, GitHub sync.
 - Multiplayer 4+: team chat, guests, agent identities, email per person and shared inboxes, calendars, team meetings, push and a phone app, shared channels with customers, privacy kit, Slack app, Google/Microsoft calendar sign-in, IMAP, SSO; a price per seat ([multiplayer-and-team.md](research/multiplayer-and-team.md)).
 - Business-type gaps: templates (tickets, classes, stays, donations, courses), email sequences and list import, rank tracking and Search Console, in-person payments, marketplace payouts, SMS and WhatsApp reminders ([business-types.md](research/business-types.md)).
