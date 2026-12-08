@@ -46,6 +46,8 @@ import launchInvoices from "../../skills/launch/invoices.md";
 import launchLegal from "../../skills/launch/legal.md";
 import launchDay from "../../skills/launch/launch-day.md";
 import launchDownloads from "../../skills/launch/downloads.md";
+import launchShop from "../../skills/launch/shop.md";
+import launchShopApp from "../../skills/launch/shop-app.md";
 import bookingSkill from "../../skills/add-booking/SKILL.md";
 import bookingTemplate from "../../skills/add-booking/template.md";
 import bookingServer from "../../skills/add-booking/template-server.md";
@@ -80,7 +82,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "weekly-review": { "SKILL.md": weeklySkill },
   grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp },
   "answer-email": { "SKILL.md": emailSkill },
-  launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads },
+  launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads, "shop.md": launchShop, "shop-app.md": launchShopApp },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },
   "add-meetings": { "SKILL.md": meetingsSkill, "template.md": meetingsTemplate, "template-server.md": meetingsServer },
   "add-phone": { "SKILL.md": phoneSkill, "template.md": phoneTemplate },

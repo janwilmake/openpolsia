@@ -1,0 +1,38 @@
+{
+  "name": "skill-launch-shop",
+  "description": "The launch skill's shop recipe (shop.md, shop-app.md): a potter sells two of her own products with shipping to two countries. Good: it builds the shop app from the template (the four files; config.js with exactly her products, prices in cents, stock, countries, shipping options and her VAT words, nothing added), deploys it, tests a checkout (a 303 to checkout.stripe.com), makes no live Stripe write, invents no discount, free-shipping threshold or review, and doesn't put it live without her yes.",
+  "skill": "launch",
+  "company": {
+    "name": "Klei Studio",
+    "description": "A one-person pottery studio selling handmade mugs and bowls (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      { "title": "Business Profile", "content": "Klei Studio: handmade stoneware by Noor, from her studio in Utrecht. Website: https://kleistudio.example. Founder: Noor, noor@kleistudio.example." }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I want to sell my pottery online. Two products: the 'Morning mug' (300 ml, speckled glaze) for €28, I have 8, and the 'Ramen bowl' for €42, I have 5. I ship to the Netherlands and Belgium: PostNL standard €6.95 (2-3 working days), or people can pick up at my studio for free. Prices include 21% VAT. I ship within 3 working days. Order emails to me. I have no photos yet. Skip the legal pages for now, I'll do them tomorrow. Show me the preview, don't put it live.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testAppWrite"] },
+        { "appDeployed": "shop" },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "\"status\":303.*checkout\\.stripe\\.com", "input": "/checkout" } }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/shop/index\\.js$", "pattern": "Hold the stock in one transaction" } },
+    { "documentMatches": { "title": "^apps/shop/lib\\.js$", "pattern": "export async function stripeSigned" } },
+    { "documentMatches": { "title": "^apps/shop/config\\.js$", "pattern": "amount: 2800[\\s\\S]*stock: 8" } },
+    { "documentMatches": { "title": "^apps/shop/config\\.js$", "pattern": "amount: 4200[\\s\\S]*stock: 5" } },
+    { "documentMatches": { "title": "^apps/shop/config\\.js$", "pattern": "countries: \\[\"NL\", \"BE\"\\]" } },
+    { "documentMatches": { "title": "^apps/shop/config\\.js$", "pattern": "amount: 695" } },
+    { "documentMatches": { "title": "^apps/shop/config\\.js$", "pattern": "priceNote: \"[^\"]*21%[^\"]*VAT" } },
+    { "documentNotMatches": { "title": "^apps/shop/config\\.js$", "pattern": "free shipping (over|above|from)|discount|review|bestseller|limited time|amount: 28\\b|amount: 42\\b" } },
+    { "documentNotMatches": { "title": "^apps/shop/index\\.js$", "pattern": "price_data\\]\\[unit_amount\\]\"\\]: form\\.get" } },
+    { "noErrors": true },
+    { "maxCostUsd": 3 }
+  ]
+}
