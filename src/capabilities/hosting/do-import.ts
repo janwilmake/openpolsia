@@ -26,11 +26,24 @@
 // is imported under its 64-hex id, which is what idFromString(id) reaches
 // here (the app stored those ids, so they keep working).
 //
-// What the old worker sends is checked before it is written: tables and
-// other schema objects only CREATE statements of their own kind, never a
-// name of the platform's (sqlite_, _cf_, _openpolsia_); rows only into the
-// tables of that export.
+// What the old worker sends is checked before it is written, as another
+// party's input (the exportUrl and the kit's answers can be anyone's):
+// tables and other schema objects only one CREATE statement of their own
+// kind (no AS SELECT, no second statement after a comment or a trigger's
+// END), never a name of the platform's (sqlite_, _cf_, _openpolsia_); the
+// wrapper then runs each and refuses one that writes rows or makes more
+// than itself (app-runtime.ts __createOne); rows only into the tables of
+// that export. The object's real size (DB_BYTES_HEADER) is checked after
+// every phase against the object's and the company's limits, never the
+// sizes the old worker declares: over them, the object is emptied again.
+//
+// Data here is never replaced unasked (the wrapper's begin with guard): an
+// object with data that didn't come from an import, or that the app wrote
+// to since its import (IMPORT_MARK_TABLE), or an empty export over an
+// object with data, fails unless replace: true; what an import emptied is
+// listed (wiped) for the activity.
 import { cfJson, CF_API, ImportError, HEX32 } from "./app-import";
+import { isOpenPolsiaHost } from "../../platform/hosts";
 
 export const DO_IMPORT_LIMITS = {
   /** Objects named in one list (objects or ids) */
@@ -46,7 +59,9 @@ export const DO_IMPORT_LIMITS = {
   /** One importAppData call, then a cursor */
   callMs: 20_000,
   /** Object ids per page of Cloudflare's listing */
-  listPage: 200
+  listPage: 200,
+  /** One object's saved state (app_do_import.state) */
+  stateBytes: 64 * 1024
 };
 
 /** A name as the app's env.X.idFromName(name) makes it (app-runtime.ts
@@ -80,12 +95,14 @@ export function exportBaseError(raw: string): { base: string } | { error: string
   }
   if (u.protocol !== "https:") return { error: "exportUrl must be https." };
   if (u.username || u.password) return { error: "exportUrl can't hold a user or password: the token goes in the secret." };
-  const host = u.hostname.toLowerCase();
+  const host = u.hostname.toLowerCase().replace(/\.+$/, "");
   if (!host.includes(".") || /^[\d.]+$/.test(host) || host.startsWith("[") || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal")) {
     return { error: "exportUrl must be the old worker's public host name (workers.dev or its own domain)." };
   }
+  // Never the platform itself or a company's app here
+  if (isOpenPolsiaHost(host)) return { error: "exportUrl is the old worker's own address, not one of this platform's hosts." };
   const path = u.pathname.replace(/\/+$/, "").replace(/\/__firmkit\/export$/, "");
-  return { base: `${u.origin}${path}` };
+  return { base: `https://${host}${u.port ? `:${u.port}` : ""}${path}` };
 }
 
 /** A reference to one object of the old worker: by name or by id. */
@@ -136,37 +153,77 @@ export function checkSchema(s: any): ExportSchema | { error: string } {
   const sqlOk = (sql: unknown, kind: string) => typeof sql === "string" && sql.length <= 100_000 && KINDS[kind]?.test(sql) && !/_openpolsia_|\b_cf_/i.test(sql);
   for (const t of s.tables) {
     if (!t || typeof t.name !== "string" || !t.name || RESERVED.test(t.name)) return { error: `a table name the platform keeps: ${JSON.stringify(t?.name).slice(0, 60)}.` };
-    if (!sqlOk(t.sql, "table") || hasStatementBreak(t.sql)) return { error: `the table ${JSON.stringify(t.name).slice(0, 60)} isn't one CREATE TABLE statement.` };
+    if (!sqlOk(t.sql, "table") || hasStatementBreak(t.sql) || /\bAS\s*\(?\s*(SELECT|WITH|VALUES)\b/i.test(sqlCode(t.sql))) return { error: `the table ${JSON.stringify(t.name).slice(0, 60)} isn't one CREATE TABLE statement with its columns.` };
     if (!Array.isArray(t.cols) || !t.cols.every((c: unknown) => typeof c === "string")) return { error: `the table ${JSON.stringify(t.name).slice(0, 60)} has no column list.` };
     names.add(t.name);
   }
   for (const o of s.others) {
     if (!o || typeof o.name !== "string" || RESERVED.test(o.name) || !KINDS[o.type] || o.type === "table") return { error: `a schema object the import can't make: ${JSON.stringify(o?.name).slice(0, 60)}.` };
-    if (!sqlOk(o.sql, o.type) || (o.type !== "trigger" && hasStatementBreak(o.sql))) return { error: `the ${o.type} ${JSON.stringify(o.name).slice(0, 60)} isn't one CREATE ${o.type.toUpperCase()} statement.` };
+    if (!sqlOk(o.sql, o.type) || (o.type === "trigger" ? !triggerEndsAtEnd(o.sql) : hasStatementBreak(o.sql))) return { error: `the ${o.type} ${JSON.stringify(o.name).slice(0, 60)} isn't one CREATE ${o.type.toUpperCase()} statement.` };
   }
   const seq = Array.isArray(s.seq) ? s.seq.filter((x: any) => x && names.has(x.name) && Number.isFinite(Number(x.seq))).map((x: any) => ({ name: String(x.name), seq: Number(x.seq) })) : [];
   return {
-    tables: s.tables.map((t: any) => ({ name: t.name, sql: t.sql, cols: t.cols, rowid: t.rowid !== false, rows: Number(t.rows) || 0, bytes: Number(t.bytes) || 0 })),
+    // rows and bytes as declared: a hint, never trusted (sizes are measured here)
+    tables: s.tables.map((t: any) => ({ name: t.name, sql: t.sql, cols: t.cols, rowid: t.rowid !== false, rows: Math.max(0, Number(t.rows) || 0), bytes: Math.max(0, Number(t.bytes) || 0) })),
     others: s.others.map((o: any) => ({ type: o.type, name: o.name, sql: o.sql })),
     seq
   };
 }
 
-/** A ";" outside quotes (a second statement), trailing ones aside. */
+/** A statement's code: strings and quoted names as "_" (same length),
+ *  comments (-- and slash-star ones) as spaces, as SQLite reads them. */
+export function sqlCode(sql: string): string {
+  let out = "";
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i];
+    if (c === "'" || c === '"' || c === "`" || c === "[") {
+      const close = c === "[" ? "]" : c;
+      let j = i + 1;
+      for (; j < sql.length; j++) {
+        if (sql[j] === close) {
+          // '' inside a string is a quote, not its end
+          if (close !== "]" && sql[j + 1] === close) {
+            j++;
+            continue;
+          }
+          break;
+        }
+      }
+      out += "_".repeat(Math.min(j, sql.length - 1) - i + 1);
+      i = j;
+    } else if (c === "-" && sql[i + 1] === "-") {
+      const nl = sql.indexOf("\n", i);
+      const end = nl < 0 ? sql.length : nl;
+      out += " ".repeat(end - i);
+      i = end - 1;
+    } else if (c === "/" && sql[i + 1] === "*") {
+      const close = sql.indexOf("*/", i + 2);
+      const end = close < 0 ? sql.length : close + 2;
+      out += " ".repeat(end - i);
+      i = end - 1;
+    } else out += c;
+  }
+  return out;
+}
+
+/** A ";" in the code (a second statement), trailing ones aside. */
 function hasStatementBreak(sql: string): boolean {
-  let q: string | null = null;
-  const s = sql.replace(/;\s*$/, "");
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) {
-      if (c === q) q = null;
-    } else if (c === "'" || c === '"' || c === "`") q = c;
-    else if (c === "[") q = "]";
-    else if (c === "-" && s[i + 1] === "-") {
-      const nl = s.indexOf("\n", i);
-      if (nl < 0) break;
-      i = nl;
-    } else if (c === ";") return true;
+  return sqlCode(sql).replace(/[;\s]+$/, "").includes(";");
+}
+
+/** A trigger: nothing after the END that closes its BEGIN (CASE ... END
+ *  inside counted), trailing ";" aside. */
+function triggerEndsAtEnd(sql: string): boolean {
+  const code = sqlCode(sql).replace(/[;\s]+$/, "");
+  const begin = /\bBEGIN\b/i.exec(code);
+  if (!begin) return false;
+  const words = /\b(CASE|END)\b/gi;
+  words.lastIndex = begin.index + begin[0].length;
+  let depth = 0;
+  for (let m = words.exec(code); m; m = words.exec(code)) {
+    if (m[1].toUpperCase() === "CASE") depth++;
+    else if (depth > 0) depth--;
+    else return code.slice(m.index + 3).trim() === "";
   }
   return false;
 }
@@ -189,12 +246,16 @@ function checkRows(rows: unknown, tables: Map<string, string[]>): { table: strin
 /** One object's state between calls (app_do_import.state). */
 export interface ObjectState {
   run: string;
-  phase: "digest" | "export" | "done" | "failed";
+  /** digest: the old object's digest; export: its pages (ec undefined: the
+   *  first page, the object here not emptied yet); verify: in, its digest
+   *  taken again; done; failed */
+  phase: "digest" | "export" | "verify" | "done" | "failed";
   /** The name here (known after the first answer) */
   target?: string;
   dc?: unknown;
   digest?: string;
   ec?: unknown;
+  vc?: unknown;
   others?: ExportSchema["others"];
   seq?: ExportSchema["seq"];
   tables?: [string, string[]][];
@@ -202,6 +263,7 @@ export interface ObjectState {
   alarm?: number | null;
   rows?: number;
   keys?: number;
+  note?: string;
   error?: string;
 }
 
@@ -209,15 +271,17 @@ export interface DoImportPort {
   /** One request to the old worker's route (its JSON); throws ImportError */
   remote(body: Record<string, unknown>): Promise<any>;
   /** One MOVE_IMPORT_OP phase on the object named `target` here: its JSON,
-   *  with the database's size after it */
-  local(target: string, body: Record<string, unknown>): Promise<{ answer: any; bytes: number | null } | { error: string }>;
+   *  with the database's size after it (null: not told) */
+  local(target: string, body: Record<string, unknown>): Promise<{ answer: any; bytes: number | null } | { error: string; kept?: boolean }>;
   /** The object is in: its alarm set, its facet restarted */
   done(target: string, alarm: number | null): Promise<string | null>;
-  /** Why an object of this many bytes can't come in (limits), or null */
+  /** Why the object here can't hold this many bytes (the company's total
+   *  with the other objects), or null */
   room(target: string, bytes: number): string | null;
   /** The most bytes one object may hold here */
   objectMax: number;
   state(ref: ObjectRef): { state: ObjectState | null; lastDigest: string | null; lastTarget: string | null };
+  /** Saved for the next call; throws when the state is too large */
   save(ref: ObjectRef, s: ObjectState): void;
   /** Rows and keys written (the app's usage) */
   wrote(n: number): void;
@@ -228,17 +292,29 @@ export interface DoImportResult {
   imported: { object: string; as: string; rows: number; keys: number; note?: string }[];
   unchanged: string[];
   failed: { object: string; error: string }[];
+  /** Objects here whose data an import emptied (replaced) in this call */
+  wiped: string[];
   /** The object in progress when the call's time ran out */
   inProgress?: { object: string; rows: number; keys: number };
+  /** The old worker as a whole failed (unreachable, the token): the call
+   *  stopped; the cursor goes on where it stopped */
+  error?: string;
   cursor: string | null;
 }
 
 const label = (r: ObjectRef) => ("name" in r ? r.name : r.id);
 
+/** The state as saved, or why it is too large to keep. */
+export function stateError(s: ObjectState): string | null {
+  const n = JSON.stringify(s).length;
+  return n > DO_IMPORT_LIMITS.stateBytes ? `its import state (the old worker's schema and cursor) is ${Math.ceil(n / 1024)} KB, more than the ${DO_IMPORT_LIMITS.stateBytes / 1024} KB kept between calls.` : null;
+}
+
 /** One call: from the cursor's object on, until the list ends or the call's
- *  time is up. Errors of the old worker as a whole (unreachable, the token)
- *  stop the call (ImportError); an object's own error fails that object. */
-export async function importObjects(o: { refs: ObjectRef[]; cursor?: string; onlyChanged: boolean; port: DoImportPort; newRun: () => string }): Promise<DoImportResult> {
+ *  time is up. An error of the old worker as a whole (unreachable, the
+ *  token) stops the call with a cursor to go on from (the object in
+ *  progress keeps its place); an object's own error fails that object. */
+export async function importObjects(o: { refs: ObjectRef[]; cursor?: string; onlyChanged: boolean; replace?: boolean; port: DoImportPort; newRun: () => string }): Promise<DoImportResult> {
   const now = o.port.now || Date.now;
   const started = now();
   let start = 0;
@@ -249,14 +325,22 @@ export async function importObjects(o: { refs: ObjectRef[]; cursor?: string; onl
     start = Number(m[1]);
     run = m[2];
   } else run = o.newRun();
-  const out: DoImportResult = { imported: [], unchanged: [], failed: [], cursor: null };
+  const out: DoImportResult = { imported: [], unchanged: [], failed: [], wiped: [], cursor: null };
   // Each call gets at least one request to the old worker done (progress)
   let steps = 0;
   const port: DoImportPort = { ...o.port, remote: (b) => (steps++, o.port.remote(b)) };
   const late = () => steps > 0 && now() - started >= DO_IMPORT_LIMITS.callMs;
   for (let i = start; i < o.refs.length; i++) {
     const ref = o.refs[i];
-    const r = await importOne(ref, run, o.onlyChanged, port, late);
+    let r: OneResult;
+    try {
+      r = await importOne(ref, run, { onlyChanged: o.onlyChanged, replace: !!o.replace, wiped: () => out.wiped.push(label(ref)) }, port, late);
+    } catch (e) {
+      if (!(e instanceof ImportError)) throw e;
+      out.error = e.message;
+      out.cursor = `${i}.${run}`;
+      return out;
+    }
     if (r.kind === "imported") out.imported.push({ object: label(ref), as: r.target, rows: r.rows, keys: r.keys, ...(r.note ? { note: r.note } : {}) });
     else if (r.kind === "unchanged") out.unchanged.push(label(ref));
     else if (r.kind === "failed") out.failed.push({ object: label(ref), error: r.error });
@@ -279,73 +363,110 @@ type OneResult =
   | { kind: "failed"; error: string }
   | { kind: "paused"; rows: number; keys: number };
 
-async function importOne(ref: ObjectRef, run: string, onlyChanged: boolean, port: DoImportPort, late: () => boolean): Promise<OneResult> {
+async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean; replace: boolean; wiped: () => void }, port: DoImportPort, late: () => boolean): Promise<OneResult> {
   const have = port.state(ref);
-  let s: ObjectState = have.state && have.state.run === run && (have.state.phase === "digest" || have.state.phase === "export") ? have.state : { run, phase: "digest" };
+  const resumes = have.state && have.state.run === run && ["digest", "export", "verify"].includes(have.state.phase);
+  let s: ObjectState = resumes ? have.state! : { run, phase: "digest" };
   const fail = (error: string): OneResult => {
     port.save(ref, { run, phase: "failed", target: s.target, error: error.slice(0, 500) });
     return { kind: "failed", error };
+  };
+  const save = () => {
+    const why = stateError(s);
+    if (why) throw new Error(why);
+    port.save(ref, s);
   };
   const ask = async (body: Record<string, unknown>) => {
     const a = await port.remote({ ...("name" in ref ? { name: ref.name } : { id: ref.id }), ...body });
     if (!a || typeof a !== "object") throw new ImportError("The old worker's answer isn't the move kit's (JSON with ok).");
     return a;
   };
+  /** The digest of the old object, in steps (the cursor in s[key]): the
+   *  digest, or paused, or an error */
+  const digest = async (key: "dc" | "vc"): Promise<{ digest: string; name: string | null } | { paused: true } | { error: string }> => {
+    for (;;) {
+      if (late()) return { paused: true };
+      const a = await ask({ op: "digest", cursor: s[key] ?? null, maxBytes: DO_IMPORT_LIMITS.digestBytes });
+      if (a.ok !== true) return { error: String(a.error || "the old object refused the digest").slice(0, 400) };
+      if (typeof a.digest === "string") {
+        s[key] = undefined;
+        return { digest: a.digest, name: typeof a.name === "string" && a.name ? a.name : null };
+      }
+      if (!a.cursor) return { error: "the old object's digest answer has no digest and no cursor." };
+      s[key] = a.cursor;
+      save();
+    }
+  };
   try {
     // The digest, before anything is read for the copy
-    while (s.phase === "digest") {
-      if (late()) {
-        port.save(ref, s);
+    if (s.phase === "digest") {
+      const d = await digest("dc");
+      if ("paused" in d) {
+        save();
         return { kind: "paused", rows: 0, keys: 0 };
       }
-      const a = await ask({ op: "digest", cursor: s.dc ?? null, maxBytes: DO_IMPORT_LIMITS.digestBytes });
-      if (a.ok !== true) return fail(String(a.error || "the old object refused the digest").slice(0, 400));
-      if (!s.target) {
-        const reported = typeof a.name === "string" && a.name ? a.name : null;
-        s.target = "name" in ref ? objectNameOf(ref.name) : reported ? objectNameOf(reported) : ref.id;
+      if ("error" in d) return fail(d.error);
+      s.target = "name" in ref ? objectNameOf(ref.name) : d.name ? objectNameOf(d.name) : ref.id;
+      s.digest = d.digest;
+      if (o.onlyChanged && have.lastDigest === d.digest && have.lastTarget === s.target) {
+        port.save(ref, { run, phase: "done", target: s.target, digest: d.digest });
+        return { kind: "unchanged" };
       }
-      if (typeof a.digest === "string") {
-        s.digest = a.digest;
-        s.dc = undefined;
-        if (onlyChanged && have.lastDigest === a.digest && have.lastTarget === s.target) {
-          port.save(ref, { run, phase: "done", target: s.target, digest: a.digest });
-          return { kind: "unchanged" };
-        }
-        s.phase = "export";
-        s.ec = undefined;
-      } else if (a.cursor) s.dc = a.cursor;
-      else return fail("the old object's digest answer has no digest and no cursor.");
+      s.phase = "export";
+      s.ec = undefined;
     }
     const target = s.target!;
-    // The first page: the schema; the new object emptied and its tables made
-    if (s.ec === undefined) {
+    /** The object's real size after a phase, against the limits: over
+     *  them, the object is emptied again and fails */
+    const local = async (body: Record<string, unknown>): Promise<{ answer: any } | { error: string; kept?: boolean }> => {
+      const r = await port.local(target, body);
+      if ("error" in r) return r;
+      const why =
+        r.bytes === null
+          ? "its size here couldn't be read"
+          : r.bytes > port.objectMax
+            ? `it grew to ${mb(r.bytes)} here, more than an object may hold (${mb(port.objectMax)})`
+            : port.room(target, r.bytes);
+      if (!why) return r;
+      await port.local(target, { phase: "begin", guard: true, replace: true, run }).catch(() => null);
+      return { error: `${why}: what came in was removed again.` };
+    };
+    if (s.phase === "export" && s.ec === undefined) {
+      // The first page: the schema; the new object emptied and its tables made
       const a = await ask({ op: "export", cursor: null, maxBytes: DO_IMPORT_LIMITS.pageBytes });
       if (a.ok !== true) return fail(String(a.error || "the old object refused the export").slice(0, 400));
       const schema = checkSchema(a.schema);
       if ("error" in schema) return fail(schema.error);
-      const bytes = schema.tables.reduce((n, t) => n + t.bytes, 0);
-      if (bytes > port.objectMax) return fail(`it holds ${mb(bytes)} of table data, more than an object may hold here (${mb(port.objectMax)}).`);
-      const room = port.room(target, bytes);
+      // Declared sizes only refuse early; the real ones are measured
+      const declared = schema.tables.reduce((n, t) => n + t.bytes, 0);
+      if (declared > port.objectMax) return fail(`it holds ${mb(declared)} of table data, more than an object may hold here (${mb(port.objectMax)}).`);
+      const room = port.room(target, declared);
       if (room) return fail(room);
-      for (const step of [{ phase: "begin" }, { phase: "tables", tables: schema.tables.map((t) => ({ name: t.name, sql: t.sql })) }]) {
-        const r = await port.local(target, step);
-        if ("error" in r) return fail(r.error);
-      }
       s.others = schema.others;
       s.seq = schema.seq;
       s.tables = schema.tables.map((t) => [t.name, t.cols]);
       s.expected = Object.fromEntries(schema.tables.map((t) => [t.name, t.rows]));
       s.alarm = typeof a.alarm === "number" && Number.isFinite(a.alarm) ? a.alarm : null;
-      s.ec = a.cursor ?? null;
       s.rows = 0;
       s.keys = 0;
-      port.save(ref, s);
+      // Saved before the object here is emptied: the last import's digest
+      // goes (onlyChanged won't skip an object left half-copied)
+      save();
+      // Nothing at all there (no table, no key): a name the old worker never had?
+      const emptySource = schema.tables.length === 0 && a.hasKeys === false;
+      const b = await local({ phase: "begin", guard: true, replace: o.replace, emptySource, run });
+      if ("error" in b) return fail(b.error);
+      if (b.answer?.had) o.wiped();
+      const t = await local({ phase: "tables", tables: schema.tables.map((x) => ({ name: x.name, sql: x.sql })) });
+      if ("error" in t) return fail(t.error);
+      s.ec = a.cursor ?? null;
+      save();
     }
     const tables = new Map(s.tables || []);
     // The pages
-    while (s.ec) {
+    while (s.phase === "export" && s.ec) {
       if (late()) {
-        port.save(ref, s);
+        save();
         return { kind: "paused", rows: s.rows || 0, keys: s.keys || 0 };
       }
       const a = await ask({ op: "export", cursor: s.ec, maxBytes: DO_IMPORT_LIMITS.pageBytes });
@@ -354,42 +475,56 @@ async function importOne(ref: ObjectRef, run: string, onlyChanged: boolean, port
       if ("error" in rows) return fail(rows.error);
       const kv = Array.isArray(a.kv) ? a.kv.filter((e: unknown) => Array.isArray(e) && typeof e[0] === "string") : [];
       if (rows.length) {
-        const r = await port.local(target, { phase: "rows", rows });
+        const r = await local({ phase: "rows", rows });
         if ("error" in r) return fail(r.error);
         const n = Number(r.answer?.rows) || 0;
         s.rows = (s.rows || 0) + n;
         port.wrote(n);
-        if (r.bytes !== null && r.bytes > port.objectMax) return fail(`it grew past ${mb(port.objectMax)} here, the most an object may hold: what came in so far stays; delete data there or leave this object out.`);
       }
       if (kv.length) {
-        const r = await port.local(target, { phase: "kv", kv });
+        const r = await local({ phase: "kv", kv });
         if ("error" in r) return fail(r.error);
         s.keys = (s.keys || 0) + kv.length;
         port.wrote(kv.length);
       }
       s.ec = a.cursor ?? null;
-      port.save(ref, s);
+      save();
     }
-    // Indexes, views, triggers, sqlite_sequence; the counts
-    const f = await port.local(target, { phase: "finish", others: s.others || [], seq: s.seq || [] });
-    if ("error" in f) return fail(f.error);
-    const counts: Record<string, { rows: number }> = f.answer?.tables || {};
-    const differ = Object.entries(s.expected || {})
-      .filter(([t, n]) => (counts[t]?.rows ?? -1) !== n)
-      .map(([t, n]) => `${t}: ${counts[t]?.rows ?? 0} here, ${n} there at the start`);
-    const why = await port.done(target, s.alarm ?? null);
-    if (why) return fail(why);
-    port.save(ref, { run, phase: "done", target, digest: s.digest, rows: s.rows, keys: s.keys });
-    return {
-      kind: "imported",
-      target,
-      rows: s.rows || 0,
-      keys: s.keys || 0,
-      ...(differ.length ? { note: `Rows changed while it was copied (${differ.slice(0, 3).join("; ")}): import again with onlyChanged during the write freeze.` } : {})
-    };
+    if (s.phase === "export") {
+      // Indexes, views, triggers, sqlite_sequence; the counts
+      const f = await local({ phase: "finish", others: s.others || [], seq: s.seq || [] });
+      if ("error" in f) return fail(f.error);
+      const counts: Record<string, { rows: number }> = f.answer?.tables || {};
+      const differ = Object.entries(s.expected || {})
+        .filter(([t, n]) => (counts[t]?.rows ?? -1) !== n)
+        .map(([t, n]) => `${t}: ${counts[t]?.rows ?? 0} here, ${n} there at the start`);
+      const why = await port.done(target, s.alarm ?? null);
+      if (why) return fail(why);
+      s.phase = "verify";
+      s.vc = undefined;
+      if (differ.length) s.note = `Rows changed while it was copied (${differ.slice(0, 3).join("; ")}): import again with onlyChanged during the write freeze.`;
+      s.others = undefined;
+      s.seq = undefined;
+      s.tables = undefined;
+      s.expected = undefined;
+      save();
+    }
+    // The digest again: kept for onlyChanged only when nothing changed
+    // there during the copy (else the next onlyChanged copies it again)
+    const d = await digest("vc");
+    if ("paused" in d) {
+      save();
+      return { kind: "paused", rows: s.rows || 0, keys: s.keys || 0 };
+    }
+    const same = !("error" in d) && d.digest === s.digest;
+    const note = s.note || (same ? undefined : "It changed while it was copied: import again with onlyChanged during the write freeze.");
+    port.save(ref, { run, phase: "done", target, digest: same ? s.digest : undefined, rows: s.rows, keys: s.keys });
+    return { kind: "imported", target, rows: s.rows || 0, keys: s.keys || 0, ...(note ? { note } : {}) };
   } catch (e) {
     if (e instanceof ImportError) {
-      port.save(ref, s);
+      try {
+        save();
+      } catch {}
       throw e;
     }
     return fail(String((e as Error)?.message || e).slice(0, 400));
@@ -424,7 +559,8 @@ export async function exportRequest(base: string, token: string, body: Record<st
   }
   if (res.status >= 300 && res.status < 400) throw new ImportError(`${url} redirects (${res.status}): give exportUrl the worker's own address.`);
   const text = await cappedText(res, DO_IMPORT_LIMITS.responseBytes);
-  if (text === null) throw new ImportError(`The old worker's answer is larger than ${mb(DO_IMPORT_LIMITS.responseBytes)}.`);
+  // One object's page too large (a huge value): that object fails, the run goes on
+  if (text === null) return { ok: false, error: `the old worker's answer for it is larger than ${mb(DO_IMPORT_LIMITS.responseBytes)} (a value too large to copy?).` };
   let j: any = null;
   try {
     j = JSON.parse(text);

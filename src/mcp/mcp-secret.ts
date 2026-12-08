@@ -52,7 +52,7 @@ import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML 
 import type { ToolContext } from "./tools/context";
 import type { Env } from "../platform/types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
-import { MOVE_KIT_PATH } from "../capabilities/hosting/move-kit";
+import { MOVE_COMPANY_HEADER, MOVE_KIT_PATH, moveTokenCommand } from "../capabilities/hosting/move-kit";
 
 export const SECRET_LINK_PATH = "/mcp/secret/";
 export const SECRET_LINK_TTL_MS = 15 * 60_000;
@@ -157,6 +157,8 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
         ...(missing.length ? { notMade: missing, why: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC).` } : {}),
         handoff: {
           kit: `${ctx.mcp.origin}${MOVE_KIT_PATH}`,
+          // This company's token (its id in it): the kit sends that id with each value and links of another company refuse them
+          token: moveTokenCommand(ctx.companyId),
           body: { secrets: links.map((l) => ({ env: l.name, url: l.url })) },
           curl: `curl -sS -X POST 'https://<the old worker>/__firmkit/secrets' -H "Authorization: Bearer $(cat ~/.firmkit-move-token)" -H 'content-type: application/json' --data-binary @<a file with the body>`,
           note: `An old worker running the move kit sends its own values for these names (env: its env name, change it when the name here differs) straight to the links: the answer says saved, missing or the link's error per name, never a value. Within ${MINUTES} minutes; each link works once. Each link also works on its own like uploadSecretLink's (a browser or curl PUT).`
@@ -295,6 +297,14 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   if (Number(link.expires_at) <= Date.now()) return expired();
   const owner = await linkOwner(env.DB, link);
   if (!owner) return revoked();
+  // A value from a move kit says whose token sent it (move-kit.ts): a link
+  // of another company refuses it, so a leaked token can't hand an old
+  // worker's secrets to someone else's links
+  const kitCompany = request.headers.get(MOVE_COMPANY_HEADER);
+  if (kitCompany !== null && kitCompany !== link.company_id) {
+    drop();
+    return refuse(403, "Not allowed", "This link belongs to another company than the move kit's token: make the token and the links in the same company.");
+  }
 
   // The page and its form: the owner, signed in
   if (page) {

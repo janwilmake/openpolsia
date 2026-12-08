@@ -521,6 +521,9 @@ async function __scriptOp(ctx, env, op, request) {
 export const MOVE_EXPORT_OP = "export";
 export const MOVE_IMPORT_OP = "import";
 export const MOVE_COUNTS_OP = "counts";
+/** An imported object's mark (do-import.ts): the import's run, and whether
+ *  the app wrote to it since (then a new import asks for replace). */
+export const IMPORT_MARK_TABLE = "_openpolsia_import";
 
 /**
  * A move's copy of one object (class App or any other Durable Object class,
@@ -575,18 +578,51 @@ function __encVal(v, key, seen) {
 function __decVal(v) {
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map(__decVal);
-  if ("$o" in v) { const o = {}; for (const k of Object.keys(v.$o)) o[k] = __decVal(v.$o[k]); return o; }
+  if ("$o" in v) {
+    // A plain object, also without a prototype's setter for "__proto__"
+    const o = {};
+    for (const k of Object.keys(v.$o)) {
+      if (k === "__proto__") Object.defineProperty(o, k, { value: __decVal(v.$o[k]), enumerable: true, writable: true, configurable: true });
+      else o[k] = __decVal(v.$o[k]);
+    }
+    return o;
+  }
   if ("$n" in v) return Number(v.$n);
   if ("$u" in v) return undefined;
   if ("$i" in v) return BigInt(v.$i);
   if ("$d" in v) return new Date(v.$d);
-  if ("$t" in v) { const C = globalThis[v.$t]; const b = __b64d(v.$b).buffer; return typeof C === "function" && C !== DataView ? new C(b) : new DataView(b); }
+  if ("$t" in v) {
+    // Only the typed arrays' own constructors (never any global by name)
+    const b = __b64d(v.$b).buffer;
+    const t = String(v.$t);
+    if (!__TYPED.has(t) || t === "DataView") return new DataView(b);
+    return new globalThis[t](b);
+  }
   if ("$b" in v) return __b64d(v.$b).buffer;
   if ("$r" in v) return new RegExp(v.$r[0], v.$r[1]);
   if ("$m" in v) return new Map(v.$m.map(([k, x]) => [__decVal(k), __decVal(x)]));
   if ("$s" in v) return new Set(v.$s.map(__decVal));
   return v;
 }
+/** One CREATE statement of an import (its source may be another party's
+ *  worker, do-import.ts): it has to make exactly one schema object, of its
+ *  type (and name, when given), and write no rows. Else it throws, and the
+ *  phase's transaction is rolled back. */
+function __createOne(sql, stmt, type, name) {
+  const key = (o) => o.type + ":" + o.name;
+  const before = new Set(__userObjects(sql).map(key));
+  const tc = __changes(sql);
+  const cur = sql.exec(String(stmt));
+  let written = 0;
+  try { cur.toArray(); written = Number(cur.rowsWritten) || 0; } catch (e) {}
+  const after = __changes(sql);
+  const made = __userObjects(sql).filter((o) => !before.has(key(o)));
+  const what = "the " + type + " " + JSON.stringify(String(name || "")).slice(0, 60);
+  if (written > 0 || (tc !== null && after !== null && after !== tc)) throw new Error("NO_MOVE: " + what + " writes rows: only CREATE statements are copied.");
+  if (made.length !== 1 || made[0].type !== type || (typeof name === "string" && made[0].name !== name)) throw new Error("NO_MOVE: " + what + " isn't one CREATE " + type.toUpperCase() + " statement that makes just itself.");
+}
+/** Typed arrays a tagged value may name ($t) */
+const __TYPED = new Set(["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"]);
 function __hasRowid(o) { return !/\\bWITHOUT\\s+ROWID\\b/i.test(String(o.sql || "")); }
 /** Tables with the ones they refer to (foreign keys) first. */
 function __tableOrder(sql, tables) {
@@ -700,6 +736,21 @@ async function __moveOp(ctx, op, request) {
     }
     if (op === "${MOVE_IMPORT_OP}") {
       if (body.phase === "begin") {
+        // guard (do-import.ts): data here is replaced only when it came from
+        // an earlier import that the app hasn't written to since, or with
+        // replace; never by an empty export unless replace
+        let had = false;
+        if (body.guard) {
+          had = (await ctx.storage.list({ limit: 1 })).size > 0 || __userObjects(sql).some((o) => o.type === "table" && sql.exec("SELECT 1 FROM " + __q(o.name) + " LIMIT 1").toArray().length > 0);
+          if (had && !body.replace) {
+            const mark = __exists(sql, "${IMPORT_MARK_TABLE}") ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE} WHERE id = 1").toArray()[0] : null;
+            if (body.emptySource) return json({ ok: false, kept: true, error: "the old worker has no data for this object, and the object here has data: check the name. replace: true empties it." });
+            if (!mark) return json({ ok: false, kept: true, error: "the object here has data that wasn't imported: replace: true replaces it with the old worker's." });
+            if (Number(mark.dirty)) return json({ ok: false, kept: true, error: "the app wrote to the object here since its last import: replace: true replaces that with the old worker's." });
+          }
+          sql.exec("CREATE TABLE IF NOT EXISTS ${IMPORT_MARK_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), run TEXT, at INTEGER, dirty INTEGER NOT NULL DEFAULT 0)");
+          sql.exec("INSERT INTO ${IMPORT_MARK_TABLE} (id, run, at, dirty) VALUES (1, ?, ?, 0) ON CONFLICT (id) DO UPDATE SET run = excluded.run, at = excluded.at, dirty = 0", String(body.run || ""), Date.now());
+        }
         // A new object: what its class's constructor made on start goes
         ctx.storage.transactionSync(() => {
           try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
@@ -714,10 +765,12 @@ async function __moveOp(ctx, op, request) {
           if (!page.size) break;
           await ctx.storage.delete([...page.keys()]);
         }
-        return json({ ok: true });
+        return json({ ok: true, had });
       }
       if (body.phase === "tables") {
-        ctx.storage.transactionSync(() => { for (const t of body.tables || []) sql.exec(String(t.sql)); });
+        // Each statement makes exactly its own table and writes nothing (a
+        // statement that does more is refused, the whole phase rolled back)
+        ctx.storage.transactionSync(() => { for (const t of body.tables || []) __createOne(sql, t.sql, "table", t.name); });
         return json({ ok: true });
       }
       if (body.phase === "rows") {
@@ -743,7 +796,7 @@ async function __moveOp(ctx, op, request) {
       }
       if (body.phase === "finish") {
         ctx.storage.transactionSync(() => {
-          for (const o of body.others || []) sql.exec(String(o.sql));
+          for (const o of body.others || []) __createOne(sql, o.sql, String(o.type), o.name);
           if (Array.isArray(body.seq) && body.seq.length && __exists(sql, "sqlite_sequence")) {
             for (const s of body.seq) {
               sql.exec("DELETE FROM sqlite_sequence WHERE name = ?", s.name);
@@ -837,9 +890,26 @@ function __writeRate(owner) {
  *  report, reported now (from requests, calls, alarms and sockets alike). */
 function __wrote(owner, n) {
   if (!owner || !(n > 0)) return;
+  __markWritten(owner);
   __usage.written += n;
   owner.wn = (owner.wn || 0) + n;
   if (__usage.written >= ${ROWS_REPORT_AT}) __reportWs(owner, true);
+}
+/** An imported object (do-import.ts) written by its app: marked once
+ *  (${IMPORT_MARK_TABLE}.dirty), so a later import doesn't replace those
+ *  writes unless asked to. One lookup per instance, one write per import. */
+function __markWritten(owner) {
+  if (owner.importMark === false) return;
+  try {
+    const sql = owner.ctx && owner.ctx.storage && owner.ctx.storage.sql;
+    if (!sql) { owner.importMark = false; return; }
+    if (owner.importMark === undefined) {
+      const clean = __hasObject(sql, "${IMPORT_MARK_TABLE}") && __rawExec(sql, "SELECT dirty FROM ${IMPORT_MARK_TABLE} WHERE id = 1").toArray().some((r) => !Number(r.dirty));
+      if (!clean) { owner.importMark = false; return; }
+    }
+    __rawExec(sql, "UPDATE ${IMPORT_MARK_TABLE} SET dirty = 1 WHERE id = 1");
+    owner.importMark = false;
+  } catch (e) {}
 }
 function __kvRows(a) {
   try {
@@ -1127,8 +1197,8 @@ function __hasObject(sql, name) {
 function __guardTxn(self, txn) {
   return new Proxy(txn, {
     get(t, p) {
-      if (p === "put") return (...a) => { __guard(self, "grow"); return t.put(...a); };
-      if (p === "delete") return (...a) => { __guard(self, "shrink"); return t.delete(...a); };
+      if (p === "put") return (...a) => { __guard(self, "grow"); __markWritten(self); return t.put(...a); };
+      if (p === "delete") return (...a) => { __guard(self, "shrink"); __markWritten(self); return t.delete(...a); };
       const v = Reflect.get(t, p, t);
       return typeof v === "function" ? v.bind(t) : v;
     }
@@ -1264,6 +1334,8 @@ function __wrapObject(Base, cls) {
       // A move to another company (app-move.ts): its own reads and writes,
       // unguarded (the source is frozen read-only meanwhile)
       if (op === "${MOVE_EXPORT_OP}" || op === "${MOVE_IMPORT_OP}" || op === "${MOVE_COUNTS_OP}") {
+        // An import (re)makes the mark of the app's writes: looked up again
+        if (op === "${MOVE_IMPORT_OP}") { const own = __owners.get(this.ctx.storage); if (own) own.importMark = undefined; }
         const res = await __moveOp(__rawCtx(this.ctx), op, request);
         res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
         return res;

@@ -5,6 +5,7 @@
 // apps.ts uses; they are not workerd: no isolation, no CPU limits, and
 // Node's Request/Response (undici) stand in for the runtime's.
 import { DatabaseSync } from "node:sqlite";
+import { serialize } from "node:v8";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -82,10 +83,17 @@ export function sqlShim(db: DatabaseSync) {
 /** A Durable Object storage (facet or company DO) on its own database. */
 export function fakeStorage() {
   const db = new DatabaseSync(":memory:");
+  const kv = new Map<string, unknown>();
   // Durable Objects' SQLite enforces foreign keys
   db.exec("PRAGMA foreign_keys = ON");
   const sql = sqlShim(db) as any;
-  Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) });
+  // Its keys count too: in workerd they are in the same database (_cf_KV)
+  const kvBytes = () => {
+    let n = 0;
+    for (const [k, v] of kv) n += k.length + serialize(v).length;
+    return n;
+  };
+  Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) + kvBytes() });
   let depth = 0;
   const storage = {
     sql,
@@ -122,7 +130,6 @@ export function fakeStorage() {
     }
   };
   // The key-value API (values copied as the runtime does) and the alarm
-  const kv = new Map<string, unknown>();
   let alarm: number | null = null;
   const sorted = () => [...kv.keys()].sort();
   Object.assign(storage, {

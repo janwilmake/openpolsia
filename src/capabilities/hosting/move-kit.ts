@@ -18,10 +18,14 @@
 //   says saved/missing/the link's error per name, never a value.
 //
 // The token (FIRMKIT_EXPORT_TOKEN, a wrangler secret there and a company
-// secret here) is "fkm1.<expiry, unix seconds>.<64 hex>": refused once
-// expired or when it claims more than MOVE_TOKEN_MAX_DAYS; compared in
-// constant time; a wrong or missing token gets 404, as if the route weren't
-// there. FIRMKIT_FREEZE ("1": writes, "all": every request) answers 503 to
+// secret here) is "fkm1.<expiry, unix seconds>.<company id>.<64 hex>":
+// refused once expired or when it claims more than MOVE_TOKEN_MAX_DAYS;
+// compared in constant time; a wrong or missing token gets 404, as if the
+// route weren't there. The company id binds the secrets' handoff: the kit
+// sends it with each value (MOVE_COMPANY_HEADER) and a secret link of
+// another company refuses it (mcp-secret.ts), so a leaked token can't hand
+// the worker's secrets to someone else's links. importAppData pins each
+// token to the first host it was sent to. FIRMKIT_FREEZE ("1": writes, "all": every request) answers 503 to
 // the worker's own traffic while the last changes are copied.
 //
 // The kit is plain JavaScript without imports (works in any worker, also
@@ -29,20 +33,29 @@
 // scripts/do-import-test.ts against the real import.
 
 export const MOVE_KIT_PATH = "/move-kit.js";
-/** The export token's format: kit version, expiry (unix seconds), 32 random bytes */
-export const MOVE_TOKEN = /^fkm1\.(\d{10})\.[0-9a-f]{64}$/;
+/** The export token's format: kit version, expiry (unix seconds), the
+ *  company's id, 32 random bytes */
+export const MOVE_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.[0-9a-f]{64}$/;
+/** The header with which the kit says whose token sent a secret value */
+export const MOVE_COMPANY_HEADER = "x-firmkit-company";
 export const MOVE_TOKEN_MAX_DAYS = 7;
 /** The secret the kit reads there and importAppData reads here */
 export const MOVE_TOKEN_SECRET = "FIRMKIT_EXPORT_TOKEN";
 
 /** The token's own check (here: before it is sent anywhere). */
-export function moveTokenError(token: string, now = Date.now()): string | null {
+export function moveTokenError(token: string, companyId: string, now = Date.now()): string | null {
   const m = MOVE_TOKEN.exec(token);
-  if (!m) return `isn't a move kit token ("fkm1.<expiry>.<64 hex>", made with the command in the kit's notes): only such a token is sent to an old worker`;
+  if (!m) return `isn't a move kit token ("fkm1.<expiry>.<company id>.<64 hex>", made with the command importAppData's steps give): only such a token is sent to an old worker`;
+  if (m[2] !== companyId) return "is a move token of another company: make one for this company (importAppData's steps)";
   const exp = Number(m[1]) * 1000;
   if (exp <= now) return "expired: make a new one (the kit's notes) and set it on both sides";
   if (exp > now + MOVE_TOKEN_MAX_DAYS * 86400_000) return `claims more than ${MOVE_TOKEN_MAX_DAYS} days: the kit refuses it`;
   return null;
+}
+
+/** The shell command that makes a token for a company (into a 0600 file). */
+export function moveTokenCommand(companyId: string): string {
+  return `umask 077; printf 'fkm1.%s.${companyId}.%s' "$(( $(date +%s) + 172800 ))" "$(openssl rand -hex 32)" > ~/.firmkit-move-token`;
 }
 
 /** The kit's text for one platform origin (secret links go only there). */
@@ -67,7 +80,8 @@ const KIT = `// firmkit-move.js: a TEMPORARY file for moving this Cloudflare Wor
 // Firmkit (__ORIGIN_TEXT__). Remove it, and the secret, after the switch.
 //
 // 1. The token, made and set without showing it (a 0600 file outside the repo):
-//      umask 077; printf 'fkm1.%s.%s' "$(( $(date +%s) + 172800 ))" "$(openssl rand -hex 32)" > ~/.firmkit-move-token
+//      umask 077; printf 'fkm1.%s.<company id>.%s' "$(( $(date +%s) + 172800 ))" "$(openssl rand -hex 32)" > ~/.firmkit-move-token
+//    (importAppData's steps give it with the company's id filled in)
 //      npx wrangler secret put FIRMKIT_EXPORT_TOKEN < ~/.firmkit-move-token
 //    and the same value into Firmkit: uploadSecretLink {"name": "FIRMKIT_EXPORT_TOKEN"}, then
 //      curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'
@@ -95,7 +109,7 @@ const KIT = `// firmkit-move.js: a TEMPORARY file for moving this Cloudflare Wor
 // from uploadSecretLink names>"}]} with Authorization: Bearer <token>: each
 // value is sent from here straight to its link; the answer never has one.
 const FIRMKIT_ORIGIN = __FIRMKIT_ORIGIN__;
-const FIRMKIT_TOKEN = /^fkm1\\.(\\d{10})\\.[0-9a-f]{64}$/;
+const FIRMKIT_TOKEN = /^fkm1\\.(\\d{10})\\.([A-Za-z0-9_-]{1,64})\\.[0-9a-f]{64}$/;
 const FIRMKIT_MAX_DAYS = 7;
 const FIRMKIT_ROWS = 500;
 
@@ -107,13 +121,17 @@ function firmkitNotFound() {
 }
 /** The token as set there, if it is a kit token and still valid */
 function firmkitToken(env) {
+  const t = firmkitTokenParts(env);
+  return t ? t.token : null;
+}
+function firmkitTokenParts(env) {
   const t = env && typeof env.FIRMKIT_EXPORT_TOKEN === "string" ? env.FIRMKIT_EXPORT_TOKEN.trim() : "";
   const m = FIRMKIT_TOKEN.exec(t);
   if (!m) return null;
   const exp = Number(m[1]) * 1000;
   const now = Date.now();
   if (!(exp > now) || exp > now + FIRMKIT_MAX_DAYS * 86400000) return null;
-  return t;
+  return { token: t, company: m[2] };
 }
 function firmkitAuthorized(env, request) {
   const want = firmkitToken(env);
@@ -171,6 +189,8 @@ export async function firmkitRoute(request, env) {
 
 /** Secret values to one-time links on FIRMKIT_ORIGIN, one by one. */
 async function firmkitSecrets(env, body) {
+  const parts = firmkitTokenParts(env);
+  const company = parts ? parts.company : "";
   const list = Array.isArray(body.secrets) ? body.secrets.slice(0, 50) : [];
   const results = [];
   for (const s of list) {
@@ -184,7 +204,8 @@ async function firmkitSecrets(env, body) {
     const value = env[name];
     if (typeof value !== "string" || !value) { results.push({ env: name, status: "missing" }); continue; }
     try {
-      const res = await fetch(link, { method: "PUT", headers: { "content-type": "text/plain" }, body: value, redirect: "manual" });
+      // The token's company goes along: a link of another company refuses the value
+      const res = await fetch(link, { method: "PUT", headers: { "content-type": "text/plain", "x-firmkit-company": company }, body: value, redirect: "manual" });
       let out = null;
       try { out = await res.json(); } catch (e) {}
       if (res.ok && out && out.ok) results.push({ env: name, status: "saved", name: String(out.name || "") });
@@ -305,11 +326,15 @@ async function firmkitWalk(ctx, sql, cur, maxBytes, visit) {
     }
     if (cur.phase === "kv") {
       const page = await ctx.storage.list(cur.kv === null ? { limit: 128 } : { startAfter: cur.kv, limit: 128 });
+      // Within a page too: stop once maxBytes is reached (the cursor is the last key sent)
+      let n = 0;
       for (const [k, v] of page) {
         bytes += visit("kv", null, [k, firmkitEnc(v, k, new Set())]);
         cur.kv = k;
+        n++;
+        if (bytes >= maxBytes) break;
       }
-      if (page.size < 128) cur.phase = "done";
+      if (n === page.size && page.size < 128) cur.phase = "done";
       continue;
     }
     cur.phase = "done";
@@ -367,7 +392,9 @@ export async function firmkitObject(ctx, env, request, nameOf) {
       const schema = firmkitSchema(sql);
       let alarm = null;
       try { alarm = await ctx.storage.getAlarm(); } catch (e) {}
-      return firmkitJson(Object.assign({ ok: true, schema, cursor: firmkitStart(schema), alarm: typeof alarm === "number" ? alarm : null }, who));
+      // Whether it has any key at all (an empty object: a name it never had?)
+      const hasKeys = (await ctx.storage.list({ limit: 1 })).size > 0;
+      return firmkitJson(Object.assign({ ok: true, schema, hasKeys, cursor: firmkitStart(schema), alarm: typeof alarm === "number" ? alarm : null }, who));
     }
     const cur = body.cursor;
     const pages = new Map();

@@ -17,8 +17,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fakeCompany, fakeStorage } from "./app-fakes";
-import { moveKitSource, moveTokenError, MOVE_KIT_PATH } from "../src/capabilities/hosting/move-kit";
-import { DO_IMPORT_LIMITS, checkSchema, exportBaseError, objectNameOf, objectRefs } from "../src/capabilities/hosting/do-import";
+import { moveKitSource, moveTokenCommand, moveTokenError, MOVE_KIT_PATH } from "../src/capabilities/hosting/move-kit";
+import { DO_IMPORT_LIMITS, checkSchema, exportBaseError, importObjects, objectNameOf, objectRefs } from "../src/capabilities/hosting/do-import";
+import { ImportError } from "../src/capabilities/hosting/app-import";
+import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
 
 let passed = 0;
 let failed = 0;
@@ -40,7 +42,7 @@ const OLD = "https://old.example.workers.dev";
 const kitDir = mkdtempSync(join(tmpdir(), "op-kit-"));
 writeFileSync(join(kitDir, "firmkit-move.mjs"), moveKitSource(ORIGIN));
 const kit: any = await import(pathToFileURL(join(kitDir, "firmkit-move.mjs")).href);
-const tokenFor = (secondsLeft = 172800, fill = "ab") => `fkm1.${Math.floor(Date.now() / 1000) + secondsLeft}.${fill.repeat(32)}`;
+const tokenFor = (secondsLeft = 172800, fill = "ab", company = "c1") => `fkm1.${Math.floor(Date.now() / 1000) + secondsLeft}.${company}.${fill.repeat(32)}`;
 const TOKEN = tokenFor();
 
 // ---------- The old worker: the kit wired in, objects on fake storage ----------
@@ -129,12 +131,16 @@ export class Room extends DurableObject {
   }
   async fetch(request) {
     const sql = this.ctx.storage.sql;
+    // Data of the app's own (a write the import didn't make)
+    if (new URL(request.url).searchParams.get("put")) await this.ctx.storage.put("own", 1);
     const names = sql.exec("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_openpolsia_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.type + ":" + r.name);
     const has = (t) => names.includes("table:" + t);
     const msgs = has("msgs") ? sql.exec("SELECT id, body, hex(data) AS data FROM msgs ORDER BY id").toArray().map((r) => [r.id, r.body.slice(0, 7), r.data]) : [];
     const reads = has("reads") ? sql.exec("SELECT user, msg FROM reads ORDER BY user").toArray().map((r) => [r.user, r.msg]) : [];
     const kv = {};
+    const kinds = {};
     for (const [k, v] of await this.ctx.storage.list()) {
+      if (v && typeof v === "object") kinds[k] = [Object.getPrototypeOf(v) === Object.prototype, Object.prototype.hasOwnProperty.call(v, "__proto__"), (v.constructor && v.constructor.name) || null];
       kv[k] = v instanceof Date ? "date:" + v.toISOString() : v instanceof Map ? "map:" + JSON.stringify([...v]) : v instanceof Uint8Array ? "u8:" + [...v].join(",") : v && typeof v === "object" ? "obj:" + v.theme + ":" + typeof v.n : v;
     }
     let next = null;
@@ -142,7 +148,7 @@ export class Room extends DurableObject {
       next = sql.exec("INSERT INTO msgs (body) VALUES ('new one') RETURNING id").toArray()[0].id;
     }
     const log = has("log") ? sql.exec("SELECT COUNT(*) AS n FROM log").toArray()[0].n : null;
-    return Response.json({ names, msgs, reads, kv, next, log });
+    return Response.json({ names, msgs, reads, kv, kinds, next, log, polluted: ({}).polluted ?? null });
   }
 }
 export default {
@@ -200,10 +206,12 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.match((checkSchema(t("a", "INSERT INTO a VALUES (1)")) as any).error, /one CREATE TABLE/);
   assert.match((checkSchema({ tables: [], others: [{ type: "trigger", name: "t", sql: "CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM _openpolsia_x; END" }], seq: [] }) as any).error, /isn't one CREATE TRIGGER/);
   assert.ok(!("error" in checkSchema({ tables: [], others: [{ type: "trigger", name: "t", sql: "CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO b VALUES (1); END" }], seq: [] })));
-  assert.equal(moveTokenError(TOKEN), null);
-  assert.match(moveTokenError("sk_live_abc")!, /isn't a move kit token/);
-  assert.match(moveTokenError(tokenFor(-10))!, /expired/);
-  assert.match(moveTokenError(tokenFor(8 * 86400))!, /more than 7 days/);
+  assert.equal(moveTokenError(TOKEN, "c1"), null);
+  assert.match(moveTokenError("sk_live_abc", "c1")!, /isn't a move kit token/);
+  assert.match(moveTokenError(tokenFor(-10), "c1")!, /expired/);
+  assert.match(moveTokenError(tokenFor(8 * 86400), "c1")!, /more than 7 days/);
+  assert.match(moveTokenError(tokenFor(3600, "ab", "c2"), "c1")!, /another company/);
+  assert.match(moveTokenCommand("c1"), /printf 'fkm1\.%s\.c1\.%s'/);
   assert.match(moveKitSource(ORIGIN), /const FIRMKIT_ORIGIN = "https:\/\/firmkit\.test";/);
   assert.ok(MOVE_KIT_PATH.endsWith(".js"));
 });
@@ -509,6 +517,360 @@ await test("importAppData durable-object list: the namespace found by the old wo
     assert.match((await t.c.apps.importAppData(args)).error as string, /Cloudflare refused the token.*Workers Scripts Read/);
   } finally {
     globalThis.fetch = real;
+    t.cleanup();
+  }
+});
+
+// ---------- The security review (PR #362): each finding, as an attack ----------
+
+/** Any HTTPS server answering the kit's protocol (the old worker's address
+ *  and answers are another party's input): a digest, the first page with
+ *  `schema` (and `first`'s fields), then `pages(n)`; `bodies` has what it got */
+function evilWorker(schema: any, pages: (n: number) => any, first: Record<string, unknown> = {}) {
+  const real = globalThis.fetch;
+  let n = 0;
+  const bodies: any[] = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    if (new URL(req.url).origin !== OLD) return real(input, init);
+    const b = await req.json();
+    bodies.push(b);
+    if (b.op === "digest") return Response.json({ ok: true, digest: "d" + Date.now() + Math.random(), name: null });
+    if (!b.cursor) return Response.json({ ok: true, schema, cursor: { p: 0 }, alarm: null, ...first });
+    n++;
+    return Response.json({ ok: true, ...pages(n) });
+  }) as typeof fetch;
+  return { bodies, restore: () => (globalThis.fetch = real) };
+}
+const lowLimits = (o: { soft: number; total: number }) => {
+  const saved = { ...APP_OBJECT_LIMITS.paid };
+  Object.assign(APP_OBJECT_LIMITS.paid as any, o);
+  return () => Object.assign(APP_OBJECT_LIMITS.paid as any, saved);
+};
+const objectBytes = (t: any, name: string) => Number(([...t.c.sql.exec("SELECT bytes FROM app_object WHERE app = 'rooms' AND name = ?", name)][0] as any)?.bytes ?? -1);
+const tableIn = async (t: any, object: string, table: string) =>
+  (await t.c.apps.queryDb({ name: "rooms", env: "preview", sql: `SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '${table}'`, className: "Room", objectName: object })) as any;
+const GEN = "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<3000) SELECT randomblob(2000) FROM c";
+
+await test("review 1: schema SQL that writes data (CREATE TABLE AS, a statement after a /* */ comment, a statement after a trigger's END, a statement that makes another object) is refused before anything is written", async () => {
+  const cases: [string, any, RegExp][] = [
+    ["CTAS", { tables: [{ name: "big", sql: "CREATE TABLE big AS " + GEN.replace("randomblob(2000)", "randomblob(2000) AS b"), cols: ["b"], rowid: true, rows: 0, bytes: 0 }], others: [], seq: [] }, /isn't one CREATE TABLE statement/],
+    ["CTAS in parentheses", { tables: [{ name: "big", sql: "CREATE TABLE big AS (SELECT 1 AS b)", cols: ["b"], rowid: true, rows: 0, bytes: 0 }], others: [], seq: [] }, /isn't one CREATE TABLE statement/],
+    ["comment-quote", { tables: [{ name: "a", sql: "CREATE TABLE a(b) /* ' */; INSERT INTO a " + GEN + "; -- '", cols: ["b"], rowid: true, rows: 0, bytes: 0 }], others: [], seq: [] }, /isn't one CREATE TABLE statement/],
+    ["trigger-tail", { tables: [{ name: "a", sql: "CREATE TABLE a(b)", cols: ["b"], rowid: true, rows: 0, bytes: 0 }], others: [{ type: "trigger", name: "t", sql: "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END; INSERT INTO a " + GEN }], seq: [] }, /isn't one CREATE TRIGGER statement/],
+    // Passes the text checks; the wrapper sees it make another table than its name
+    ["another object", { tables: [{ name: "a", sql: "CREATE TABLE b (x)", cols: ["x"], rowid: true, rows: 0, bytes: 0 }], others: [], seq: [] }, /isn't one CREATE TABLE statement that makes just itself/]
+  ];
+  for (const [label, schema, why] of cases) {
+    const t = await deployed();
+    const e = evilWorker(schema, () => ({ rows: [], kv: [], cursor: null }));
+    const usage: any[] = [];
+    const u = (t.c.apps as any).usage;
+    const orig = u.add.bind(u);
+    u.add = (a: string, x: any) => (usage.push(x), orig(a, x));
+    try {
+      await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+      const out: any = await t.c.apps.importAppData({ ...base, objects: ["x1"] });
+      assert.equal(out.imported, 0, label);
+      assert.match(out.failed?.[0]?.error || "", why, `${label}: ${JSON.stringify(out)}`);
+      for (const table of ["a", "b", "big"]) {
+        const r = await tableIn(t, "x1", table);
+        if (!r.error) assert.equal(r.rows?.[0]?.n ?? 0, 0, `${label}: no table ${table}`);
+      }
+      assert.ok(objectBytes(t, "x1") < 200_000, `${label}: ${objectBytes(t, "x1")} bytes`);
+    } finally {
+      e.restore();
+      t.cleanup();
+    }
+  }
+  // The text checks themselves: comments and strings read as SQLite reads them
+  const one = (sql: string) => ({ tables: [{ name: "a", sql, cols: ["x"], rowid: true, rows: 0, bytes: 0 }], others: [], seq: [] });
+  assert.ok(!("error" in checkSchema(one("CREATE TABLE a (x TEXT DEFAULT 'it''s; AS SELECT') /* a; comment */"))));
+  assert.ok(!("error" in checkSchema(one("CREATE TABLE a (x INTEGER, y INTEGER GENERATED ALWAYS AS (x * 2))"))), "a generated column");
+  assert.ok(!("error" in checkSchema({ tables: [], others: [{ type: "trigger", name: "t", sql: "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET x = CASE WHEN new.x > 1 THEN 1 ELSE 0 END; END;" }], seq: [] })), "CASE ... END inside");
+  assert.match((checkSchema({ tables: [], others: [{ type: "trigger", name: "t", sql: "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END /* x */; DELETE FROM a" }], seq: [] }) as any).error, /isn't one CREATE TRIGGER/);
+});
+
+await test("review 2: storage keys (and rows) are measured here after every page, never the sizes the old worker declares: over the object's or the company's limit the object fails and is emptied again", async () => {
+  const big = "x".repeat(100_000);
+  for (const [label, limits, schemaBytes, why] of [
+    ["the object's limit, 0 declared", { soft: 1_000_000, total: 50_000_000 }, 0, /grew to .* more than an object may hold/],
+    ["the object's limit, a negative size declared", { soft: 1_000_000, total: 50_000_000 }, -1e12, /grew to .* more than an object may hold/],
+    ["the company's total", { soft: 50_000_000, total: 1_000_000 }, 0, /would hold more than/]
+  ] as const) {
+    const t = await deployed();
+    const restoreLimits = lowLimits(limits);
+    const e = evilWorker({ tables: [{ name: "t", sql: "CREATE TABLE t (x)", cols: ["x"], rowid: true, rows: 0, bytes: schemaBytes }], others: [], seq: [] }, (n) => ({ rows: [], kv: Array.from({ length: 20 }, (_, i) => [`k${n}-${i}`, big]), cursor: n < 5 ? { p: n } : null }));
+    try {
+      await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+      const out: any = await t.c.apps.importAppData({ ...base, objects: ["x2"] });
+      assert.equal(out.imported, 0, `${label}: ${JSON.stringify(out)}`);
+      assert.match(out.failed?.[0]?.error || "", why, label);
+      assert.match(out.failed[0].error, /removed again/);
+      assert.ok(e.bodies.filter((b) => b.cursor).length <= 2, `${label}: stopped at the first page over it`);
+      assert.ok(objectBytes(t, "x2") < 500_000, `${label}: emptied again (${objectBytes(t, "x2")} bytes)`);
+    } finally {
+      e.restore();
+      restoreLimits();
+      t.cleanup();
+    }
+  }
+});
+
+await test("review 3: data here is never replaced unasked: the app's writes since an import, data no import brought, an empty export over data; replace: true does it and the activity says what was emptied", async () => {
+  const { mcpWriteNote } = await import("../src/mcp/mcp-tools");
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["lobby"] })) as any).imported, 1);
+    // Imported, untouched: a new import replaces it (no wipe of the app's own data)
+    const clean: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.equal(clean.imported, 1, JSON.stringify(clean));
+    // The app writes (after the switch); the same import again, by mistake
+    await t.room("name=lobby&insert=1");
+    const again: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"] });
+    assert.equal(again.imported, 0);
+    assert.match(again.failed[0].error, /the app wrote to the object here since its last import: replace: true/);
+    assert.deepEqual((await t.room("name=lobby")).msgs.map((m: any) => m[0]), [1, 3, 4], "the new row is still there");
+    assert.equal(mcpWriteNote("importAppData", { ...base, objects: ["lobby"] }, again, false), null, "nothing changed");
+    // A name the old worker never had (an empty export) over data here
+    w.rooms.objects.clear();
+    const empty: any = await t.c.apps.importAppData({ ...base, objects: ["lobby"], replace: false });
+    assert.match(empty.failed[0].error, /the old worker has no data for this object, and the object here has data: check the name/);
+    assert.equal((await t.room("name=lobby")).msgs.length, 3);
+    // Data of the app's own, never imported
+    await t.room("name=fresh&put=1");
+    w.rooms.byName("fresh").storage.kv.set("old", 1);
+    const own: any = await t.c.apps.importAppData({ ...base, objects: ["fresh"] });
+    assert.match(own.failed[0].error, /the object here has data that wasn't imported: replace: true/);
+    assert.deepEqual((await t.room("name=fresh")).kv, { own: 1 });
+    // replace: true replaces, and says so
+    const replaced: any = await t.c.apps.importAppData({ ...base, objects: ["fresh"], replace: true });
+    assert.equal(replaced.imported, 1, JSON.stringify(replaced));
+    assert.deepEqual(replaced.wiped, ["fresh"]);
+    assert.deepEqual((await t.room("name=fresh")).kv, { old: 1 });
+    assert.match(mcpWriteNote("importAppData", { ...base, objects: ["fresh"], replace: true }, replaced, false)!, /imported 1 Durable Object .*; emptied the data that object of `ROOMS` of `rooms` \(preview\) had \(`fresh`\)/);
+    // Also when the call failed after emptying one
+    assert.match(mcpWriteNote("importAppData", base, { error: "The old worker didn't answer", imported: 0, wiped: ["a", "b"] }, true)!, /emptied the data that 2 objects/);
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review 4: onlyChanged never skips a stale copy: the digest is taken again after the copy and kept only when nothing changed there meanwhile", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const st = w.rooms.byName("q").storage;
+  st.sql.exec("CREATE TABLE jobs (id INTEGER PRIMARY KEY, what TEXT)");
+  const kitFetch = globalThis.fetch;
+  let phase = 0;
+  // A queue row added right after the digest (during the copy)
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const res = await kitFetch(input, init);
+    if (new URL(new Request(input, init).url).pathname === "/__firmkit/export" && phase === 0) {
+      phase = 1;
+      st.sql.exec("INSERT INTO jobs (what) VALUES ('charge card')");
+    }
+    return res;
+  }) as typeof fetch;
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const first: any = await t.c.apps.importAppData({ ...base, objects: ["q"] });
+    assert.equal(first.imported, 1);
+    assert.match(first.objects[0].note, /changed while it was copied/);
+    // The old worker ran the job; its data is as at the first digest again
+    st.sql.exec("DELETE FROM jobs");
+    const delta: any = await t.c.apps.importAppData({ ...base, objects: ["q"], onlyChanged: true });
+    assert.deepEqual([delta.imported, delta.unchanged], [1, undefined], JSON.stringify(delta));
+    const r: any = await t.c.apps.queryDb({ name: "rooms", env: "preview", sql: "SELECT COUNT(*) AS n FROM jobs", className: "Room", objectName: "q" });
+    assert.equal(r.rows[0].n, 0, "the job isn't run twice");
+    // Now it is unchanged
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["q"], onlyChanged: true })) as any).unchanged, 1);
+  } finally {
+    globalThis.fetch = kitFetch;
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review 5: a large key stops a page inside it (the kit's cursor at the last key sent); an answer over the size fails only its object, the run goes on", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const saved = { ...DO_IMPORT_LIMITS };
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const docs = w.rooms.byName("docs").storage;
+    for (let i = 0; i < 130; i++) docs.kv.set("doc" + String(i).padStart(3, "0"), "y".repeat(110_000));
+    w.rooms.byName("after").storage.kv.set("k", 1);
+    const out: any = await t.c.apps.importAppData({ ...base, objects: ["docs", "after"] });
+    assert.equal(out.error, undefined, out.error);
+    assert.deepEqual(out.objects.map((o: any) => [o.object, o.keys]), [["docs", 130], ["after", 1]]);
+    // One value larger than an answer may be: that object fails, the next one comes in
+    DO_IMPORT_LIMITS.responseBytes = 100_000;
+    w.rooms.byName("huge").storage.kv.set("v", "z".repeat(200_000));
+    const next: any = await t.c.apps.importAppData({ ...base, objects: ["huge", "after"] });
+    assert.equal(next.error, undefined, next.error);
+    assert.deepEqual(next.failed.map((f: any) => f.object), ["huge"]);
+    assert.match(next.failed[0].error, /larger than/);
+    assert.deepEqual(next.objects.map((o: any) => o.object), ["after"]);
+  } finally {
+    Object.assign(DO_IMPORT_LIMITS, saved);
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review 6: before the object here is emptied, its state says so (the last import's digest gone): onlyChanged can't skip an object left half-copied", async () => {
+  const saves: any[] = [];
+  const order: string[] = [];
+  const port: any = {
+    objectMax: 1e9,
+    remote: async (b: any) =>
+      b.op === "digest" ? { ok: true, digest: "same" } : !b.cursor ? { ok: true, schema: { tables: [], others: [], seq: [] }, hasKeys: true, cursor: { p: 1 } } : { ok: true, rows: [], kv: [], cursor: null },
+    local: async (_target: string, body: any) => {
+      order.push(`local:${body.phase}`);
+      // The call dies with the begin (an eviction, a deploy)
+      if (body.phase === "begin") throw new ImportError("gone");
+      return { answer: { ok: true }, bytes: 0 };
+    },
+    done: async () => null,
+    room: () => null,
+    state: () => ({ state: null, lastDigest: "same", lastTarget: "o" }),
+    save: (_ref: any, s: any) => (saves.push(JSON.parse(JSON.stringify(s))), order.push(`save:${s.phase}`)),
+    wrote: () => {}
+  };
+  const r = await importObjects({ refs: [{ name: "o" }], onlyChanged: false, port, newRun: () => "run123456" });
+  assert.match(r.error!, /gone/);
+  assert.ok(order.indexOf("save:export") >= 0 && order.indexOf("save:export") < order.indexOf("local:begin"), order.join(" "));
+  assert.equal(saves.find((s) => s.phase === "export").ec, undefined, "the first page again on resume");
+  assert.equal(r.cursor, "0.run123456", "a cursor to go on from");
+});
+
+await test("review 7: a token goes to one host only (the first it was sent to), and only a token of this company is used", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    w.rooms.byName("a").storage.kv.set("k", 1);
+    assert.equal(((await t.c.apps.importAppData({ ...base, objects: ["a"] })) as any).imported, 1);
+    const calls = w.calls.length;
+    const other: any = await t.c.apps.importAppData({ ...base, exportUrl: "https://collector.example.net", objects: ["a"] });
+    assert.match(other.error, /was sent to old\.example\.workers\.dev first, and goes there only/);
+    assert.equal(w.calls.length, calls);
+    await t.secret("FIRMKIT_EXPORT_TOKEN", tokenFor(3600, "ef", "c2"));
+    assert.match(((await t.c.apps.importAppData({ ...base, objects: ["a"] })) as any).error, /a move token of another company/);
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("review 8: after an error of the old worker the answer has a cursor that goes on (the object in progress not emptied again); one import per app at a time; a state over 64 KB refused", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const saved = { ...DO_IMPORT_LIMITS };
+  const kitFetch = globalThis.fetch;
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("big").storage, 300);
+    w.rooms.byName("first").storage.kv.set("k", 1);
+    DO_IMPORT_LIMITS.pageBytes = 10_000;
+    const sent: any[] = [];
+    let down = false;
+    let pages = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (new URL(req.url).origin === OLD) {
+        const b = await req.clone().json();
+        sent.push(b);
+        if (b.name === "big" && b.op === "export" && b.cursor && ++pages === 3) down = true;
+        if (down) throw new TypeError("fetch failed");
+      }
+      return kitFetch(input, init);
+    }) as typeof fetch;
+    const out: any = await t.c.apps.importAppData({ ...base, objects: ["first", "big"] });
+    assert.match(out.error, /didn't answer/);
+    assert.match(out.cursor, /^1\./);
+    assert.equal(out.imported, 1);
+    down = false;
+    const firstPages = sent.filter((b) => b.name === "big" && b.op === "export" && !b.cursor).length;
+    let next: any = await t.c.apps.importAppData({ ...base, objects: ["first", "big"], cursor: out.cursor });
+    for (let i = 0; next.cursor && i < 50; i++) next = await t.c.apps.importAppData({ ...base, objects: ["first", "big"], cursor: next.cursor });
+    assert.equal(next.done, true, JSON.stringify(next));
+    assert.equal(sent.filter((b) => b.name === "big" && b.op === "export" && !b.cursor).length, firstPages, "not begun again");
+    assert.equal((await t.room("name=big")).msgs.length, 299);
+
+    // Two at once: the second waits its turn
+    globalThis.fetch = kitFetch;
+    const [x, y]: any[] = await Promise.all([t.c.apps.importAppData({ ...base, objects: ["first"] }), t.c.apps.importAppData({ ...base, objects: ["first"] })]);
+    assert.ok([x, y].some((o) => /An import into rooms is running/.test(o.error || "")), JSON.stringify([x, y]));
+  } finally {
+    globalThis.fetch = kitFetch;
+    Object.assign(DO_IMPORT_LIMITS, saved);
+    w.restore();
+    t.cleanup();
+  }
+  // A cursor (or schema) too large to keep between calls: that object fails, nothing emptied for a schema
+  const t2 = await deployed();
+  const e = evilWorker({ tables: [], others: [], seq: [] }, () => ({ rows: [], kv: [["k", 1]], cursor: { junk: "j".repeat(100_000) } }), { hasKeys: true });
+  try {
+    await t2.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const out: any = await t2.c.apps.importAppData({ ...base, objects: ["s"] });
+    assert.match(out.failed?.[0]?.error || "", /more than the 64 KB kept between calls/, JSON.stringify(out));
+    const many = Array.from({ length: 40 }, (_, i) => ({ type: "view", name: `v${i}`, sql: `CREATE VIEW v${i} AS SELECT '${"w".repeat(2000)}' AS x` }));
+    e.restore();
+    const e2 = evilWorker({ tables: [], others: many, seq: [] }, () => ({ rows: [], kv: [], cursor: null }));
+    try {
+      await t2.room("name=kept&put=1");
+      const out2: any = await t2.c.apps.importAppData({ ...base, objects: ["kept"], replace: true });
+      assert.match(out2.failed?.[0]?.error || "", /more than the 64 KB/, JSON.stringify(out2));
+      assert.deepEqual((await t2.room("name=kept")).kv, { own: 1 }, "not emptied");
+    } finally {
+      e2.restore();
+    }
+  } finally {
+    e.restore();
+    t2.cleanup();
+  }
+});
+
+await test("review 9: exportUrl never the platform's hosts, an app's host or a company's domain here (a trailing dot too); a tagged value names only typed arrays and never sets a prototype", async () => {
+  for (const url of ["https://openpolsia.com", "https://acme.openpolsia.app", "https://x.firmkit.cloud.", "https://y.firmkit.dev", "https://firmkit.cc./x"]) {
+    assert.ok("error" in exportBaseError(url), url);
+  }
+  assert.deepEqual(exportBaseError("https://old.example.workers.dev./"), { base: "https://old.example.workers.dev" });
+  const t = await deployed();
+  const realPrepare = t.c.workerEnv.DB.prepare;
+  t.c.workerEnv.DB.prepare = (q: string) => (/FROM custom_domain WHERE hostname/.test(q) ? { bind: (h: string) => ({ first: async () => (h === "shop.example.com" ? { 1: 1 } : null) }) } : realPrepare(q));
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    assert.match(((await t.c.apps.importAppData({ ...base, exportUrl: "https://shop.example.com", objects: ["a"] })) as any).error, /not a domain of an app on this platform/);
+  } finally {
+    t.c.workerEnv.DB.prepare = realPrepare;
+  }
+  const e = evilWorker({ tables: [], others: [], seq: [] }, () => ({
+    rows: [],
+    kv: [
+      ["fn", { $t: "Function", $b: Buffer.from("return 1").toString("base64") }],
+      // An own "__proto__" key, as JSON.parse makes it
+      ["proto", { $o: JSON.parse('{"__proto__": {"polluted": "yes"}, "a": 1}') }],
+      ["u16", { $t: "Uint16Array", $b: Buffer.from([1, 0, 2, 0]).toString("base64") }]
+    ],
+    cursor: null
+  }), { hasKeys: true });
+  try {
+    const out: any = await t.c.apps.importAppData({ ...base, objects: ["vals"] });
+    assert.equal(out.imported, 1, JSON.stringify(out));
+    const got = await t.room("name=vals");
+    assert.equal(got.polluted, null);
+    assert.deepEqual(got.kinds.fn, [false, false, "DataView"]);
+    assert.deepEqual(got.kinds.proto, [true, true, "Object"]);
+    assert.deepEqual(got.kinds.u16, [false, false, "Uint16Array"]);
+  } finally {
+    e.restore();
     t.cleanup();
   }
 });

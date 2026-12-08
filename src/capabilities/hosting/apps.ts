@@ -152,8 +152,8 @@ import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleApp
 import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
 import { filesCleanupPending, ScopedFiles } from "../files/files";
 import { importKvFromCloudflare, importKvFromFile, importR2FromCloudflare, ImportError, HEX32, IMPORT_LIMITS, type KvEntry } from "./app-import";
-import { DO_IMPORT_LIMITS, exportBaseError, exportRequest, importObjects, listCloudflareObjects, objectRefs, refKey, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
-import { MOVE_KIT_PATH, MOVE_TOKEN_SECRET, moveTokenError } from "./move-kit";
+import { DO_IMPORT_LIMITS, exportBaseError, exportRequest, importObjects, listCloudflareObjects, objectRefs, refKey, stateError, type ObjectRef as SourceRef, type ObjectState } from "./do-import";
+import { MOVE_KIT_PATH, MOVE_TOKEN_SECRET, moveTokenCommand, moveTokenError } from "./move-kit";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
@@ -818,7 +818,14 @@ const APP_DO_IMPORT_SQL = `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (app, incarnation, env, cls, ref)
   );
+  CREATE TABLE IF NOT EXISTS app_do_import_token (
+    token_hash TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `;
+/** importAppData's input for from "durable-object" */
+type DoImportInput = { exportUrl?: string; objects?: string[]; ids?: string[]; list?: boolean; script?: string; onlyChanged?: boolean; replace?: boolean; tokenSecret?: string; accountId?: string; cursor?: string; origin?: string };
 /** Later columns of app_db_move: the old facet kept (retired) after a
  *  move, until when, and when deleted. */
 const APP_OBJECT_COLUMNS: [string, string][] = [["missing_since", "TEXT"]];
@@ -1409,6 +1416,8 @@ export class CompanyApps {
   /** Cron runs in progress: app:env:name -> their run ids (at most
    *  CRON_LIMITS.overlap at once) */
   private cronBusy = new Map<string, Set<string>>();
+  /** Apps with an importAppData from "durable-object" running (one at a time) */
+  private doImportBusy = new Set<string>();
   /** The look at the due crons in progress (one at a time) */
   private dueTick: Promise<{ tick: CronTick; done: Promise<unknown> }> | null = null;
 
@@ -3317,6 +3326,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_cron_run");
     this.sql.exec("DELETE FROM app_object");
     this.sql.exec("DELETE FROM app_do_import");
+    this.sql.exec("DELETE FROM app_do_import_token");
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
     this.newsletter.destroy();
@@ -5409,6 +5419,7 @@ export class CompanyApps {
     list?: boolean;
     script?: string;
     onlyChanged?: boolean;
+    replace?: boolean;
     /** The platform origin of the call (the kit's address) */
     origin?: string;
   }): Promise<Record<string, unknown>> {
@@ -5492,7 +5503,25 @@ export class CompanyApps {
     v: VersionRow,
     config: AppConfig | null,
     binding: string,
-    input: { exportUrl?: string; objects?: string[]; ids?: string[]; list?: boolean; script?: string; onlyChanged?: boolean; tokenSecret?: string; accountId?: string; cursor?: string; origin?: string }
+    input: DoImportInput
+  ): Promise<Record<string, unknown>> {
+    // One import per app at a time (taken before any await of its own)
+    if (this.doImportBusy.has(a.name)) return { error: `An import into ${a.name} is running: wait for its answer, then call again.` };
+    this.doImportBusy.add(a.name);
+    try {
+      return await this.importDurableObjectsNow(a, env, v, config, binding, input);
+    } finally {
+      this.doImportBusy.delete(a.name);
+    }
+  }
+
+  private async importDurableObjectsNow(
+    a: AppRow,
+    env: AppEnv,
+    v: VersionRow,
+    config: AppConfig | null,
+    binding: string,
+    input: DoImportInput
   ): Promise<Record<string, unknown>> {
     const classes = this.metaOf(v).classes.filter((c) => c !== KV_CLASS);
     const cls = config?.objects?.[binding] ?? (classes.includes(binding) ? binding : null);
@@ -5540,10 +5569,10 @@ export class CompanyApps {
         ...head,
         setup: [
           `In the old worker's repo, next to its entry file: curl -sS -o firmkit-move.js ${input.origin ? kit : "<this connection's host>" + MOVE_KIT_PATH}. Wire it as its notes say: firmkitRoute(request, env) first in the worker's fetch; firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none).`,
-          `The token, made in your shell and never shown (the file's step 1): wrangler secret put ${MOVE_TOKEN_SECRET} there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl reads it from the file). It lasts 2 days.`,
+          `The token (this company's: its id is in it), made in your shell and never shown: ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and works with one old worker's host only.`,
           "npx wrangler deploy (the old worker; its data stays where it is).",
           `importAppData {"from": "durable-object", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]}: the names the old code passes to idFromName. Names not known: "list": true (a Cloudflare token with Workers Scripts Read, accountId, script) gives the ids; import "ids" then.`,
-          `The last changes: deploy the old worker with --var FIRMKIT_FREEZE:1 (writes get 503; skip its crons while set), importAppData again with "onlyChanged": true (only objects whose data changed are copied again), then put the domain on this app (setupDomain).`,
+          `The last changes: deploy the old worker with --var FIRMKIT_FREEZE:1 (writes get 503; skip its crons while set), importAppData again with "onlyChanged": true (only objects whose data changed are copied again), then put the domain on this app (setupDomain). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
           `After the switch: remove firmkit-move.js and the secret there (wrangler secret delete ${MOVE_TOKEN_SECRET}), and deleteSecret ${MOVE_TOKEN_SECRET} here.`
         ],
         secrets: `The worker's own secret values move with the kit too: uploadSecretLink {"names": [...]} gives one link per name and the request to send to the old worker's /__firmkit/secrets. Third-party keys: better make new ones at the provider and paste them with uploadSecretLink.`
@@ -5556,10 +5585,22 @@ export class CompanyApps {
     const token = (await readSecret(tokenName)).trim();
     if (!token) return { error: `No secret ${tokenName}: make the move kit's token (${kit}, step 1) and set it there (wrangler secret put) and here (uploadSecretLink {"name": "${tokenName}"}), then call again.` };
     // Only a kit token ever goes to the old worker (never another secret)
-    const bad = moveTokenError(token);
+    const bad = moveTokenError(token, companyId);
     if (bad) return { error: `The secret ${tokenName} ${bad}.` };
     const refs = objectRefs(input.objects, input.ids);
     if ("error" in refs) return refs;
+    const host = new URL(base.base).host;
+    // Not a company's app on its own domain here either
+    try {
+      const own = await this.o.env.DB?.prepare("SELECT 1 FROM custom_domain WHERE hostname = ?").bind(new URL(base.base).hostname).first();
+      if (own) return { error: "exportUrl is the old worker's own address, not a domain of an app on this platform." };
+    } catch {}
+    // A token goes to one host only: the first it was sent to (a leaked
+    // token and its secret here can't be pointed at another server)
+    const tokenHash = await sha256Hex(token);
+    const pinned = [...this.sql.exec("SELECT host FROM app_do_import_token WHERE token_hash = ?", tokenHash)][0] as { host: string } | undefined;
+    if (pinned && pinned.host !== host) return { error: `The token in ${tokenName} was sent to ${pinned.host} first, and goes there only. For another worker make a new token (the kit's step 1) and set it there and here.` };
+    if (!pinned) this.sql.exec("INSERT OR IGNORE INTO app_do_import_token (token_hash, host, created_at) VALUES (?, ?, ?)", tokenHash, host, new Date().toISOString());
     const tier = await this.tier();
     const incarnation = a.created_at;
     const row = (ref: SourceRef) =>
@@ -5571,6 +5612,7 @@ export class CompanyApps {
         refs,
         cursor,
         onlyChanged: !!input.onlyChanged,
+        replace: input.replace === true,
         newRun: () => crypto.randomUUID().replace(/-/g, "").slice(0, 16),
         port: {
           objectMax: APP_OBJECT_LIMITS[tier].soft,
@@ -5589,9 +5631,12 @@ export class CompanyApps {
             try {
               j = JSON.parse(text);
             } catch {}
-            if (!j || j.ok !== true) return { error: j?.error ? String(j.error).replace(/^NO_MOVE: /, "").slice(0, 400) : `HTTP ${res.status} ${text.slice(0, 200)}` };
             const b = Number(res.headers.get(DB_BYTES_HEADER));
-            return { answer: j, bytes: res.headers.has(DB_BYTES_HEADER) && Number.isFinite(b) && b >= 0 ? b : null };
+            const bytes = res.headers.has(DB_BYTES_HEADER) && Number.isFinite(b) && b >= 0 ? b : null;
+            // Its real size, recorded at once (the next objects' room counts it)
+            if (bytes !== null) this.noteObjectSize(a.name, env, cls, target, bytes);
+            if (!j || j.ok !== true) return { error: j?.error ? String(j.error).replace(/^NO_MOVE: /, "").slice(0, 400) : `HTTP ${res.status} ${text.slice(0, 200)}`, ...(j?.kept ? { kept: true } : {}) };
+            return { answer: j, bytes };
           },
           done: async (target, alarm) => {
             const host = this.host(a, env, companyId, cls, target);
@@ -5604,9 +5649,12 @@ export class CompanyApps {
             }
             return null;
           },
-          room: (_target, bytes) => {
-            if (this.objectsFull(tier)) return `this company's Durable Objects hold more than ${mb(APP_OBJECT_LIMITS[tier].total)} together, the limit: delete data first.`;
-            if (this.objectBytes() + bytes > APP_OBJECT_LIMITS[tier].total) return `with its ${mb(bytes)} this company's Durable Objects would hold more than ${mb(APP_OBJECT_LIMITS[tier].total)}, the limit.`;
+          room: (target, bytes) => {
+            // The other objects as last measured, with this one at `bytes`
+            const own = Number(([...this.sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", a.name, env, cls, target)][0] as any)?.n) || 0;
+            const others = this.objectBytes() - own;
+            if (others > APP_OBJECT_LIMITS[tier].total) return `this company's Durable Objects hold more than ${mb(APP_OBJECT_LIMITS[tier].total)} together, the limit: delete data first.`;
+            if (others + bytes > APP_OBJECT_LIMITS[tier].total) return `with its ${mb(bytes)} this company's Durable Objects would hold more than ${mb(APP_OBJECT_LIMITS[tier].total)}, the limit.`;
             return null;
           },
           state: (ref) => {
@@ -5618,6 +5666,8 @@ export class CompanyApps {
             return { state, lastDigest: r?.digest ?? null, lastTarget: r?.target ?? null };
           },
           save: (ref, s) => {
+            const big = stateError(s);
+            if (big) throw new Error(big);
             // The digest of a finished import; gone once another starts (the
             // object here is emptied then) or fails
             const keep = s.phase === "digest";
@@ -5640,10 +5690,20 @@ export class CompanyApps {
           }
         }
       });
-      if (r.imported.length) this.storageChanged(a.name);
+      if (r.imported.length || r.wiped.length) this.storageChanged(a.name);
+      if (r.error) {
+        return {
+          ...head,
+          error: r.error,
+          imported: r.imported.length,
+          ...(r.wiped.length ? { wiped: r.wiped.slice(0, 50) } : {}),
+          ...(r.cursor ? { cursor: r.cursor, next: "Fix that, then call importAppData again with the same list and this cursor: it goes on where it stopped (the object in progress isn't emptied again)." } : {})
+        };
+      }
       return {
         ...head,
         imported: r.imported.length,
+        ...(r.wiped.length ? { wiped: r.wiped.slice(0, 50) } : {}),
         ...(r.imported.length ? { objects: r.imported.slice(0, 50) } : {}),
         ...(r.unchanged.length ? { unchanged: r.unchanged.length } : {}),
         ...(r.failed.length ? { failed: r.failed.slice(0, 50) } : {}),
@@ -5659,7 +5719,7 @@ export class CompanyApps {
       };
     } catch (e) {
       if (e instanceof ImportError) return { ...head, error: e.message };
-      return { ...head, error: `The import stopped: ${String((e as Error)?.message || e).slice(0, 300)}. What was written stays; call again with the same cursor to go on.` };
+      return { ...head, error: `The import stopped: ${String((e as Error)?.message || e).slice(0, 300)}. Call again with the cursor of the last answer (if there was one) to go on.` };
     }
   }
 
@@ -6060,7 +6120,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         `KV values come as text (Cloudflare's bulk read has no binary: export binary values with base64 into a file). from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
         "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data). " +
         "from \"durable-object\": a Durable Object binding's objects (their SQLite tables and storage keys), which Cloudflare can't read from outside: the old worker runs the move kit (call without exportUrl for the steps: a file it downloads, a token on both sides, wrangler deploy), then each object named in objects (the names it gives idFromName) or ids (list: true lists them, with a Cloudflare token with Workers Scripts Read) is copied, emptied here first, and checked. " +
-        "Final delta: FIRMKIT_FREEZE on the old worker, then onlyChanged: true copies only objects whose data changed since their last import; then switch the domain.",
+        "Final delta: FIRMKIT_FREEZE on the old worker, then onlyChanged: true copies only objects whose data changed since their last import; then switch the domain. " +
+        "An object here with data of its own (not imported, written by the app since, or the old worker has none) is never emptied unless replace: true; the answer lists what an import emptied (wiped).",
       inputSchema: z.object({
         app: z.string().describe("App name"),
         env: z.enum(["preview", "production"]).describe("Which environment's data"),
@@ -6077,11 +6138,12 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         list: z.boolean().optional().describe("durable-object: list the binding's object ids on Cloudflare (with accountId and script)"),
         script: z.string().optional().describe("durable-object list: the old worker's name on Cloudflare"),
         onlyChanged: z.boolean().optional().describe("durable-object: skip objects unchanged since their last import (the final delta)"),
+        replace: z.boolean().optional().describe("durable-object: also replace objects here that have data no import brought, that the app wrote to since their import, or for which the old worker has nothing (otherwise those fail and keep their data)"),
         cursor: z.string().optional().describe("The previous answer's cursor")
       }),
       execute: async (input) => {
         const out = await apps.importAppData({ ...input, origin: origin?.() });
-        if (!out.error) changed();
+        if (!out.error || (Array.isArray(out.wiped) && out.wiped.length)) changed();
         return out;
       }
     }),

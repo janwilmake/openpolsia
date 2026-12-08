@@ -518,9 +518,10 @@ const worker = {
     const logo = logoResponse(url.pathname);
     if (logo) return logo;
     // The move kit for an old Cloudflare Worker (importAppData from
-    // "durable-object", uploadSecretLink names): public, this host's origin
-    // in it (secret links go only there; move-kit.ts)
-    if (url.pathname === MOVE_KIT_PATH && (request.method === "GET" || request.method === "HEAD")) return moveKitResponse(url.origin);
+    // "durable-object", uploadSecretLink names): public, the brand's own
+    // site in it, whatever host serves it (secret links go only there;
+    // move-kit.ts)
+    if (url.pathname === MOVE_KIT_PATH && (request.method === "GET" || request.method === "HEAD")) return moveKitResponse(`https://${brandOfHost(hostname).siteDomain}`);
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser (mcpPageWanted) signed in gets its connected agents, signed

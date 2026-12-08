@@ -64,7 +64,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Claude
 
-- [ ] Worker moves, Durable Object data and secrets (the move kit, `importAppData` from `durable-object`, `uploadSecretLink` names): after the deploy, move one real worker with a Durable Object end to end (kit, token, import, `FIRMKIT_FREEZE`, `onlyChanged`, switch) and one worker's own secrets by the handoff; check that the runtime gives `ctx.id.name` for objects reached by id. A company holds at most 20 secrets (`MAX_SECRETS`): many workers' secrets in one company need a higher limit or per-app secrets (Jan decides).
+- [ ] Worker moves, Durable Object data and secrets (the move kit, `importAppData` from `durable-object`, `uploadSecretLink` names): after the deploy, move one real worker with a Durable Object end to end (kit, token, import, `FIRMKIT_FREEZE`, `onlyChanged`, switch) and one worker's own secrets by the handoff; check that the runtime gives `ctx.id.name` for objects reached by id, and that a CREATE with a second statement is refused there too (the wrapper reads `total_changes()` and `rowsWritten`). A company holds at most 20 secrets (`MAX_SECRETS`): many workers' secrets in one company need a higher limit or per-app secrets (Jan decides).
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
 - [ ] Drop-off follow-ups ([drop-off.md](research/drop-off.md)): store failed MCP calls' error text; one name for the app argument (`app` vs `name`); run the funnel again on 22 Dec.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.

@@ -174,9 +174,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   runAppCron: (a) => `ran the cron ${q(a.name)} of ${q(a.app)} (${short(a.env, 12)})`,
   importAppData: (a, out) =>
     a.from === "durable-object"
-      ? Number(out?.imported) > 0
-        ? `imported ${Number(out.imported)} Durable Object${Number(out.imported) === 1 ? "" : "s"} from the old worker into ${q(a.binding)} of ${q(a.app)} (${short(a.env, 12)})`
-        : null
+      ? doImportNote(a, out)
       : `imported ${Number(out?.imported) || 0} ${a.from === "file" ? "keys from a file" : "items from Cloudflare"} into ${q(a.binding)} of ${q(a.app)} (${short(a.env, 12)})`,
   createRepo: (a) => `created the repo ${q(a.name)}`,
   importRepo: (a, out) => `imported the repo ${q(out?.repo?.name || a.name)} from ${a.url ? q(a.url, 100) : `the bundle ${q(a.bundle, 100)}`} with its history`,
@@ -224,12 +222,26 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   phoneCompliance: (a) => (a.action === "status" || a.action === "requirements" ? null : `filed a phone paperwork step (${q(a.action, 12)}) at Twilio`)
 };
 
+/** importAppData from "durable-object": what came in, and the objects
+ *  here whose data it emptied (replaced), also when the call failed later */
+function doImportNote(a: any, out: any): string | null {
+  const n = Number(out?.imported) || 0;
+  const wiped: string[] = Array.isArray(out?.wiped) ? out.wiped.map(String) : [];
+  const where = `${q(a.binding)} of ${q(a.app)} (${short(a.env, 12)})`;
+  const parts: string[] = [];
+  if (n > 0) parts.push(`imported ${n} Durable Object${n === 1 ? "" : "s"} from the old worker into ${where}`);
+  if (wiped.length) parts.push(`emptied the data that ${wiped.length === 1 ? "object" : `${wiped.length} objects`} of ${where} had (${wiped.slice(0, 5).map((w) => q(w, 60)).join(", ")}${wiped.length > 5 ? ", ..." : ""}) to copy the old worker's in`);
+  return parts.length ? parts.join("; ") : null;
+}
+
 /** The note of one tool call (without who did it), or null. */
 export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: boolean): string | null {
   const has = (m: object) => Object.prototype.hasOwnProperty.call(m, name);
   const note = has(WRITE_NOTES) ? WRITE_NOTES[name] : has(DASHBOARD_NOTES) ? DASHBOARD_NOTES[name] : null;
   if (!note) return null;
-  if (failed && !(out as { waitingForFounder?: unknown } | null)?.waitingForFounder) return null;
+  // A failed call that still changed something says so (waitingForFounder; wiped: an import emptied objects before it stopped)
+  const o = out as { waitingForFounder?: unknown; wiped?: unknown } | null;
+  if (failed && !o?.waitingForFounder && !(Array.isArray(o?.wiped) && o.wiped.length)) return null;
   return note(args ?? {}, out);
 }
 
