@@ -1,9 +1,10 @@
 // Meta (Facebook, Instagram) through the Marketing API, with a system
-// user's token (META_ADS_SYSTEM_TOKEN: system user "firmkit-ads" of our
-// business portfolio "Code From Anywhere", app "Firmkit").
+// user's token (META_ADS_SYSTEM_TOKEN: system user "wilmake-admin" of the
+// BV's business portfolio "Wilmake B.V.", app "Firmkit Ads BV").
 //
 // Accounts: our one ad account (META_ADS_ACCOUNT_ID, default
-// act_377489783302502, in EUR: ads-fx.ts converts) carries only our own
+// act_1943156289737653, in USD; another currency is read from Meta and
+// converted, ads-fx.ts) carries only our own
 // company's ads (ADS_SHARED_ACCOUNT_COMPANY): Meta allows one end
 // advertiser per ad account (Developer Policies 10.5). Meta's target is an ad
 // account per company, but the API makes at most 5 ad accounts per
@@ -24,7 +25,7 @@ import { ADS_PAYOR } from "./ads-const";
 
 /** Graph API version (Dec 2026); META_API_VERSION overrides it, as for social. */
 export const META_ADS_API_VERSION = "v27.0";
-export const META_ADS_DEFAULT_ACCOUNT = "act_377489783302502";
+export const META_ADS_DEFAULT_ACCOUNT = "act_1943156289737653";
 const graph = (env: AdsEnv & { META_API_VERSION?: string }) => `https://graph.facebook.com/${/^v\d{1,3}\.\d$/.test(env.META_API_VERSION || "") ? env.META_API_VERSION : META_ADS_API_VERSION}`;
 const accountId = (env: AdsEnv) => {
   const a = String(env.META_ADS_ACCOUNT_ID || META_ADS_DEFAULT_ACCOUNT).trim();

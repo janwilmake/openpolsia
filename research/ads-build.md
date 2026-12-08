@@ -67,14 +67,14 @@ Migration `0090_ads_landing_notice.sql`.
   - While the campaign runs, the page is read hourly through the worker's own handler (`self-fetch.ts`: our hosts don't route back to us from a subrequest).
   - It is paused (`landing`) when, on two readings in a row an hour apart, fewer than 70% of its words are the same, a redirect leaves the company's pages, or the page is gone (404, 410). The company's pages: its addresses here and every verified domain of its.
   - A timeout, 408, 429, 5xx, or a database error reading the company's domains is "not read now". A page with almost no text (drawn in the browser) is watched only for redirects and removal. Hidden text isn't counted; the page is asked for as a browser would.
-  - At most 25 pages are read per tick (the rest next tick).
+  - At most 25 pages are read per tick, the longest unread first. The text is read in one pass over the page.
   - Admin paths read no pages: only the cron, with the worker's handler, does.
   - Back as approved, the founder may resume it. Admin `landing-accept {id}` takes the new page as the approved one.
 - **Notices** (`ads-notice.ts`, `/report` on both brands, linked in the site footer):
-  - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt (only the hosts, nothing else they typed; at most 2 a day to one address) and the admins an email with the campaigns it concerns.
-  - A notice concerns the campaigns landing on the same site, by any of its addresses (each brand's apps domain, previews, its own domains).
+  - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt (only the hosts, nothing else they typed; at most 10 a day to one address, else the page says to write to support) and the admins an email with the campaigns it concerns.
+  - A notice concerns the campaigns landing on the same site, by any of its addresses (each brand's apps domain, previews, its own live domains). The sites are kept with the notice when it is made, so renaming the company or removing a domain doesn't unlink it.
   - The receipt has a link to a Confirm button (a button, so mail scanners that open links don't confirm). Confirming proves a working mailbox: it lowers the risk that a competitor's report pauses ads, but doesn't remove it.
-  - CSAM reports have no notifier to confirm: the admins get one email for all of them every 6 hours until they decide. A founder can't resume a campaign while a confirmed report about its page waits.
+  - CSAM reports have no notifier to confirm: the admins get one email for all of them every 6 hours until they decide. Paused notices still undecided after a day: one reminder a day for all. A founder can't resume a campaign while a confirmed report about its page waits.
   - Undecided after 24 hours, a confirmed notice pauses those campaigns (`notice`; only support resumes; a reason that already holds them stays) and the business is told. An unconfirmed one only reminds the admins, once (anyone can file one).
   - While a notice waits, and for 180 days after one is upheld, no new campaign launches to that site.
   - A campaign launching when the notice pauses or stops: the notice is tried again next tick.
@@ -136,7 +136,7 @@ Migration `0090_ads_landing_notice.sql`.
 | Network | Account | Status |
 |---|---|---|
 | Google Ads (`ads-google.ts`, API v26) | A client account per company under manager 634-655-5786 (`CreateCustomerClient`). While the Cloud project has Explorer access, Google refuses that, and the shared client account `GOOGLE_ADS_CUSTOMER_ID` is used, with campaigns named `fk:<slug>`. | A service account (`GOOGLE_ADS_SA_JSON`); no developer token (retired Sep 2026). Search campaign, keywords, a responsive search ad. A new client account has no billing until it is set up. |
-| Meta (`ads-meta.ts`, v27.0) | Our ad account `act_377489783302502` (EUR), campaigns named `fk:<slug>`. | A system user token. Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
+| Meta (`ads-meta.ts`, v27.0) | Our ad account `act_1943156289737653` (USD, the BV's portfolio "Wilmake B.V."; the currency is read from Meta), campaigns named `fk:<slug>`. | A system user token. Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
 | Snapchat (`ads-snap.ts`) | An ad account per company in our organization, as an agency for its client, in USD. | Our OAuth app; the refresh token comes from an admin's one-time sign-in (below). Without our Public Profile (`SNAP_ADS_PROFILE_ID`, allowlist pending), only the campaign and ad squad are made. |
 | Microsoft (`ads-microsoft.ts`, REST v13) | Our account 189418403 (customer 255200947), for our own company only. An account per company needs Microsoft's Aggregator role. | An Entra app and a developer token. The refresh token comes from an admin's one-time sign-in (`/admin/api/ads/microsoft/connect`, back at `/api/ads/microsoft/callback`) and rolls on each refresh. A Search campaign, with countries from Microsoft's geo file. Numbers come from a summary report (a zipped CSV). |
 | TikTok (`ads-stubs.ts`) | — | **Not available yet**: a stub that refuses. TikTok's developer review is pending. |

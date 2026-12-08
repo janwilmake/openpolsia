@@ -24,9 +24,10 @@ import { brandOf, type Brand } from "../../platform/brand";
 import { b64url } from "../../platform/encode";
 import { ADS_SELLER } from "./ads-const";
 import { SITES_DOMAINS } from "../../platform/hosts";
+import { LIVE_STATUSES } from "../hosting/app-address";
 
 export const NOTICE_PATH = "/report";
-export const NOTICE = { pauseAfterMs: 24 * 3600_000, perIpPerDay: 5, perDay: 200, perRecipientPerDay: 2, maxText: 5000, maxUrls: 10, maxBody: 20_000 } as const;
+export const NOTICE = { pauseAfterMs: 24 * 3600_000, perIpPerDay: 5, perDay: 200, perRecipientPerDay: 10, maxText: 5000, maxUrls: 10, maxBody: 20_000 } as const;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 
 export interface NoticeRow {
@@ -38,6 +39,7 @@ export interface NoticeRow {
   email: string | null;
   csam: number;
   hosts: string;
+  site_keys: string;
   status: "open" | "paused" | "upheld" | "rejected";
   brand: string | null;
   confirmed_at: string | null;
@@ -80,7 +82,14 @@ export function siteKeyOf(db: D1Database, host: string, cache: SiteKeyCache = ne
         const c = await db.prepare(`SELECT id FROM "company" WHERE slug = ?`).bind(slug).first<{ id: string }>();
         return c ? `${c.id}:${app}` : `host:${h}`;
       }
-      const own = await db.prepare(`SELECT company_id, app_name FROM custom_domain WHERE hostname IN (?1, ?2) ORDER BY created_at DESC LIMIT 1`).bind(h, `www.${h}`).first<{ company_id: string; app_name: string | null }>();
+      // Only a domain that is proven and served (a pending row of another company can't claim it), the exact name first
+      const own = await db
+        .prepare(
+          `SELECT company_id, app_name FROM custom_domain WHERE hostname IN (?1, ?2) AND verified_at IS NOT NULL AND status IN (${LIVE_STATUSES.map((_, i) => `?${i + 3}`).join(", ")}) AND COALESCE(env, 'production') != 'preview'
+            ORDER BY hostname = ?1 DESC, created_at DESC LIMIT 1`
+        )
+        .bind(h, `www.${h}`, ...LIVE_STATUSES)
+        .first<{ company_id: string; app_name: string | null }>();
       return own ? `${own.company_id}:${own.app_name || "site"}` : `host:${h}`;
     })();
     cache.set(h, p);
@@ -99,20 +108,44 @@ export async function siteKeyOfUrl(db: D1Database, url: string, cache?: SiteKeyC
   return host ? siteKeyOf(db, host, cache) : null;
 }
 
-/** The campaigns, not closed, whose landing page is on the same site as one of these hosts (any of its addresses). */
-export async function campaignsForHosts(db: D1Database, hosts: string[], cache: SiteKeyCache = new Map()): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
-  if (!hosts.length) return [];
-  const keys = new Set(await Promise.all(hosts.map((h) => siteKeyOf(db, h, cache))));
+/** The sites these hosts serve (deduplicated): kept with a notice when it is made, so a renamed company or a removed
+ *  domain doesn't unlink it. */
+export async function siteKeysOf(db: D1Database, hosts: string[], cache: SiteKeyCache = new Map()): Promise<string[]> {
+  return [...new Set(await Promise.all(hosts.map((h) => siteKeyOf(db, h, cache))))];
+}
+
+/** The campaigns, not closed, whose landing page is on one of these sites (any of its addresses). One query for the
+ *  candidates (the companies named, or a landing address containing a host), then each candidate's address resolved. */
+export async function campaignsForKeys(db: D1Database, keys: string[], cache: SiteKeyCache = new Map()): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
+  const companies = [...new Set(keys.filter((k) => !k.startsWith("host:")).map((k) => k.slice(0, k.indexOf(":"))))];
+  const hosts = keys.filter((k) => k.startsWith("host:")).map((k) => k.slice(5));
+  const where = [
+    ...(companies.length ? [`company_id IN (${companies.map(() => "?").join(", ")})`] : []),
+    ...hosts.map(() => `instr(lower(json_extract(spec, '$.landingUrl')), ?) > 0`)
+  ];
+  if (!where.length) return [];
   const { results } = await db
-    .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused')`)
+    .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused') AND (${where.join(" OR ")}) LIMIT 1000`)
+    .bind(...companies, ...hosts)
     .all<{ id: string; company_id: string; status: string; pause_reason: string | null; url: string | null }>();
+  const want = new Set(keys);
   const out: { id: string; company_id: string; status: string; pause_reason: string | null }[] = [];
   for (const r of results ?? []) {
     const k = await siteKeyOfUrl(db, String(r.url || ""), cache);
-    if (k && keys.has(k)) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
+    if (k && want.has(k)) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
   }
   return out;
 }
+
+/** The keys a notice was made with ([] for none). */
+export const noticeKeys = (n: { site_keys?: string | null }): string[] => {
+  try {
+    const k = JSON.parse(n.site_keys || "[]");
+    return Array.isArray(k) ? k.map(String) : [];
+  } catch {
+    return [];
+  }
+};
 
 /** The key a client's address is counted by: an IPv6 address by its /64 (one connection often holds a whole /64). */
 export function ipBucket(ip: string): string {
@@ -201,13 +234,15 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
   if (!(await reserveDailyLimit(env.DB, `dsa_notice:${ipHash}`, NOTICE.perIpPerDay)) || !(await reserveDailyLimit(env.DB, "dsa_notice", NOTICE.perDay)))
     return page(brand, "Not sent", `<p>Too many reports today; try again tomorrow or write to ${escapeHtml(ADS_SELLER.support)}.</p>`, 429);
   const token = email ? b64url(crypto.getRandomValues(new Uint8Array(24))) : "";
+  const cache: SiteKeyCache = new Map();
+  const keys = await siteKeysOf(env.DB, hosts, cache);
   const r = await env.DB.prepare(
-    `INSERT INTO dsa_notice (kind, urls, explanation, name, email, csam, good_faith, hosts, ip_hash, status, brand, confirm_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'open', ?, ?, ?) RETURNING id`
+    `INSERT INTO dsa_notice (kind, urls, explanation, name, email, csam, good_faith, hosts, site_keys, ip_hash, status, brand, confirm_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'open', ?, ?, ?) RETURNING id`
   )
-    .bind(kind, JSON.stringify(urls), why, name || null, email || null, csam ? 1 : 0, JSON.stringify(hosts), ipHash, brand.id ?? null, token ? await sha256Hex(`dsa-notice:${token}`) : null, nowIso(now))
+    .bind(kind, JSON.stringify(urls), why, name || null, email || null, csam ? 1 : 0, JSON.stringify(hosts), JSON.stringify(keys), ipHash, brand.id ?? null, token ? await sha256Hex(`dsa-notice:${token}`) : null, nowIso(now))
     .first<{ id: number }>();
   const id = Number(r?.id);
-  const matched = await campaignsForHosts(env.DB, hosts);
+  const matched = await campaignsForKeys(env.DB, keys, cache);
   if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
     await sendOwnerEmail(
       env,
@@ -242,7 +277,8 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
       },
       `dsa-notice-${id}`
     ).catch(() => false);
-  return page(brand, "Thank you", `<p>We received your report (#${id})${receipt ? " and emailed you a receipt with a link to confirm your address" : ""}. We look at it within 24 hours${email ? " and tell you what we decided" : ""}.</p>`);
+  const noReceipt = !!email && !receipt ? ` We couldn't email you a receipt now (many reports to this address today): write to ${escapeHtml(ADS_SELLER.support)} with the number to confirm it.` : "";
+  return page(brand, "Thank you", `<p>We received your report (#${id})${receipt ? " and emailed you a receipt with a link to confirm your address" : ""}. We look at it within 24 hours${email ? " and tell you what we decided" : ""}.${noReceipt}</p>`);
 }
 
 /** The company owners of these campaigns, with their email and brand. */

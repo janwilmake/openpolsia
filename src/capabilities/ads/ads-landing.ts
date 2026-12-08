@@ -9,8 +9,8 @@
 // A slow page, a 408, a 429, a 5xx, or the company's domains not readable
 // is "not read now". A page with almost no text (rendered in the browser)
 // is watched for redirects and removal only. Text hidden from visitors
-// (hidden, display:none) isn't counted, and it is read as a browser would
-// ask (no sign of a check in the request).
+// (hidden, display:none) isn't counted, and it is asked for with a
+// browser's headers (an app can still tell it apart: no visitor's address).
 // It resumes once the page is back as approved, or after a person accepts the
 // new page (admin landing-accept); else the founder proposes a new campaign.
 // Pages are read only through the worker's own handler (self-fetch.ts: our
@@ -36,7 +36,7 @@ export const LANDING = {
   timeoutMs: 15_000,
   /** Redirects followed (each on the company's own pages) */
   maxHops: 3,
-  /** Pages read per tick, at most (each is rendered in-process; the rest wait for the next tick) */
+  /** Pages read per tick, at most, the longest unread first (each is rendered in-process; the rest wait for the next tick) */
   perTick: 25,
   /** As a visitor's browser asks: a page can't serve the approved text to the check alone */
   userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -44,14 +44,84 @@ export const LANDING = {
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 
-/** A page's visible text: scripts, styles and tags out, entities decoded, spaces collapsed. */
+/** Elements whose content isn't text a visitor reads */
+const RAW = new Set(["script", "style", "noscript", "template", "svg", "textarea", "iframe", "object"]);
+/** Elements without content (no closing tag) */
+const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+/** An opening tag's attributes hide it from visitors (hidden, aria-hidden, display:none, visibility:hidden). */
+function hiddenAttrs(attrs: string): boolean {
+  // Quoted values out first: "a hidden gem" in an alt isn't the attribute
+  if (/(?:^|\s)hidden(?=\s|=|\/|$)/i.test(attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return true;
+  return /aria-hidden\s*=\s*["']?true|style\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(attrs);
+}
+
+/** A page's visible text: tags, scripts, styles, comments and hidden elements out, entities decoded, spaces collapsed.
+ *  One pass over the page (linear: no pattern that rescans the rest of it per tag). */
 export function landingText(html: string): string {
-  return html
-    .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1\s*>/gi, " ")
-    // Hidden from visitors (padding to keep the words alike): out, as far as a pattern can tell
-    .replace(/<([a-z][a-z0-9]*)\b[^>]*?(?:\shidden(?=[\s>=\/])|aria-hidden\s*=\s*["']?true|style\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden))[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<[^>]+>/g, " ")
+  const lower = html.toLowerCase();
+  const out: string[] = [];
+  const startsTag = /\/?[a-zA-Z]/y;
+  const nameAt = /(\/?)([a-zA-Z][a-zA-Z0-9-]*)/y;
+  let i = 0;
+  let size = 0;
+  // Inside a hidden element: its name and how deep (the same name nested)
+  let hidden: string | null = null;
+  let depth = 0;
+  const text = (t: string) => {
+    if (hidden || !t) return;
+    out.push(t);
+    size += t.length;
+  };
+  while (i < html.length && size < LANDING.maxText * 4) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      text(html.slice(i));
+      break;
+    }
+    text(html.slice(i, lt));
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      i = end < 0 ? html.length : end + 3;
+      out.push(" ");
+      continue;
+    }
+    startsTag.lastIndex = lt + 1;
+    if (!startsTag.test(html)) {
+      text("<");
+      i = lt + 1;
+      continue;
+    }
+    const gt = html.indexOf(">", lt + 1);
+    if (gt < 0) break;
+    nameAt.lastIndex = lt + 1;
+    const m = nameAt.exec(html)!;
+    const closing = m[1] === "/";
+    const name = m[2].toLowerCase();
+    const attrs = html.slice(nameAt.lastIndex, gt);
+    i = gt + 1;
+    out.push(" ");
+    if (closing) {
+      if (hidden === name && --depth === 0) hidden = null;
+      continue;
+    }
+    if (RAW.has(name)) {
+      // To its closing tag (none: the rest of the page)
+      const end = lower.indexOf(`</${name}`, i);
+      const close = end < 0 ? -1 : html.indexOf(">", end);
+      i = close < 0 ? html.length : close + 1;
+      continue;
+    }
+    if (VOID.has(name) || attrs.endsWith("/")) continue;
+    if (hidden) {
+      if (name === hidden) depth++;
+    } else if (hiddenAttrs(attrs)) {
+      hidden = name;
+      depth = 1;
+    }
+  }
+  return out
+    .join("")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
@@ -143,7 +213,7 @@ export async function readLanding(env: AdsEnv, companyId: string, url: string): 
     let res: Response | null;
     try {
       // In-process, so the request's own signal can't stop it: a race does
-      res = await within(fetcher(new Request(u.toString(), { method: "GET", redirect: "manual", headers: { "user-agent": LANDING.userAgent, accept: "text/html" } })), LANDING.timeoutMs);
+      res = await within(fetcher(new Request(u.toString(), { method: "GET", redirect: "manual", headers: { "user-agent": LANDING.userAgent, accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "accept-language": "en-US,en;q=0.9" } })), LANDING.timeoutMs);
     } catch (e) {
       return { ok: false, why: `it didn't load (${String((e as Error)?.message || e).slice(0, 100)})`, change: false };
     }
@@ -193,20 +263,25 @@ export async function landingOf(db: D1Database, campaignId: string): Promise<Lan
   return db.prepare(`SELECT * FROM ad_landing WHERE campaign_id = ?`).bind(campaignId).first<LandingRow>();
 }
 
-/** Pages left to read in this tick (LANDING.perTick) */
-export type LandingBudget = { left: number };
+/** The campaigns whose page is due for a reading (running, or paused for it), the longest unread first: at most LANDING.perTick. */
+export async function landingsDue(db: D1Database, now = Date.now()): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT l.campaign_id FROM ad_landing l JOIN ad_campaign a ON a.id = l.campaign_id
+        WHERE (a.status = 'active' OR (a.status = 'paused' AND a.pause_reason = 'landing')) AND (l.checked_at IS NULL OR l.checked_at < ?)
+        ORDER BY COALESCE(l.checked_at, '') LIMIT ?`
+    )
+    .bind(nowIso(now - LANDING.everyMs), LANDING.perTick)
+    .all<{ campaign_id: string }>();
+  return (results ?? []).map((r) => r.campaign_id);
+}
 
-/** Read it again (at most hourly unless forced): changed or not (with why), or null (not due, no snapshot, the tick's
- *  budget used up, or not read now). */
-export async function checkLanding(env: AdsEnv, row: { id: string; company_id: string }, now = Date.now(), force = false, budget?: LandingBudget): Promise<{ changed: boolean; why?: string } | null> {
+/** Read it again (at most hourly unless forced): changed or not (with why), or null (not due, no snapshot, or not read now). */
+export async function checkLanding(env: AdsEnv, row: { id: string; company_id: string }, now = Date.now(), force = false): Promise<{ changed: boolean; why?: string } | null> {
   if (!env.adsPageFetch) return null;
   const snap = await landingOf(env.DB, row.id);
   if (!snap) return null;
   if (!force && snap.checked_at && Date.parse(snap.checked_at) > now - LANDING.everyMs) return null;
-  if (budget) {
-    if (budget.left <= 0) return null;
-    budget.left--;
-  }
   const r = await readLanding(env, row.company_id, snap.url);
   if (!r.ok && !r.change) {
     await env.DB.prepare(`UPDATE ad_landing SET checked_at = ? WHERE campaign_id = ?`).bind(nowIso(now), row.id).run();

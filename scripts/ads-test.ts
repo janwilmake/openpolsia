@@ -129,6 +129,8 @@ function env(d: ReturnType<typeof fresh>, more: Record<string, string> = {}) {
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: "6346555786",
     GOOGLE_ADS_CUSTOMER_ID: "6154542647",
     META_ADS_SYSTEM_TOKEN: "meta-system-token",
+    // An EUR account (the conversion path); the default (the BV's) is USD
+    META_ADS_ACCOUNT_ID: "act_377489783302502",
     SNAP_ADS_CLIENT_ID: "snap-client",
     SNAP_ADS_CLIENT_SECRET: "snap-secret",
     ...more
@@ -227,6 +229,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     assert.equal(req.headers.get("authorization"), "Bearer meta-system-token");
     assert.equal(url.searchParams.get("access_token"), null, "the token never in the address");
     if (p === "act_377489783302502" && req.method === "GET") return Response.json({ currency: "EUR", account_status: 1 });
+    if (p === "act_1943156289737653" && req.method === "GET") return Response.json({ currency: "USD", account_status: 1 });
     if (p === "act_377489783302502/campaigns") return Response.json({ id: "601" });
     if (p === "act_377489783302502/adsets") return Response.json({ id: "602" });
     if (p === "act_377489783302502/adimages") return Response.json({ images: { "hero.jpg": { hash: "imghash" } } });
@@ -678,6 +681,8 @@ await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend b
   await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
   const c2 = (await getCampaign(e2.DB, "c1", r2.id))!;
   assert.deepEqual(JSON.parse(c2.ext), { account: "act_377489783302502", campaign: "601", adset: "602", creative: "603", ad: "604" });
+  // The default account (the BV's) is in dollars: its currency is read from Meta, not assumed
+  assert.deepEqual(await NETWORKS.meta.account({ ...e2, META_ADS_ACCOUNT_ID: "" }, { id: "c1", slug: "acme", name: "Acme", user_id: "u1", advertiser: "Acme B.V.", country: "NL" } as any), { externalId: "act_1943156289737653", shared: true, currency: "USD" });
   const creative = JSON.parse(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adcreatives"))!.body).get("object_story_spec")!);
   assert.equal(creative.page_id, "999");
   assert.equal(creative.link_data.image_hash, "imghash");
@@ -1767,8 +1772,15 @@ await test("the landing page: its text kept at approval, read hourly while it ru
   pages["https://acme.openpolsia.app/invoices/"] = new Response("gone", { status: 404 });
   assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, false, "the first reading of a 404");
   assert.equal((await checkLanding(e, (await getCampaign(e.DB, "c1", row.id))!, Date.now(), true))?.changed, true);
-  // Text hidden from visitors isn't counted
-  assert.equal(landingText(`<p>shown</p><div style="display:none">padding words</div><span hidden>more</span><p aria-hidden="true">x</p>`), "shown");
+  // Text hidden from visitors isn't counted (nested too); the word "hidden" in a value is just text
+  assert.equal(landingText(`<p>shown</p><div style="display:none">padding <div>words</div> more</div><span hidden>more</span><p aria-hidden="true">x</p><img alt="a hidden gem"><p title="the hidden truth">kept</p>`), "shown kept");
+  assert.equal(landingText(`<p>a<br hidden>b</p><script>never closed`), "a b");
+  // In one pass: a megabyte of hidden void tags or unclosed tags reads fast
+  for (const junk of ["<br hidden>", "<img aria-hidden=\"true\">", "<script>", "<a<a<a", "<!--"]) {
+    const t0 = performance.now();
+    landingText(`<p>${"x ".repeat(1000)}</p>` + junk.repeat(Math.floor(1_000_000 / junk.length)));
+    assert.ok(performance.now() - t0 < 500, `${junk}: ${Math.round(performance.now() - t0)} ms`);
+  }
 });
 
 await test("the landing page on the company's own domain: every verified domain of it (an apex to www redirect too); a database that can't be read isn't a change; a redirect off its pages pauses it in the tick, on the second reading", async () => {
@@ -1879,10 +1891,12 @@ await test("notices (DSA art. 16): the form's fields checked, stored, a receipt 
   assert.notEqual(ipBucket("2001:db8:1:2::1"), ipBucket("2001:db8:1:3::1"));
   for (let i = 0; i < 5; i++) await post({ ...good, email: `y${i}@example.com` }, `2001:db8:7:7::${i + 1}`);
   assert.equal((await post(good, "2001:db8:7:7:abcd::9")).status, 429);
-  // One address gets at most 2 receipts a day (the report itself is still taken)
+  // One address gets at most 10 receipts a day (the report itself is still taken, and the page says so)
   emails.length = 0;
-  for (let i = 0; i < 3; i++) await post({ ...good, email: "victim@example.com" }, `7.7.7.${i}`);
-  assert.equal(emails.filter((m) => m.to === "victim@example.com" || (Array.isArray(m.to) && m.to.includes("victim@example.com"))).length, 2);
+  let last = "";
+  for (let i = 0; i < 11; i++) last = await (await post({ ...good, email: "victim@example.com" }, `7.7.${i}.1`)).text();
+  assert.equal(emails.filter((m) => m.to === "victim@example.com" || (Array.isArray(m.to) && m.to.includes("victim@example.com"))).length, 10);
+  assert.match(last, /couldn't email you a receipt/);
 });
 
 await test("notices, the edges: stale reminded ones don't hold a confirmed one back; a launching campaign keeps the notice open; an upheld stop the network refused is tried again; a report about one address of a site holds its others; the reason from before comes back", async () => {
@@ -1899,7 +1913,11 @@ await test("notices, the edges: stale reminded ones don't hold a confirmed one b
   assert.equal(await siteKeyOf(e.DB, "shop--preview-abc--acme.openpolsia.app"), "c1:shop");
   assert.equal(await siteKeyOf(e.DB, "unknown.example"), "host:unknown.example");
   // 25 unconfirmed notices, reminded already, and one confirmed about acme.openpolsia.app (another address of the same site)
-  const ins = d.db.prepare(`INSERT INTO dsa_notice (kind, urls, explanation, good_faith, hosts, status, created_at, confirmed_at, reminded_at) VALUES ('ad', ?, 'junk junk junk junk junk', 1, ?, 'open', ?, ?, ?)`);
+  // Another company's pending (never live) domain for the apex doesn't take the site over
+  d.db.exec(`INSERT INTO custom_domain (hostname, company_id, token, created_at, updated_at) VALUES ('acme.example', 'c2', 't9', '${new Date(Date.now() + 1000).toISOString()}', '${now}')`);
+  assert.equal(await siteKeyOf(e.DB, "acme.example"), "c1:site");
+  const ins0 = d.db.prepare(`INSERT INTO dsa_notice (kind, urls, explanation, good_faith, hosts, site_keys, status, created_at, confirmed_at, reminded_at) VALUES ('ad', ?, 'junk junk junk junk junk', 1, ?, ?, 'open', ?, ?, ?)`);
+  const ins = { run: (urls: string, hosts: string, created: string, confirmedAt: string | null, reminded: string | null) => ins0.run(urls, hosts, JSON.stringify(JSON.parse(hosts).map((h: string) => (/acme/.test(h) ? "c1:site" : `host:${h}`))), created, confirmedAt, reminded) };
   for (let i = 0; i < 25; i++) ins.run(`["https://x${i}.example/"]`, `["x${i}.example"]`, old, null, old);
   const row = await approved(e);
   await approveCampaign(e, "c1", row.id, row.spec_hash);
@@ -1939,6 +1957,11 @@ await test("notices, the edges: stale reminded ones don't hold a confirmed one b
   await adsTick(e);
   assert.equal((d.db.prepare(`SELECT stop_pending FROM dsa_notice WHERE id = ?`).get(n2) as any).stop_pending, 0);
   assert.ok(["stopped", "closed"].includes((await getCampaign(e.DB, "c1", row.id))!.status));
+  // The company renamed afterwards: the upheld notice (kept by its site, not its old address) still holds new campaigns
+  d.db.exec(`UPDATE "company" SET slug = 'acme2' WHERE id = 'c1'`);
+  const e4 = { ...e, ADS: "acme,acme2" };
+  const r4 = await approved(e4, { ...googleDraft, name: "Fourth", landingUrl: "https://acme2.openpolsia.app/x" }, { company: { id: "c1", slug: "acme2" } });
+  assert.match(((await approveCampaign(e4, "c1", r4.id, r4.spec_hash)) as any).result, /report about its landing page/);
 });
 
 await test("reports per network: lifetime and per month (the month's end less the month before's), network cost apart from our fee, clicks, impressions, the account id; the monthly email once per company", async () => {
@@ -1978,6 +2001,9 @@ await test("reports per network: lifetime and per month (the month's end less th
   assert.deepEqual((await adsReport(e, "c1", undefined, "2026-11")).byNetwork.find((x) => x.network === "google")!.networkCostUsd, 10);
   // A campaign that ran in November, its month-end numbers not read yet: the email waits (until day 10, then names it)
   mk("g3", "google", 5_000_000, 5_500_000, 100, 5);
+  d.db.exec(`UPDATE ad_campaign SET live = 1 WHERE id = 'g3'`);
+  // One that never ran (a start date ahead, never synced): counts as nothing, doesn't hold the email
+  mk("g4", "google", 0, 0, 0, 0);
   emails.length = 0;
   assert.equal(await reportMonth(e, Date.parse("2026-12-03T08:00:00Z")), 0, "waits for g3's numbers");
   // The monthly email, once

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS dsa_notice (
   csam INTEGER NOT NULL DEFAULT 0,
   good_faith INTEGER NOT NULL,
   hosts TEXT NOT NULL,               -- JSON array, lower case, no www.
+  site_keys TEXT NOT NULL DEFAULT '[]', -- JSON array: the sites those hosts served when reported ("<company id>:<app>" or "host:<host>")
   ip_hash TEXT,
   status TEXT NOT NULL,              -- open | paused | upheld | rejected
   created_at TEXT NOT NULL,
