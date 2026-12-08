@@ -18,7 +18,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DNS_MOVES_PER_DAY, dnsMoveTick, scanPublicDns, startDnsMove } from "../src/capabilities/domains/domain-dns-move";
-import { catchallTarget, setCatchall } from "../src/capabilities/domains/domain-catchall";
+import { catchallTarget, grantZone, handleCatchallAdmin, setCatchall } from "../src/capabilities/domains/domain-catchall";
 import { EDGE_SCRIPT } from "../src/capabilities/domains/edge-forward";
 import { mcpDashboardTools } from "../src/mcp/mcp-dashboard";
 import { runDomainsTool } from "../src/mcp/mcp-domains";
@@ -111,6 +111,8 @@ function publicDns() {
 publicDns();
 /** DoH answers 502 for these questions ("name|TYPE"), or all when true */
 let dohDown: boolean | ((key: string) => boolean) = false;
+/** Emails sent (Resend, faked): the founder's reminder, the admins' alerts */
+const emails: { to: string; subject: string; text: string; html: string }[] = [];
 /** A "*" at the current DNS: any made-up name under example.com answers this */
 let starIp: string | null = null;
 
@@ -144,6 +146,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (dohDown === true || (typeof dohDown === "function" && dohDown(`${name}|${type}`))) return new Response("down", { status: 502 });
     if (starIp && type === "A" && /^fk-[^.]+\.example\.com$/.test(name)) return Response.json({ Status: 0, Answer: [{ name, type: T.A, data: starIp }] });
     return Response.json({ Status: 0, AD: false, Answer: dns.get(`${name}|${type}`) || [] });
+  }
+  if (u.hostname === "api.resend.com") {
+    const b = (await req.json()) as any;
+    emails.push({ to: [b.to].flat().join(","), subject: String(b.subject), text: String(b.text || ""), html: String(b.html || "") });
+    return Response.json({ id: "em_" + emails.length });
   }
   if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
   const path = u.pathname.replace("/client/v4", "");
@@ -199,6 +206,8 @@ const envOf = (d1: D1Database, more: Record<string, unknown> = {}): any => ({
   EDGE_FORWARD_SECRET: "s".repeat(40),
   CF_REGISTRAR_ACCOUNT_ID: "acc_reg",
   CF_REGISTRAR_TOKEN: "tok_reg",
+  RESEND_API_KEY: "re_test",
+  ADMIN_EMAILS: "admin@example.com",
   ...more
 });
 const recs = (name: string) => zone(name)!.dns.map((r: any) => `${r.type} ${r.name} ${r.content}${r.priority !== undefined ? ` ${r.priority}` : ""}${r.proxied ? " proxied" : ""}`).sort();
@@ -377,73 +386,144 @@ await test("the cron: active at Cloudflare -> the company's zone, and the catch-
   assert.equal(await catchallTarget(d1, "alice.example.com"), null);
 });
 
-await test("the cron: a pending zone the domain's nameservers point at is never deleted (14 days or the company deleted); Cloudflare is asked to check it", async () => {
+const NS_OURS = () => dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }, { name: "example.com", type: T.NS, data: "lou.ns.cloudflare.com." }]);
+const NS_AWAY = () => dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "ns1.registrar.example." }]);
+const HOUR = 3_600_000;
+
+await test("expiry: a pending zone is deleted only after two looks 48 hours apart found the nameservers elsewhere; pointing at us (a switch on day 13) keeps it", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await startDnsMove(env, "c1", "example.com");
-  dns.set("example.com|NS", [{ name: "example.com", type: T.NS, data: "kim.ns.cloudflare.com." }, { name: "example.com", type: T.NS, data: "lou.ns.cloudflare.com." }]);
+  const t0 = Date.now() + 14 * DAY + HOUR;
+  NS_AWAY();
   cf.calls = [];
-  await dnsMoveTick(env, Date.now() + 15 * DAY);
-  assert.ok(zone("example.com"), "kept");
-  assert.equal(q(db, `SELECT state FROM dns_move`)[0].state, "pending");
-  assert.ok(cf.calls.some((c) => c.method === "PUT" && c.path.endsWith("/activation_check")));
-  assert.ok(!cf.calls.some((c) => c.method === "DELETE"));
-  // DNS not answering: kept too
+  await dnsMoveTick(env, t0);
+  assert.ok(zone("example.com"), "the first look: kept");
+  assert.ok(q(db, `SELECT ns_away_at FROM dns_move`)[0].ns_away_at);
+  assert.ok(cf.calls.some((c) => c.method === "PUT" && c.path.endsWith("/activation_check")), "Cloudflare checks too");
+  await dnsMoveTick(env, t0 + 47 * HOUR);
+  assert.ok(zone("example.com"), "47 hours later: kept");
+  // The founder switched (resolvers caught up): pointing at us, the clock starts over
+  NS_OURS();
+  await dnsMoveTick(env, t0 + 47.5 * HOUR);
+  assert.equal(q(db, `SELECT ns_away_at FROM dns_move`)[0].ns_away_at, null);
+  // ... a resolver answers the old ones again: a new first look, not a delete
+  NS_AWAY();
+  await dnsMoveTick(env, t0 + 49 * HOUR);
+  assert.ok(zone("example.com"));
+  await dnsMoveTick(env, t0 + 96 * HOUR);
+  assert.ok(zone("example.com"), "47 hours after that look: kept");
+  // DNS not answering: never a delete
   dohDown = (k) => k === "example.com|NS";
-  await dnsMoveTick(env, Date.now() + 15 * DAY);
+  await dnsMoveTick(env, t0 + 98 * HOUR);
   dohDown = false;
   assert.ok(zone("example.com"));
-  // The company deleted: still kept (logged for an admin)
-  db.prepare(`DELETE FROM "company" WHERE id = 'c1'`).run();
-  await dnsMoveTick(env, Date.now() + 15 * DAY);
-  assert.ok(zone("example.com"));
-  assert.equal(q(db, `SELECT * FROM owned_zone`).length, 0, "nobody's here");
-  // ... and once Cloudflare activates it: the row goes, the zone stays (an admin decides)
-  zone("example.com")!.status = "active";
-  await dnsMoveTick(env, Date.now() + 15 * DAY);
-  assert.ok(zone("example.com"));
+  // Two looks 48 hours apart, both elsewhere: deleted
+  await dnsMoveTick(env, t0 + 98 * HOUR + 1);
+  assert.equal(zone("example.com"), undefined);
   assert.equal(q(db, `SELECT * FROM dns_move`).length, 0);
-  assert.equal(q(db, `SELECT * FROM owned_zone`).length, 0);
   dns.delete("example.com|NS");
 });
 
-await test("the cron: an active move whose company was deleted stops being anyone's (the zone keeps serving the domain)", async () => {
+await test("day 12: the company's owner gets one reminder with the nameservers; none when they point at us already", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await startDnsMove(env, "c1", "example.com");
-  zone("example.com")!.status = "active";
-  await dnsMoveTick(env);
-  assert.equal(q(db, `SELECT * FROM owned_zone`).length, 1);
-  db.prepare(`DELETE FROM "company" WHERE id = 'c1'`).run();
-  await dnsMoveTick(env);
-  assert.equal(q(db, `SELECT * FROM owned_zone`).length, 0);
-  assert.equal(q(db, `SELECT * FROM dns_move`).length, 0);
-  assert.ok(zone("example.com"), "not deleted");
+  NS_AWAY();
+  emails.length = 0;
+  await dnsMoveTick(env, Date.now() + 11 * DAY);
+  assert.equal(emails.length, 0, "not before day 12");
+  await dnsMoveTick(env, Date.now() + 12 * DAY + HOUR);
+  await dnsMoveTick(env, Date.now() + 12 * DAY + 2 * HOUR);
+  const mine = emails.filter((e) => e.to === "ada@acme.example");
+  assert.equal(mine.length, 1, "once");
+  assert.match(mine[0].subject, /example\.com: set the nameservers by \d{4}-\d{2}-\d{2}/);
+  assert.match(mine[0].text, /kim\.ns\.cloudflare\.com/);
+  assert.match(mine[0].text, /the move is cancelled\. Nothing changes for the domain/);
+  assert.match(mine[0].text, /up to 48 hours/);
+  // Already pointing at us: no email, a check at Cloudflare
+  await startDnsMove(env, "c2", "example.org");
+  dns.set("example.org|NS", [{ name: "example.org", type: T.NS, data: "kim.ns.cloudflare.com." }]);
+  emails.length = 0;
+  cf.calls = [];
+  await dnsMoveTick(env, Date.now() + 12 * DAY + HOUR);
+  assert.equal(emails.filter((e) => e.to === "bob@other.example").length, 0);
+  assert.ok(cf.calls.some((c) => c.method === "PUT" && c.path.endsWith("/activation_check")));
+  assert.ok(q(db, `SELECT reminded_at FROM dns_move WHERE zone = 'example.org'`)[0].reminded_at);
+  dns.delete("example.org|NS");
+  dns.delete("example.com|NS");
 });
 
-await test("the cron: pending for 14 days, or the company deleted: dropped and its zone deleted; an active zone is never deleted", async () => {
+await test("the company deleted: a pending zone whose nameservers point at it, or an active one, is kept as orphaned (admins emailed, shown to admins); one pointing elsewhere goes after 48 hours", async () => {
   resetCf();
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await startDnsMove(env, "c1", "example.com");
   await startDnsMove(env, "c2", "example.org");
-  await dnsMoveTick(env, Date.now() + 13 * DAY);
-  assert.equal(q(db, `SELECT * FROM dns_move`).length, 2);
-  db.prepare(`DELETE FROM "company" WHERE id = 'c2'`).run();
-  await dnsMoveTick(env, Date.now() + 13 * DAY);
-  assert.deepEqual(q(db, `SELECT zone FROM dns_move`).map((r) => r.zone), ["example.com"]);
-  assert.equal(zone("example.org"), undefined);
-  await dnsMoveTick(env, Date.now() + 15 * DAY);
-  assert.equal(q(db, `SELECT * FROM dns_move`).length, 0);
-  assert.equal(zone("example.com"), undefined);
-  // Active just before expiring: kept, the company's
-  await startDnsMove(env, "c1", "example.net");
+  await startDnsMove(env, "c2", "example.net");
+  NS_OURS();
+  dns.set("example.org|NS", [{ name: "example.org", type: T.NS, data: "ns1.registrar.example." }]);
   zone("example.net")!.status = "active";
-  await dnsMoveTick(env, Date.now() + 15 * DAY);
-  assert.ok(zone("example.net"));
-  assert.equal(q(db, `SELECT company_id FROM owned_zone WHERE zone = 'example.net'`)[0].company_id, "c1");
+  db.prepare(`DELETE FROM "company" WHERE id IN ('c1', 'c2')`).run();
+  emails.length = 0;
+  await dnsMoveTick(env);
+  const rows = Object.fromEntries(q(db, `SELECT zone, state FROM dns_move`).map((r) => [r.zone, r.state]));
+  assert.deepEqual(rows, { "example.com": "orphaned", "example.org": "pending", "example.net": "orphaned" });
+  assert.ok(zone("example.com") && zone("example.org") && zone("example.net"), "nothing deleted yet");
+  const alerts = emails.filter((e) => e.to.includes("admin@example.com"));
+  assert.equal(alerts.length, 2);
+  assert.ok(alerts.some((a) => /example\.com has no company/.test(a.subject)));
+  assert.match(alerts[0].html, /zone-grant/);
+  assert.equal(q(db, `SELECT * FROM owned_zone`).length, 0);
+  // Orphaned: left alone by the cron; the admin listing shows them
+  await dnsMoveTick(env, Date.now() + 49 * HOUR);
+  assert.equal(zone("example.org"), undefined, "elsewhere twice, 48 hours apart: deleted");
+  assert.ok(zone("example.com") && zone("example.net"));
+  const url = new URL("https://openpolsia.com/admin/api/domains/catchalls");
+  const listed = (await (await handleCatchallAdmin(new Request(url), env, url))!.json()) as any;
+  assert.deepEqual(listed.dnsMoves.map((m: any) => [m.zone, m.state]).sort(), [["example.com", "orphaned"], ["example.net", "orphaned"]]);
+  // Nobody can start a move on it; an admin gives it back with its DNS editing
+  assert.match(((await startDnsMove(env, "c3", "example.com")) as any).error, /without a company/);
+  zone("example.com")!.status = "active";
+  const g = await grantZone(env, { zone: "example.com", company: "free", account: "registrar" });
+  assert.equal(g.ok, true, (g as any).error);
+  assert.deepEqual(q(db, `SELECT company_id, source FROM owned_zone WHERE zone = 'example.com'`), [{ company_id: "c3", source: "dns-move" }]);
+  assert.deepEqual(q(db, `SELECT company_id, state FROM dns_move WHERE zone = 'example.com'`), [{ company_id: "c3", state: "active" }]);
+  dns.delete("example.com|NS");
+  dns.delete("example.org|NS");
+});
+
+await test("an admin's zone-grant doesn't take a founder's DNS move without --force", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await startDnsMove(env, "c1", "example.com");
+  zone("example.com")!.status = "active";
+  await dnsMoveTick(env);
+  const r = await grantZone(env, { zone: "example.com", company: "other", account: "registrar" });
+  assert.equal(r.ok, false);
+  assert.match((r as any).error, /DNS move of company c1.*--force/);
+  assert.equal(q(db, `SELECT company_id FROM owned_zone`)[0].company_id, "c1");
+  const forced = await grantZone(env, { zone: "example.com", company: "other", account: "registrar", force: true });
+  assert.equal(forced.ok, true);
+  assert.deepEqual(q(db, `SELECT company_id, source FROM owned_zone`), [{ company_id: "c2", source: "admin" }]);
+  assert.equal(q(db, `SELECT * FROM dns_move`).length, 0);
+});
+
+await test("a TXT value over 2048 characters or an answer of the wrong shape is listed in notCopied, not dropped silently", async () => {
+  resetCf();
+  const { d1 } = freshDb();
+  const long = "v=verify " + "a".repeat(2100);
+  dns.set("_dmarc.example.com|TXT", [{ name: "_dmarc.example.com", type: T.TXT, data: `"${long.slice(0, 255)}" "${long.slice(255)}"` }]);
+  const r: any = await startDnsMove(envOf(d1), "c1", "example.com");
+  assert.equal(r.ok, true);
+  assert.ok(r.notCopied.includes("_dmarc.example.com TXT: 2109 characters, the most is 2048: add it by hand"), JSON.stringify(r.notCopied));
+  assert.ok(r.notCopied.includes("mail.example.com A: not a valid value"));
+  assert.ok(r.notCopied.includes("api.example.com A: not a valid value"));
+  assert.ok(!JSON.stringify(r.notCopied).includes("<script>"), "the answer itself isn't repeated");
+  publicDns();
 });
 
 // ---------- The AI's tools ----------

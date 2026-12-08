@@ -46,7 +46,7 @@ import { chargeWallet, MICROS, money } from "../payments/wallet";
 import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, reserveFromBalance, releaseToBalance, sweepPendingRefunds, vatBpsFor, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
-import { alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
+import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
 import type { AdAccountRow, AdExt, AdImage, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
@@ -928,9 +928,6 @@ export async function recordSuspension(env: AdsEnv, companyId: string, network: 
 }
 
 const esc = (s: string) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-async function alertAdmins(env: AdsEnv, subject: string, html: string): Promise<void> {
-  if (env.ADMIN_EMAILS && env.RESEND_API_KEY) await sendOwnerEmail(env as any, subject, html).catch(() => {});
-}
 
 /** Pause every running or paused campaign of a founder (every company they
  *  own, and what they paid for elsewhere), with why. Returns how many. */

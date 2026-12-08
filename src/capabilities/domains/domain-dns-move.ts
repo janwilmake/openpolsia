@@ -27,7 +27,10 @@
 // DNS answers are untrusted text from the internet: checked by shape, only
 // ever written as records of the zone being made.
 import type { Env } from "../../platform/types";
-import { reserveDailyLimit } from "../../platform/caps";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { alertAdmins } from "../../platform/owner-alert";
+import { brandOf } from "../../platform/brand";
+import { sendPlatformEmail } from "../email/mail";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { eligibleSql } from "./domains";
 import { cleanZone } from "./domain-catchall";
@@ -44,13 +47,18 @@ export interface DnsMoveRow {
   company_id: string;
   zone_id: string;
   name_servers: string;
-  state: "pending" | "active";
+  state: "pending" | "active" | "orphaned";
   copied: string | null;
   created_by: string | null;
   created_at: string;
   checked_at: string | null;
   activated_at: string | null;
+  /** The first look that found the domain's nameservers elsewhere (expiry) */
+  ns_away_at: string | null;
+  reminded_at: string | null;
 }
+
+const esc = (v: string) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 /** The names looked up in public DNS, below the zone ("" is the zone
  *  itself), with the types asked. A CNAME answer stands for the name. */
@@ -133,11 +141,19 @@ function recordOf(name: string, type: Asked, data: string): CopyRecord | null {
   return v.length && v.length <= 2048 ? { type, name, content: v, ttl: 1 } : null;
 }
 
+/** Why an answer isn't copied (the answer itself isn't repeated: untrusted) */
+function whyNot(type: Asked, data: string): string {
+  if (type === "TXT") return `${txtValue(data).length} characters, the most is 2048: add it by hand`;
+  return "not a valid value";
+}
+
 /** What public DNS shows for the zone's usual names, the given extra
  *  hostnames and a "*" (a name nobody would use answering). */
-export async function scanPublicDns(zone: string, extra: string[] = [], probe = crypto.randomUUID().slice(0, 12)): Promise<{ records: CopyRecord[]; unreachable: string[] }> {
+export async function scanPublicDns(zone: string, extra: string[] = [], probe = crypto.randomUUID().slice(0, 12)): Promise<{ records: CopyRecord[]; unreachable: string[]; skipped: string[] }> {
   const out = new Map<string, CopyRecord>();
   const unreachable: string[] = [];
+  /** Answers not copied, with why (too long, a value that isn't one) */
+  const skipped: string[] = [];
   const names: [string, Asked[]][] = [
     ...SCAN.map(([n, t]): [string, typeof t] => [n ? `${n}.${zone}` : zone, t]),
     ...extra.filter((h) => h.endsWith(`.${zone}`)).map((h): [string, Asked[]] => [h, ["A", "AAAA"]])
@@ -154,11 +170,13 @@ export async function scanPublicDns(zone: string, extra: string[] = [], probe = 
       if (cname) {
         const rec = recordOf(as, "CNAME", cname.data);
         if (rec) out.set(keyOf(rec), rec);
+        else skipped.push(`${as} CNAME: ${whyNot("CNAME", cname.data)}`);
         return; // a CNAME is the name's only record
       }
       for (const a of r.answers.filter((x) => x.name === fqdn && x.type === TYPE_NO[type])) {
         const rec = recordOf(as, type, a.data);
         if (rec) out.set(keyOf(rec), rec);
+        else skipped.push(`${as} ${type}: ${whyNot(type, a.data)}`);
       }
     }
   };
@@ -169,7 +187,7 @@ export async function scanPublicDns(zone: string, extra: string[] = [], probe = 
   }
   // A "*": a made-up name that answers
   await look(`fk-${probe}.${zone}`, `*.${zone}`, ["A", "AAAA"]);
-  return { records: [...out.values()], unreachable };
+  return { records: [...out.values()], unreachable, skipped };
 }
 
 type Out = { ok: true; [k: string]: unknown } | { ok: false; error: string; status: number };
@@ -246,6 +264,8 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   if (owned && owned.company_id !== companyId) return { ok: false, error: `${zone} belongs to another company.`, status: 409 };
   if (owned && (!existing || existing.state === "active")) return { ok: true, ...(existing ? dnsMoveView(existing) : { zone, state: "active", note: `${zone}'s DNS is at Firmkit already.` }) };
 
+  // Its company was deleted: an admin gives it to a company (zone-grant)
+  if (existing?.state === "orphaned") return { ok: false, error: `${zone}'s DNS is here already, without a company. Ask support to attach it.`, status: 409 };
   if (existing && existing.company_id === companyId) {
     // Asked again: Cloudflare checks the nameservers now
     if (existing.state === "pending") await activationCheck(env, existing.zone_id).catch(() => null);
@@ -330,16 +350,111 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
     ok: true,
     ...dnsMoveView(row),
     copied: added,
-    ...(failed.length ? { notCopied: failed } : {}),
+    ...(failed.length || scan.skipped.length ? { notCopied: [...scan.skipped, ...failed] } : {}),
     ...(scan.unreachable.length ? { warning: `These DNS lookups didn't answer, so nothing was copied for them: ${scan.unreachable.slice(0, 20).join(", ")}${scan.unreachable.length > 20 ? ", ..." : ""}. Check them at the current DNS before switching.`, notLookedUp: scan.unreachable } : {}),
     check: `Only the records public DNS shows for usual names were copied (${added.length}). Before switching, compare with the records at the current DNS provider: anything else (other subdomains, SRV, CAA) can be added with the domains tool (addRecord) before or after the move.`
   };
 }
 
-/** The cron (every 15 minutes): pending zones that turned active become
- *  the company's; pending ones of a deleted company or older than 14 days
- *  are dropped; active ones whose nameservers left again stop being the
- *  company's (checked about daily). A few each run. */
+/** Two "not pointing at us" looks at least this far apart before a zone is
+ *  deleted: public resolvers keep the old nameservers for 24 to 48 hours */
+export const NS_AWAY_MS = 48 * 3_600_000;
+/** The founder is reminded once, this many days after the start */
+export const DNS_MOVE_REMIND_DAYS = 12;
+
+type TickRow = DnsMoveRow & { has_company: number | null };
+
+/** The founder (the company's owner), once, about day 12: the move ends at
+ *  day 14 unless the nameservers are set */
+async function remindFounder(env: Env, row: TickRow, now: number): Promise<void> {
+  const claimed = await env.DB.prepare(`UPDATE dns_move SET reminded_at = ? WHERE zone = ? AND reminded_at IS NULL`).bind(new Date(now).toISOString(), row.zone).run();
+  if (!claimed.meta.changes) return;
+  // Already pointing at us (Cloudflare will see it): no email, a check now
+  if ((await nsPointAtUs(row)) === true) {
+    await activationCheck(env, row.zone_id).catch(() => null);
+    return;
+  }
+  const u = await env.DB.prepare(`SELECT u.email, u.brand FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
+    .bind(row.company_id)
+    .first<{ email: string | null; brand: string | null }>();
+  if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
+  const ns = nsOf(row);
+  const ends = new Date(Date.parse(row.created_at) + DNS_MOVE_PENDING_DAYS * DAY).toISOString().slice(0, 10);
+  const lines = [
+    `You started moving the DNS of ${row.zone} here on ${row.created_at.slice(0, 10)}. Its nameservers don't point at us yet.`,
+    "",
+    `To finish: at the registrar of ${row.zone} (where you bought it), replace its nameservers with:`,
+    ...ns.map((n) => `  ${n}`),
+    "",
+    `If they aren't changed by ${ends}, the move is cancelled. Nothing changes for the domain then: it keeps the DNS it has now.`,
+    "If you changed them already, there is nothing to do: it can take up to 48 hours to show, and the move waits for it.",
+    "",
+    `Your AI can check it for you (domainSteps ${row.zone}).`
+  ];
+  await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    { to: u.email, subject: `${row.zone}: set the nameservers by ${ends}`, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: brandOf(u.brand) },
+    `dns-move-reminder:${row.zone}:${row.created_at}`
+  ).catch(() => false);
+}
+
+/** Admins, about a zone left without a company (the move's row stays as
+ *  'orphaned', shown by opadmin.sh catchalls; zone-grant gives it back) */
+async function orphan(env: Env, row: TickRow, why: string): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM owned_zone WHERE zone = ? AND company_id = ? AND source = 'dns-move'`).bind(row.zone, row.company_id),
+    env.DB.prepare(`UPDATE dns_move SET state = 'orphaned', checked_at = ? WHERE zone = ?`).bind(new Date().toISOString(), row.zone)
+  ]);
+  console.log("dns move orphaned", row.zone_id);
+  await alertAdmins(
+    env,
+    `Firmkit DNS: ${row.zone} has no company`,
+    `<p>The DNS move of ${esc(row.zone)} (zone ${esc(row.zone_id)}) belonged to company ${esc(row.company_id)}, which was deleted. ${esc(why)}</p>` +
+      `<p>The zone is kept: the domain may resolve through it. Give it to a company with <code>opadmin.sh zone-grant ${esc(row.zone)} &lt;company&gt;</code>, or delete the zone in the registrar account once its nameservers point elsewhere.</p>`
+  );
+}
+
+/** A pending zone that may be deleted (its time is up, or its company is
+ *  gone): only after two looks at least 48 hours apart found the domain's
+ *  nameservers elsewhere. Returns whether it was deleted. */
+async function dropIfAway(env: Env, row: TickRow, now: number): Promise<"deleted" | "kept" | "pointing"> {
+  const iso = new Date(now).toISOString();
+  const pointing = await nsPointAtUs(row);
+  if (pointing === null) {
+    await env.DB.prepare(`UPDATE dns_move SET checked_at = ? WHERE zone = ?`).bind(iso, row.zone).run();
+    return "kept";
+  }
+  if (pointing) {
+    await activationCheck(env, row.zone_id).catch(() => null);
+    await env.DB.prepare(`UPDATE dns_move SET checked_at = ?, ns_away_at = NULL WHERE zone = ?`).bind(iso, row.zone).run();
+    return "pointing";
+  }
+  if (!row.ns_away_at) {
+    // The first look: Cloudflare checks too (the founder may have just switched)
+    await activationCheck(env, row.zone_id).catch(() => null);
+    await env.DB.prepare(`UPDATE dns_move SET checked_at = ?, ns_away_at = ? WHERE zone = ?`).bind(iso, iso, row.zone).run();
+    return "kept";
+  }
+  if (now - Date.parse(row.ns_away_at) < NS_AWAY_MS) {
+    await env.DB.prepare(`UPDATE dns_move SET checked_at = ? WHERE zone = ?`).bind(iso, row.zone).run();
+    return "kept";
+  }
+  const d = await deleteZone(env, row.zone_id);
+  if (!d.ok && d.status !== 404) return "kept";
+  await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND state = 'pending'`).bind(row.zone).run();
+  return "deleted";
+}
+
+/** The cron (every 15 minutes):
+ *  - pending zones that turned active become the company's;
+ *  - about day 12, the founder is reminded once;
+ *  - from day 14, or once the company is gone, a pending zone is deleted
+ *    only after two looks 48 hours apart found the nameservers elsewhere
+ *    (pointing at us: Cloudflare is asked to check, and it is kept);
+ *  - a zone whose company is gone and that the domain uses (active, or its
+ *    nameservers point at it) is kept as 'orphaned' and admins are told;
+ *  - active ones whose nameservers left again stop being the company's
+ *    (checked about daily). A few each run. */
 export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
   if (!registrarConfigured(env)) return;
   const iso = new Date(now).toISOString();
@@ -347,9 +462,9 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
     `SELECT m.*, (SELECT 1 FROM "company" k WHERE k.id = m.company_id) AS has_company FROM dns_move m
      WHERE m.state = 'pending' ORDER BY m.checked_at IS NOT NULL, m.checked_at LIMIT 20`
   )
-    .all<DnsMoveRow & { has_company: number | null }>()
+    .all<TickRow>()
     .catch((e) => {
-      if (/no such table/i.test(String(e))) return { results: [] as (DnsMoveRow & { has_company: number | null })[] };
+      if (/no such table/i.test(String(e))) return { results: [] as TickRow[] };
       throw e;
     });
   for (const row of pending || []) {
@@ -362,14 +477,12 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
       continue;
     }
     if (status === "active" && !row.has_company) {
-      // The domain resolves through it: never deleted; an admin decides (zone-grant or delete)
-      await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND state = 'pending'`).bind(row.zone).run();
-      console.log("dns move: company deleted, zone active and kept for an admin", row.zone_id);
+      await orphan(env, row, "Its zone turned active after that: the domain resolves through it.");
       continue;
     }
-    if (status === "active" && row.has_company) {
+    if (status === "active") {
       await env.DB.batch([
-        env.DB.prepare(`UPDATE dns_move SET state = 'active', activated_at = ?1, checked_at = ?1 WHERE zone = ?2 AND state = 'pending'`).bind(iso, row.zone),
+        env.DB.prepare(`UPDATE dns_move SET state = 'active', activated_at = ?1, checked_at = ?1, ns_away_at = NULL WHERE zone = ?2 AND state = 'pending'`).bind(iso, row.zone),
         env.DB.prepare(`INSERT INTO owned_zone (zone, company_id, account, zone_id, source, created_at) VALUES (?1, ?2, 'registrar', ?3, 'dns-move', ?4) ON CONFLICT(zone) DO NOTHING`).bind(
           row.zone,
           row.company_id,
@@ -380,41 +493,32 @@ export async function dnsMoveTick(env: Env, now = Date.now()): Promise<void> {
       console.log("dns move active");
       continue;
     }
-    const expired = now - Date.parse(row.created_at) > DNS_MOVE_PENDING_DAYS * DAY;
-    if (!row.has_company || expired) {
-      // Never deleted while the domain's nameservers point at it (or DNS can't tell)
-      const pointing = await nsPointAtUs(row);
-      if (pointing !== false) {
-        if (pointing) await activationCheck(env, row.zone_id).catch(() => null);
-        await env.DB.prepare(`UPDATE dns_move SET checked_at = ? WHERE zone = ?`).bind(iso, row.zone).run();
-        if (pointing && !row.has_company) console.log("dns move: company deleted, nameservers point at the zone: kept for an admin", row.zone_id);
-        continue;
-      }
-      const d = await deleteZone(env, row.zone_id);
-      if (!d.ok && d.status !== 404) continue;
-      await env.DB.prepare(`DELETE FROM dns_move WHERE zone = ? AND state = 'pending'`).bind(row.zone).run();
-      console.log("dns move dropped", !row.has_company ? "company gone" : "expired");
+    const age = now - Date.parse(row.created_at);
+    if (!row.has_company) {
+      const r = await dropIfAway(env, row, now);
+      if (r === "pointing") await orphan(env, row, "The domain's nameservers point at its zone already.");
+      else if (r === "deleted") console.log("dns move dropped: company gone");
       continue;
     }
+    if (age > DNS_MOVE_PENDING_DAYS * DAY) {
+      if ((await dropIfAway(env, row, now)) === "deleted") console.log("dns move dropped: expired");
+      continue;
+    }
+    if (age > DNS_MOVE_REMIND_DAYS * DAY && !row.reminded_at) await remindFounder(env, row, now);
     await env.DB.prepare(`UPDATE dns_move SET checked_at = ? WHERE zone = ?`).bind(iso, row.zone).run();
   }
-  // Active ones, about daily: nameservers moved away (Cloudflare: moved), or the zone gone
+  // Active ones, about daily: nameservers moved away (Cloudflare: moved), or the zone gone; the company gone at once
   const { results: active } = await env.DB.prepare(
     `SELECT m.*, (SELECT 1 FROM "company" k WHERE k.id = m.company_id) AS has_company FROM dns_move m
      WHERE m.state = 'active' AND (m.checked_at IS NULL OR m.checked_at < ? OR NOT EXISTS (SELECT 1 FROM "company" k WHERE k.id = m.company_id))
      ORDER BY m.checked_at LIMIT 10`
   )
     .bind(new Date(now - DAY).toISOString())
-    .all<DnsMoveRow & { has_company: number | null }>()
-    .catch(() => ({ results: [] as (DnsMoveRow & { has_company: number | null })[] }));
+    .all<TickRow>()
+    .catch(() => ({ results: [] as TickRow[] }));
   for (const row of active || []) {
     if (!row.has_company) {
-      // The company was deleted: the zone isn't anyone's here (it keeps serving the domain)
-      await env.DB.batch([
-        env.DB.prepare(`DELETE FROM owned_zone WHERE zone = ? AND company_id = ? AND source = 'dns-move'`).bind(row.zone, row.company_id),
-        env.DB.prepare(`DELETE FROM dns_move WHERE zone = ?`).bind(row.zone)
-      ]);
-      console.log("dns move: company deleted, active zone kept for an admin", row.zone_id);
+      await orphan(env, row, "The zone is active: the domain resolves through it.");
       continue;
     }
     const z = await getZone(env, row.zone_id);
