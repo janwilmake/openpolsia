@@ -802,7 +802,9 @@ export function commitFolder(ctx: RepoCtx, input: { repo: string; message: strin
   const row = getRow(ctx.sql, input.repo);
   if (!row) return Promise.resolve(fail(`No repo named "${input.repo}". Use createRepo first.`));
   return serialized(row.artifact_name, async () => {
-    await syncIfPushed(ctx, row.name);
+    // The branch's head now (one read), not up to SYNC_EVERY_MS late: else a
+    // push just made looks "unchanged" to documents that match the commit before it
+    await syncRow(ctx, row.name).catch((e) => console.log("repo sync failed", errText(e)));
     const first = await commitRow(ctx, row.name, input.message);
     if (!(first as OutOfSyncErr).outOfSync) return first;
     const merged = await mergePush(ctx, row.name);
@@ -842,14 +844,28 @@ function outOfSyncError(row: RepoRow, head: string, why?: string, restorable = t
   };
 }
 
-/** Each path's documents (ids and contents), to see later whether they changed. */
+/** A document's fingerprint: id, length and two 32-bit FNV-1a hashes of its
+ *  content (a change made meanwhile shows; the content isn't held twice) */
+function docPrint(id: unknown, content: unknown): string {
+  const c = String(content ?? "");
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < c.length; i++) {
+    const x = c.charCodeAt(i);
+    a = Math.imul(a ^ x, 0x01000193);
+    b = Math.imul(b ^ x, 0x01000193) ^ (b >>> 15);
+  }
+  return `${id}:${c.length}:${(a >>> 0).toString(36)}${(b >>> 0).toString(36)};`;
+}
+
+/** Each path's documents (fingerprints), to see later whether they changed. */
 function folderState(sql: any, folder: string): Map<string, string> {
   const f = inFolder(folder);
   const out = new Map<string, string>();
   for (const r of sql.exec(`SELECT id, title, content FROM document WHERE ${f.where} ORDER BY id`, ...f.args) as Iterable<any>) {
     const title = String(r.title);
     const path = folder ? title.slice(folder.length + 1) : title;
-    out.set(path, (out.get(path) ?? "") + `${r.id}\0${r.content ?? ""}\0`);
+    out.set(path, (out.get(path) ?? "") + docPrint(r.id, r.content));
   }
   return out;
 }
@@ -863,7 +879,7 @@ function changedSince(sql: any, folder: string, before: Map<string, string>, pat
   const out: string[] = [];
   for (const p of paths) {
     let s = "";
-    for (const r of sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY id", titleFor(folder, p)) as Iterable<any>) s += `${r.id}\0${r.content ?? ""}\0`;
+    for (const r of sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY id", titleFor(folder, p)) as Iterable<any>) s += docPrint(r.id, r.content);
     if ((before.get(p) ?? "") !== s) out.push(p);
   }
   return out;
@@ -872,6 +888,8 @@ function changedSince(sql: any, folder: string, before: Map<string, string>, pat
 /** docs_commit of a repo made here (createRepo): the documents are based on
  *  no commit, so all of a first push is new to them (the empty tree) */
 const EMPTY_BASE = "empty";
+/** mergePush: a document no commit holds (never a blob sha) */
+const SKIPPED_DOC = "skipped";
 /** Commits mergePush reads to find the base in the head's history */
 const ANCESTOR_READS = 200;
 
@@ -923,6 +941,9 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
   // Same step as the read: what the documents were, to check before writing
   const before = folderState(ctx.sql, row.folder);
   const ours = new Map<string, string>();
+  // Documents a commit leaves out (a title that is also a folder, or not a
+  // Git path) are the founder's all the same: any change git makes there clashes
+  for (const path of folderTitles(ctx.sql, row.folder).keys()) ours.set(path, SKIPPED_DOC);
   for (const [path, f] of loaded.files) ours.set(path, await blobSha(f.bytes));
 
   const contents = new Map<string, Uint8Array>();
@@ -968,7 +989,7 @@ async function mergePush(ctx: RepoCtx, name: string): Promise<MergeResult | Err>
       }
       if (both.length || invalid.length) return;
       // A path can't be a file and a folder at once
-      const after = new Set([...ours.keys()].filter((p) => !remove.has(p)));
+      const after = new Set([...ours.keys()].filter((p) => !remove.has(p) && ours.get(p) !== SKIPPED_DOC));
       for (const p of take.keys()) after.add(p);
       const prefixes = folderPrefixes(after);
       for (const p of after) if (prefixes.has(p)) both.push(p);
@@ -1026,7 +1047,11 @@ async function commitRow(ctx: RepoCtx, name: string, message: string, opts: { on
   const loaded = folderFiles(ctx.sql, row.folder);
   if ("error" in loaded) return loaded;
   const { files, skipped } = loaded;
-  if (!files.size) return fail(row.folder ? `The folder "${row.folder}" has no files to commit.` : "The company has no files to commit.");
+  if (!files.size) {
+    // An empty folder after a push (the row was just synced): commitFolder brings the push in first (mergePush)
+    if (!opts.onHead && row.last_commit && row.last_commit !== docsCommitOf(row)) return outOfSyncError(row, row.last_commit);
+    return fail(row.folder ? `The folder "${row.folder}" has no files to commit.` : "The company has no files to commit.");
+  }
   let bytes = 0;
   for (const f of files.values()) bytes += f.bytes.length;
 
@@ -1419,6 +1444,11 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: Del
   const w = writeFolder(ctx, row, contents, remove, `restoring ${row.name} to ${short}`, budget);
   if ("error" in w) return fail(`Didn't restore: ${w.error}`);
   const { written, removed, trashed } = w;
+  // Same step as the writes: the documents are the restore, on top of the
+  // head step 4 builds on, also when that commit fails (else the next
+  // commitFolder's merge would take git's version back)
+  const headNow = getRow(sql, row.name)?.last_commit;
+  if (headNow) sql.exec("UPDATE repo SET docs_commit = ? WHERE name = ?", headNow, row.name);
 
   // 4. Record the restore as a commit, so the repo matches the documents again
   const after = await commitRow(ctx, row.name, `Restore to ${short}`, { onHead: true, exec: wantedExec });

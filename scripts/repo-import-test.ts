@@ -754,6 +754,76 @@ await test("a move's copy takes the original's base only where its documents mat
   assert.equal([...c.sql.exec("SELECT 1 FROM document WHERE title = 'apps/text/pushed.md'")].length, 0);
 });
 
+await test("commitFolder after a push: a document no commit holds (a title that is also a folder) clashes with any git change there, and stays", async () => {
+  const r = await textRepo("skipped");
+  r.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('s1', 'apps/text/src', 'the founder''s note', ?)", new Date().toISOString());
+  r.push("src becomes a file", () => {
+    git(r.work, ["rm", "-q", "-r", "src"]);
+    writeFileSync(join(r.work, "src"), "from git\n");
+  });
+  const refused = await commitFolder(r.ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(isErr(refused) && /changed both in git and in the documents: src\b/.test(refused.error), JSON.stringify(refused));
+  assert.deepEqual(r.doc("src"), ["the founder's note"]);
+  assert.deepEqual(r.doc("src/index.js"), ["export default {};\n"]);
+
+  // Git leaves it alone: the merge goes through, the document stays
+  const r2 = await textRepo("skipped-ok");
+  r2.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('s2', 'apps/text/src', 'note', ?)", new Date().toISOString());
+  r2.push("Add", () => writeFileSync(join(r2.work, "pushed.md"), "from git\n"));
+  const c = await commitFolder(r2.ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(!isErr(c) && c.fromGit?.written === 1, JSON.stringify(c));
+  assert.deepEqual(r2.doc("src"), ["note"]);
+});
+
+await test("restoreFromRepo whose commit fails while a push waits: the documents are based on the head, so the next commitFolder completes the restore", async () => {
+  const r = await textRepo("restore-fail");
+  const pushed = r.push("Add", () => writeFileSync(join(r.work, "pushed.md"), "from git\n"));
+  const older = out(r.dir, ["rev-parse", `${r.base}~1`]);
+  refuseReceive = true;
+  let res: any;
+  try {
+    res = await restoreFromRepo(r.ctx, { repo: "text", commit: older });
+  } finally {
+    refuseReceive = false;
+  }
+  assert.ok(!isErr(res) && /The repo wasn't updated/.test(res.restored), JSON.stringify(res));
+  assert.deepEqual(r.doc("README.md"), ["# Shop\n\nversion 4\n"]);
+  assert.equal(rowOf(r.sql, "text").docs_commit, pushed);
+  const c = await commitFolder(r.ctx, { repo: "text", message: "Restore, again" });
+  assert.ok(!isErr(c) && "commit" in c && !c.fromGit, JSON.stringify(c));
+  assert.equal(out(r.dir, ["rev-parse", "main~1"]), pushed);
+  assert.equal(out(r.dir, ["show", "main:README.md"]), "# Shop\n\nversion 4");
+  assert.deepEqual(r.doc("pushed.md"), [], "the restore isn't undone");
+});
+
+await test("an empty folder after a push merges (a new repo; after a merge that removed every file)", async () => {
+  const { ctx, sql, companyId } = company();
+  assert.ok(!isErr(await createRepo(ctx, { name: "blank", folder: "apps/blank" })));
+  const dir = artDir(companyId, "blank");
+  const work = join(ROOT, "blank-" + companyId);
+  mkdirSync(work, { recursive: true });
+  git(work, ["init", "-q", "-b", "main"]);
+  const push = (message: string, change: () => void) => {
+    change();
+    git(work, ["add", "-A"]);
+    git(work, ["commit", "-q", "-m", message]);
+    git(work, ["push", "-q", dir, "main"]);
+  };
+  const docs = () => [...sql.exec("SELECT title FROM document WHERE title LIKE 'apps/blank/%' ORDER BY title")].map((d: any) => d.title);
+  push("a", () => writeFileSync(join(work, "a.txt"), "a\n"));
+  const c1 = await commitFolder(ctx, { repo: "blank", message: "Snapshot" });
+  assert.ok(!isErr(c1) && "unchanged" in c1 && c1.fromGit?.written === 1, "c1 " + JSON.stringify(c1));
+  assert.deepEqual(docs(), ["apps/blank/a.txt"]);
+  push("none", () => git(work, ["rm", "-q", "a.txt"]));
+  const c2 = await commitFolder(ctx, { repo: "blank", message: "Snapshot" });
+  assert.ok(isErr(c2) && /no files to commit/.test(c2.error) && c2.fromGit?.removed === 1, JSON.stringify(c2));
+  assert.deepEqual(docs(), []);
+  push("b", () => writeFileSync(join(work, "b.txt"), "b\n"));
+  const c3 = await commitFolder(ctx, { repo: "blank", message: "Snapshot" });
+  assert.ok(!isErr(c3) && c3.fromGit?.written === 1, "c3 " + JSON.stringify(c3));
+  assert.deepEqual(docs(), ["apps/blank/b.txt"]);
+});
+
 await test("the tools: importRepo and repoPushLink exist with short descriptions", () => {
   const { ctx } = company();
   const tools = repoTools(ctx) as Record<string, any>;
