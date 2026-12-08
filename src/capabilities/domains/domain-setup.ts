@@ -259,14 +259,16 @@ export interface Ticks {
 }
 
 /** Set up the ticked parts of one domain for an app. Each part on its own:
- *  one that fails says why and the others still go ahead. */
+ *  one that fails says why and the others still go ahead. `limited`: no
+ *  part was set up, and a daily limit (429) is why (the first such
+ *  message): the AI's tool answers it as an error, not a note. */
 export async function setupDomain(
   env: Env,
   companyId: string,
   app: string,
   input: unknown,
   ticks: Ticks
-): Promise<{ ok: true; zone: string; errors: string[] } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; zone: string; errors: string[]; limited?: string } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
   const c = await canonicalHostname(n.hostname);
@@ -274,8 +276,15 @@ export async function setupDomain(
   const zone = c.zone;
   if (!ticks.bare && !ticks.www && !ticks.preview && !ticks.email && !ticks.wildcard) return { ok: false, error: "Tick what you want to use.", status: 400 };
   const errors: string[] = [];
-  const note = (r: { ok: boolean; error?: string }) => {
-    if (!r.ok && r.error && !errors.includes(r.error)) errors.push(r.error);
+  let tried = 0;
+  let failed = 0;
+  let limit: string | null = null;
+  const note = (r: { ok: boolean; error?: string; status?: number }) => {
+    tried++;
+    if (r.ok) return;
+    failed++;
+    if (r.status === 429 && r.error && limit === null) limit = r.error;
+    if (r.error && !errors.includes(r.error)) errors.push(r.error);
   };
   // A subdomain typed (shop.example.com): that name is the address, as
   // typed, without www or the bare domain; its preview is preview-shop.example.com
@@ -290,7 +299,7 @@ export async function setupDomain(
     const mine = await getMailDomain(env.DB, companyId, zone);
     if (!mine || mine.status === "failed") note(await createMailDomain(env, companyId, { domain: zone }));
   }
-  return { ok: true, zone, errors };
+  return { ok: true, zone, errors, ...(limit !== null && tried > 0 && failed === tried ? { limited: limit } : {}) };
 }
 
 /** The preview address next to a subdomain address: shop.example.com gets

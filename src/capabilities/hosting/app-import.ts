@@ -51,7 +51,9 @@ export async function cfJson(url: string, token: string, init: RequestInit = {},
   } catch {}
   if (!res.ok || !j || j.success === false) {
     const msg = (j?.errors || []).map((e: any) => `${e.code}: ${e.message}`).join("; ") || `HTTP ${res.status}`;
-    throw new ImportError(res.status === 401 || res.status === 403 ? `Cloudflare refused the token (${msg}). It needs read access to this account's ${need ? need : url.includes("/r2/") ? "R2 (Workers R2 Storage Read)" : "KV (Workers KV Storage Read)"}.` : `Cloudflare's API: ${msg.slice(0, 300)}`);
+    // Code 10000 ("Authentication error"): a token without the permission, whatever the status
+    const refused = res.status === 401 || res.status === 403 || (Array.isArray(j?.errors) && j.errors.some((e: any) => e?.code === 10000));
+    throw new ImportError(refused ?`Cloudflare refused the token (${msg}). It needs read access to this account's ${need ? need : url.includes("/r2/") ? "R2 (Workers R2 Storage Read)" : "KV (Workers KV Storage Read)"}.` : `Cloudflare's API: ${msg.slice(0, 300)}`);
   }
   return j;
 }

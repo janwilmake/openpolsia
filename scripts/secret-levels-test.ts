@@ -228,7 +228,7 @@ await test("an account secret doesn't reach a company with another member until 
     member(c);
     // No cache cleared: a new version's env and deployApp read D1 now
     let out = await deployApp(c, "shop", ["KEY"], WHICH() + "\n// v2");
-    assert.match(String(out.error), /lists secrets that don't exist: KEY\..*the owner's account secrets don't reach this company/);
+    assert.match(String(out.secretsWarning), /lists secrets that don't exist: KEY\..*the owner's account secrets don't reach this company/);
     const v2 = await deployApp(c, "shop2", [], WHICH());
     assert.ok(!v2.error);
     c.apps.accountSecretsChanged();
@@ -239,13 +239,13 @@ await test("an account secret doesn't reach a company with another member until 
     assert.deepEqual(listSecrets(c.sql, state, true).map((s) => [s.name, s.level]), [["KEY", "account"]], "the owner sees it");
     // A member's account secret never counts
     out = await deployApp(c, "other", ["MEMK"]);
-    assert.match(String(out.error), /don't exist: MEMK/);
+    assert.match(String(out.secretsWarning), /don't exist: MEMK/);
     // The owner turns them on here
     setAccountSecretsFor(c.sql, "u1");
     c.apps.accountSecretsChanged();
     same(await which(c, "shop"), "account", "turned on by the owner: it reaches again");
     assert.ok(!(await deployApp(c, "other", ["KEY"])).error);
-    assert.match(String((await deployApp(c, "other2", ["MEMK"])).error), /don't exist: MEMK/, "still never the member's");
+    assert.match(String((await deployApp(c, "other2", ["MEMK"])).secretsWarning), /don't exist: MEMK/, "still never the member's");
     // Turned on by someone who isn't the owner (a stale setting): off
     setAccountSecretsFor(c.sql, "u2");
     assert.equal((await c.apps.accountSecrets(true)).on, false);
@@ -277,7 +277,7 @@ await test("a handover cuts the old owner's account secrets off (the new owner's
     c.main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`).run();
     await c.apps.accountSecrets(true);
     c.main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
-    assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// v3")).error), /don't exist: KEY/);
+    assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// v3")).secretsWarning), /don't exist: KEY/);
   } finally {
     c.cleanup();
   }
@@ -508,7 +508,7 @@ await test("review 1: after a handover the builder leaves: the new owner's accou
       assert.equal(st.others, 0);
       assert.ok(st.shared && !st.on, "alone now, but it had others and changed owner");
       same(await which(c, "shop"), "none", `the new owner's KEY doesn't reach code another wrote (told: ${told})`);
-      assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// v2")).error), /don't exist: KEY.*others are or were in it/);
+      assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// v2")).secretsWarning), /don't exist: KEY.*others are or were in it/);
       // The new owner turns them on: then it reaches
       setAccountSecretsFor(c.sql, "u2");
       c.apps.accountSecretsChanged();
@@ -524,7 +524,7 @@ await test("review 1: a company that ever had someone else (an accepted invite) 
   try {
     await saveAccountSecret(c.db, AUTH, "u1", { name: "KEY", value: V.account });
     c.main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('inv_1', 'h1', 'c1', 'x@example.com', 'member', 'u1', '2026-01-01', 0, 1, 'u5')`).run();
-    assert.match(String((await deployApp(c, "shop", ["KEY"])).error), /don't exist: KEY/);
+    assert.match(String((await deployApp(c, "shop", ["KEY"])).secretsWarning), /don't exist: KEY/);
     assert.equal((await c.apps.accountSecrets(true)).shared, true);
     // The invite gone (a company that forgot it): still shared, for good
     c.main.prepare(`DELETE FROM company_invite`).run();
@@ -534,7 +534,7 @@ await test("review 1: a company that ever had someone else (an accepted invite) 
       await saveAccountSecret(d.db, AUTH, "u1", { name: "KEY", value: V.account });
       d.main.exec(`CREATE TABLE agent_trial (id TEXT PRIMARY KEY, user_id TEXT, company_id TEXT)`);
       d.main.prepare(`INSERT INTO agent_trial (id, user_id, company_id) VALUES ('t1', 'u9', 'c1')`).run();
-      assert.match(String((await deployApp(d, "shop", ["KEY"])).error), /don't exist: KEY/, "a claimed trial: the founder turns them on first");
+      assert.match(String((await deployApp(d, "shop", ["KEY"])).secretsWarning), /don't exist: KEY/, "a claimed trial: the founder turns them on first");
     } finally {
       d.cleanup();
     }
@@ -610,7 +610,7 @@ await test("review 4: an app's own secrets go when it is purged: a new app of th
     assert.ok(!(await deployApp(c, "shop", ["KEY"])).error);
     await deleteForGood(c, "shop");
     assert.equal(Number((c.sql.exec("SELECT COUNT(*) AS n FROM app_secret WHERE app = 'shop'").toArray()[0] as any).n), 0, "its rows go");
-    assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// new app")).error), /don't exist: KEY/, "a new shop doesn't get the old value");
+    assert.match(String((await deployApp(c, "shop", ["KEY"], WHICH() + "\n// new app")).secretsWarning), /don't exist: KEY/, "a new shop doesn't get the old value");
     const t = (await c.apps.masker())("x " + V.app);
     assert.ok(!t.includes(V.app) && t.includes("[secret KEY (app shop, old)]"), "still masked");
   } finally {

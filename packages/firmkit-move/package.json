@@ -1,6 +1,6 @@
 {
   "name": "firmkit-move",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Move an old Cloudflare Worker's Durable Object data and secrets to Firmkit",
   "type": "module",
   "main": "./index.js",

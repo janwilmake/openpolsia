@@ -233,6 +233,8 @@ import {
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
   exportedClasses,
+  hasDefaultExport,
+  exportsDefaultFunction,
   servableFiles,
   readOnlyQueryError,
   isServerModule,
@@ -2572,9 +2574,11 @@ export class CompanyApps {
     // .js files are the browser's (served, never loaded as the app's code)
     if (kind === "worker" && config.assets) config.server = await moduleGraph(byPath, entry!);
     const browserJs = (path: string) => !!config.assets && /\.m?js$/i.test(path) && isPublicAsset(path, config, isPrivateFile) && !(config.server || []).includes(path);
-    // The settings file: which secrets the app gets (they must exist), and
+    // The settings file: which secrets the app gets (live: they must exist; a preview may wait for them), and
     // its crons
     let appSecrets: string[] = [];
+    // Secrets the settings name that don't exist yet (a preview deploy only)
+    let secretsMissing: Record<string, unknown> = {};
     let appCrons: CronSpec[] = [];
     let appStripe: StripeAppSettings | null = null;
     let appUses: SandboxUses = {};
@@ -2624,10 +2628,17 @@ export class CompanyApps {
       if (missing.length) {
         const have = [...resolveSecrets(this.sql, account, name).values()].map((r) => (r.level === "company" ? r.name : `${r.name} (${levelText(r.level)})`));
         const offHere = missing.filter((n) => !account.on && account.rows.some((r) => r.name === n));
-        return {
-          error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again. Existing secrets: ${have.join(", ") || "none"}.${
-            offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others are or were in it, or it changed owner); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with moveSecret.` : ""
-          }`
+        const offNote = offHere.length ? ` ${offHere.join(", ")}: the owner's account secrets don't reach this company (others are or were in it, or it changed owner); the owner turns them on with updateCompany {"accountSecrets": true}, or copies one here with moveSecret.` : "";
+        // Live needs them all; a preview may wait for them (a move: they
+        // come from the old worker through the move kit, after this deploy)
+        if (input.goLive) {
+          return {
+            error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again (a preview deploy without goLive goes ahead without them). Existing secrets: ${have.join(", ") || "none"}.${offNote}`
+          };
+        }
+        secretsMissing = {
+          secretsMissing: missing,
+          secretsWarning: `${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. The preview runs without them (env.${missing[0]} is undefined) until they exist; each takes effect without a deploy. Ask the founder with uploadSecretLink {"names": [...]} (never in chat), or hand them over from an old Cloudflare Worker with the move kit (importAppData's steps). promoteApp waits until they all exist.${offNote}`
         };
       }
     }
@@ -2689,7 +2700,7 @@ export class CompanyApps {
         if (exportedClasses(mainModule).includes(cls) || /\bexport\s*\*\s*from\b/.test(mainModule) || new RegExp(`\\bexport\\s*\\{[^}]*\\b${cls.replace(/[$]/g, "\\$")}\\b[^}]*\\}`).test(mainModule)) continue;
         return { error: `${prefix}${cfg.file || APP_SETTINGS_FILE} binds env.${bindingName} to the Durable Object class ${cls}, but ${entry} doesn't export it: add \`export class ${cls} extends DurableObject { ... }\` (or export { ${cls} } from its file).` };
       }
-      if (!hasAppClass && !/\bexport\s+default\b/.test(mainModule)) {
+      if (!hasAppClass && !hasDefaultExport(mainModule)) {
         return {
           error: `${entry} must have \`export default { async fetch(request) { ... } }\` (a Hono app: \`export default app\`), or \`export class App extends DurableObject { ... }\` (import { DurableObject } from "cloudflare:workers") for an app with a database.`
         };
@@ -2747,6 +2758,7 @@ export class CompanyApps {
         kind,
         unchanged: true,
         ...scriptsNote(scripts),
+        ...secretsMissing,
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
@@ -2836,6 +2848,7 @@ export class CompanyApps {
       ...(appAuth ? { auth: authDeployNote(appAuth, appEmail) } : {}),
       ...(appPhone ? { phone: await this.phoneDeployNote(name, appPhone) } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
+      ...secretsMissing,
       ...(appUses.ai
         ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models, and Claude, GPT and Gemini for text (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
@@ -2907,6 +2920,19 @@ export class CompanyApps {
     const liveUrl = this.address(name, slug, "production");
     const live = this.version(a.production_version);
     if (live && (live.source_version || live.id) === v.id) return { live: true, alreadyLive: true, liveUrl };
+    // A preview deployed before its secrets existed (deploy's secretsMissing):
+    // live only with all of them (the owner's account secrets as last read:
+    // the callers read them first)
+    const wanted = this.secretsOf(v);
+    if (wanted.length) {
+      const got = resolveSecrets(this.sql, this.accountCache?.state || null, name, wanted);
+      const missing = wanted.filter((n) => !got.has(n));
+      if (missing.length) {
+        return {
+          error: `${APP_SETTINGS_FILE} lists secrets that don't exist yet: ${missing.join(", ")}. The app can't go live without them: ask the founder with uploadSecretLink {"name": "${missing[0]}"} (never in chat), or hand them over from the old worker with the move kit, then promoteApp again.`
+        };
+      }
+    }
     // The pages before (makeLive may prune that version's files)
     const before = live ? this.pagesOf(live) : null;
     const at = this.makeLive(name, v);
@@ -4856,7 +4882,7 @@ export class CompanyApps {
     } else {
       const bad = badImports(content);
       if (bad.length) return { error: `${title} imports ${bad.map((b) => `"${b}"`).join(", ")}: a script can only import files of the app folder.` };
-      if (!/\bexport\s+default\s+(async\s+)?function\b/.test(content)) {
+      if (!exportsDefaultFunction(content)) {
         return { error: `${title} must export its work as a function: export default async function (db, env) { db.exec("UPDATE ...") } (db is the app's this.ctx.storage.sql).` };
       }
     }
@@ -5956,6 +5982,43 @@ export class CompanyApps {
     }
   }
 
+  /** exportUrl's host against the company domains here (exportBaseError
+   *  already refused the platform's own hosts). The import's requests must
+   *  never reach an app on this platform, so a host that is served here
+   *  is refused: a live address, another app's or company's, a bare domain
+   *  that redirects, a zone with a catch-all. The one exception is the
+   *  final delta: this app's own address that setupDomain connected in
+   *  move mode (domain-move.ts) and whose record isn't changed yet, so the
+   *  old worker still answers there. null: the host may be used. */
+  private async exportHostError(host: string, app: string, companyId: string): Promise<string | null> {
+    const db = this.o.env?.DB;
+    if (!db) return null;
+    const h = host.toLowerCase().replace(/\.+$/, "");
+    const served = "exportUrl is a domain served by an app on this platform, not the old worker's own address.";
+    // move = 'waiting' (domains.ts MOVE_WAITING; not imported: domains.ts imports this file)
+    const waiting = (r: { company_id: string; app_name: string | null; move: string | null }) => r.company_id === companyId && (r.app_name || MAIN_APP) === app && r.move === "waiting";
+    try {
+      const d = await db.prepare("SELECT company_id, app_name, move FROM custom_domain WHERE hostname = ?").bind(h).first<{ company_id: string; app_name: string | null; move: string | null }>();
+      if (d) {
+        if (d.company_id !== companyId) return "exportUrl is a domain of another company on this platform: give the old worker's own address.";
+        if (waiting(d)) return null;
+        if ((d.app_name || MAIN_APP) !== app) return `exportUrl is a domain of the app ${d.app_name || MAIN_APP} here: give the old worker's own address.`;
+        return `${served} ${h} is live here (or not connected in move mode): the final delta runs before the switch, while the old worker still serves it. Use the old worker's workers.dev address with a token made for it.`;
+      }
+      const alias = await db
+        .prepare("SELECT a.company_id, d.app_name, a.move FROM domain_alias a LEFT JOIN custom_domain d ON d.hostname = a.primary_hostname WHERE a.hostname = ?")
+        .bind(h)
+        .first<{ company_id: string; app_name: string | null; move: string | null }>();
+      if (alias) return alias.company_id === companyId && waiting(alias) ? null : served;
+      const dot = h.indexOf(".");
+      const zone = dot > 0 ? h.slice(dot + 1) : "";
+      if (zone.includes(".") && (await db.prepare("SELECT 1 FROM domain_catchall WHERE zone = ?").bind(zone).first())) return served;
+    } catch (e) {
+      return `exportUrl couldn't be checked against this platform's domains (${String((e as Error)?.message || e).slice(0, 120)}): try again.`;
+    }
+    return null;
+  }
+
   private async importDurableObjectsNow(
     a: AppRow,
     env: AppEnv,
@@ -5984,7 +6047,7 @@ export class CompanyApps {
       const token = await readSecret(name);
       if (!token) {
         return {
-          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with Account > Workers Scripts > Read) with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete it after the import (deleteSecret).`
+          error: `No secret ${name}. Ask the founder for a read-only Cloudflare API token (dash.cloudflare.com/profile/api-tokens, a custom token with Account > Workers Scripts > Read; one with only KV or R2 read gets "Authentication error") with uploadSecretLink {"name": "${name}"} (never in chat), then call this again. Delete it after the import (deleteSecret).`
         };
       }
       const script = String(input.script || "").trim();
@@ -6007,13 +6070,15 @@ export class CompanyApps {
     if (!input.exportUrl) {
       return {
         ...head,
+        order: `This app is deployed (a preview deploy goes ahead while the secrets its ${APP_SETTINGS_FILE} names are missing; they come with the kit). Then: the kit and the token (setup 1-3), the worker's secrets (secrets), the list of objects (setup 4), the import into preview, promoteApp, the import into production (setup 5), the final delta and the switch (setup 6), the cleanup (setup 7).`,
         setup: [
           `In the old worker's repo: ${MOVE_KIT_INSTALL}. Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch); and firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none). Its README has the details.`,
-          `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only.`,
+          `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only. A second old worker in this company needs its own token (another host): its own file (~/.firmkit-move-token-2), its own secret name here (e.g. ${MOVE_TOKEN_SECRET}_2), and "tokenSecret": "${MOVE_TOKEN_SECRET}_2" in each importAppData call for it; on the old worker the secret is ${MOVE_TOKEN_SECRET} as always.`,
           "npx wrangler deploy (the old worker; its data stays where it is). Don't open or test the new app here before its first import: what its constructor stores then makes the import need \"replace\": true.",
-          `importAppData {"from": "durable-object", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]}: the names the old code passes to idFromName. Names not known: "list": true (a Cloudflare token with Workers Scripts Read, accountId, script) gives the ids; import "ids" then.`,
-          `The last changes: deploy the old worker with --var FIRMKIT_FREEZE:1 (writes get 503; skip its crons while set), importAppData again with "onlyChanged": true (only objects whose data changed are copied again), then put the domain on this app (setupDomain). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
-          `After the switch: npm rm firmkit-move and its wiring, and the secret there (wrangler secret delete ${MOVE_TOKEN_SECRET}), and deleteSecret ${MOVE_TOKEN_SECRET} here.`
+          `Before the first import, list the objects with data: importAppData {"from": "durable-object", "binding": "${binding}", "list": true, "accountId": "<32 hex>", "script": "<the old worker's name>"}. It needs a Cloudflare API token with Account > Workers Scripts > Read (secret CLOUDFLARE_IMPORT_TOKEN; a token with only KV or R2 read gets "Authentication error"). The names in the code (idFromName) can miss objects made another way: "objects" alone copies only the names given.`,
+          `importAppData {"from": "durable-object", "env": "preview", "binding": "${binding}", "exportUrl": "https://<the old worker's host>", "objects": ["<name>", ...]} (the names the old code passes to idFromName), or "ids" from the list. Production: promoteApp first (an import needs the environment's version), then the same with "env": "production".`,
+          `The last changes: setupDomain the domain to this app (it waits in move mode and keeps reaching the old worker until its record changes, so it can stay the exportUrl until then); deploy the old worker with --var FIRMKIT_FREEZE:1 (POST, PUT, PATCH and DELETE get 503; skip its crons while set); importAppData again with "onlyChanged": true (only objects whose data changed are copied again); then switch the record. Does the old app write on GET (a GET that creates a user or counts a visit)? Check its code: FIRMKIT_FREEZE:1 doesn't stop those. Also set --var FIRMKIT_FREEZE_PATHS:/path1,/path2 (prefixes frozen for every method, kit 1.1), and don't trust the freeze: run the "onlyChanged" import once more right before the switch; every object should come back unchanged (one copied again: a write got through). An object here that has data the import didn't bring (or that the app wrote to since) is never replaced unasked: that object fails until you pass "replace": true.`,
+          `After the switch: npm rm firmkit-move and its wiring, the secret there (echo y | npx wrangler secret delete ${MOVE_TOKEN_SECRET}: it has no --force), and deleteSecret ${MOVE_TOKEN_SECRET} (and CLOUDFLARE_IMPORT_TOKEN) here. Deploying the old worker again (to remove the kit, or to restore it): its wrangler config still lists the domain in routes or custom_domains, and a plain wrangler deploy takes the domain back. Deploy it with a config without routes and custom_domains, workers_dev true or false as needed.`
         ],
         secrets: `The worker's own secret values move with the kit too: uploadSecretLink {"names": [...]} gives one link per name and the request to send to the old worker's /__firmkit/secrets. Third-party keys: better make new ones at the provider and paste them with uploadSecretLink.`
       };
@@ -6024,11 +6089,10 @@ export class CompanyApps {
     if (secretNameError(tokenName)) return { error: `tokenSecret ${JSON.stringify(tokenName).slice(0, 70)} isn't a secret name.` };
     const token = (await readSecret(tokenName)).trim();
     if (!token) return { error: `No secret ${tokenName}: make the move kit's token (importAppData {"from": "durable-object"} without exportUrl, step 2) and set it there (wrangler secret put) and here (uploadSecretLink {"name": "${tokenName}"}), then call again.` };
-    // Not a company's app on its own domain here either
-    try {
-      const own = await this.o.env.DB?.prepare("SELECT 1 FROM custom_domain WHERE hostname = ?").bind(new URL(base.base).hostname).first();
-      if (own) return { error: "exportUrl is the old worker's own address, not a domain of an app on this platform." };
-    } catch {}
+    // Not a company's app on its own domain here either (only this app's
+    // own domain while the old worker still serves it)
+    const hostRefused = await this.exportHostError(new URL(base.base).hostname, a.name, companyId);
+    if (hostRefused) return { error: hostRefused };
     // Only a kit token ever goes to the old worker (never another secret),
     // and only to the host it was made for
     const bad = moveTokenError(token, companyId, new URL(base.base).hostname);
@@ -6452,6 +6516,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         await apps.ownDomains();
         const locked = await apps.liveLocked();
         if (locked) return { error: locked };
+        // The owner's account secrets read now: promote checks the version's secrets
+        await apps.accountSecrets();
         const out = apps.promote(name, slug());
         if (!out.error) changed();
         return out;
@@ -6574,7 +6640,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         `KV values come as text (Cloudflare's bulk read has no binary: export binary values with base64 into a file). from \"file\" (KV only): a JSON document or company file in wrangler's \`kv bulk put\` format ([{key, value, expiration?, expiration_ttl?, metadata?, base64?}]), ${IMPORT_LIMITS.fileEntries} entries a call. ` +
         "Existing keys and objects of the same name are replaced; nothing is deleted. Writes count as the app's usage. Import into production for a live app (preview has its own data). " +
         "from \"durable-object\": a Durable Object binding's objects (their SQLite tables and storage keys), which Cloudflare can't read from outside: the old worker runs the move kit (call without exportUrl for the steps: npm i firmkit-move, a token on both sides, wrangler deploy), then each object named in objects (the names it gives idFromName) or ids (list: true lists them, with a Cloudflare token with Workers Scripts Read) is copied, emptied here first, and checked. " +
-        "Final delta: FIRMKIT_FREEZE on the old worker, then onlyChanged: true copies only objects whose data changed since their last import; then switch the domain. " +
+        "Final delta: setupDomain (move mode: the domain still reaches the old worker and may be the exportUrl), FIRMKIT_FREEZE on the old worker, then onlyChanged: true copies only objects whose data changed since their last import; then switch the domain. " +
         "An object here with data of its own (not imported, written by the app since, or the old worker has none) is never emptied unless replace: true; the answer lists what an import emptied (wiped).",
       inputSchema: z.object({
         app: z.string().describe("App name"),
@@ -6584,7 +6650,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         accountId: z.string().optional().describe("from cloudflare (and durable-object list): the account id (32 hex)"),
         namespaceId: z.string().optional().describe("from cloudflare, KV: the namespace id (32 hex)"),
         bucket: z.string().optional().describe("from cloudflare, R2: the bucket's name there (default: the config's bucket_name)"),
-        tokenSecret: z.string().optional().describe("The secret with the token (default CLOUDFLARE_IMPORT_TOKEN; durable-object: FIRMKIT_EXPORT_TOKEN, the move kit's)"),
+        tokenSecret: z.string().optional().describe("The secret with the token (default CLOUDFLARE_IMPORT_TOKEN; durable-object: FIRMKIT_EXPORT_TOKEN, the move kit's; a second old worker in the company: its own, e.g. FIRMKIT_EXPORT_TOKEN_2)"),
         file: z.string().optional().describe("from file: the JSON file's path (a document or company file)"),
         exportUrl: z.string().optional().describe("durable-object: the old worker's https address where the move kit runs"),
         objects: z.array(z.string()).optional().describe(`durable-object: object names (as given to idFromName), at most ${DO_IMPORT_LIMITS.listObjects}`),

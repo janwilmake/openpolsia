@@ -31,7 +31,9 @@
 // knows the old worker's host when it makes the token), so a leaked token
 // and its secret here can't be pointed at a collector. FIRMKIT_FREEZE ("1":
 // writes, "all": every request) answers 503 to
-// the worker's own traffic while the last changes are copied.
+// the worker's own traffic while the last changes are copied; with "1",
+// FIRMKIT_FREEZE_PATHS (path prefixes, commas) are frozen for GET too, for
+// an app that writes on GET (kit 1.1).
 //
 // Each kit answer and secret value carries its format version
 // (MOVE_KIT_VERSION_HEADER); a major version other than MOVE_KIT_MAJOR is

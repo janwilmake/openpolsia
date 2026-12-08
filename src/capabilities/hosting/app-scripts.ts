@@ -40,8 +40,10 @@
 // Object, not for one facet's database, and the company DO's own data must
 // never be rolled back with an app's.
 //
-// Its only import (encode.ts) has none, so the tests can run it in Node.
+// Its imports (encode.ts, app-runtime.ts) import nothing but types, so the
+// tests can run it in Node.
 import { sha256Hex } from "../../platform/encode";
+import { exportsDefaultFunction } from "./app-runtime";
 
 export const SCRIPT_LIMITS = {
   /** Size of one script file */
@@ -106,12 +108,13 @@ export function scriptPath(raw: unknown, folder: string): { path: string; kind: 
 
 /** A file under scripts/ that is an app script (never deployed), not a
  *  browser file: every .sql,
- *  and a .js with `export default ... function` (a browser script has no
+ *  and a .js with `export default ... function` or a bundler's
+ *  `export { run as default }` of a function (a browser script has no
  *  default export function). */
 export function isScriptContent(path: string, content: string): boolean {
   if (!/^scripts\/[^/]+\.(sql|js)$/i.test(path)) return false;
   if (/\.sql$/i.test(path)) return true;
-  return /\bexport\s+default\s+(async\s+)?function\b/.test(content);
+  return exportsDefaultFunction(content);
 }
 
 /**

@@ -318,6 +318,8 @@ export function mcpDashboardTools(ctx: ToolContext) {
         if (name !== MAIN_APP && !ctx.apps?.hasApp(name)) return { error: `There is no app called ${name}.` };
         const r = await setupDomain(ctx.env, ctx.companyId, name, domain, { www, bare, preview, wildcard, email: email && name === MAIN_APP });
         if (!r.ok) return { error: r.error };
+        // Nothing set up because of a daily limit: an error, its reason first
+        if (r.limited) return { error: `Nothing was set up: ${r.limited}`, zone: r.zone, ...(r.errors.length > 1 ? { notSetUp: r.errors } : {}) };
         await ctx.apps?.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
         return { zone: r.zone, ...(r.errors.length ? { notSetUp: r.errors } : {}), ...(await stepsOf(ctx, r.zone, false)) };

@@ -118,7 +118,7 @@ async function exportAll(w, ref, maxBytes = 10000) {
 const link = (origin, slug = "a".repeat(43)) => `${origin}/mcp/secret/opsl_${slug}`;
 
 test("the package: its exports, withFirmkitMove keeps the other handlers", async () => {
-  assert.equal(FIRMKIT_MOVE_VERSION, "1.0.0");
+  assert.equal(FIRMKIT_MOVE_VERSION, "1.1.0");
   assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, FIRMKIT_MOVE_VERSION, "the package's version is the kit's");
   assert.deepEqual([...FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
   assert.ok(Object.isFrozen(FIRMKIT_ORIGINS));
@@ -262,6 +262,27 @@ test("the freeze: 1 stops the worker's own writes, all every request; the kit's 
     assert.equal((await off.call("/form", { method: "POST" })).status, 200);
   } finally {
     await off.dispose();
+  }
+});
+
+test("the freeze for an app that writes on GET: FIRMKIT_FREEZE_PATHS freezes every method under those prefixes; other reads pass; without FIRMKIT_FREEZE nothing is frozen", async () => {
+  const w = await oldWorker({ FIRMKIT_FREEZE: "1", FIRMKIT_FREEZE_PATHS: " /api/me, /visit/ ,nope" });
+  try {
+    assert.equal((await w.call("/api/me")).status, 503);
+    assert.equal((await w.call("/api/me/42?x=1")).status, 503);
+    assert.equal((await w.call("/visit/example.com", { method: "HEAD" })).status, 503);
+    assert.equal(await (await w.call("/api/public/list")).text(), "old app GET /api/public/list", "a read elsewhere passes");
+    assert.equal(await (await w.call("/visit")).text(), "old app GET /visit", "a prefix, not a part of a name");
+    assert.equal((await w.call("/form", { method: "POST" })).status, 503, "writes stay frozen");
+    assert.equal((await w.kit("export", { binding: "ROOMS", name: "lobby", op: "digest" })).status, 200, "the kit's routes keep working");
+  } finally {
+    await w.dispose();
+  }
+  const paths = await oldWorker({ FIRMKIT_FREEZE_PATHS: "/api/me" });
+  try {
+    assert.equal((await paths.call("/api/me")).status, 200, "the paths alone freeze nothing");
+  } finally {
+    await paths.dispose();
   }
 });
 
