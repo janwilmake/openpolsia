@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { appTools } from "../src/capabilities/hosting/apps";
-import { findEntry, relativeSpec, npmSpec, stripTypes, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
+import { findEntry, relativeSpec, npmSpec, stripTypes, lowerClassDecorators, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
 
 let passed = 0;
 let failed = 0;
@@ -65,6 +65,20 @@ function fakeEsm(path: string): Response {
   if (path.startsWith("/huge@") && !path.includes("/es2022/")) return js(`/* esm.sh - huge@1.0.0 */\nexport * from "/huge@1.0.0/es2022/huge.mjs";\n`);
   if (path === "/huge@1.0.0/es2022/huge.mjs") return js("export const x = '" + "x".repeat(NPM_LIMITS.moduleBytes + 10) + "';");
   if (path.startsWith("/nope-pkg@")) return js("package 'nope-pkg' not found", 404);
+  // A Durable Object helper: esm.sh writes its "cloudflare:workers" import
+  // as a path of its own, which it can't serve
+  if (path.startsWith("/do-base@") && !path.includes("/es2022/")) {
+    return js(`/* esm.sh - do-base@1.0.0 */\nimport "/cloudflare:workers?target=es2022";\nexport * from "/do-base@1.0.0/es2022/do-base.mjs";\n`);
+  }
+  if (path === "/do-base@1.0.0/es2022/do-base.mjs") {
+    return js(`import{DurableObject as D}from"/cloudflare:workers?target=es2022";export function Countable(){return function(c){return class extends c{count(){return "counted"+(this instanceof D?" in a DO":"")}}}}`);
+  }
+  if (path.startsWith("/cloudflare:")) return js("invalid package name 'cloudflare:workers'", 400);
+  // A CommonJS package esm.sh exports as a default object only
+  if (path.startsWith("/cjs-pkg@") && !path.includes("/es2022/")) {
+    return js(`/* esm.sh - cjs-pkg@1.0.0 */\nexport * from "/cjs-pkg@1.0.0/es2022/cjs-pkg.mjs";\nexport { default } from "/cjs-pkg@1.0.0/es2022/cjs-pkg.mjs";\n`);
+  }
+  if (path === "/cjs-pkg@1.0.0/es2022/cjs-pkg.mjs") return js(`var m={exports:{}};m.exports.shout=s=>s.toUpperCase()+"!";var d=m.exports;export{d as default};`);
   // An npm package named like a Node built-in
   if (path.startsWith("/events@") && !path.includes("/es2022/")) return js(`/* esm.sh - events@3.3.0 */\nexport * from "/events@3.3.0/es2022/events.mjs";\n`);
   if (path === "/events@3.3.0/es2022/events.mjs") return js(`export class EventEmitter { on() { return "npm events"; } }`);
@@ -268,6 +282,58 @@ await test("npm errors name the package or file: unknown package, not in package
   assert.match(huge.out.error, /huge: one of its modules is over/);
   const git = await deployAndGet({ "package.json": JSON.stringify({ dependencies: { x: "github:me/x" } }), "index.ts": `import x from "x";\nexport default { fetch() { return new Response(String(x)); } };` });
   assert.match(git.out.error, /"x": "github:me\/x" isn't a version from npm/);
+});
+
+await test("lowerClassDecorators: class decorators as plain code on the same lines; member decorators refused; @ in strings left alone", () => {
+  const src = `import { Q } from "q";\n@Q()\n@L.x(\`(\${1})\`)\nexport class A extends B { s = \`@\${"x"} @media\`; }\n@Z export default class {}\n`;
+  const out = lowerClassDecorators("a.ts", src) as { code: string };
+  assert.ok("code" in out, JSON.stringify(out));
+  // The same lines up to the helper, which comes last
+  assert.deepEqual(out.code.split("\n").slice(0, 5).map((l) => l.length > 0), src.split("\n").slice(0, 5).map((l) => l.length > 0));
+  assert.match(out.code, /\} A = __opDecorate\(__opDecorators1, A, "A"\);/);
+  assert.match(out.code, /export default class __OpDecoratedClass2 \{\} __OpDecoratedClass2 = __opDecorate/);
+  assert.match(out.code, /function __opDecorate\(/);
+  // The import used only by a decorator stays after the types go
+  assert.match((stripTypes("a.ts", src) as { code: string }).code, /import \{ Q \} from "q"/);
+  assert.match((lowerClassDecorators("a.ts", "class F {\n  @m() foo() {}\n}") as any).error, /a\.ts:2: decorators work on a class only/);
+  assert.match((lowerClassDecorators("a.ts", "const G = @x class {}") as any).error, /class statement only/);
+  assert.equal((lowerClassDecorators("a.ts", "const s = `@${x}`; // @y\n") as any).code, "const s = `@${x}`; // @y\n");
+});
+
+await test("A Worker repo as wrangler builds it: class decorators (one from npm that imports cloudflare:workers), a type re-export, JSON with assert, an .html import, a CommonJS package's named import", async () => {
+  const { c, out, text, status, error } = await deployAndGet({
+    "wrangler.toml": `name = "demo"\nmain = "src/index.ts"\n`,
+    "package.json": JSON.stringify({ dependencies: { "do-base": "^1.0.0", "cjs-pkg": "^1.0.0" } }),
+    "src/index.ts": `import { DurableObject } from "cloudflare:workers";
+import { Countable } from "do-base";
+import { shout } from "cjs-pkg";
+import { Greeting, greet } from "./api";
+import data from "./data.json" assert { type: "json" };
+import page from "./page.html";
+function Tag(t: string) { return (c: any) => { c.prototype.tag = t; }; }
+@Countable()
+@Tag("tagged")
+export class App extends DurableObject<unknown> {
+  async fetch(request: Request): Promise<Response> {
+    const g: Greeting = greet(data.name);
+    const self = this as any;
+    return new Response([self.count(), self.tag, g.text, shout("hi"), page.trim(), \`@\${data.name}\`].join(" | "));
+  }
+}
+`,
+    "src/api.ts": `export { Greeting, greet } from "./greet";\n`,
+    "src/greet.ts": `export interface Greeting { text: string }\nexport function greet(name: string): Greeting { return { text: "hello " + name }; }\n`,
+    "src/data.json": `{ "name": "json" }`,
+    "src/page.html": "<p>page</p>\n"
+  });
+  assert.ok(!out.error, String(out.error));
+  assert.equal(out.database, true);
+  assert.equal(status, 200, String(error));
+  assert.equal(text, "counted in a DO | tagged | hello json | HI! | <p>page</p> | @json");
+  // The npm module imports the runtime's module, not an esm.sh path
+  const mod = (c.sql.exec("SELECT path, content FROM app_file").toArray() as any[]).find((r) => /do-base@1\.0\.0\/es2022\/do-base\.mjs$/.test(r.path));
+  assert.ok(mod && mod.content.includes(`from"cloudflare:workers"`), mod?.content);
+  assert.ok(!fetched.some((p) => p.startsWith("/cloudflare:")), fetched.join("\n"));
 });
 
 await test("esm.sh that doesn't answer stops the deploy with a clear error (no hang)", async () => {

@@ -17,6 +17,7 @@ const TESTS = {
   analytics: ["analytics-test"],
   "app-auth": ["app-auth-test"], // Sign in with Google for apps: the broker, Google mocked, the token at the gateway, the helper end to end, email links
   "app-build": ["app-build-test"], // TypeScript and npm packages in worker apps (app-build.ts), esm.sh faked; OP_LIVE_NPM=1 adds the real esm.sh
+  "app-build-survey": ["app-build-survey"], // not a check: deployApp over a folder of worker repos (OP_SURVEY_DIR), a table of what fails and why
   "app-wrangler": ["app-wrangler-test", "app-bindings-test"], // a Cloudflare Worker repo as it is: wrangler assets, Durable Object bindings, vars, "redirect", IndexNow and the own domain; app-bindings-test: KV namespaces, R2 buckets on env.FILES, cron triggers
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
