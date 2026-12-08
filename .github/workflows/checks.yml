@@ -8,7 +8,8 @@
 # - the AI recommendation tracker's live run (ai-recommend.yml, API keys);
 #   its fixtures check (ai-recommend) runs here.
 # Sets that are part of a bigger one run once: social, social-team (in
-# mcp), seo (in app-edge), outreach (in app-mail).
+# mcp), seo (in app-edge), outreach (in app-mail), payments-reminder (in
+# stripe).
 name: Checks
 
 on:
@@ -37,6 +38,8 @@ jobs:
       - run: npx tsc --noEmit
       - name: Page checks
         run: node scripts/check-dashboard.mjs
+      - name: No two migrations with one number
+        run: d=$(ls migrations | cut -c1-4 | sort | uniq -d); if [ -n "$d" ]; then echo "::error::Migration number used twice: $d"; exit 1; fi
       - name: Every check set runs here (or is left out above)
         run: |
           node -e '
@@ -45,7 +48,7 @@ jobs:
             const sets = [...tests.matchAll(/^\s+"?([a-z-]+)"?:/gm)].map((m) => m[1]);
             const wf = fs.readFileSync(".github/workflows/checks.yml", "utf8");
             const here = new Set([...wf.matchAll(/^\s+sets: (.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)));
-            const out = ["domains", "social", "social-team", "seo", "outreach"];
+            const out = ["domains", "social", "social-team", "seo", "outreach", "payments-reminder"];
             const missing = sets.filter((s) => !here.has(s) && !out.includes(s));
             if (missing.length) { console.error("Not in .github/workflows/checks.yml: " + missing.join(", ")); process.exit(1); }
           '

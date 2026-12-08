@@ -266,6 +266,11 @@ await test("Stripe's onboarding return and refresh (/api/company/:id/stripe/onbo
   assert.match((await page("/dashboard/c1?payments=error")).html, /<p class="notice">Stripe's verification didn't open\. Ask Claude to run setupPayments again\.<\/p>/);
   // Another founder's company: not theirs to onboard
   assert.equal((await call("/api/company/c2/stripe/onboard", { headers: { cookie: founder } })).status, 404);
+  // Signed out (the onboarding reminder's link): on to Google's sign-in, back here after; a POST stays 401
+  const out = await call("/api/company/c1/stripe/onboard");
+  assert.equal(out.status, 302);
+  assert.equal(new URL(out.headers.get("location") || "").hostname, "accounts.google.com");
+  assert.equal((await call("/api/company/c1/stripe/onboard", { method: "POST", body: "{}" })).status, 401);
 });
 
 await test("Connect with Cloudflare: an expired or unknown state comes back to /dashboard?domain_cf=expired, which says so", async () => {
