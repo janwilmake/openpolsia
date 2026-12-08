@@ -398,9 +398,10 @@ export class AppHost extends DurableObject<Env> {
     return this.frozenUntil > Date.now();
   }
 
-  /** How the object may write now: read-only while frozen, else modeOf. */
-  private modeFor(spec: HostSpec): "" | "full" | "ro" {
-    return this.frozen() ? "ro" : modeOf(spec);
+  /** How the object may write now: read-only while frozen for a move
+   *  ("moving": its own message), else modeOf. */
+  private modeFor(spec: HostSpec): "" | "full" | "ro" | "moving" {
+    return this.frozen() ? "moving" : modeOf(spec);
   }
 
   /** A move to another company (app-move.ts) is about to copy this
