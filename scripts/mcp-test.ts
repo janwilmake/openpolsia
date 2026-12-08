@@ -384,6 +384,8 @@ const doFetches: { company: string; path: string; body: any }[] = [];
 const accountNotes: { company: string; what: string }[] = [];
 /** What the DO was told after a secret changed: company, name, saved */
 const secretHooks: [string, string, boolean][] = [];
+/** More of the DO's env for one check (custom domains configured) */
+const doEnvExtra: Record<string, unknown> = {};
 function depsOf(id: string) {
   // A company made in the checks (createCompany) gets its fake DO here
   const row = companies[id] ? null : (q(`SELECT slug, name, brand FROM "company" WHERE id = ?`, id)[0] as any);
@@ -392,7 +394,7 @@ function depsOf(id: string) {
     sql: co.sql,
     db: DB,
     // Stripe's platform keys: only stripeRead's and stripeWrite's checks reach Stripe (faked)
-    env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, OUTREACH_HASH_KEY: "outreach-hash-test", STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI } as any,
+    env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, OUTREACH_HASH_KEY: "outreach-hash-test", STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI, ...doEnvExtra } as any,
     apps: co.apps,
     companyId: id,
     companySlug: (co as any).meta.slug,
@@ -4874,6 +4876,30 @@ await test("email on the company's domain: set up (records), change the address,
     });
   });
   main.prepare(`DELETE FROM mail_domain`).run();
+});
+
+await test("setupDomain: nothing set up because of the daily limit is an error with the limit's message first, not a note", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'domain_connect:c1', 1000000) ON CONFLICT(day, kind) DO UPDATE SET n = 1000000`).run(day);
+  // Custom domains configured (the limit comes before any call to Cloudflare)
+  doEnvExtra.CF_SAAS_TOKEN = "cf-saas-token";
+  doEnvExtra.CF_ZONE_ID = "f".repeat(32);
+  try {
+    await withNet(async () => {
+      await withPlan("active", 1, async () => {
+        const r = await s7("setupDomain", { domain: "acme-shop.com", bare: false });
+        assert.equal(r.isError, true, JSON.stringify(r.json));
+        assert.match(r.json.error, /^Nothing was set up: This company connected domains \d+ times today\. Try again tomorrow \(UTC\)/);
+        assert.equal(r.json.zone, "acme-shop.com");
+        assert.equal(r.json.notSetUp, undefined, "the one reason is the error itself");
+      });
+    });
+  } finally {
+    delete doEnvExtra.CF_SAAS_TOKEN;
+    delete doEnvExtra.CF_ZONE_ID;
+    main.prepare(`DELETE FROM daily_cap WHERE kind = 'domain_connect:c1'`).run();
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 0, "nothing connected");
 });
 
 await test("several email domains: any address on a verified one (sendMail from), never on a shared domain; routing rules; removeMailDomain asks which", async () => {

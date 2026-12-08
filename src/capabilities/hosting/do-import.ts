@@ -626,7 +626,7 @@ async function cappedText(res: Response, max: number): Promise<string | null> {
  *  worker's script name and the class. */
 export async function listCloudflareObjects(o: { token: string; accountId: string; script: string; cls: string; cursor?: string }): Promise<{ ids: string[]; empty: number; namespace: string; cursor: string | null }> {
   if (!HEX32.test(o.accountId)) throw new ImportError("accountId is the Cloudflare account's id (32 hex characters, in the dashboard's URL or wrangler whoami).");
-  const need = "Workers Scripts Read";
+  const need = 'Workers Scripts (Account > Workers Scripts > Read; a token with only KV or R2 read gets "Authentication error")';
   let ns: { id: string } | undefined;
   for (let page = 1; page <= 10 && !ns; page++) {
     const j = await cfJson(`${CF_API}/accounts/${o.accountId}/workers/durable_objects/namespaces?per_page=1000&page=${page}`, o.token, {}, need);

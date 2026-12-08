@@ -2509,6 +2509,44 @@ export function exportedClasses(indexJs: string): string[] {
   return [...out].filter((n) => n !== "default").sort();
 }
 
+/** The names a module's export lists give as default, each with its local
+ *  name: `export { worker_default as default }` (what esbuild and wrangler
+ *  bundles emit) gives "worker_default"; `export { default } from "./x"`
+ *  gives "default" (re-exported: no local name). */
+function defaultExportLocals(src: string): string[] {
+  const out: string[] = [];
+  for (const m of src.matchAll(/\bexport\s*\{([^}]*)\}(\s*from\b)?/g)) {
+    for (const part of m[1].split(",")) {
+      const p = part.trim().split(/\s+as\s+/);
+      const exported = (p[1] ?? p[0] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
+      if (exported === "default") out.push(m[2] ? "default" : (p[0] || "").trim());
+    }
+  }
+  return out;
+}
+
+/** A module with a default export: `export default ...`, or an export list
+ *  that names one (`export { app as default }`, `export { default } from`). */
+export function hasDefaultExport(src: string): boolean {
+  return /\bexport\s+default\b/.test(src) || defaultExportLocals(src).length > 0;
+}
+
+/** A module whose default export is a function (an app script):
+ *  `export default async function`, or `export { run as default }` where run
+ *  is declared as a function (function run, const run = (...) => or
+ *  function). A static look, as the other checks here. */
+export function exportsDefaultFunction(src: string): boolean {
+  if (/\bexport\s+default\s+(async\s+)?function\b/.test(src)) return true;
+  return defaultExportLocals(src).some((name) => {
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || name === "default") return false;
+    const n = name.replace(/\$/g, "\\$");
+    return (
+      new RegExp(`\\b(async\\s+)?function\\s*\\*?\\s*${n}\\s*\\(`).test(src) ||
+      new RegExp(`\\b(const|let|var)\\s+${n}\\s*=\\s*(async\\s+)?(function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\\s*=>)`).test(src)
+    );
+  });
+}
+
 /**
  * The module in front of every worker app (WRAPPER_MODULE). It runs in the
  * app's own sandbox, so the size check is a cost guard, not a security

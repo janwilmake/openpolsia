@@ -19,12 +19,15 @@
 // (x-firmkit-company): a link of another company refuses it.
 // FIRMKIT_FREEZE ("1": POST, PUT, PATCH and DELETE; "all": every request)
 // answers 503 to the worker's own traffic while the last changes are copied.
+// An app that writes on GET: FIRMKIT_FREEZE_PATHS, path prefixes separated
+// by commas ("/api/me,/visit/"), also get 503 for every method while
+// FIRMKIT_FREEZE is set; compare digests before and after to be sure.
 //
 // Plain JavaScript without imports: works in any worker, also older
 // classes with this.state.
 /** The kit's format version, sent with each answer and each secret value
  *  (x-firmkit-move-version): Firmkit refuses a major version it doesn't know */
-export const FIRMKIT_MOVE_VERSION = "1.0.0";
+export const FIRMKIT_MOVE_VERSION = "1.1.0";
 /** Firmkit's own sites: secret values go to one-time links there, nowhere else */
 export const FIRMKIT_ORIGINS = Object.freeze(["https://firmkit.cc", "https://openpolsia.com"]);
 const FIRMKIT_LINK = /^(https:\/\/[a-z0-9.-]+)\/mcp\/secret\/opsl_[A-Za-z0-9_-]{43}$/;
@@ -88,7 +91,7 @@ export async function firmkitRoute(request, env) {
   if (!m) {
     const freeze = env && env.FIRMKIT_FREEZE ? String(env.FIRMKIT_FREEZE) : "";
     const reads = request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS";
-    if (freeze && freeze !== "0" && (freeze === "all" || !reads)) {
+    if (freeze && freeze !== "0" && (freeze === "all" || !reads || firmkitFrozenPath(env, url.pathname))) {
       return new Response("This site is moving. Please try again in a few minutes.", { status: 503, headers: { "retry-after": "120", "cache-control": "no-store" } });
     }
     return null;
@@ -116,6 +119,13 @@ export async function firmkitRoute(request, env) {
   const res = await ns.get(id).fetch(inner);
   if (res.status === 404) return firmkitJson({ ok: false, error: "The object didn't answer the kit: call firmkitObject first in the fetch of its class (firmkit-move's README)." }, 502);
   return res;
+}
+
+/** A path under one of FIRMKIT_FREEZE_PATHS (prefixes separated by commas):
+ *  frozen for reads too, for an app that writes on GET */
+function firmkitFrozenPath(env, path) {
+  const list = env && typeof env.FIRMKIT_FREEZE_PATHS === "string" ? env.FIRMKIT_FREEZE_PATHS.split(",") : [];
+  return list.some((p) => { p = p.trim(); return p.startsWith("/") && path.startsWith(p); });
 }
 
 /** Secret values to one-time links on FIRMKIT_ORIGINS, one by one. */

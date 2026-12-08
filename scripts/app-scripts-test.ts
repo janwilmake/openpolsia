@@ -91,6 +91,10 @@ await test("script paths and which files are scripts", () => {
   assert.equal(isScriptContent("scripts/x.sql", "anything"), true);
   assert.equal(isScriptContent("scripts/x.js", "export default async function (db) {}"), true);
   assert.equal(isScriptContent("scripts/main.js", "document.querySelector('form')"), false, "a browser script stays a file");
+  // A bundler's form: export { run as default }, run a function
+  assert.equal(isScriptContent("scripts/b.js", "async function run(db) {}\nexport { run as default };"), true);
+  assert.equal(isScriptContent("scripts/c.js", "var run_default = async (db, env) => {};\nexport {\n  run_default as default\n};"), true);
+  assert.equal(isScriptContent("scripts/d.js", "const widget = { mount() {} };\nexport { widget as default };"), false, "a browser module's default object stays a file");
   assert.equal(isScriptContent("js/x.sql", "x"), false);
 });
 

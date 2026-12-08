@@ -4,7 +4,9 @@ Moves an old Cloudflare Worker's Durable Object data and its own secrets to [Fir
 
 ## Steps
 
-1. Make the token in your shell, without showing it. Fill in the company's id (`importAppData`'s steps give this command with the id filled in) and the old worker's host in lower case, the one `exportUrl` will name:
+The order that works: on Firmkit, `deployApp` the worker's code first (with its wrangler config and `openpolsia.json`; a preview deploy goes ahead while the secrets it names are still missing, with a warning). Then `importAppData {"from": "durable-object", "binding": "<binding>"}` without `exportUrl` gives these steps with the company's id filled in. Then the kit, the secrets, the import.
+
+1. Make the token in your shell, without showing it. Fill in the company's id and the old worker's host in lower case, the one `exportUrl` will name (its own domain, or `<name>.<account>.workers.dev`):
 
    ```sh
    umask 077; printf 'fkm1.%s.<company id>.%s.%s' "$(( $(date +%s) + 172800 ))" '<old worker host>' "$(openssl rand -hex 32)" > ~/.firmkit-move-token
@@ -12,6 +14,8 @@ Moves an old Cloudflare Worker's Durable Object data and its own secrets to [Fir
    ```
 
    Then put the same value into Firmkit: `uploadSecretLink {"name": "FIRMKIT_EXPORT_TOKEN"}`, then `curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'`. The token works for 2 days (at most 7) and is sent only to that host.
+
+   **A second worker in the same company** needs a token of its own, because a token is bound to one host. Give it its own file (`~/.firmkit-move-token-2`) and its own secret name on Firmkit, for example `FIRMKIT_EXPORT_TOKEN_2`. Pass `"tokenSecret": "FIRMKIT_EXPORT_TOKEN_2"` to every `importAppData` call for that worker. On the old worker itself the secret is always `FIRMKIT_EXPORT_TOKEN`.
 
 2. Install the kit and wire it in:
 
@@ -37,11 +41,22 @@ Moves an old Cloudflare Worker's Durable Object data and its own secrets to [Fir
 
    Is the default export a class (`WorkerEntrypoint`)? Then put `const moved = await firmkitRoute(request, env); if (moved) return moved;` first in its `fetch` instead.
 
-3. `npx wrangler deploy`. Then `importAppData {"from": "durable-object", ...}`. Don't open or test the new app on Firmkit before its first import: what its constructor stores then makes the import need `"replace": true`.
+3. `npx wrangler deploy`, then hand over the worker's secrets (see Secrets below).
 
-4. The last changes: deploy with `--var FIRMKIT_FREEZE:1` (POST, PUT, PATCH and DELETE get 503; `all`: every request). Skip crons while it is set (`if (env.FIRMKIT_FREEZE) return;`). Run `importAppData` again with `"onlyChanged": true`, then point the domain at Firmkit.
+4. List the objects before the first import: `importAppData {"from": "durable-object", "list": true, "accountId": "...", "script": "<the old worker's name>"}`. It needs a Cloudflare API token with **Account > Workers Scripts > Read**, set with `uploadSecretLink {"name": "CLOUDFLARE_IMPORT_TOKEN"}`. A token with only KV or R2 read access gets "Authentication error". The names in the code (`idFromName("main")`) can miss objects that were made another way, and `objects: [...]` alone copies only those.
 
-5. After the switch: `npm rm firmkit-move`, undo the wiring, `npx wrangler secret delete FIRMKIT_EXPORT_TOKEN`, and delete `~/.firmkit-move-token`.
+5. Import into the preview with `objects` (the names) or `ids` (from the list). Don't open or test the new app on Firmkit before its first import: what its constructor stores then makes the import need `"replace": true`. An import into production needs the app live: `promoteApp`, then the same import with `"env": "production"`.
+
+6. The last changes:
+   - `setupDomain` the domain to the app. In move mode the domain keeps reaching the old worker until its record changes, so it can stay the `exportUrl` until then.
+   - Deploy the old worker with `--var FIRMKIT_FREEZE:1` (POST, PUT, PATCH and DELETE get 503; `all`: every request). Skip crons while it is set (`if (env.FIRMKIT_FREEZE) return;`).
+   - Run `importAppData` again with `"onlyChanged": true`, then switch the domain's record to Firmkit.
+
+   **An app that writes on GET** (a page view that counts, a GET that creates a user): `FIRMKIT_FREEZE=1` doesn't stop those writes. Check the code for writes in GET handlers. If there are any, also deploy with `--var FIRMKIT_FREEZE_PATHS:/api/me,/visit/` (path prefixes, separated by commas): while `FIRMKIT_FREEZE` is set, those paths get 503 for every method. Then don't trust the freeze, compare digests: run the `onlyChanged` import once more right before the switch. Every object should come back unchanged. An object that is copied again means a write got through: find its path, freeze it too, and copy again.
+
+7. After the switch: `npm rm firmkit-move`, undo the wiring, `echo y | npx wrangler secret delete FIRMKIT_EXPORT_TOKEN` (it has no `--force`), and delete `~/.firmkit-move-token`. On Firmkit, `deleteSecret` the token (and the Cloudflare token).
+
+   **Deploying the old worker again** (to remove the kit, or to restore it): its wrangler config still lists the domain under `routes` or `custom_domains`, so a plain `npx wrangler deploy` takes the domain back from Firmkit. Deploy it with a config without `routes` and `custom_domains`, and with `workers_dev` set as needed (`true` to keep reaching it on workers.dev, else `false`).
 
 ## Secrets
 

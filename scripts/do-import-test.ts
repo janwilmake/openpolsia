@@ -20,6 +20,7 @@ import * as firmkitMove from "../packages/firmkit-move/index.js";
 import { DO_IMPORT_LIMITS, checkSchema, exportBaseError, importObjects, objectNameOf, objectRefs } from "../src/capabilities/hosting/do-import";
 import { ImportError } from "../src/capabilities/hosting/app-import";
 import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
+import { hasDefaultExport } from "../src/capabilities/hosting/app-runtime";
 
 let passed = 0;
 let failed = 0;
@@ -235,6 +236,77 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.match(moveKitVersionError("2.0.0")!, /a kit format this platform doesn't read \(it reads 1\.x\): install firmkit-move@1/);
   assert.match(moveKitVersionError("banana")!, /doesn't read/);
   assert.deepEqual([...kit.FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
+});
+
+await test("a wrangler bundle as it is: export { Room, worker_default as default } deploys (no edit), serves and takes the import", async () => {
+  assert.equal(hasDefaultExport("export default { fetch() {} }"), true);
+  assert.equal(hasDefaultExport("var worker_default = { fetch() {} };\nexport {\n  Counter,\n  worker_default as default\n};"), true);
+  assert.equal(hasDefaultExport('export { default } from "./app.js";'), true);
+  assert.equal(hasDefaultExport('export { default as App } from "./app.js";'), false, "re-exported under another name");
+  assert.equal(hasDefaultExport("export { Room };"), false);
+  const bundled = NEW_APP.replace("export class Room", "class Room").replace("export default {", "var worker_default = {") + "\nexport {\n  Room,\n  worker_default as default\n};\n";
+  assert.doesNotMatch(bundled, /\bexport\s+default\b/);
+  const c = fakeCompany();
+  const w = oldWorker();
+  try {
+    c.write("apps/rooms/index.js", bundled);
+    c.write("apps/rooms/wrangler.toml", WRANGLER);
+    const out = (await c.apps.deploy({ name: "rooms" }, "acme")) as any;
+    assert.equal(out.error, undefined, out.error);
+    const { saveSecret } = await import("../src/platform/secrets");
+    await saveSecret(c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: TOKEN });
+    fillLobby(w.rooms.byName("lobby").storage);
+    assert.equal(((await c.apps.importAppData({ ...base, objects: ["lobby"] })) as any).imported, 1);
+    const r = await c.apps.serve("rooms", "preview", new Request("https://rooms--acme.openpolsia.app/?name=lobby"));
+    const got = JSON.parse(await r.response.text());
+    assert.deepEqual(got.msgs.map((m: any) => m[0]), [1, 3]);
+  } finally {
+    w.restore();
+    c.cleanup();
+  }
+});
+
+await test("the move's order: deployApp with openpolsia.json before its secrets exist (a preview, with a warning; never live), the steps, the secrets, the import into preview, promote, the import into production", async () => {
+  const c = fakeCompany();
+  const w = oldWorker();
+  const { saveSecret } = await import("../src/platform/secrets");
+  try {
+    c.write("apps/rooms/index.js", NEW_APP);
+    c.write("apps/rooms/wrangler.toml", WRANGLER);
+    c.write("apps/rooms/openpolsia.json", JSON.stringify({ secrets: ["API_SECRET"] }));
+    assert.match(((await c.apps.deploy({ name: "rooms", goLive: true }, "acme")) as any).error, /lists secrets that don't exist: API_SECRET.*a preview deploy without goLive goes ahead/);
+    const out = (await c.apps.deploy({ name: "rooms" }, "acme")) as any;
+    assert.equal(out.error, undefined, out.error);
+    assert.deepEqual(out.secretsMissing, ["API_SECRET"]);
+    assert.match(out.secretsWarning, /The preview runs without them.*move kit.*promoteApp waits until they all exist/);
+    // The steps say the order, the second worker's token, the listing, the cleanup
+    const steps = (await c.apps.importAppData({ ...base, exportUrl: undefined })) as any;
+    assert.match(steps.order, /preview deploy goes ahead while the secrets.*the import into preview, promoteApp, the import into production/);
+    assert.match(steps.setup[1], /A second old worker.*"tokenSecret": "FIRMKIT_EXPORT_TOKEN_2"/);
+    assert.match(steps.setup[3], /Before the first import, list the objects.*Account > Workers Scripts > Read.*"Authentication error".*"objects" alone copies only the names given/);
+    assert.match(steps.setup[5], /setupDomain.*move mode.*exportUrl.*FIRMKIT_FREEZE:1.*onlyChanged.*write on GET.*FIRMKIT_FREEZE_PATHS.*once more right before the switch/);
+    assert.match(steps.setup[6], /echo y \| npx wrangler secret delete FIRMKIT_EXPORT_TOKEN.*without routes and custom_domains/);
+    // Not live without its secrets
+    assert.match((c.apps.promote("rooms", "acme") as any).error, /lists secrets that don't exist yet: API_SECRET\. The app can't go live/);
+    // The secrets arrive (here: as the kit's handoff saves them), then the import
+    await saveSecret(c.sql, "test-auth-secret", "c1", { name: "API_SECRET", value: "s3cret-value-123" });
+    await saveSecret(c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: TOKEN });
+    fillLobby(w.rooms.byName("lobby").storage);
+    assert.equal(((await c.apps.importAppData({ ...base, objects: ["lobby"] })) as any).imported, 1);
+    assert.match(((await c.apps.importAppData({ ...base, env: "production", objects: ["lobby"] })) as any).error, /has no live version with code: deploy and promote it first/);
+    await c.apps.accountSecrets(true);
+    const live = c.apps.promote("rooms", "acme") as any;
+    assert.equal(live.error, undefined, live.error);
+    assert.equal(live.live, true);
+    assert.equal(((await c.apps.importAppData({ ...base, env: "production", objects: ["lobby"] })) as any).imported, 1);
+    // A deploy with all its secrets: no warning
+    c.write("apps/rooms/index.js", NEW_APP + "\n// v2");
+    const again = (await c.apps.deploy({ name: "rooms" }, "acme")) as any;
+    assert.equal(again.secretsMissing, undefined);
+  } finally {
+    w.restore();
+    c.cleanup();
+  }
 });
 
 // ---------- The kit on the old worker ----------
@@ -461,6 +533,70 @@ await test("importAppData durable-object onlyChanged: the final delta copies onl
   }
 });
 
+await test("importAppData durable-object, the final delta after setupDomain: exportUrl may be this app's own domain while it waits in move mode (the old worker still serves it); a live one, another app's or company's, a bare domain or a catch-all zone served here are refused before anything is sent", async () => {
+  const t = await deployed();
+  const w = oldWorker({ freeze: "1" });
+  // D1's domain rows for the host of the old worker (the token's host) and a few others
+  const domains = new Map<string, any>();
+  const aliases = new Map<string, any>();
+  const catchalls = new Set<string>();
+  const realPrepare = t.c.workerEnv.DB.prepare;
+  t.c.workerEnv.DB.prepare = (q: string) => {
+    if (/FROM custom_domain WHERE hostname/.test(q)) return { bind: (h: string) => ({ first: async () => domains.get(h) ?? null }) };
+    if (/FROM domain_alias a/.test(q)) return { bind: (h: string) => ({ first: async () => aliases.get(h) ?? null }) };
+    if (/FROM domain_catchall WHERE zone/.test(q)) return { bind: (z: string) => ({ first: async () => (catchalls.has(z) ? { 1: 1 } : null) }) };
+    return realPrepare(q);
+  };
+  const HOST = "old.example.workers.dev";
+  const run = async (extra: Record<string, unknown> = {}) => (await t.c.apps.importAppData({ ...base, objects: ["lobby"], ...extra })) as any;
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    fillLobby(w.rooms.byName("lobby").storage);
+    // The first import: no domain connected yet
+    assert.equal((await run()).imported, 1);
+    // setupDomain in move mode: connected to this app, its record not changed yet
+    domains.set(HOST, { company_id: "c1", app_name: "rooms", move: "waiting" });
+    w.rooms.byName("lobby").storage.sql.exec("UPDATE msgs SET body = 'frozen!' WHERE id = 1");
+    const delta = await run({ onlyChanged: true });
+    assert.equal(delta.error, undefined, delta.error);
+    assert.deepEqual([delta.imported, delta.objects.map((o: any) => o.object)], [1, ["lobby"]]);
+    assert.equal((await t.room("name=lobby")).msgs[0][1], "frozen!");
+    assert.equal((await run({ onlyChanged: true })).unchanged, 1, "nothing changed since");
+    // Each of these is served by an app here: refused, nothing sent
+    const cases: [string, () => void, RegExp][] = [
+      ["switched (move done)", () => domains.set(HOST, { company_id: "c1", app_name: "rooms", move: "done" }), /is live here.*workers\.dev address/],
+      ["live (an ordinary connect)", () => domains.set(HOST, { company_id: "c1", app_name: "rooms", move: null }), /is live here/],
+      ["another app's, in move mode", () => domains.set(HOST, { company_id: "c1", app_name: "shop", move: "waiting" }), /a domain of the app shop here/],
+      ["another company's, in move mode", () => domains.set(HOST, { company_id: "c2", app_name: "rooms", move: "waiting" }), /a domain of another company/],
+      ["a bare domain of another company", () => aliases.set(HOST, { company_id: "c2", app_name: "rooms", move: "waiting" }), /served by an app on this platform/],
+      ["a bare domain of this app, live", () => aliases.set(HOST, { company_id: "c1", app_name: "rooms", move: null }), /served by an app on this platform/],
+      ["a zone with a catch-all", () => catchalls.add("example.workers.dev"), /served by an app on this platform/]
+    ];
+    for (const [what, set, error] of cases) {
+      domains.clear();
+      aliases.clear();
+      catchalls.clear();
+      set();
+      const before = w.calls.length;
+      assert.match((await run({ onlyChanged: true })).error ?? "", error, what);
+      assert.equal(w.calls.length, before, `${what}: nothing sent`);
+    }
+    // A bare domain of this app in move mode: allowed like the address
+    domains.clear();
+    catchalls.clear();
+    aliases.set(HOST, { company_id: "c1", app_name: "rooms", move: "waiting" });
+    assert.equal((await run({ onlyChanged: true })).unchanged, 1);
+    // D1 can't be read: refused, never let through
+    aliases.clear();
+    t.c.workerEnv.DB.prepare = () => ({ bind: () => ({ first: async () => { throw new Error("D1 down"); } }) });
+    assert.match((await run({ onlyChanged: true })).error ?? "", /couldn't be checked against this platform's domains/);
+  } finally {
+    t.c.workerEnv.DB.prepare = realPrepare;
+    w.restore();
+    t.cleanup();
+  }
+});
+
 await test("importAppData durable-object by ids: under the name the kit reports (nameOf), else under the id, which idFromString reaches here", async () => {
   const t = await deployed();
   const w = oldWorker({ nameOf: (hex) => (hex.startsWith("a") ? "named-room" : null) });
@@ -515,6 +651,8 @@ await test("importAppData durable-object list: the namespace found by the old wo
     const req = new Request(input, init);
     const u = new URL(req.url);
     seen.push(u.hostname);
+    // A KV-only token: Cloudflare's "Authentication error" (also with a 400)
+    if (req.headers.get("authorization") === "Bearer kv-only-token-1234567890") return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 400 });
     if (req.headers.get("authorization") !== `Bearer ${CF}`) return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
     if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces`) {
       return Response.json({ success: true, result: [{ id: "ns1", script: "other", class: "Room" }, { id: "ns2", script: "rooms", class: "Room" }] });
@@ -540,7 +678,9 @@ await test("importAppData durable-object list: the namespace found by the old wo
     assert.match((await t.c.apps.importAppData({ ...args, script: "gone" })).error as string, /no Durable Object namespace of class Room in the worker "gone"/);
     assert.ok(seen.every((h) => h === "api.cloudflare.com"));
     await t.secret("CLOUDFLARE_IMPORT_TOKEN", "wrong-token-1234567890");
-    assert.match((await t.c.apps.importAppData(args)).error as string, /Cloudflare refused the token.*Workers Scripts Read/);
+    assert.match((await t.c.apps.importAppData(args)).error as string, /Cloudflare refused the token.*Account > Workers Scripts > Read; a token with only KV or R2 read gets "Authentication error"/);
+    await t.secret("CLOUDFLARE_IMPORT_TOKEN", "kv-only-token-1234567890");
+    assert.match((await t.c.apps.importAppData(args)).error as string, /Cloudflare refused the token \(10000: Authentication error\).*Account > Workers Scripts > Read/);
   } finally {
     globalThis.fetch = real;
     t.cleanup();
@@ -870,10 +1010,11 @@ await test("review 9: exportUrl never the platform's hosts, an app's host or a c
   assert.deepEqual(exportBaseError("https://old.example.workers.dev./"), { base: "https://old.example.workers.dev" });
   const t = await deployed();
   const realPrepare = t.c.workerEnv.DB.prepare;
-  t.c.workerEnv.DB.prepare = (q: string) => (/FROM custom_domain WHERE hostname/.test(q) ? { bind: (h: string) => ({ first: async () => (h === "shop.example.com" ? { 1: 1 } : null) }) } : realPrepare(q));
+  t.c.workerEnv.DB.prepare = (q: string) =>
+    /FROM custom_domain WHERE hostname/.test(q) ? { bind: (h: string) => ({ first: async () => (h === "shop.example.com" ? { company_id: "c2", app_name: "shop", move: null } : null) }) } : realPrepare(q);
   try {
     await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
-    assert.match(((await t.c.apps.importAppData({ ...base, exportUrl: "https://shop.example.com", objects: ["a"] })) as any).error, /not a domain of an app on this platform/);
+    assert.match(((await t.c.apps.importAppData({ ...base, exportUrl: "https://shop.example.com", objects: ["a"] })) as any).error, /a domain of another company on this platform/);
   } finally {
     t.c.workerEnv.DB.prepare = realPrepare;
   }
