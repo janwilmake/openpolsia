@@ -51,7 +51,7 @@ import {
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
-import { checkDomainForAi, maybeEmailLive } from "../src/capabilities/domains/domain-setup";
+import { boughtHere, checkDomainForAi, maybeEmailLive } from "../src/capabilities/domains/domain-setup";
 import { eppPhone, errorText } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
@@ -580,6 +580,10 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.match(cdNow.summary, /We set up www\.mybakery\.com .*Nothing to do\. If it isn't live by .* UTC, email support@firmkit\.cc/);
   assert.doesNotMatch(JSON.stringify(cdNow), /CNAME|Proxy status|sign in at Cloudflare|DNS records? (at|in) /i);
   assert.match(cdNow.note, /Never ask the founder to change DNS/);
+  // Only the two addresses we made records for: another app's address there keeps its steps
+  assert.ok(await boughtHere(d1, "c1", { hostname: "mybakery.com", zone: "mybakery.com" }));
+  assert.equal(await boughtHere(d1, "c1", { hostname: "shop.mybakery.com", zone: "mybakery.com" }), null);
+  assert.equal(await boughtHere(d1, "c2", { hostname: "www.mybakery.com", zone: "mybakery.com" }), null, "another company's");
   db.prepare(`UPDATE domain_registration SET connected_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() - 49 * 3600_000).toISOString());
   assert.match(((await checkDomainForAi(d1, "c1", "site")) as any).summary, /on our side, not the founder's: email support@firmkit\.cc/);
   // Live within the day: the "is live" email waits until the domain is a day old (ZRD), then goes once

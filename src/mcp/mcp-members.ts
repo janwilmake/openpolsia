@@ -424,24 +424,21 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
   if (row.accepted_at) return row.accepted_by === user.id && mine ? pageOf(`You're in ${row.name}`, connect) : pageOf("Link used", "This invite was used already.", 410);
   if (row.revoked_at) return pageOf("Invite withdrawn", "It works no more. Ask for a new one.", 410);
   if (row.expires_at <= Date.now()) return pageOf("Invite expired", `Invites work ${INVITE_TTL_MS / 86400_000} days. Ask for a new one.`, 410);
-  // Signed in as someone else: the button (a same-origin POST) signs out and
-  // opens Google's account chooser for the invited address, back to here
-  const switchAccount = async () =>
-    (await switchGoogleAccount(auth, request, url.pathname, row.email)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+  // Signed in as someone else: the "Sign in as" button (a same-origin POST,
+  // intent=switch, never the Join button) signs out and opens Google's
+  // account chooser for the invited address, back to here
+  const intent = request.method === "POST" ? String((await request.formData().catch(() => null))?.get("intent") || "") : "";
+  const switchPage = (title: string, line: string) =>
+    intent === "switch"
+      ? switchGoogleAccount(auth, request, url.pathname, row.email).then((r) => r || pageOf("Can't sign in", "Sign-in isn't available right now.", 503))
+      : pageOf(title, line, 403, { button: { label: `Sign in as ${mask(row.email)}`, action: url.pathname, intent: "switch" } });
   if (row.email.toLowerCase() !== user.email.toLowerCase()) {
-    if (request.method === "POST") return switchAccount();
-    return pageOf("Another account", `This invite is for ${mask(row.email)}. You're signed in as ${user.email}.`, 403, {
-      button: { label: `Sign in as ${mask(row.email)}`, action: url.pathname }
-    });
+    return switchPage("Another account", `This invite is for ${mask(row.email)}. You're signed in as ${user.email}.`);
   }
   // Google says the address is theirs (Better Auth's emailVerified)
-  const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => null);
-  if (!verified?.v) {
-    if (request.method === "POST") return switchAccount();
-    return pageOf("Email not verified", `Your sign-in doesn't prove ${user.email} is yours.`, 403, {
-      button: { label: `Sign in as ${mask(row.email)}`, action: url.pathname }
-    });
-  }
+  const verified = await env.DB.prepare(`SELECT emailVerified AS v FROM "user" WHERE id = ?`).bind(user.id).first<{ v: number }>().catch(() => "error" as const);
+  if (verified === "error") return pageOf("Try again", "Something went wrong on our side. Try again in a minute.", 503);
+  if (!verified?.v) return switchPage("Email not verified", `Your sign-in doesn't prove ${user.email} is yours.`);
   if (mine) return pageOf(`You're in ${row.name}`, `As ${article(mine)}. ${connect}`);
   const inviterRole = await roleOf(env.DB, row.company_id, row.invited_by);
   // An admin invite stays valid only while its inviter is the owner

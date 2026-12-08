@@ -168,7 +168,7 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
         steps: undefined,
         dns: undefined,
         problem: undefined,
-        status: s.live ? v.status : boughtSettling(s.hostname, bought.at),
+        status: s.live ? v.status : boughtSettling(s.hostname, bought.at, !!row.active_at),
         bareDomain: v.bareDomain && { ...v.bareDomain, note: v.bareDomain.live ? undefined : boughtSettling(v.bareDomain.hostname || s.hostname, bought.at) }
       });
       continue;

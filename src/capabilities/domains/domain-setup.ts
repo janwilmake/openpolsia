@@ -768,26 +768,36 @@ const BOUGHT_SETTLE_MS = 48 * 3600_000;
 
 /** What a domain bought here that isn't live yet is doing, for the AI and
  *  the founder: we set it up; after BOUGHT_SETTLE_MS it is ours to fix. */
-export function boughtSettling(hostname: string, connectedAt: string, now = Date.now()): string {
+export function boughtSettling(hostname: string, connectedAt: string, wasLive = false, now = Date.now()): string {
   const by = new Date(Date.parse(connectedAt) + BOUGHT_SETTLE_MS);
+  if (wasLive) {
+    return `${hostname} was live and stopped. If the registrant never clicked the link in Cloudflare's email to confirm their address (sent after the purchase), the registrar suspends the domain: that link brings it back. Otherwise email ${SUPPORT_EMAIL} with the domain's name.`;
+  }
   return now > by.getTime()
     ? `${hostname} isn't live yet, ${Math.round(BOUGHT_SETTLE_MS / 3600_000)} hours after we set it up. That's on our side, not the founder's: email ${SUPPORT_EMAIL} with the domain's name.`
     : `We set up ${hostname} (bought here: we manage its DNS) and its secure connection (the padlock) is being made. That usually takes minutes, sometimes a few hours. Nothing to do. If it isn't live by ${by.toUTCString().slice(5, 22)} UTC, email ${SUPPORT_EMAIL} with the domain's name.`;
 }
 
-/** The company's registration of the row's domain when it was bought and
- *  connected here (domain-sales.ts connectBought: the zone is ours, so are
- *  its records), with when it was connected; else null. */
-export async function boughtHere(db: D1Database, companyId: string, row: { hostname: string; zone?: string | null }): Promise<{ domain: string; at: string; registeredAt: string | null } | null> {
+/** The company's registration of the row's domain when we made its
+ *  records: the domain and its www, bought and connected here
+ *  (domain-sales.ts connectBought), with when it was connected; else null.
+ *  Other addresses on a bought domain (preview., another app's) have no
+ *  record of ours: their steps stay (the founder adds it on the domain
+ *  page, addRecord). */
+export async function boughtHere(db: D1Database, companyId: string, row: { hostname: string; zone?: string | null }): Promise<{ domain: string; at: string } | null> {
   const zone = (row.zone || "").toLowerCase();
   const h = row.hostname.toLowerCase();
-  if (!zone || (h !== zone && !h.endsWith("." + zone))) return null;
+  if (!zone || (h !== zone && h !== "www." + zone)) return null;
   return db
-    .prepare(`SELECT domain, connected_at AS at, registered_at AS registeredAt FROM domain_registration WHERE company_id = ? AND domain = ? AND state = 'registered' AND connected_at IS NOT NULL LIMIT 1`)
+    .prepare(`SELECT domain, connected_at AS at FROM domain_registration WHERE company_id = ? AND domain = ? AND state = 'registered' AND connected_at IS NOT NULL LIMIT 1`)
     .bind(companyId, zone)
-    .first<{ domain: string; at: string; registeredAt: string | null }>()
+    .first<{ domain: string; at: string }>()
     .catch(() => null);
 }
+
+/** SQL: custom_domain d's domain was bought here less than ?1 ago (registered
+ *  since that ISO time): platform emails don't name it yet (NEW_DOMAIN_QUIET_MS). */
+const FRESHLY_BOUGHT_SQL = `EXISTS (SELECT 1 FROM domain_registration g WHERE g.company_id = d.company_id AND g.domain = d.zone AND g.state = 'registered' AND g.registered_at > ?1)`;
 
 /** Same diagnosis as the dashboard, for the AI (uses the stored Cloudflare
  *  status and checks DNS now). */
@@ -813,7 +823,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
   const bought = await boughtHere(db, companyId, row);
   if (bought) {
     // Its zone is ours (connectBought wrote the records): never DNS steps for the founder
-    const settling = (h: string) => boughtSettling(h, bought.at);
+    const settling = (h: string, wasLive: boolean) => boughtSettling(h, bought.at, wasLive);
     return {
       connected: true,
       app: s.app,
@@ -822,9 +832,9 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       boughtHere: true,
       stage: s.stage,
       status: s.live ? "live" : s.stageLabel,
-      summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.app address redirects there.` : settling(s.hostname),
+      summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.app address redirects there.` : settling(s.hostname, !!r.active_at),
       bareDomain: s.bare.possible
-        ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname) }) }
+        ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname, !!alias?.active_at) }) }
         : undefined,
       subdomains,
       note: "Bought here: we manage its DNS. Never ask the founder to change DNS records for it.",
@@ -921,8 +931,13 @@ export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
   if (Date.now() - Date.parse(row.active_at) > LIVE_EMAIL_WINDOW_MS) return;
   // Bought here less than a day ago: it would go to Spam (NEW_DOMAIN_QUIET_MS);
   // the cron (justLive, within LIVE_EMAIL_WINDOW_MS) sends it later
-  const bought = await boughtHere(env.DB, row.company_id, row);
-  if (bought && Date.now() - Date.parse(bought.registeredAt || bought.at) < NEW_DOMAIN_QUIET_MS) return;
+  if (row.zone) {
+    const fresh = await env.DB.prepare(`SELECT 1 AS x FROM custom_domain d WHERE d.hostname = ?2 AND ${FRESHLY_BOUGHT_SQL}`)
+      .bind(new Date(Date.now() - NEW_DOMAIN_QUIET_MS).toISOString(), row.hostname)
+      .first()
+      .catch(() => null);
+    if (fresh) return;
+  }
   const preview = envOf(row) === "preview";
   await emailOnce(env, row, "live_emailed_at", `${row.hostname} is live`, (name, company) =>
     [
@@ -961,10 +976,11 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   for (const a of orphans) await releaseAlias(env, a, true).catch((e) => console.log("orphan bare domain release failed", String(e).slice(0, 120)));
 
   // Just went live (noticed by someone else's refresh): the email
+  // (not those still waiting for their domain to be a day old)
   const { results: justLive } = await env.DB.prepare(
-    `SELECT * FROM custom_domain WHERE active_at > ? AND live_emailed_at IS NULL LIMIT 20`
+    `SELECT * FROM custom_domain d WHERE active_at > ?2 AND live_emailed_at IS NULL AND NOT ${FRESHLY_BOUGHT_SQL} ORDER BY active_at LIMIT 20`
   )
-    .bind(new Date(now - LIVE_EMAIL_WINDOW_MS).toISOString())
+    .bind(new Date(now - NEW_DOMAIN_QUIET_MS).toISOString(), new Date(now - LIVE_EMAIL_WINDOW_MS).toISOString())
     .all<DomainRow>();
   for (const r of justLive) await maybeEmailLive(env, r);
 
