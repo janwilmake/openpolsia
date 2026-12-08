@@ -43,7 +43,7 @@
 import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
 import { dayOf, includedForPrice, monthOf, monthStart, nextMonthStart, USAGE_CAPS } from "../../platform/usage";
 import { FREE_ALLOWANCE_USD, OVERDRAFT_SQL, monthBounds } from "../../platform/pricing";
-import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryRule, lotsOf } from "./credit-lots";
+import { CREDIT_KINDS, CREDIT_VALID, expiredLeft, expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 
 export const WALLET = {
   /** A company's monthly wallet cap (USD) without a setting, and the most */
@@ -481,16 +481,14 @@ export async function expireCredits(db: D1Database, now = Date.now(), env?: { PR
   const d = new Date(now);
   const cutoff = nowIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - rule.validMonths, d.getUTCDate() + 1));
   if (rule.floor && rule.floor >= cutoff) return 0;
-  const kinds = CREDIT_KINDS.map((k) => `'${k}'`).join(", ");
-  const { results } = await db
-    .prepare(
-      `SELECT user_id FROM wallet_ledger GROUP BY user_id
-        HAVING SUM(amount_micros) > 0 AND MIN(CASE WHEN kind IN (${kinds}) AND amount_micros > 0 THEN created_at END) < ?1 LIMIT 2000`
-    )
-    .bind(cutoff)
-    .all<{ user_id: string }>();
+  // Users with old credit possibly left, not booked today yet
+  const users = await expiryCandidates(db, rule, cutoff, {
+    minMicros: CENT,
+    limit: 2000,
+    extra: `AND user_id NOT IN (SELECT user_id FROM wallet_ledger WHERE kind = 'expiry' AND ref LIKE '%:${dayOf(now)}')`
+  });
   let n = 0;
-  for (const { user_id } of results ?? []) {
+  for (const user_id of users) {
     const micros = expiredLeft(await lotsOf(db, user_id, rule), now);
     if (micros < CENT) continue;
     const out = await db
@@ -506,6 +504,11 @@ export async function expireCredits(db: D1Database, now = Date.now(), env?: { PR
  *  wallet tool and whoami; null when none. */
 export async function expiringView(db: D1Database, userId: string, env: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }, now = Date.now()): Promise<{ usd: number; firstOn: string; validMonths: number } | null> {
   const rule = expiryRule(env, now);
+  // Nothing old enough to expire within 30 days: no ledger walk
+  const d = new Date(now);
+  const cutoff = nowIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - rule.validMonths, d.getUTCDate() + 31));
+  if (rule.floor && rule.floor >= cutoff) return null;
+  if (!(await expiryCandidates(db, rule, cutoff, { minMicros: CENT, limit: 1, userId }).catch(() => [])).length) return null;
   const soon = expiringSoon(await lotsOf(db, userId, rule).catch(() => []), now);
   if (soon.micros < CENT || !soon.first) return null;
   return { usd: Math.round(soon.micros / CENT) / 100, firstOn: soon.first.slice(0, 10), validMonths: rule.validMonths };

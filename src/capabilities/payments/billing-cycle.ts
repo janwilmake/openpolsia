@@ -22,7 +22,7 @@ import { LIFECYCLE, SPEND_KINDS_SQL, WALLET_SPEND_SQL, monthBounds, pricingV3Bil
 import { MONTH_LIMIT, SPENT, spendLimits, usdText } from "./agent-spend";
 import { allowanceOf, expiringView } from "./wallet";
 import { monthlyView } from "./monthly-topup";
-import { expiringSoon, expiryRule, lotsOf } from "./credit-lots";
+import { expiringSoon, expiryCandidates, expiryRule, lotsOf } from "./credit-lots";
 import { CARD_HOW, autoChargeOf } from "../../platform/pricing";
 import { builderEarned, prevMonth, monthRange } from "./builder-share";
 import { reserveDailyCap } from "../../platform/caps";
@@ -177,35 +177,35 @@ export async function billingNotices(env: NoticeEnv, now = Date.now(), limit = 3
   return { sent };
 }
 
-/** Credit that expires within 30 days (credit-lots.ts): one email per
- *  account and month of the first such date, at least a dollar. */
+/** Credit that expires within 30 days (credit-lots.ts), at least a dollar:
+ *  one email with all of it, then none for 25 days (the next one names
+ *  what expires after these 30 days). */
 export async function expiryNotices(env: NoticeEnv, now: number, pay: string, limit = 300): Promise<number> {
   const rule = expiryRule(env, now);
   const d = new Date(now);
   // Lots counted from before this expire within 30 days (or did)
   const cutoff = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - rule.validMonths, d.getUTCDate() + 31)).toISOString();
   if (rule.floor && rule.floor >= cutoff) return 0;
-  const users =
-    (
-      await env.DB.prepare(
-        `SELECT user_id FROM wallet_ledger GROUP BY user_id
-          HAVING SUM(amount_micros) >= 1000000 AND MIN(CASE WHEN amount_micros > 0 THEN created_at END) < ? LIMIT ?`
-      )
-        .bind(cutoff, limit)
-        .all<{ user_id: string }>()
-        .catch(() => null)
-    )?.results ?? [];
+  const recent = new Date(now - 25 * 86400_000).toISOString();
+  const ids = await expiryCandidates(env.DB, rule, cutoff, {
+    minMicros: 1_000_000,
+    limit,
+    extra: `AND user_id NOT IN (SELECT user_id FROM billing_notice WHERE kind = 'expiry' AND sent_at > '${recent}')`
+  }).catch(() => [] as string[]);
   let sent = 0;
-  for (const u of users) {
+  for (const u of ids.map((user_id) => ({ user_id }))) {
     const soon = expiringSoon(await lotsOf(env.DB, u.user_id, rule), now);
     if (soon.micros < 1_000_000 || !soon.first) continue;
-    if (!(await claim(env.DB, u.user_id, "expiry", soon.first.slice(0, 7), now))) continue;
+    const period = new Date(now).toISOString().slice(0, 10);
+    if (!(await claim(env.DB, u.user_id, "expiry", period, now))) continue;
     const usd = `$${(Math.floor(soon.micros / 10_000) / 100).toFixed(2)}`;
     const lines = [
       `${usd} of your usage credit expires on ${soon.first.slice(0, 10)}: credit is valid ${rule.validMonths} months, and the oldest is used first.`,
       `Your apps, phone and AI use it until then. Your wallet and monthly top-up: ${pay}`
     ];
-    if (await mail(env, u.user_id, `${usd} of your credit expires on ${soon.first.slice(0, 10)}`, lines, `billing-expiry-${u.user_id}-${soon.first.slice(0, 7)}`)) sent++;
+    if (await mail(env, u.user_id, `${usd} of your credit expires on ${soon.first.slice(0, 10)}`, lines, `billing-expiry-${u.user_id}-${period}`)) sent++;
+    // Not sent (the day's email limit): again tomorrow
+    else await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = 'expiry' AND period = ?`).bind(u.user_id, period).run();
   }
   return sent;
 }

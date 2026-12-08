@@ -56,9 +56,9 @@ export const pricingV3BillingOn = (env: { PRICING_V3_FROM?: string; PRICING_V3_B
   !!env && pricingV3BillingStart(env) <= nowMs;
 
 /** SQL: user ?u's saved card with auto-recharge on, or with a monthly top-up
- *  that runs (trialing, active, paused, past_due: monthly-topup.ts): the gate. */
+ *  that charges (trialing, active, past_due; not paused: nothing charges then; monthly-topup.ts): the gate. */
 export const AUTO_CHARGE_READY_SQL = (u: string) =>
-  `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.payment_method_id IS NOT NULL AND (w.auto_on = 1 OR EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = w.user_id AND m.status IN ('trialing', 'active', 'paused', 'past_due'))))`;
+  `EXISTS (SELECT 1 FROM wallet w WHERE w.user_id = ${u} AND w.payment_method_id IS NOT NULL AND (w.auto_on = 1 OR EXISTS (SELECT 1 FROM monthly_topup m WHERE m.user_id = w.user_id AND m.status IN ('trialing', 'active', 'past_due'))))`;
 /** SQL: user ?u has an active subscription (trial or paid, as before). */
 export const SUBSCRIBED_SQL = (u: string) => `EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status = 'active')`;
 /** SQL: user ?u passes the v3 gate: a subscription still running, or auto-charge ready. */
@@ -79,7 +79,7 @@ export async function autoChargeOf(db: D1Database, userId: string): Promise<Auto
     const r = await db.prepare(`SELECT auto_on, payment_method_id, card_label FROM wallet WHERE user_id = ?`).bind(userId).first<{ auto_on: number; payment_method_id: string | null; card_label: string | null }>();
     const card = r?.payment_method_id ? r.card_label || "saved card" : null;
     const monthly = !!(await db
-      .prepare(`SELECT 1 AS x FROM monthly_topup WHERE user_id = ? AND status IN ('trialing', 'active', 'paused', 'past_due')`)
+      .prepare(`SELECT 1 AS x FROM monthly_topup WHERE user_id = ? AND status IN ('trialing', 'active', 'past_due')`)
       .bind(userId)
       .first()
       .catch(() => null));

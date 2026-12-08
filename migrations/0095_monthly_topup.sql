@@ -5,8 +5,9 @@
 -- wallet's customer): each paid invoice adds amount_cents to the wallet
 -- (ledger kind 'monthly', ref pi:<PaymentIntent>). status mirrors Stripe
 -- (trialing, active, past_due, unpaid, canceled, incomplete, ...), 'paused'
--- while its collection is paused. A live one (trialing, active, paused,
--- past_due) with a saved card passes the card gate like auto-recharge.
+-- while its collection is paused. One that charges (trialing, active,
+-- past_due; not paused) with a saved card passes the card gate like
+-- auto-recharge.
 CREATE TABLE IF NOT EXISTS monthly_topup (
   user_id TEXT PRIMARY KEY,
   subscription_id TEXT UNIQUE,

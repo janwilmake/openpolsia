@@ -239,6 +239,24 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
   }
   if (had?.subscription_id && had.subscription_id !== s.id && !live(status)) return had;
   const next = s.next ? new Date(s.next * 1000).toISOString() : null;
+  // The wallet's card first (only when it has none: a card saved before
+  // stays), with its bonus, before the row says trialing: a draw in between
+  // must not see the trial without its bonus (walletCheck would end it)
+  let endTrialNow = false;
+  let carded = false;
+  if (live(status) && s.card) {
+    const w = await db.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null }>();
+    if (!w?.payment_method_id) {
+      await db.batch([
+        ensureWalletStatement(db, userId, now),
+        db.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ? AND payment_method_id IS NULL`).bind(s.card.id, s.card.label, nowIso(now), userId)
+      ]);
+      const bonus = await grantCardBonus(env, userId, s.card.fingerprint, now);
+      // No bonus for this card: nothing to use up first, so no trial
+      endTrialNow = !bonus && s.status === "trialing" && !(await db.prepare(`SELECT 1 AS x FROM card_bonus WHERE user_id = ?`).bind(userId).first());
+    }
+    carded = true;
+  }
   await db
     .prepare(
       `INSERT INTO monthly_topup (user_id, subscription_id, amount_cents, status, next_charge_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
@@ -248,22 +266,8 @@ export async function syncMonthly(env: MonthlyEnv, subscriptionId: string, now =
     )
     .bind(userId, s.id, s.cents || had?.amount_cents || 0, status, live(status) ? next : null, nowIso(now))
     .run();
-  if (live(status) && s.card) {
-    // The wallet's card (only when it has none: a card saved before stays)
-    const w = await db.prepare(`SELECT payment_method_id FROM wallet WHERE user_id = ?`).bind(userId).first<{ payment_method_id: string | null }>();
-    if (!w?.payment_method_id) {
-      await db.batch([
-        ensureWalletStatement(db, userId, now),
-        db.prepare(`UPDATE wallet SET payment_method_id = ?, card_label = ?, updated_at = ? WHERE user_id = ? AND payment_method_id IS NULL`).bind(s.card.id, s.card.label, nowIso(now), userId)
-      ]);
-      const bonus = await grantCardBonus(env, userId, s.card.fingerprint, now);
-      // No bonus for this card: nothing to use up first, so no trial
-      if (!bonus && s.status === "trialing" && !(await db.prepare(`SELECT 1 AS x FROM card_bonus WHERE user_id = ?`).bind(userId).first())) {
-        await endTrial(env, userId, s.id, now);
-      }
-    }
-    await notifyCompanies(env, userId).catch(() => undefined);
-  }
+  if (endTrialNow) await endTrial(env, userId, s.id, now);
+  if (carded) await notifyCompanies(env, userId).catch(() => undefined);
   return monthlyOf(db, userId);
 }
 
@@ -283,17 +287,26 @@ async function endTrial(env: MonthlyEnv, userId: string, subscriptionId: string,
   }
 }
 
-/** After a draw (wallet-stripe.ts walletCheck): the bonus is used up while
- *  the monthly top-up still waits for its first charge: charge it now.
- *  True when it did (the invoice's payment credits the wallet). */
+/** After a draw (wallet-stripe.ts walletCheck), while the monthly top-up
+ *  waits for its first charge (trialing, or the trial ended less than a
+ *  day ago and no invoice credited since): the bonus used up (below
+ *  MONTHLY.trialEndBelowUsd) charges it now. True while that first charge
+ *  is pending: no auto-recharge then (the card would be charged twice). */
 export async function chargeWhenBonusUsed(env: MonthlyEnv, userId: string, availableMicros: number, now = Date.now()): Promise<boolean> {
-  if (availableMicros >= MONTHLY.trialEndBelowUsd * 1_000_000 || !env.STRIPE_SECRET_KEY) return false;
-  const r = await env.DB.prepare(`SELECT subscription_id FROM monthly_topup WHERE user_id = ? AND status = 'trialing' AND trial_ended_at IS NULL`)
+  if (!env.STRIPE_SECRET_KEY) return false;
+  const r = await env.DB.prepare(
+    `SELECT m.subscription_id, m.status, m.trial_ended_at,
+            EXISTS (SELECT 1 FROM wallet_ledger l WHERE l.user_id = m.user_id AND l.kind = 'monthly' AND l.created_at >= COALESCE(m.trial_ended_at, m.created_at)) AS credited
+       FROM monthly_topup m WHERE m.user_id = ? AND m.status IN ('trialing', 'active', 'past_due')`
+  )
     .bind(userId)
-    .first<{ subscription_id: string | null }>()
+    .first<{ subscription_id: string | null; status: string; trial_ended_at: string | null; credited: number }>()
     .catch(() => null);
   if (!r?.subscription_id) return false;
-  return endTrial(env, userId, r.subscription_id, now);
+  if (r.trial_ended_at) return !r.credited && Date.parse(r.trial_ended_at) > now - 86400_000;
+  if (r.status !== "trialing") return false;
+  if (availableMicros < MONTHLY.trialEndBelowUsd * 1_000_000) await endTrial(env, userId, r.subscription_id, now);
+  return true;
 }
 
 /** A paid invoice of a monthly top-up: its amount without tax credited
@@ -304,7 +317,10 @@ export async function creditInvoice(env: MonthlyEnv, invoiceId: string, now = Da
   const row = await env.DB.prepare(`SELECT user_id FROM monthly_topup WHERE subscription_id = ?`).bind(inv.subscription).first<{ user_id: string }>();
   const userId = row?.user_id ?? (await syncMonthly(env, inv.subscription, now))?.user_id;
   if (!userId) return false;
-  const ref = inv.paymentIntent ? `pi:${inv.paymentIntent}` : `inv:${inv.id}`;
+  // Paid credit always with its payment (refunds and disputes find it by
+  // it): none yet, so Stripe sends the event again (the webhook answers 500)
+  if (!inv.paymentIntent) throw new Error(`monthly top-up: paid invoice ${inv.id} without a PaymentIntent`);
+  const ref = `pi:${inv.paymentIntent}`;
   const [, ins] = await env.DB.batch([
     ensureWalletStatement(env.DB, userId, now),
     env.DB.prepare(`INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, note, created_at) VALUES (?, 'monthly', ?, ?, ?, ?, ?)`).bind(
@@ -468,7 +484,7 @@ export async function changeMonthly(env: MonthlyEnv, userId: string, op: { lower
   if (op === "pause") {
     if (had.status === "paused") return { ok: true, text: "Paused already." };
     await syncMonthly(env, had.subscription_id, now, await monthlyStripe.update(env, had.subscription_id, { pause_collection: { behavior: "void" } }));
-    return { ok: true, text: "Monthly top-up paused: no charges until it is resumed." };
+    return { ok: true, text: "Monthly top-up paused: no charges until it is resumed. Without auto-recharge, apps with code, a phone number, ads and more email need it resumed (or auto-recharge on) to keep the card gate." };
   }
   const cents = op.lower;
   if (!Number.isInteger(cents) || cents < MONTHLY.min * 100) return { ok: false, error: `At least $${MONTHLY.min} a month (or pause or stop it).` };

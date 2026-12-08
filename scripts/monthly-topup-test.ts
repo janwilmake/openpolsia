@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { addMonths, creditLots, expiringSoon, expiryRule, refundableOf, type LedgerLine } from "../src/capabilities/payments/credit-lots";
-import { MONTHLY, MONTHLY_KIND, changeMonthly, firstChargeAt, grantCardBonus, monthlyCheckoutParams, monthlyStripe, setMonthlyByFounder, type MonthlySub } from "../src/capabilities/payments/monthly-topup";
+import { MONTHLY, MONTHLY_KIND, changeMonthly, firstChargeAt, grantCardBonus, invoiceOf, monthlyCheckoutParams, monthlyStripe, setMonthlyByFounder, subOf, type MonthlySub } from "../src/capabilities/payments/monthly-topup";
 import { expireCredits, walletNumbers } from "../src/capabilities/payments/wallet";
 import { TOPUP_KIND, handleWalletEvent, settlePayment, walletCheck, walletStripe } from "../src/capabilities/payments/wallet-stripe";
 import { runWalletTool, type WalletCaller } from "../src/capabilities/payments/wallet-tools";
@@ -195,6 +195,20 @@ await test("lots: spending takes the oldest first; a refund its own payment's lo
   assert.equal(lots[0].expiresAt, "2028-01-01T00:00:00.000Z", "24 months as before");
 });
 
+await test("lots: a charge given back returns to what spending took, never to a refund's take", () => {
+  const lots = creditLots(
+    [
+      line(1, "card_bonus", 5, "2026-01-01T00:00:00Z"),
+      line(2, "topup", 20, "2026-01-02T00:00:00Z", "pi_a"),
+      line(3, "phone", -2, "2026-01-03T00:00:00Z"),
+      line(4, "refund", -10, "2026-01-04T00:00:00Z", "pi_a"),
+      line(5, "phone", 2, "2026-01-05T00:00:00Z")
+    ],
+    OLD
+  );
+  assert.deepEqual(Object.fromEntries(lots.map((l) => [l.kind, l.left / M])), { card_bonus: 5, topup: 10 });
+});
+
 await test("lots: a balance below zero is paid by the next credit; the 31st plus a month is the month's last day", () => {
   const lots = creditLots([line(1, "dispute", -4, "2026-01-01T00:00:00Z"), line(2, "topup", 10, "2026-01-02T00:00:00Z", "pi_x")], OLD);
   assert.equal(lots[0].left, 6 * M);
@@ -258,6 +272,7 @@ await test("expiry: 12 months per lot, oldest first; credit from before 1 Feb 20
   assert.equal(await expireCredits(d2, Date.parse("2028-02-02T03:00:00Z"), BILLING), 1);
   assert.equal(q(db2, `SELECT SUM(amount_micros) AS n FROM wallet_ledger WHERE kind = 'expiry'`)[0].n, -20 * M);
   assert.equal(await expireCredits(d2, Date.parse("2028-02-02T05:00:00Z"), BILLING), 0, "once a day");
+  assert.equal(await expireCredits(d2, Date.parse("2028-02-03T03:00:00Z"), BILLING), 0, "nothing old left: not even read");
   // The monthly lot a year after it was added
   assert.equal(await expireCredits(d2, Date.parse("2028-03-02T03:00:00Z"), BILLING), 1);
   assert.equal((await walletNumbers(d2, "u1")).balance, 0);
@@ -363,6 +378,74 @@ await test("the bonus used up: the trial ends at once, once (walletCheck), inste
   assert.deepEqual(calls.filter((c) => c.op === "update").map((c) => c.params.trial_end), ["now"]);
 });
 
+await test("auto-recharge on: no recharge while the first monthly charge is pending (trialing, or the trial just ended and nothing credited yet)", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  let recharges = 0;
+  const realRecharge = walletStripe.recharge;
+  walletStripe.recharge = async () => {
+    recharges++;
+    throw new Error("no recharge in this test");
+  };
+  try {
+    subs.set("sub_r1", sub({ id: "sub_r1", userId: "u1" }));
+    await handleWalletEvent(env, checkoutDone("sub_r1"));
+    db.prepare(`UPDATE wallet SET auto_on = 1, auto_below_cents = 500, auto_amount_cents = 2000 WHERE user_id = 'u1'`).run();
+    ledger(db, "u1", "spend", -2, new Date().toISOString());
+    await walletCheck(env, "u1");
+    assert.equal(recharges, 0, "$3 left, below auto-recharge's $5: the bonus first, no recharge");
+    ledger(db, "u1", "spend", -2.5, new Date().toISOString());
+    await walletCheck(env, "u1");
+    await walletCheck(env, "u1");
+    assert.equal(recharges, 0, "the trial ended: the monthly charge comes, no recharge as well");
+    assert.equal(q(db, `SELECT trial_ended_at IS NOT NULL AS x FROM monthly_topup`)[0].x, 1);
+    // Its invoice credited: auto-recharge as before
+    invoices.set("in_r1", { id: "in_r1", status: "paid", subscription: "sub_r1", paidCents: 5000, creditCents: 5000, paymentIntent: "pi_r1" });
+    await handleWalletEvent(env, event("invoice.paid", { id: "in_r1", subscription: "sub_r1" }));
+    ledger(db, "u1", "spend", -50.2, new Date().toISOString());
+    await walletCheck(env, "u1");
+    assert.equal(recharges, 1);
+  } finally {
+    walletStripe.recharge = realRecharge;
+  }
+});
+
+await test("a paid invoice without its PaymentIntent isn't credited: an error, so Stripe sends it again", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  subs.set("sub_p1", sub({ id: "sub_p1", userId: "u1" }));
+  await handleWalletEvent(env, checkoutDone("sub_p1"));
+  invoices.set("in_p1", { id: "in_p1", status: "paid", subscription: "sub_p1", paidCents: 5000, creditCents: 5000, paymentIntent: null });
+  await assert.rejects(handleWalletEvent(env, event("invoice.paid", { id: "in_p1", subscription: "sub_p1" })));
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM wallet_ledger WHERE kind = 'monthly'`)[0].n, 0);
+});
+
+await test("Stripe's shapes (API 2026-02-25.clover): the subscription and the invoice read as the code needs them", () => {
+  const s = subOf({
+    id: "sub_c",
+    customer: "cus_ada",
+    status: "trialing",
+    trial_end: 1_900_000_000,
+    pause_collection: null,
+    metadata: { op_kind: MONTHLY_KIND, user_id: "u1" },
+    items: { data: [{ id: "si_c", current_period_end: 1_900_500_000, price: { unit_amount: 5000, product: "op_wallet_monthly_topup" } }] },
+    default_payment_method: { id: "pm_c", card: { brand: "visa", last4: "4242", fingerprint: "fp_c" } }
+  });
+  assert.deepEqual(s, { id: "sub_c", customer: "cus_ada", status: "trialing", paused: false, userId: "u1", itemId: "si_c", cents: 5000, product: "op_wallet_monthly_topup", next: 1_900_000_000, card: { id: "pm_c", label: "visa 4242", fingerprint: "fp_c" } });
+  assert.equal(subOf({ id: "x", status: "active", pause_collection: { behavior: "void" }, items: { data: [{ current_period_end: 5, price: {} }] } }).next, 5);
+  assert.equal(subOf({ id: "x", status: "active", pause_collection: { behavior: "void" }, items: { data: [] } }).paused, true);
+  const i = invoiceOf({
+    id: "in_c",
+    status: "paid",
+    amount_paid: 6050,
+    total_excluding_tax: 5000,
+    parent: { type: "subscription_details", subscription_details: { subscription: "sub_c", metadata: {} } },
+    payments: { data: [{ status: "paid", payment: { type: "payment_intent", payment_intent: { id: "pi_c" } } }] }
+  });
+  assert.deepEqual(i, { id: "in_c", status: "paid", subscription: "sub_c", paidCents: 6050, creditCents: 5000, paymentIntent: "pi_c" });
+  assert.equal(invoiceOf({ id: "in_0", status: "paid", amount_paid: 0, total_excluding_tax: 0, parent: { subscription_details: { subscription: "sub_c" } }, payments: { data: [] } }).creditCents, 0, "a trial's $0 invoice");
+});
+
 await test("a paid invoice credits its amount without tax once; a $0 trial invoice nothing; its refund debits it", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
@@ -421,7 +504,7 @@ await test("the wallet tool on a running top-up: lower and pause at once, raise 
   const paused = await tool(env, { monthlyTopUp: "pause" });
   assert.equal(paused.monthlyTopUp.on, false);
   assert.equal(q(db, `SELECT status FROM monthly_topup`)[0].status, "paused");
-  assert.equal(await ownerGate(d1, "u1"), true, "paused keeps the gate");
+  assert.equal(await ownerGate(d1, "u1"), false, "paused, auto-recharge off: nothing charges, so no gate");
   const view = await tool(env, {});
   assert.equal(view.monthlyTopUp.amountUsd, 30);
   await tool(env, { monthlyTopUp: "stop" });

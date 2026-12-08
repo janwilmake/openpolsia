@@ -91,14 +91,14 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
   const takes: [number, number][] = [];
   let owed = 0;
   const order = () => lots.map((_, i) => i).sort((a, b) => (lots[a].at < lots[b].at ? -1 : lots[a].at > lots[b].at ? 1 : lots[a].id - lots[b].id));
-  const take = (want: number, first: number[] = []) => {
+  const take = (want: number, first: number[] = [], giveBack = true) => {
     let need = want;
     for (const i of [...first, ...order()]) {
       if (need <= 0) break;
       const n = Math.min(need, lots[i].left);
       if (n <= 0) continue;
       lots[i].left -= n;
-      takes.push([i, n]);
+      if (giveBack) takes.push([i, n]);
       need -= n;
     }
     return need;
@@ -117,7 +117,8 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
         owed -= n;
       }
     } else if (amount > 0) {
-      // A charge given back (phone number not bought): to the lots the last takes came from
+      // A charge given back (phone number not bought): to the lots the last
+      // spending took from (never to a refund's, dispute's or expiry's)
       let back = amount;
       if (owed > 0) {
         const n = Math.min(owed, back);
@@ -133,12 +134,38 @@ export function creditLots(lines: LedgerLine[], rule: ExpiryRule, reserved = 0):
         if (!t[1]) takes.pop();
       }
     } else {
-      const own = l.stripe_id && (l.kind === "refund" || l.kind === "dispute") ? lots.map((x, i) => (x.stripeId === l.stripe_id ? i : -1)).filter((i) => i >= 0) : [];
-      owed += take(-amount, own);
+      const pinned = l.kind === "refund" || l.kind === "dispute";
+      const own = l.stripe_id && pinned ? lots.map((x, i) => (x.stripeId === l.stripe_id ? i : -1)).filter((i) => i >= 0) : [];
+      owed += take(-amount, own, !pinned && l.kind !== "expiry");
     }
   }
   if (reserved > 0) take(reserved);
   return order().map((i) => lots[i]);
+}
+
+/**
+ * The accounts that may have credit counted from before `cutoff` still
+ * left (at least `minMicros`), by user id after `after`: credit counted
+ * from before it, plus charges given back, minus all spending, expiry
+ * included (refunds and disputes left out). An upper bound of what
+ * creditLots finds left of those lots, so no account is missed, and
+ * accounts whose old credit is used up drop out in SQL.
+ */
+export async function expiryCandidates(db: D1Database, rule: ExpiryRule, cutoff: string, o: { minMicros: number; limit: number; userId?: string; extra?: string }): Promise<string[]> {
+  const kinds = CREDIT_KINDS.map((k) => `'${k}'`).join(", ");
+  const { results } = await db
+    .prepare(
+      `SELECT user_id FROM wallet_ledger WHERE (?4 IS NULL OR user_id = ?4) ${o.extra ?? ""}
+        GROUP BY user_id
+       HAVING SUM(CASE WHEN amount_micros > 0 AND kind IN (${kinds}) THEN (CASE WHEN MAX(created_at, ?2) < ?1 THEN amount_micros ELSE 0 END)
+                       WHEN amount_micros > 0 THEN amount_micros
+                       WHEN kind IN ('refund', 'dispute') THEN 0
+                       ELSE amount_micros END) >= ?3
+        ORDER BY user_id LIMIT ${Math.max(1, Math.floor(o.limit))}`
+    )
+    .bind(cutoff, rule.floor ?? "", o.minMicros, o.userId ?? null)
+    .all<{ user_id: string }>();
+  return (results ?? []).map((r) => r.user_id);
 }
 
 /** One account's ledger lines and open holds, as creditLots needs them. */
