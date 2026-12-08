@@ -121,7 +121,7 @@ await test("the wrangler config: TOML and JSON with comments, assets, Durable Ob
   assert.deepEqual(c.config.assets, { dir: "public", notFound: "single-page-application", first: ["/api/*", "!/api/docs/*"], binding: "ASSETS" });
   assert.deepEqual(c.config.vars, { GREETING: "hello", LIMIT: 3 });
   assert.deepEqual(c.config.objects, { ROOM: "Room" });
-  assert.match(c.notes.join(" "), /KV namespace CACHE/);
+  assert.deepEqual(c.config.kv, ["CACHE"]);
   const err = (o: Files, settings: any = null) => (appConfigOf(new Map(Object.entries(o)), settings, { worker: true }) as any).error;
   assert.match(err({ "wrangler.toml": '[assets]\ndirectory = "./dist"' }), /"dist" has no files/);
   assert.match(err({ "wrangler.toml": '[assets]\nbinding = "ASSETS"' }), /needs "directory"/);
@@ -158,7 +158,7 @@ await test("assets: the folder's files before the code, a browser module served 
     assert.match(t.out.config.assets, /^public\/ is served before the code/);
     assert.ok(t.out.config.env.includes("ASSETS: the assets (ASSETS.fetch(request))"));
     assert.ok(t.out.config.env.includes("GREETING: var"));
-    assert.match(t.out.config.notes.join(" "), /CACHE/);
+    assert.match(t.out.config.env.join(" "), /CACHE: KV namespace/);
     const home = await t.get("/");
     assert.equal(home.text, "<h1>spa</h1>");
     assert.equal(home.kind, "static", "no code ran");

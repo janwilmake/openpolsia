@@ -51,6 +51,56 @@ export const CRON_LIMITS = {
 export interface CronSpec {
   name: string;
   schedule: string;
+  /** A wrangler cron trigger: the text as wrangler.toml has it, which the
+   *  handler's event.cron carries (code compares it, as on Cloudflare);
+   *  `schedule` is the same time in classic cron (wranglerCrons) */
+  cron?: string;
+}
+
+/** Cloudflare's day of week (1 = Sunday ... 7 = Saturday) as classic cron's
+ *  (0 = Sunday): every number one lower; names, * and steps of * stay
+ *  ("*\/2" is Sun, Tue, Thu, Sat in both). */
+function cloudflareWeekdays(field: string): string {
+  return field
+    .split(",")
+    .map((item) => {
+      const m = item.match(/^(\d{1,2})(?:-(\d{1,2}))?(\/\d{1,2})?$/);
+      if (!m) return item;
+      const shift = (n: string) => String(Math.max(0, Number(n) - 1));
+      return shift(m[1]) + (m[2] ? "-" + shift(m[2]) : "") + (m[3] || "");
+    })
+    .join(",");
+}
+
+/** [triggers] crons of a wrangler config (a list of schedules): the ones
+ *  that run here as crons named cron-1, cron-2, ... (event.cron is the
+ *  wrangler text), and a note for each that can't (a schedule this cron
+ *  doesn't know, more often than every CRON_LIMITS.minIntervalMinutes,
+ *  past CRON_LIMITS.perApp). Never an error: the app deploys without it. */
+export function wranglerCrons(raw: unknown, file: string): { crons: CronSpec[]; notes: string[] } {
+  const crons: CronSpec[] = [];
+  const notes: string[] = [];
+  if (!Array.isArray(raw)) return { crons, notes: raw === undefined ? [] : [`${file}: [triggers] crons must be a list of schedules; none were set up.`] };
+  for (const [i, x] of raw.entries()) {
+    const text = typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "";
+    if (!text) {
+      notes.push(`${file}: the cron trigger ${JSON.stringify(x)} isn't a schedule; left out.`);
+      continue;
+    }
+    if (crons.length >= CRON_LIMITS.perApp) {
+      notes.push(`${file}: the cron "${text}" is left out: at most ${CRON_LIMITS.perApp} crons per app.`);
+      continue;
+    }
+    const parts = text.split(" ");
+    const schedule = parts.length === 5 ? [...parts.slice(0, 4), cloudflareWeekdays(parts[4])].join(" ") : text;
+    const one = parseCrons([{ name: `cron-${i + 1}`, schedule }], file);
+    if ("error" in one) {
+      notes.push(`${one.error.replace(/\.$/, "")}; this cron doesn't run here (in openpolsia.json "crons" a slower one can).`);
+      continue;
+    }
+    crons.push({ ...one[0], cron: text });
+  }
+  return { crons, notes };
 }
 
 export const APP_CRON_SQL = `
@@ -299,9 +349,11 @@ export function lenientCrons(raw: unknown): CronSpec[] {
   const out: CronSpec[] = [];
   for (const x of raw) {
     if (out.length >= CRON_LIMITS.perApp) break;
-    const one = parseCrons([x]);
+    // A wrangler cron stored with the version keeps its text (event.cron)
+    const cron = x && typeof x === "object" && typeof (x as any).cron === "string" ? String((x as any).cron).slice(0, 100) : null;
+    const one = parseCrons([cron ? { name: (x as any).name, schedule: (x as any).schedule } : x]);
     if ("error" in one || !one.length || out.some((c) => c.name === one[0].name)) continue;
-    out.push(one[0]);
+    out.push(cron ? { ...one[0], cron } : one[0]);
   }
   return out;
 }

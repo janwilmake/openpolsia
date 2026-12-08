@@ -28,7 +28,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r13";
+export const RUNTIME_VERSION = "r14";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -545,6 +545,8 @@ const RESERVED_METHODS = ["fetch", "alarm", "webSocketMessage", "webSocketClose"
  */
 const OBJECTS_JS = `const __CLASSES = __CLASS_LIST__;
 const __ALIASES = __ALIAS_LIST__;
+const __KV_LIST = __KV_NAMES__;
+const __R2_MAP = __R2_BUCKETS__;
 const __RESERVED = ${JSON.stringify(RESERVED_METHODS)};
 const __envs = new WeakMap();
 /** What the objects' SQL, key-value writes and WebSocket handlers used
@@ -655,13 +657,18 @@ function __cappedFiles(files, c) {
 function __envFor(env) {
   const base = __envOf(env);
   if (!base || typeof base !== "object" || !base.FILES || typeof base.FILES.get !== "function") return base;
-  return Object.assign({}, base, { FILES: __cappedFiles(base.FILES, { n: 0 }) });
+  return __withBuckets(Object.assign({}, base, { FILES: __cappedFiles(base.FILES, { n: 0 }) }));
 }
 /** The env an object sees: env.FILES counted per second. */
 function __envForObject(env) {
   const base = __envOf(env);
   if (!base || typeof base !== "object" || !base.FILES || typeof base.FILES.get !== "function") return base;
-  return Object.assign({}, base, { FILES: __cappedFiles(base.FILES, { n: 0, at: 0, window: true }) });
+  return __withBuckets(Object.assign({}, base, { FILES: __cappedFiles(base.FILES, { n: 0, at: 0, window: true }) }));
+}
+/** The wrangler config's R2 buckets, on the (counted) env.FILES */
+function __withBuckets(e) {
+  for (const name of Object.keys(__R2_MAP)) e[name] = __r2Of(e.FILES, __R2_MAP[name]);
+  return e;
 }
 function __takeUsage() {
   __wsTick();
@@ -753,6 +760,8 @@ function __envOf(env) {
     out.OBJECTS = __objectsOf(env.__OBJECTS);
     // The wrangler config's Durable Object bindings: env.COUNTER is env.OBJECTS.Counter
     for (const name of Object.keys(__ALIASES)) if (out.OBJECTS[__ALIASES[name]]) out[name] = out.OBJECTS[__ALIASES[name]];
+    // KV namespaces: env.CACHE is the namespace's object, by the KV API
+    for (const name of __KV_LIST) out[name] = __kvOf(env.__OBJECTS, name);
     __envs.set(env, out);
   }
   return out;
@@ -1103,6 +1112,341 @@ function __wrapObject(Base, cls) {
 }
 `;
 
+// ---------- KV namespaces and R2 buckets (app-config.ts kv, r2) ----------
+
+/** The internal Durable Object class of KV namespaces: one object per
+ *  namespace (named by its binding), an AppHost each like any object of
+ *  the app, so its requests, rows, storage and limits are the app's. */
+export const KV_CLASS = "__KV";
+
+/** Cloudflare's KV limits (https://developers.cloudflare.com/kv/platform/limits/):
+ *  a key 512 bytes, a value 25 MiB, metadata 1,024 bytes (as JSON), an
+ *  expiration at least 60 s ahead, 1,000 keys per list and 100 per bulk
+ *  get. A value over `chunk` bytes is stored in pieces (a row of SQLite in
+ *  a Durable Object holds at most 2 MB). */
+export const KV_LIMITS = { keyBytes: 512, valueBytes: 25 * 1024 * 1024, metadataBytes: 1024, minTtlSeconds: 60, listKeys: 1000, bulkKeys: 100, chunk: 1_000_000 } as const;
+
+/**
+ * A KV namespace's object (inside the app's sandbox, wrapped like the app's
+ * own classes: the write guard, rows and size counted). Tables kv (key,
+ * value as TEXT or BLOB, metadata JSON, expiration in seconds, chunks) and
+ * kv_chunk (the pieces of a large value). Expired keys are never read and
+ * are deleted on later writes, 500 at a time, at most hourly per instance.
+ * Its methods get checked arguments from the binding (KV_CLIENT_JS) and
+ * check the sizes again. Methods starting with "_" can't be called by RPC.
+ */
+const KV_STORE_JS = `const __KVL = ${JSON.stringify(KV_LIMITS)};
+const __te = new TextEncoder(), __td = new TextDecoder();
+function __bytes(v) {
+  if (v instanceof Uint8Array) return v;
+  if (v instanceof ArrayBuffer) return new Uint8Array(v);
+  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  return __te.encode(String(v));
+}
+/** A BLOB for SQL: an ArrayBuffer of exactly these bytes. */
+function __blob(u) { return u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer; }
+class __KVStore extends __DO {
+  __init() {
+    const sql = this.ctx.storage.sql;
+    if (this.__ready) return sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB, metadata TEXT, expiration INTEGER, chunks INTEGER NOT NULL DEFAULT 0)");
+    sql.exec("CREATE INDEX IF NOT EXISTS kv_expiration ON kv (expiration) WHERE expiration IS NOT NULL");
+    sql.exec("CREATE TABLE IF NOT EXISTS kv_chunk (key TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (key, n))");
+    this.__ready = true;
+    return sql;
+  }
+  /** [value, metadata] per key (null: none or expired), the value as text or bytes. */
+  read(keys, text) {
+    const sql = this.__init();
+    const now = Math.floor(Date.now() / 1000);
+    return (Array.isArray(keys) ? keys : []).slice(0, __KVL.bulkKeys).map((key) => {
+      const row = sql.exec("SELECT value, metadata, chunks FROM kv WHERE key = ? AND (expiration IS NULL OR expiration > ?)", String(key), now).toArray()[0];
+      if (!row) return null;
+      let value = row.value;
+      if (Number(row.chunks) > 0) {
+        const parts = sql.exec("SELECT data FROM kv_chunk WHERE key = ? ORDER BY n", String(key)).toArray().map((r) => __bytes(r.data));
+        const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+        let at = 0;
+        for (const p of parts) { all.set(p, at); at += p.byteLength; }
+        value = all;
+      }
+      if (text) value = typeof value === "string" ? value : __td.decode(__bytes(value));
+      else value = typeof value === "string" ? __te.encode(value) : __bytes(value).slice();
+      let metadata = null;
+      if (row.metadata !== null && row.metadata !== undefined) { try { metadata = JSON.parse(row.metadata); } catch (e) {} }
+      return [value, metadata];
+    });
+  }
+  write(key, value, expiration, metadata) {
+    key = String(key);
+    const text = typeof value === "string";
+    const bytes = text ? null : __bytes(value);
+    const size = text ? __te.encode(value).byteLength : bytes.byteLength;
+    const keyBytes = __te.encode(key).byteLength;
+    if (keyBytes > __KVL.keyBytes) throw new Error("KV PUT failed: 414 UTF-8 encoded length of " + keyBytes + " exceeds key length limit of " + __KVL.keyBytes + ".");
+    if (size > __KVL.valueBytes) throw new Error("KV PUT failed: 413 Value length of " + size + " exceeds limit of " + __KVL.valueBytes + ".");
+    if (metadata !== null && metadata !== undefined) {
+      metadata = String(metadata);
+      const n = __te.encode(metadata).byteLength;
+      if (n > __KVL.metadataBytes) throw new Error("KV PUT failed: 413 Metadata length of " + n + " exceeds limit of " + __KVL.metadataBytes + ".");
+    } else metadata = null;
+    const sql = this.__init();
+    this.__sweep(sql);
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM kv_chunk WHERE key = ?", key);
+      let stored = text ? value : __blob(bytes);
+      let chunks = 0;
+      if (size > __KVL.chunk) {
+        const b = bytes || __te.encode(value);
+        for (let at = 0; at < b.byteLength; at += __KVL.chunk) sql.exec("INSERT INTO kv_chunk (key, n, data) VALUES (?, ?, ?)", key, chunks++, __blob(b.subarray(at, at + __KVL.chunk)));
+        stored = null;
+      }
+      sql.exec("INSERT INTO kv (key, value, metadata, expiration, chunks) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, metadata = excluded.metadata, expiration = excluded.expiration, chunks = excluded.chunks", key, stored, metadata, expiration ? Math.floor(Number(expiration)) : null, chunks);
+    });
+  }
+  remove(key) {
+    const sql = this.__init();
+    key = String(key);
+    sql.exec("DELETE FROM kv_chunk WHERE key = ?", key);
+    sql.exec("DELETE FROM kv WHERE key = ?", key);
+  }
+  /** Keys in order after \`after\` with this prefix ({name, expiration?, metadata?}), and whether more follow. */
+  keys(prefix, limit, after) {
+    const sql = this.__init();
+    prefix = String(prefix || "");
+    limit = Math.max(1, Math.min(Number(limit) || __KVL.listKeys, __KVL.listKeys));
+    let q = "SELECT key, expiration, metadata FROM kv WHERE (expiration IS NULL OR expiration > ?)";
+    const args = [Math.floor(Date.now() / 1000)];
+    if (after !== null && after !== undefined) { q += " AND key > ?"; args.push(String(after)); }
+    if (prefix) {
+      q += " AND key >= ? AND substr(key, 1, ?) = ?";
+      args.push(prefix, prefix.length, prefix);
+      // An upper end, so the index stops at the prefix's last key
+      const last = prefix.charCodeAt(prefix.length - 1);
+      if (last < 0xd7ff) { q += " AND key < ?"; args.push(prefix.slice(0, -1) + String.fromCharCode(last + 1)); }
+    }
+    q += " ORDER BY key LIMIT ?";
+    args.push(limit + 1);
+    const rows = sql.exec(q, ...args).toArray();
+    return {
+      keys: rows.slice(0, limit).map((r) => {
+        const k = { name: String(r.key) };
+        if (r.expiration !== null && r.expiration !== undefined) k.expiration = Number(r.expiration);
+        if (r.metadata !== null && r.metadata !== undefined) { try { k.metadata = JSON.parse(r.metadata); } catch (e) {} }
+        return k;
+      }),
+      more: rows.length > limit
+    };
+  }
+  /** Many keys at once (data import, importAppData): [[key, value, expiration, metadata], ...]. */
+  writeMany(entries) {
+    let n = 0;
+    for (const e of Array.isArray(entries) ? entries.slice(0, 1000) : []) { this.write(e[0], e[1], e[2], e[3]); n++; }
+    return n;
+  }
+  /** Expired keys go, 500 at a time, at most once an hour per instance. */
+  __sweep(sql) {
+    const now = Date.now();
+    if (this.__swept && now - this.__swept < 3600000) return;
+    this.__swept = now;
+    const s = Math.floor(now / 1000);
+    sql.exec("DELETE FROM kv_chunk WHERE key IN (SELECT key FROM kv WHERE expiration <= ? AND chunks > 0 LIMIT 500)", s);
+    sql.exec("DELETE FROM kv WHERE key IN (SELECT key FROM kv WHERE expiration <= ? LIMIT 500)", s);
+  }
+}
+`;
+
+/**
+ * env.<KV binding> in the app's sandbox: the Workers KV API on the
+ * namespace's object (through env.__OBJECTS, like env.OBJECTS' calls).
+ * get(key | keys[], type | {type}) with "text", "json", "arrayBuffer" and
+ * "stream"; getWithMetadata; put(key, value, {expiration, expirationTtl,
+ * metadata}) with a string, ArrayBuffer, typed array or ReadableStream;
+ * delete; list({prefix, limit, cursor}). cacheTtl is accepted and ignored
+ * (no cache in front: every read is current).
+ */
+const KV_CLIENT_JS = `const __KVC = ${JSON.stringify(KV_LIMITS)};
+function __kvKey(k, op) {
+  const key = String(k);
+  if (key === "") throw new TypeError("Key names must not be empty.");
+  if (key === "." || key === "..") throw new TypeError('Illegal key name "' + key + '". Please use a different name.');
+  const n = new TextEncoder().encode(key).byteLength;
+  if (n > __KVC.keyBytes) throw new TypeError("KV " + op + " failed: 414 UTF-8 encoded length of " + n + " exceeds key length limit of " + __KVC.keyBytes + ".");
+  return key;
+}
+function __kvType(o) {
+  const t = o === undefined || o === null ? "text" : typeof o === "string" ? o : o.type === undefined ? "text" : o.type;
+  if (!["text", "json", "arrayBuffer", "stream"].includes(t)) throw new TypeError('Unknown response type. Possible types are "text", "arrayBuffer", "json", and "stream".');
+  return t;
+}
+function __kvValue(v, t) {
+  if (v === null || v === undefined) return null;
+  if (t === "text") return v;
+  if (t === "json") return JSON.parse(v);
+  const b = v instanceof Uint8Array ? v : new Uint8Array(v);
+  if (t === "arrayBuffer") return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  return new Response(b).body;
+}
+async function __kvBody(value) {
+  if (typeof value === "string") return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+  if (value && typeof value.getReader === "function") {
+    const reader = value.getReader();
+    const parts = [];
+    let n = 0;
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      const c = r.value instanceof Uint8Array ? r.value : new TextEncoder().encode(String(r.value));
+      n += c.byteLength;
+      if (n > __KVC.valueBytes) { try { reader.cancel(); } catch (e) {} throw new Error("KV PUT failed: 413 Value length of " + n + " exceeds limit of " + __KVC.valueBytes + "."); }
+      parts.push(c);
+    }
+    const all = new Uint8Array(n);
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.byteLength; }
+    return all;
+  }
+  throw new TypeError("KV put() accepts only strings, ArrayBuffers, ArrayBufferViews, and ReadableStreams as values.");
+}
+function __b64u(s) { let out = ""; for (const b of new TextEncoder().encode(s)) out += String.fromCharCode(b); return btoa(out).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, ""); }
+function __unb64u(s) {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(String(s).replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))); }
+  catch (e) { throw new TypeError("KV LIST failed: 400 Invalid cursor."); }
+}
+function __kvOf(binding, name) {
+  const call = (m, a) => binding.call(${JSON.stringify(KV_CLASS)}, name, m, a);
+  const read = async (key, o, meta) => {
+    const t = __kvType(o);
+    if (Array.isArray(key)) {
+      if (key.length > __KVC.bulkKeys) throw new TypeError("You can request a maximum of " + __KVC.bulkKeys + " keys.");
+      if (t !== "text" && t !== "json") throw new TypeError('"' + t + '" is not a valid type for a bulk get: use "text" or "json".');
+      const keys = key.map((k) => __kvKey(k, "GET_BULK"));
+      const rows = keys.length ? await call("read", [keys, true]) : [];
+      const out = new Map();
+      keys.forEach((k, i) => {
+        const r = rows[i];
+        const v = r ? __kvValue(r[0], t) : null;
+        out.set(k, meta ? { value: v, metadata: r ? r[1] : null } : v);
+      });
+      return out;
+    }
+    const rows = await call("read", [[__kvKey(key, "GET")], t === "text" || t === "json"]);
+    const r = rows[0];
+    const v = r ? __kvValue(r[0], t) : null;
+    return meta ? { value: v, metadata: r ? r[1] : null, cacheStatus: null } : v;
+  };
+  return Object.freeze({
+    get: (key, o) => read(key, o, false),
+    getWithMetadata: (key, o) => read(key, o, true),
+    async put(key, value, o) {
+      key = __kvKey(key, "PUT");
+      o = o || {};
+      const now = Math.floor(Date.now() / 1000);
+      let expiration = null;
+      if (o.expiration !== undefined && o.expiration !== null) {
+        const e = Number(o.expiration);
+        if (!Number.isFinite(e) || e <= now) throw new Error("KV PUT failed: 400 Invalid expiration of " + o.expiration + ". Please specify integer greater than the current number of seconds since the UNIX epoch.");
+        if (e < now + __KVC.minTtlSeconds) throw new Error("KV PUT failed: 400 Invalid expiration of " + o.expiration + ". Expiration times must be at least " + __KVC.minTtlSeconds + " seconds in the future.");
+        expiration = Math.floor(e);
+      }
+      if (o.expirationTtl !== undefined && o.expirationTtl !== null) {
+        const ttl = Number(o.expirationTtl);
+        if (!Number.isFinite(ttl) || ttl < __KVC.minTtlSeconds) throw new Error("KV PUT failed: 400 Invalid expiration_ttl of " + o.expirationTtl + ". Expiration TTL must be at least " + __KVC.minTtlSeconds + ".");
+        expiration = now + Math.floor(ttl);
+      }
+      let metadata = null;
+      if (o.metadata !== undefined && o.metadata !== null) {
+        metadata = JSON.stringify(o.metadata);
+        const n = new TextEncoder().encode(metadata).byteLength;
+        if (n > __KVC.metadataBytes) throw new Error("KV PUT failed: 413 Metadata length of " + n + " exceeds limit of " + __KVC.metadataBytes + ".");
+      }
+      const body = await __kvBody(value);
+      const size = typeof body === "string" ? new TextEncoder().encode(body).byteLength : body.byteLength;
+      if (size > __KVC.valueBytes) throw new Error("KV PUT failed: 413 Value length of " + size + " exceeds limit of " + __KVC.valueBytes + ".");
+      await call("write", [key, body, expiration, metadata]);
+    },
+    async delete(key) {
+      await call("remove", [__kvKey(key, "DELETE")]);
+    },
+    async list(o) {
+      o = o || {};
+      const limit = o.limit === undefined || o.limit === null ? __KVC.listKeys : Number(o.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > __KVC.listKeys) throw new TypeError("KV LIST failed: 400 Invalid key_count_limit of " + o.limit + ". Please specify an integer between 1 and " + __KVC.listKeys + ".");
+      const after = o.cursor ? __unb64u(o.cursor) : null;
+      const r = await call("keys", [o.prefix === undefined || o.prefix === null ? "" : String(o.prefix), limit, after]);
+      const keys = r && Array.isArray(r.keys) ? r.keys : [];
+      const out = { keys, list_complete: !(r && r.more), cacheStatus: null };
+      if (r && r.more && keys.length) out.cursor = __b64u(keys[keys.length - 1].name);
+      return out;
+    }
+  });
+}
+`;
+
+/**
+ * env.<R2 binding> in the app's sandbox: the R2 Bucket API's common part on
+ * env.FILES, the bucket's objects under r2/<bucket>/ of the app's files
+ * (env.FILES' limits, metering and file-name rules apply). get(key,
+ * {range}), head, put(key, value, {httpMetadata}), delete(key | keys[]),
+ * list({prefix, delimiter: "/", cursor, limit}). Of httpMetadata only the
+ * content type is kept; customMetadata, onlyIf, checksums and multipart
+ * uploads aren't there.
+ */
+const R2_JS = `function __r2Of(files, bucket) {
+  const pre = "r2/" + bucket + "/";
+  const meta = (f, key) => ({
+    key, version: String(f.etag || ""), size: Number(f.size) || 0, etag: String(f.etag || "").replace(/"/g, ""), httpEtag: String(f.etag || ""),
+    uploaded: new Date(f.uploaded || Date.now()), httpMetadata: f.contentType ? { contentType: f.contentType } : {}, customMetadata: {}, checksums: {}, storageClass: "Standard",
+    writeHttpMetadata(h) { if (f.contentType) h.set("content-type", f.contentType); }
+  });
+  const withBody = (f, key) => {
+    let used = false;
+    const take = () => { if (used) throw new TypeError("Body has already been used."); used = true; return new Response(f.body); };
+    return Object.assign(meta(f, key), {
+      body: f.body, get bodyUsed() { return used; }, range: f.range,
+      arrayBuffer: () => take().arrayBuffer(), text: () => take().text(), json: () => take().json(), blob: () => take().blob()
+    });
+  };
+  const typeOf = (o) => {
+    const h = o && o.httpMetadata;
+    const t = !h ? null : typeof h.get === "function" ? h.get("content-type") : h.contentType;
+    return t ? String(t) : undefined;
+  };
+  return Object.freeze({
+    async head(key) { const f = await files.head(pre + String(key)); return f ? meta(f, String(key)) : null; },
+    async get(key, o) {
+      const r = o && o.range && typeof o.range === "object" && typeof o.range.get !== "function" ? o.range : undefined;
+      const f = await files.get(pre + String(key), r ? { range: r } : undefined);
+      return f ? withBody(f, String(key)) : null;
+    },
+    async put(key, value, o) {
+      let body = value === null || value === undefined ? "" : value;
+      // A stream of unknown length is read first (env.FILES needs the size)
+      if (body && typeof body.getReader === "function") body = await new Response(body).arrayBuffer();
+      const f = await files.put(pre + String(key), body, { contentType: typeOf(o) });
+      return meta(f, String(key));
+    },
+    async delete(keys) { for (const k of Array.isArray(keys) ? keys : [keys]) await files.delete(pre + String(k)); },
+    async list(o) {
+      o = o || {};
+      const prefix = o.prefix ? String(o.prefix) : "";
+      const folder = prefix.slice(0, prefix.lastIndexOf("/") + 1);
+      const r = await files.list({ prefix: pre + folder, cursor: o.cursor || undefined, limit: o.limit || 1000, folders: o.delimiter === "/" });
+      const rel = (p) => String(p).slice(pre.length);
+      const out = {
+        objects: (r.files || []).filter((f) => rel(f.path).startsWith(prefix)).map((f) => meta(f, rel(f.path))),
+        truncated: !!r.truncated,
+        delimitedPrefixes: (r.folders || []).map(rel).filter((p) => p.startsWith(prefix))
+      };
+      if (r.truncated && r.cursor) out.cursor = r.cursor;
+      return out;
+    }
+  });
+}
+`;
+
 /** The default export of a worker without class App (export default {
  *  fetch }, or a WorkerEntrypoint class): the same fetch, with its console
  *  lines and exceptions captured, and env.OBJECTS. */
@@ -1162,13 +1506,31 @@ export function exportedClasses(indexJs: string): string[] {
  * wrapped; `appClass`: requests go to class App (no default export of its
  * own); else the default export is the app's fetch handler.
  */
-export function wrapperSource(o: { soft: number; hard: number; classes: string[]; appClass: boolean; scriptPath?: string; entry?: string; aliases?: Record<string, string> }): string {
+export function wrapperSource(o: {
+  soft: number;
+  hard: number;
+  classes: string[];
+  appClass: boolean;
+  scriptPath?: string;
+  entry?: string;
+  aliases?: Record<string, string>;
+  kv?: string[];
+  r2?: Record<string, string>;
+}): string {
   const classes = o.classes.filter((c) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c) && c !== "default" && c !== "Main");
+  const envName = (n: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n) && n !== "OBJECTS" && n !== "__OBJECTS" && n !== "FILES";
   // env names of Durable Object bindings (app-config.ts), for exported classes only
   const aliases: Record<string, string> = {};
-  for (const [name, cls] of Object.entries(o.aliases || {})) if (classes.includes(cls) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && name !== "OBJECTS" && name !== "__OBJECTS") aliases[name] = cls;
+  for (const [name, cls] of Object.entries(o.aliases || {})) if (classes.includes(cls) && envName(name)) aliases[name] = cls;
+  // KV namespaces (their class is OpenPolsia's) and R2 buckets (app-config.ts)
+  const kv = classes.includes(KV_CLASS) ? (o.kv || []).filter((n) => envName(n) && !(n in aliases)) : [];
+  const r2: Record<string, string> = {};
+  for (const [name, bucket] of Object.entries(o.r2 || {})) if (envName(name) && !(name in aliases) && !kv.includes(name) && /^[a-z0-9-]{3,63}$/.test(bucket)) r2[name] = bucket;
+  const own = (c: string) => (c === KV_CLASS ? "__KVStore" : `user.${c}`);
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
+${classes.includes(KV_CLASS) ? `import { DurableObject as __DO } from "cloudflare:workers";\n${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
+${Object.keys(r2).length ? R2_JS : ""}
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
 ${SCRIPT_OPS_JS}
@@ -1210,9 +1572,12 @@ async function readOnlyQuery(ctx, request) {
   }
   return json({ columns, rows, truncated });
 }
-${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes)).replace("__ALIAS_LIST__", () => JSON.stringify(aliases))}
+${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes))
+  .replace("__ALIAS_LIST__", () => JSON.stringify(aliases))
+  .replace("__KV_NAMES__", () => JSON.stringify(kv))
+  .replace("__R2_BUCKETS__", () => JSON.stringify(r2))}
 ${o.appClass ? "" : PLAIN_MAIN_JS}
-${classes.map((c) => `export const ${c} = __wrapObject(user.${c}, ${JSON.stringify(c)});`).join("\n")}
+${classes.map((c) => `export const ${c} = __wrapObject(${own(c)}, ${JSON.stringify(c)});`).join("\n")}
 `;
 }
 

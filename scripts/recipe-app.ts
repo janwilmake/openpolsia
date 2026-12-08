@@ -91,7 +91,7 @@ export const WHSEC = "whsec_recipe_test_secret";
 
 /** The company's D1 stub, with daily_cap (the sign-in API's and the files' limits) and the files'
  *  rows on SQLite in front of it */
-function capsD1(stub: any) {
+export function capsD1(stub: any) {
   const db = new DatabaseSync(":memory:");
   for (const m of ["0013_daily_caps.sql", "0022_files.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
   const local = (q: string) => /\b(daily_cap|file_object|file_cleanup)\b/.test(q);

@@ -210,6 +210,8 @@ import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "../../plat
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "../../platform/slugs";
 import {
   RUNTIME_VERSION,
+  KV_CLASS,
+  KV_LIMITS,
   WRAPPER_MODULE,
   RUNTIME_MODULE,
   OP_HEADER,
@@ -910,9 +912,9 @@ export function parseAppSettings(
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  // "assets", "objects", "vars" and "redirect" are checked with the wrangler config's (app-config.ts)
-  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "redirect"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars" and "redirect" are read, like ${example}.` };
+  // "assets", "objects", "vars", "kv" and "redirect" are checked with the wrangler config's (app-config.ts)
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "redirect"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
   const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
   if ("error" in sitemapList) return sitemapList;
@@ -1061,6 +1063,8 @@ function configEnvError(
   const named: [string, string][] = [
     ...Object.keys(c.vars || {}).map((n): [string, string] => [n, "a var"]),
     ...Object.keys(c.objects || {}).map((n): [string, string] => [n, "a Durable Object binding"]),
+    ...(c.kv || []).map((n): [string, string] => [n, "a KV namespace"]),
+    ...Object.keys(c.r2 || {}).map((n): [string, string] => [n, "an R2 bucket"]),
     ...(c.assets?.binding ? [[c.assets.binding, "the assets binding"] as [string, string]] : [])
   ];
   for (const [n, what] of named) {
@@ -1079,6 +1083,8 @@ function configNote(c: AppConfig, notes: string[]): Record<string, unknown> {
   const env = [
     ...Object.entries(c.objects || {}).map(([n, cls]) => `${n}: Durable Object ${cls} (also env.OBJECTS.${cls})`),
     ...Object.keys(c.vars || {}).map((n) => `${n}: var`),
+    ...(c.kv || []).map((n) => `${n}: KV namespace (get, getWithMetadata, put, delete, list; values up to ${KV_LIMITS.valueBytes / 1048576} MiB, keys ${KV_LIMITS.keyBytes} bytes, metadata ${KV_LIMITS.metadataBytes} bytes, expirationTtl at least ${KV_LIMITS.minTtlSeconds} s; one Durable Object, billed as its requests, rows and storage)`),
+    ...Object.entries(c.r2 || {}).map(([n, b]) => `${n}: R2 bucket ${b} on env.FILES (folder r2/${b}/; get, head, put, delete, list; only contentType is kept of httpMetadata, no customMetadata; keys follow file names: letters, digits, spaces and . _ - ( ) + , = @ ~ and /; env.FILES' limits)`),
     ...(a?.binding ? [`${a.binding}: the assets (${a.binding}.fetch(request))`] : [])
   ];
   const assets = a
@@ -1853,7 +1859,9 @@ export class CompanyApps {
   private cronsOf(v: VersionRow): CronSpec[] {
     if (v.kind !== "worker") return [];
     const f = this.file(v, APP_SETTINGS_FILE);
-    return f ? runtimeSettings(f.content).crons : [];
+    const own = f ? runtimeSettings(f.content).crons : [];
+    // Else the wrangler config's cron triggers (app-config.ts)
+    return own.length ? own : lenientCrons(this.configOf(v)?.crons);
   }
 
   /** Whether a version asks for payments (worker apps only; read
@@ -2460,9 +2468,12 @@ export class CompanyApps {
     const configNotes = [...cfg.notes];
     if (kind === "static") {
       // Nothing runs: only the files count
-      if (config.vars || config.objects) configNotes.push("vars and Durable Object bindings are left out: a static app runs no code.");
+      if (config.vars || config.objects || config.kv || config.r2 || config.crons) configNotes.push("vars, bindings and cron triggers are left out: a static app runs no code.");
       delete config.vars;
       delete config.objects;
+      delete config.kv;
+      delete config.r2;
+      delete config.crons;
       if (config.assets) {
         delete config.assets.binding;
         delete config.assets.first;
@@ -2590,9 +2601,11 @@ export class CompanyApps {
       // Crons need a handler (a static check of the code; a run without one
       // also fails with a clear error)
       const serverCode = build.built ? [...files.filter((f) => isServerModule(f.path, f.content)), ...build.appModules] : files.filter((f) => isServerModule(f.path, f.content));
+      // openpolsia.json's crons, else the wrangler config's (app-config.ts)
+      if (!appCrons.length && config.crons?.length) appCrons = config.crons;
       if (appCrons.length && !hasScheduledHandler(serverCode)) {
         return {
-          error: `${prefix}${APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
+          error: `${prefix}${appCrons[0].cron ? cfg.file : APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.cron || c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
         };
       }
     }
@@ -2715,7 +2728,7 @@ export class CompanyApps {
         : {}),
       ...(appMeet ? { meet: meetDeployNote(appMeet) } : {}),
       ...(appCrons.length
-        ? { crons: appCrons, cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
+        ? { crons: appCrons.map((c) => ({ name: c.name, schedule: c.cron || c.schedule })), cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
       previewUrl: this.address(name, slug, "preview", this.app(name)?.preview_token),
       previewNote: "The preview address is secret: give it only to the founder.",
@@ -3303,7 +3316,8 @@ export class CompanyApps {
         // A worker's exported classes: its Durable Object classes (App
         // first when it has one), env.OBJECTS; and the classes its
         // wrangler config binds (app-config.ts)
-        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {})])].filter((c) => c !== "Main").sort() : []
+        // (and KV namespaces' own class, app-runtime.ts)
+        classes: v.kind === "worker" ? [...new Set([...exportedClasses(index), ...Object.values(config?.objects || {}), ...(config?.kv?.length ? [KV_CLASS] : [])])].filter((c) => c !== "Main").sort() : []
       };
       if (this.versionMeta.size >= 100) this.versionMeta.clear();
       this.versionMeta.set(filesId, m);
@@ -3377,7 +3391,7 @@ export class CompanyApps {
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
     const lim = APP_OBJECT_LIMITS[await this.tier()];
-    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects }) };
+    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, r2: config?.r2 }) };
     if (script) modules[script.path] = { js: script.source };
     const wanted = this.secretsOf(v);
     const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
@@ -5075,7 +5089,7 @@ export class CompanyApps {
       const req = new Request("https://openpolsia.internal/__openpolsia/scheduled", {
         method: "POST",
         headers: { [OP_HEADER]: SCHEDULED_OP, "Content-Type": "application/json" },
-        body: JSON.stringify({ name: spec.name, cron: spec.schedule, scheduledTime: Math.round(scheduledAt) })
+        body: JSON.stringify({ name: spec.name, cron: spec.cron || spec.schedule, scheduledTime: Math.round(scheduledAt) })
       });
       const settled = (async (): Promise<Record<string, any>> => {
         try {
@@ -5330,7 +5344,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript with types stripped, npm packages listed in package.json, installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
-        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class) and vars (plain env values) work here; openpolsia.json \"assets\", \"objects\" and \"vars\" do the same. {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
+        "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), R2 buckets (get, head, put, delete, list on env.FILES) and [triggers] crons work here; openpolsia.json \"assets\", \"objects\", \"vars\" and \"kv\" do the same. D1, queues and service bindings don't exist here (deployApp names them; a Durable Object replaces D1). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
