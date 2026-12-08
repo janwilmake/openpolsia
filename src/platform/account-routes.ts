@@ -1,4 +1,4 @@
-// The account's routes (account.ts): the dashboard's two buttons (signed
+// The account's routes (account.ts): the account page's two buttons (signed
 // in, same-origin POSTs: worker.ts isCrossSiteWrite), the export's download
 // link and the deletion's confirm link: both emailed to the account's
 // address, and both opened signed in as that account (the founder's browser
@@ -36,7 +36,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     return handleExportDownload(request, env, url, session.user.id);
   }
 
-  // The dashboard's buttons: the signed-in founder's own account
+  // The account page's buttons (/account): the signed-in founder's own account
   if (p === ACCOUNT_EXPORT_API || p === ACCOUNT_DELETE_API) {
     if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
     const session = await auth.api.getSession({ headers: request.headers });
@@ -57,7 +57,7 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
   }
   const now = Date.now();
   const link = await liveDeleteLink(env.DB, token, now);
-  if (!link || link.user_id !== session.user.id) return pageOf("Link expired", "This link was used, expired, is for another account or doesn't exist. Ask for a new one on your dashboard.", 410);
+  if (!link || link.user_id !== session.user.id) return pageOf("Link expired", "This link was used, expired, is for another account or doesn't exist. Ask for a new one on your account page (/account).", 410);
   const plan = await deletionPlan(env, link.user_id);
   if (!plan) return pageOf("Already gone", "This account was deleted already.", 410);
   const view = (wrongEmail = false) =>

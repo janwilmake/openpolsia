@@ -349,6 +349,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     // Zones of this app's addresses without "*": offered with one tick
     wildcardOffer: zones.filter((z) => !wildcards.some((w) => w.zone === z)),
     brand: brandOfHost(url.hostname),
+    email: user.email || "",
   });
   return new Response(html, {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" },

@@ -9,6 +9,7 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../../../platform/brand";
 import { domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT } from "./domain-panel";
 import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "../../email/pages/mail-panel";
+import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
 
 export interface DomainPageInput {
   company: { id: string; name: string };
@@ -30,6 +31,8 @@ export interface DomainPageInput {
   emailTick?: boolean;
   /** The host's (brand.ts): the page's own text only, never the company's data */
   brand?: Brand;
+  /** The signed-in founder's, in the menu (account-nav.ts) */
+  email?: string;
 }
 
 const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
@@ -66,10 +69,7 @@ export function domainPageHTML(i: DomainPageInput): string {
       }
     }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color: var(--fg); background: var(--bg); }
-    .topbar { border-bottom: 1px solid var(--line); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
-    .topbar h1 { font-family: Georgia, 'Times New Roman', serif; font-size: 22px; font-weight: 700; font-style: italic; white-space: nowrap; }
-    .topbar a { color: inherit; }
-    .back { font-size: 14px; color: var(--muted) !important; text-decoration: none; white-space: nowrap; }
+    .back { display: inline-block; margin-bottom: 10px; font-size: 14px; color: var(--muted) !important; text-decoration: none; white-space: nowrap; }
     .back:hover { text-decoration: underline; }
     main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
     .page-title { font-family: Georgia, 'Times New Roman', serif; font-size: 26px; font-weight: 700; margin-bottom: 4px; }
@@ -79,14 +79,13 @@ export function domainPageHTML(i: DomainPageInput): string {
     section h2 span { text-transform: none; letter-spacing: 0; font-weight: normal; }
 ${DOMAIN_PANEL_CSS}
 ${i.mail ? MAIL_PANEL_CSS : ""}
+${ACCOUNT_NAV_CSS}
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <h1>Open Polsia</h1>
-    <a class="back" href="${e(dashboard)}">← Back to the dashboard</a>
-  </div>
+  ${accountNav({ current: "companies", email: i.email, brand })}
   <main>
+    <a class="back" href="${e(dashboard)}">← ${e(i.company.name)}</a>
     <div class="page-title">Your own domain</div>
     <div class="page-sub">For ${e(what)} of ${e(i.company.name)}. Once the domain is live, its openpolsia.app address sends visitors there.</div>
     <section>

@@ -19,7 +19,7 @@ import worker from "../src/worker";
 import { SECURITY_CONTACTS, SECURITY_TXT_EXPIRES } from "../src/platform/pages/guides";
 import { forgetStatus } from "../src/platform/status";
 import { INCIDENTS } from "../src/platform/incidents";
-import { movedPageHTML } from "../src/platform/pages/moved";
+import { dashboardHTML } from "../src/platform/pages/account-pages";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -193,8 +193,8 @@ await test("footers: the landing page (both brands) and the dashboard link Secur
     const footer = html.slice(html.indexOf("<footer>"), html.indexOf("</footer>"));
     for (const l of links) assert.ok(footer.includes(l), `${host}: ${l}`);
   }
-  const dash = movedPageHTML({ user: "A", grants: [], notice: null });
-  const footer = dash.slice(dash.indexOf("<footer>"), dash.indexOf("</footer>"));
+  const dash = dashboardHTML({ email: "a@example.com", companies: [] });
+  const footer = dash.slice(dash.indexOf("<footer"), dash.indexOf("</footer>"));
   for (const l of links) assert.ok(footer.includes(l), `dashboard: ${l}`);
 });
 

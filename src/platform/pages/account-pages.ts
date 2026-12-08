@@ -1,0 +1,269 @@
+// The signed-in founder's pages, each with the menu (account-nav.ts):
+// - /dashboard: every company they own or are a member of, A to Z, with
+//   its live own domains as links (its apps-domain address when it has
+//   none) and how many are still pending; Add to Claude.
+// - /dashboard/<company>: one company: its addresses (own domains with
+//   live or pending and a link to each one's settings, the apps-domain
+//   address, the email address) and its domain pages.
+// - /account: Export my data and Delete my account, each only emails the
+//   founder a link (the same flows as exportAccount and deleteAccount:
+//   account.ts, account-routes.ts); the menu has Log out.
+// - /mcp in a browser, signed in: the connected agents with Revoke (POST
+//   /api/mcp/grants/:id/revoke, worker.ts) and the MCP address to paste.
+// The return addresses of Stripe and Cloudflare that land on /dashboard
+// (and /dashboard/<company>) get one line (NOTICES), from a fixed list:
+// nothing from the URL is shown. New terms the founder was notified of get
+// a line with OK. The site's look (public/pricing.html, the billing page).
+import { escapeHtml } from "../types";
+import type { GrantListItem } from "../../mcp/mcp-oauth";
+import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
+import type { OverviewCompany, OverviewDomain } from "../overview";
+import { ACCOUNT_NAV_CSS, accountNav, type AccountPage } from "./account-nav";
+
+export const ADD_TO_CLAUDE_URL =
+  "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp";
+const MCP_ADDRESS = "https://openpolsia.com/mcp";
+
+/** One line for a return address that lands on the dashboard: [query
+ *  parameter, value ("*": any), text]. The first that matches is shown. */
+const NOTICES: [string, string, string][] = [
+  ["billing", "success", "Subscribed. Thank you."],
+  ["billing", "cancelled", "Checkout cancelled. Nothing was charged."],
+  ["payments", "connected", "Stripe: live payments are set up."],
+  ["payments", "client", "Stripe: these live payments are set up in your client's name, on the link we emailed them. Ask Claude to send it again (setupPayments for)."],
+  ["payments", "error", "Stripe's verification didn't open. Ask Claude to run setupPayments again."],
+  ["domain_cf", "expired", "That Cloudflare link expired. Ask Claude for a new one."],
+  ["domain_cf", "*", "Connect with Cloudflare didn't finish. Ask Claude for a new link."]
+];
+
+export function movedNotice(params: URLSearchParams): string | null {
+  for (const [key, value, text] of NOTICES) {
+    const v = params.get(key);
+    if (v !== null && (value === "*" || v === value)) return text;
+  }
+  return null;
+}
+
+export type TermsNotice = { id: string; effectiveAt: string; url: string | null };
+
+/** "New terms from 1 Feb 2027. Read · OK": a notice about new terms went
+ *  out to this founder and they haven't OK'd it (terms-versions.ts
+ *  pendingTerms). url: a path on the site or an https link, else /terms. */
+export function termsLine(t: TermsNotice): string {
+  const d = new Date(t.effectiveAt);
+  const date = Number.isFinite(d.getTime()) ? `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}` : "";
+  const href = t.url && (/^\/(?!\/)[A-Za-z0-9/_.#-]*$/.test(t.url) || /^https:\/\/[^\s"'<>]+$/.test(t.url)) ? t.url : "/terms";
+  return `<p class="terms" id="terms">New terms${date ? ` from ${escapeHtml(date)}` : ""}. <a href="${escapeHtml(href)}" target="_blank" rel="noopener">Read</a> <button type="button" class="sec sm" data-version="${escapeHtml(t.id)}" onclick="acceptTerms(this)">OK</button></p>`;
+}
+
+const TERMS_SCRIPT = `function acceptTerms(btn) {
+  btn.disabled = true;
+  fetch('/api/terms/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ version: btn.getAttribute('data-version') }) })
+    .then(function(r) { if (r.ok) document.getElementById('terms').remove(); else btn.disabled = false; })
+    .catch(function() { btn.disabled = false; });
+}`;
+
+// The account page's buttons: the same POSTs as exportAccount and
+// deleteAccount over MCP (account-routes.ts: signed in, same origin; the
+// limits of account.ts); each only emails a link. The answer goes in the
+// line under the button.
+const ACCOUNT_SCRIPT = `function account(btn, path, done) {
+  var line = document.getElementById(btn.getAttribute('data-line'));
+  btn.disabled = true;
+  fetch(path, { method: 'POST', credentials: 'include' })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { line.textContent = d && d.ok ? done : (d && d.error) || 'Try again.'; if (!(d && d.ok)) btn.disabled = false; })
+    .catch(function() { line.textContent = 'Try again.'; btn.disabled = false; });
+}`;
+
+const REVOKE_SCRIPT = `function revoke(btn) {
+  var id = btn.getAttribute('data-grant');
+  if (!id || !confirm('Revoke this agent? It stops working at once.')) return;
+  btn.disabled = true;
+  fetch('/api/mcp/grants/' + encodeURIComponent(id) + '/revoke', { method: 'POST', credentials: 'include' })
+    .then(function(r) { if (r.ok) location.reload(); else btn.disabled = false; })
+    .catch(function() { btn.disabled = false; });
+}`;
+
+// The billing page's tokens (pages/billing.ts, public/pricing.html)
+const STYLE = `
+:root{--red:#b42318;--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46;--leaf:rgba(47,93,70,.08);--leaf-line:rgba(47,93,70,.28);--rule:rgba(20,19,15,.14);--card:#fffdf8;--amber:#b7791f;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--serif:Georgia,'Times New Roman',serif}
+@media (prefers-color-scheme:dark){:root{--red:#d9534f;--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5;--leaf:rgba(143,195,165,.08);--leaf-line:rgba(143,195,165,.3);--rule:rgba(236,235,229,.16);--card:#171a16;--amber:#e3b55b}}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:var(--paper);color:var(--ink)}
+body{font-family:var(--sans);font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+a{color:inherit;text-underline-offset:3px}
+.wrap{width:100%;max-width:820px;margin:0 auto;padding:0 24px}
+main.wrap{flex:1;padding-top:36px;padding-bottom:28px}
+h1{font-family:var(--serif);font-weight:700;font-size:clamp(28px,4vw,38px);line-height:1.1;letter-spacing:-.8px}
+h1 small{font:400 15px var(--sans);color:var(--muted);letter-spacing:0;margin-left:8px}
+h2{font:600 12px var(--sans);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:6px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.crumb{font-size:14px;color:var(--muted);margin-bottom:6px}
+.crumb a{color:var(--muted)}
+.notice,.terms{font-size:14px;border-radius:12px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--leaf-line);background:var(--leaf)}
+.terms{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:6px 20px;min-width:0}
+.card+.card{margin-top:16px}
+.card h2{margin-top:12px}
+.cta{display:inline-flex;align-items:center;gap:8px;font:600 14px var(--sans);color:var(--paper);background:var(--ink);border-radius:999px;padding:9px 18px;text-decoration:none;white-space:nowrap}
+.cta svg{width:15px;height:15px}
+.cta.big{font-size:17px;padding:14px 26px}
+.hint,.muted{color:var(--muted);font-size:14px}
+.pill{font:600 11.5px var(--sans);letter-spacing:.2px;border-radius:999px;padding:2px 9px;background:var(--forest);color:var(--paper);white-space:nowrap}
+.pill.off{background:var(--rule);color:var(--ink)}
+button{font:600 13px var(--sans);border-radius:999px;padding:5px 12px;cursor:pointer;border:1px solid var(--rule);background:transparent;color:var(--ink);white-space:nowrap}
+button:hover{border-color:var(--muted)}
+button:disabled{opacity:.5;cursor:default}
+/* rows: one per company, address or agent */
+ul.rows{list-style:none}
+.rows li{display:flex;align-items:center;gap:10px 14px;padding:9px 0;border-top:1px solid var(--rule);min-width:0}
+.rows li:first-child{border-top:0}
+.rows .name{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows a.name{text-decoration:none}
+.rows a.name:hover{text-decoration:underline}
+.rows .end{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none;color:var(--muted);font-size:13.5px;white-space:nowrap}
+.rows .end a{color:var(--muted)}
+.rows.cos li{display:grid;grid-template-columns:minmax(120px,240px) 1fr;align-items:baseline}
+.doms{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;min-width:0}
+.doms a{color:var(--forest);overflow-wrap:anywhere}
+.doms .dim,.doms .dim a{color:var(--muted)}
+.rows .co{display:flex;align-items:center;gap:8px;min-width:0}
+.url{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;width:100%;max-width:320px}
+.connect{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0}
+.links{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
+.links a{color:var(--forest)}
+.empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
+.act{display:grid;gap:6px;justify-items:start;padding:16px 0}
+.card.danger{border-color:var(--red)}
+button.red{background:var(--red);border-color:var(--red);color:#fff}
+button.red:hover{border-color:var(--red);filter:brightness(1.08)}
+footer{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--muted);padding:8px 0 36px}
+footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
+@media (max-width:640px){
+  .wrap{padding:0 18px}
+  .card{padding:4px 16px}
+  .rows.cos li{grid-template-columns:1fr;gap:4px}
+}
+${ACCOUNT_NAV_CSS}`;
+
+const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+
+/** A signed-in page: the menu, the body, the footer, the page's scripts. */
+function shell(o: { title: string; brand: Brand; current: AccountPage | null; email: string; body: string; footer?: string; scripts?: string[] }): string {
+  const t = brandTemplate(o.brand);
+  const scripts = (o.scripts || []).filter(Boolean);
+  return t`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
+<title>${escapeHtml(o.title)} — ${escapeHtml(brandText("Open Polsia", o.brand))}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>${STYLE}</style>
+</head>
+<body>
+${accountNav({ current: o.current, email: o.email, brand: o.brand })}
+<main class="wrap">${o.body}</main>
+<footer class="wrap">${o.footer || ""}</footer>${scripts.length ? `
+<script>${scripts.join("\n")}</script>` : ""}
+</body>
+</html>`;
+}
+
+function lines(notice: string | null | undefined, terms: TermsNotice | null | undefined): string {
+  return `${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ""}${terms ? termsLine(terms) : ""}`;
+}
+
+const ext = (host: string, cls = "") => `<a${cls ? ` class="${cls}"` : ""} href="https://${escapeHtml(host)}" target="_blank" rel="noopener">${escapeHtml(host)}</a>`;
+const companyPath = (id: string) => `/dashboard/${encodeURIComponent(id)}`;
+const domainPagePath = (id: string, app: string) => `${companyPath(id)}/domain?app=${encodeURIComponent(app)}`;
+
+/** A company's row on /dashboard: its live own domains (the website's
+ *  first), else its apps-domain address; how many own domains aren't live. */
+function companyRow(c: OverviewCompany): string {
+  const live = c.domains.filter((d) => d.live && d.env === "production");
+  const pending = c.domains.filter((d) => !d.live).length;
+  const doms = live.length ? live.map((d) => ext(d.hostname)).join("") : `<span class="dim">${ext(c.appsHost)}</span>`;
+  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</span><span class="doms">${doms}${
+    pending ? `<span class="dim"><a href="${companyPath(c.id)}">${pending} pending</a></span>` : ""
+  }</span></li>`;
+}
+
+function siteFooter(brand: Brand): string {
+  return `<a href="/pricing">Pricing</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/status">Status</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="${escapeHtml(brand.repo)}">Source</a>`;
+}
+
+const addToClaude = (brand: Brand, big = false) =>
+  `<a class="cta${big ? " big" : ""}" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener">${PLUS}Add to Claude</a>`;
+
+/** /dashboard: every company of the founder's, one row each. */
+export function dashboardHTML(i: { email: string; companies: OverviewCompany[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
+  const brand = i.brand || DEFAULT_BRAND;
+  const n = i.companies.length;
+  const body = n
+    ? `${lines(i.notice, i.terms)}<div class="head"><h1>Companies<small>${n}</small></h1>${addToClaude(brand)}</div>
+<div class="card"><ul class="rows cos">${i.companies.map(companyRow).join("")}</ul></div>`
+    : `${lines(i.notice, i.terms)}<h1>Companies</h1>
+<div class="empty"><span class="muted">None yet. Start one in Claude.</span>${addToClaude(brand, true)}<span class="hint">Then ask Claude in a chat or in the Code tab.</span></div>`;
+  return shell({ title: "Companies", brand, current: "companies", email: i.email, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
+}
+
+const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
+
+/** /dashboard/<company>: its addresses and domain pages. Settings for
+ *  admins and the owner (the domain page's role, worker.ts); the domains
+ *  bought here for the owner (domain-sales-routes.ts). */
+export function companyPageHTML(i: { email: string; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand }): string {
+  const brand = i.brand || DEFAULT_BRAND;
+  const c = i.company;
+  const admin = c.role === "owner" || c.role === "admin";
+  const own = c.domains
+    .map(
+      (d) =>
+        `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span><span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
+          admin ? `<a href="${domainPagePath(c.id, d.app)}">Settings</a>` : ""
+        }</span></li>`
+    )
+    .join("");
+  const links = [
+    admin ? `<a href="${domainPagePath(c.id, "site")}">Own domain</a>` : "",
+    c.role === "owner" ? `<a href="${companyPath(c.id)}/domains">Domains bought here</a>` : ""
+  ].filter(Boolean);
+  const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
+<div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
+<div class="card"><h2>Addresses</h2><ul class="rows">${own}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+    links.length ? `<div class="links">${links.join("")}</div>` : ""
+  }`;
+  return shell({ title: c.name, brand, current: "companies", email: i.email, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
+}
+
+function agentRows(grants: GrantListItem[]): string {
+  if (!grants.length) return `<li class="none"><span class="muted">None yet.</span></li>`;
+  return grants
+    .map(
+      (g) =>
+        `<li><span class="name">${escapeHtml(g.client)}</span><span class="end">${g.lastUsedAt ? `used ${escapeHtml(g.lastUsedAt.slice(0, 10))}` : "not used yet"}<button type="button" data-grant="${escapeHtml(
+          g.id
+        )}" onclick="revoke(this)">Revoke</button></span></li>`
+    )
+    .join("");
+}
+
+/** /mcp in a browser, signed in: the connected agents and how to add one. */
+export function agentsPageHTML(i: { email: string; grants: GrantListItem[]; brand?: Brand }): string {
+  const brand = i.brand || DEFAULT_BRAND;
+  const body = `<div class="head"><h1>Connected agents</h1></div>
+<div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span></div></div>
+<div class="card"><ul class="rows" id="agents">${agentRows(i.grants)}</ul></div>`;
+  return shell({ title: "Connected agents", brand, current: "agents", email: i.email, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
+}
+
+/** /account: the founder's data. Export and Delete each email a link
+ *  (account.ts): the export's download, the deletion's confirm page. */
+export function accountPageHTML(i: { email: string; brand?: Brand }): string {
+  const brand = i.brand || DEFAULT_BRAND;
+  const body = `<div class="head"><h1>Account</h1></div>
+<div class="card"><div class="act"><button type="button" class="sec" data-line="export-line" onclick="account(this, '/api/account/export', 'Sent. Check your email.')">Export my data</button><span class="hint" id="export-line">We email you a link to download a copy of your data.</span></div></div>
+<div class="card danger"><div class="act"><button type="button" class="red" data-line="delete-line" onclick="account(this, '/api/account/delete-link', 'Sent. Open the link in your email to confirm.')">Delete my account</button><span class="hint" id="delete-line">We email you a link to confirm. Nothing is deleted before you do.</span></div></div>`;
+  return shell({ title: "Account", brand, current: "account", email: i.email, body, footer: siteFooter(brand), scripts: [ACCOUNT_SCRIPT] });
+}

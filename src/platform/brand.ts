@@ -19,7 +19,7 @@
 // openpolsia.com stays exactly as it was. Only text we wrote is branded,
 // never data: whole static pages (the landing page, pricing, terms), MCP
 // tool, skill and view texts, platform emails; a page with request or stored
-// data in it (the consent page, confirm pages, the moved screen, the domain
+// data in it (the consent page, confirm pages, the signed-in pages, the domain
 // page) brands its template only (brandTemplate), and tool results are
 // left as they are (their links' texts name the link's host: linkSite).
 //

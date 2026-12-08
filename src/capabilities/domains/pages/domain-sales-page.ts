@@ -7,6 +7,7 @@ import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import { DOMAIN_SALES, DRA_URL, MARGIN_TEXT, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
 import type { CompanyIdentity } from "../../../platform/company-identity";
+import { ACCOUNT_NAV_CSS, accountNav } from "../../../platform/pages/account-nav";
 
 export const SALES_PAGE_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
@@ -52,6 +53,8 @@ export interface SalesPageInput {
   regs: RegItem[];
   /** The company's details box: its values (saved or empty), whether saved */
   identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
+  /** The signed-in founder's, in the menu (account-nav.ts) */
+  email?: string;
 }
 
 const e = (v: unknown) => escapeHtml(String(v ?? ""));
@@ -222,8 +225,8 @@ export function domainSalesPageHTML(i: SalesPageInput): string {
   const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (checkDomain).</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
-<title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}</style></head>
-<body><h1>Domains</h1><p class="muted">${e(i.company.name)} · <a href="/dashboard/${encodeURIComponent(i.company.id)}/domain?app=site">Own domain settings</a></p>
+<title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}${ACCOUNT_NAV_CSS}.opn{margin:-24px -16px 20px}</style></head>
+<body>${accountNav({ current: "companies", email: i.email, brand })}<h1>Domains</h1><p class="muted"><a href="/dashboard/${encodeURIComponent(i.company.id)}">${e(i.company.name)}</a> · <a href="/dashboard/${encodeURIComponent(i.company.id)}/domain?app=site">Own domain settings</a></p>
 ${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${list}${identitySection(i.company.id, i.identity)}
 </body></html>`;
 }
