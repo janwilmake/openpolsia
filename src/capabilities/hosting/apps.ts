@@ -2891,7 +2891,7 @@ export class CompanyApps {
     const p = (async () => {
       if (await this.o.evalCompany?.()) return;
       const companyId = await this.o.companyId();
-      if (await companyInactive(env.DB, companyId)) return;
+      if (await companyInactive(env, companyId)) return;
       // An own domain that isn't this address (yet): not here
       if (app && env.DB) {
         const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production'")

@@ -7232,6 +7232,23 @@ await test("Firmkit: consent on firmkit.cc never rewrites the request (a redirec
   assert.equal(tok.status, 200);
 });
 
+await test("pricing v3: a new session starts on the founder's latest used company, also when company.active = 0 (an old slot flag); before v3 the active one first", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('uv3', 'uv3', 'slots@example.com', 1, ?, ?)`).run(now, now);
+  addCompany("v3a", "uv3", "slot-holder", "Slot Holder", { active: 1, used: "2026-01-01T00:00:00.000Z" });
+  addCompany("v3b", "uv3", "latest-used", "Latest Used", { active: 0, used: "2026-11-30T00:00:00.000Z" });
+  main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('uv3', 'active', 1)`).run();
+  assert.equal((await defaultCompany(DB, "uv3"))!.id, "v3a", "before v3: the plan's active company");
+  assert.equal((await defaultCompany(DB, "uv3", true))!.id, "v3b", "v3: the latest used");
+  // initialize under v3 (mcp.ts passes the flag): the new session works on v3b
+  const g = await rawConnect(await sessionCookie("uv3"), stepClient);
+  env.PRICING_V3_FROM = "2020-01-01T00:00:00Z";
+  try {
+    assert.equal(await workingOn(g.access_token, (await initSession(g.access_token)).sid), "v3b", "a new session under v3");
+  } finally {
+    delete env.PRICING_V3_FROM;
+  }
+});
+
 await test("Firmkit: a live Stripe write (stripeWrite) over firmkit.cc: the confirm page shows exactly the held request (OpenPolsia names in it untouched), Stripe gets it unchanged; the texts name firmkit.cc, where the link is", async () => {
   clearCards();
   await withStripe(async (stripeCalls) => {

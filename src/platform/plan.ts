@@ -43,6 +43,15 @@ export const NEW_COMPANY_ACTIVE_SQL = `(SELECT CASE WHEN b.subscription_status =
   THEN CASE WHEN ${ACTIVE_COUNT_SQL} < COALESCE(b.subscribed_company_count, 0) THEN 1 ELSE 0 END
   END FROM (SELECT 1) LEFT JOIN user_billing b ON b.user_id = ?1)`;
 
+/** SQL: the value of company.active for a new company of user ?1, under
+ *  the pricing in force: pricing v3, 1 (no slots: every company is active). */
+export const newCompanyActiveSql = (env: { PRICING_V3_FROM?: string }): string => (pricingV3On(env) ? "1" : NEW_COMPANY_ACTIVE_SQL);
+
+/** SQL: company `c` (its alias) is active, not paused for the plan.
+ *  Pricing v3: every company (company.active is an old slot flag then:
+ *  isInactive is false). Before: active = 1, or NULL (no plan). */
+export const companyActiveSql = (env: { PRICING_V3_FROM?: string }, c = "c"): string => (pricingV3On(env) ? "1 = 1" : `(${c}.active IS NULL OR ${c}.active = 1)`);
+
 export async function getPlan(env: Env, userId: string): Promise<Plan> {
   const b = await env.DB.prepare(
     `SELECT subscription_status, subscribed_company_count, last_company_switch_at FROM user_billing WHERE user_id = ?`
@@ -164,11 +173,12 @@ export async function syncActiveCompanies(env: Env, userId: string, count: numbe
  * other active company once. One of those may have paused work while the
  * plan lapsed, such as app crons (app-crons.ts), and kept its active flag,
  * so nothing else tells it the plan is back. /wake is idempotent: one D1
- * query and at most one /wake per active company.
+ * query and at most one /wake per active company (pricing v3: every
+ * company is active, whatever its old flag says).
  */
 export async function planActive(env: Env, userId: string, count: number): Promise<void> {
   const woke = new Set(await syncActiveCompanies(env, userId, count));
-  const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND active = 1`)
+  const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? ${pricingV3On(env) ? "" : "AND active = 1"}`)
     .bind(userId)
     .all<{ id: string }>();
   for (const c of results) if (!woke.has(c.id)) await wakeCompany(env, c.id);

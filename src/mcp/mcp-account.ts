@@ -160,9 +160,12 @@ export async function actingAs(db: D1Database, userId: string, c: McpCompany): P
 /** The user's company a new session starts on: the latest used one that is
  *  paid and active, else the latest usable one (free plan: all; on a plan:
  *  the inactive ones last), their own before others' on a tie, else null.
- *  Companies they are in as a member count too (paid: on the owner's plan). */
-export async function defaultCompany(db: D1Database, userId: string): Promise<McpCompany | null> {
-  const order = `ORDER BY CASE WHEN b.subscription_status = 'active' THEN (CASE WHEN c.active = 1 THEN 0 ELSE 2 END) ELSE 1 END, (c.user_id = ?1) DESC,
+ *  Companies they are in as a member count too (paid: on the owner's plan).
+ *  Pricing v3 (`v3`): no plan tiers, every company is active
+ *  (company.active is an old slot flag): their own, latest used first. */
+export async function defaultCompany(db: D1Database, userId: string, v3 = false): Promise<McpCompany | null> {
+  const tier = v3 ? "" : `CASE WHEN b.subscription_status = 'active' THEN (CASE WHEN c.active = 1 THEN 0 ELSE 2 END) ELSE 1 END, `;
+  const order = `ORDER BY ${tier}(c.user_id = ?1) DESC,
                  COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id
         LIMIT 1`;
   return withMembers(
@@ -186,10 +189,10 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
  *  and the company it starts on. The connection's company (requests
  *  without a session) stays as it is: other chats may work on it, and it is
  *  what a client without a session (over the day's limit) works on. */
-export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
-  if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null)).company };
+export async function startSession(db: D1Database, grant: Grant, v3 = false): Promise<{ id: string | null; company: McpCompany | null }> {
+  if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null, v3)).company };
   // An eval run's grant stays on its eval company (isEvalGrant)
-  const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id);
+  const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id, v3);
   const now = new Date().toISOString();
   const id = randomToken("mcps_");
   await db
@@ -222,14 +225,15 @@ export async function findSession(db: D1Database, id: string, grantId: string): 
 export async function requestCompany(
   db: D1Database,
   grant: Grant,
-  session: { hash: string; companyId: string | null } | null
+  session: { hash: string; companyId: string | null } | null,
+  v3 = false
 ): Promise<{ company: McpCompany | null; lost: boolean }> {
   // An eval run's grant: only its eval company, no fallback (isEvalGrant)
   if (isEvalGrant(grant)) return { company: await companyAccess(db, grant.user_id, grant.company_id), lost: false };
   const want = session ? session.companyId : grant.company_id;
   const owned = await companyAccess(db, grant.user_id, want);
   if (owned) return { company: owned, lost: false };
-  const company = await defaultCompany(db, grant.user_id);
+  const company = await defaultCompany(db, grant.user_id, v3);
   if (want) return { company, lost: true };
   if (company) {
     if (session) await setSessionCompany(db, session.hash, company.id);

@@ -38,7 +38,7 @@ import { googleSignInRedirect } from "../platform/auth";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { createCompanyRecord, deleteCompanyEverything } from "../platform/companies";
 import { b64url, timingSafeEqual } from "../platform/encode";
-import { NEW_COMPANY_ACTIVE_SQL } from "../platform/plan";
+import { newCompanyActiveSql } from "../platform/plan";
 import { alertOwner } from "../platform/owner-alert";
 import { DEFAULT_BRAND, linkSite } from "../platform/brand";
 import { ipLimitKey } from "../capabilities/git/repos-host";
@@ -382,7 +382,7 @@ export async function claimTrial(env: Env, t: TrialRow, founder: { id: string; e
     // Active as a new company of the founder's would be (plan.ts); its
     // last use stays the trial's
     db
-      .prepare(`UPDATE "company" SET user_id = ?1, active = ${NEW_COMPANY_ACTIVE_SQL}, activated_at = CASE WHEN ${NEW_COMPANY_ACTIVE_SQL} = 1 THEN ?3 END WHERE id = ?2 AND user_id = ?4 AND ${ours}`)
+      .prepare(`UPDATE "company" SET user_id = ?1, active = ${newCompanyActiveSql(env)}, activated_at = CASE WHEN ${newCompanyActiveSql(env)} = 1 THEN ?3 END WHERE id = ?2 AND user_id = ?4 AND ${ours}`)
       .bind(founder.id, t.company_id, now, t.user_id, t.id),
     db.prepare(`UPDATE mcp_grant SET revoked_at = ?3 WHERE id = ?2 AND revoked_at IS NULL AND ${ours}`).bind(founder.id, t.grant_id, now, null, t.id),
     db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?2 AND ${ours}`).bind(founder.id, t.grant_id, now, null, t.id),

@@ -503,7 +503,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     // user data), to see what hosts support (MCP Apps, skills)
     console.log(JSON.stringify({ mcp: "initialize", client: msg.params?.clientInfo?.name ?? null, version: asked ?? null, extensions: Object.keys(msg.params?.capabilities?.extensions ?? {}) }));
     skillUse("session", Object.prototype.hasOwnProperty.call(msg.params?.capabilities?.extensions ?? {}, SKILLS_EXTENSION));
-    const started = await startSession(env.DB, grant);
+    const started = await startSession(env.DB, grant, pricingV3On(env));
     touch();
     const next = started.company ? await stageOf(started.company.id, stubOf(started.company.id), callerOf(!!started.id)) : null;
     return reply(
@@ -556,7 +556,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
 
   // The company this request works on: the user must own it now
   const state: McpState = { grant, sessionHash: session?.hash ?? null, company: null, origin: issuer, chatgpt };
-  const resolved = await requestCompany(env.DB, grant, session);
+  const resolved = await requestCompany(env.DB, grant, session, pricingV3On(env));
   state.company = resolved.company;
   state.lost = resolved.lost;
   const caller = () => callerOf(!!session);

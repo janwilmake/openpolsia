@@ -3,7 +3,7 @@
 import { endCompanyAds } from "../capabilities/ads/ads";
 import { forgetMeet } from "../capabilities/meet/meet-events";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
-import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
+import { newCompanyActiveSql } from "./plan";
 import { forgetMembers } from "./members";
 import { forgetAudit } from "./audit";
 import { newCompanySlug, plainCompanySlug } from "./slugs";
@@ -71,12 +71,12 @@ export async function createCompanyRecord(
   // A subscriber's new company is active when their plan has a free slot,
   // else inactive: its setup waits until they make it active (see plan.ts).
   // Decided in the INSERT itself, so two new companies at once can't both
-  // take the last slot. Free plan: NULL (n/a). Its brand is the founder's
+  // take the last slot. Free plan: NULL (n/a). Pricing v3: 1 (no slots). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
   // over firmkit.cc): a Firmkit company gets its addresses on firmkit.cloud.
   const row = await env.DB.prepare(
     `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand)
-     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1)) FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a
+     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1)) FROM (SELECT ${newCompanyActiveSql(env)} AS v) AS a
      RETURNING active`
   )
     .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null)

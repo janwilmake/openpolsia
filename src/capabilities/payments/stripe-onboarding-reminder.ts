@@ -4,7 +4,7 @@
 //
 // - Who: live accounts where Stripe has neither the details nor charges on,
 //   made in the last REMIND_WITHIN_DAYS days. Not eval companies, not
-//   paused companies (active = 0), not agent-trial accounts.
+//   paused companies (active = 0; none under pricing v3: plan.ts), not agent-trial accounts.
 // - To whoever must finish it: the client when the account is being set up
 //   in their name (setupPayments for: onboarding_for_email, on the account
 //   made for them, stripe-client-setup.ts), else the founder (the company's
@@ -41,6 +41,7 @@ import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { brandMail, brandOf, brandOfHost, type Brand } from "../../platform/brand";
 import { reserveDailyCap } from "../../platform/caps";
+import { companyActiveSql } from "../../platform/plan";
 import { sendPlatformEmail } from "../email/mail";
 import { platformCall, saveAccountStatus, StripeApiError } from "./stripe-connect";
 import { PAYMENTS_SETUP_PATH, SETUP_LINK_DAYS } from "./stripe-client-setup";
@@ -272,7 +273,7 @@ export function reminderDue(o: { startedAt: number; sent: number; lastSentAt: nu
 
 /** The daily run (dryRun: who would get one; nothing claimed, minted or sent). */
 export async function sendOnboardingReminders(
-  env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET" | "STRIPE_CONNECT_LIVE_KEY" | "STRIPE_TEST_SECRET_KEY">,
+  env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET" | "STRIPE_CONNECT_LIVE_KEY" | "STRIPE_TEST_SECRET_KEY" | "PRICING_V3_FROM">,
   now = Date.now(),
   o: { dryRun?: boolean; pauseMs?: number } = {}
 ): Promise<ReminderRun> {
@@ -293,7 +294,7 @@ export async function sendOnboardingReminders(
          LEFT JOIN stripe_onboarding_reminder r ON r.account_id = a.account_id
          WHERE a.mode = 'live' AND a.charges_enabled = 0 AND a.details_submitted = 0
            AND a.created_at <= ?1 AND a.created_at >= ?2
-           AND (c.active IS NULL OR c.active = 1)
+           AND ${companyActiveSql(env)}
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
            AND COALESCE(r.sent, 0) < ?3 AND r.stopped_at IS NULL
            -- Nothing to do for a while: the second not yet due
@@ -326,7 +327,7 @@ const lower = (s: string | null | undefined) => (s ? s.toLowerCase() : null);
 
 /** One account: null when a reminder went out (or would), else why not. */
 async function remindOne(
-  env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET" | "STRIPE_CONNECT_LIVE_KEY" | "STRIPE_TEST_SECRET_KEY">,
+  env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET" | "STRIPE_CONNECT_LIVE_KEY" | "STRIPE_TEST_SECRET_KEY" | "PRICING_V3_FROM">,
   r: Candidate,
   now: number,
   o: { dryRun?: boolean },
