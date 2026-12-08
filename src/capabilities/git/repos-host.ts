@@ -720,12 +720,15 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
     const q = `name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`;
     // The canonical address: the repo's own name (not <repo>.git), the right kind
     const to = (k: string, repo: string) => (!path ? `${origin}/${repo}` : `${origin}/${repo}/${k}/${encodePath(path)}`);
+    // Known only to someone who may see the repo, and a file can become a
+    // folder: never cached (a shared cache would tell a visitor it exists)
+    const moved = (location: string) => new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store" } });
     if (kind === "tree") {
       const res = await callDO("repo?" + q, member);
       if (res.ok) {
         const page = (await res.json()) as HostRepoPage | HostRedirect;
-        if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
-        if (page.repo.name !== name) return Response.redirect(to("tree", page.repo.name), 301);
+        if ("redirect" in page) return moved(to(page.redirect, page.repo));
+        if (page.repo.name !== name) return moved(to("tree", page.repo.name));
         return html(200, repoTreePageHTML(ctx(page.repo.name, await rawQuery(page.repo)), page), nonce, rawOrigin);
       }
     } else if (kind === "blob") {
@@ -733,15 +736,15 @@ export async function handleRepoSite(request: Request, env: Env, url: URL, deps:
       const res = await callDO(`blob?${q}&content=${isRasterImage(path) ? "0" : "1"}`, member);
       if (res.ok) {
         const page = (await res.json()) as HostBlobPage | HostRedirect;
-        if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
-        if (page.repo.name !== name) return Response.redirect(to("blob", page.repo.name), 301);
+        if ("redirect" in page) return moved(to(page.redirect, page.repo));
+        if (page.repo.name !== name) return moved(to("blob", page.repo.name));
         return html(200, repoBlobPageHTML(ctx(page.repo.name, await rawQuery(page.repo)), page, { plain: url.searchParams.get("plain") === "1" }), nonce, rawOrigin);
       }
     } else if (kind === "commits") {
       const res = await callDO("commits?" + q, member);
       if (res.ok) {
         const data = (await res.json()) as { repo: HostRepo; commits: HostCommit[] | null; commitsMore: boolean };
-        if (data.repo.name !== name) return Response.redirect(`${origin}/${data.repo.name}/commits`, 301);
+        if (data.repo.name !== name) return moved(`${origin}/${data.repo.name}/commits`);
         return html(200, repoCommitsPageHTML(ctx(data.repo.name), data), nonce);
       }
     }

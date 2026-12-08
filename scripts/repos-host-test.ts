@@ -514,7 +514,8 @@ await test("visitor: a public repo page, escaped, with the permanent clone addre
   assert.ok(html.includes('href="/repo/-/sign-in?r=%2Frepo%2Facme%2Fopen"'), "Sign in, back here");
   // /<repo>.git and /<repo>/ go to the page; the company's list without a slash
   const dotGit = await site(env, "/repo/acme/open.git");
-  assert.equal(dotGit.status, 301);
+  assert.equal(dotGit.status, 302, "known only once the repo is visible: never cached");
+  assert.equal(dotGit.headers.get("cache-control"), "no-store");
   assert.equal(dotGit.headers.get("location"), "https://firmkit.cc/repo/acme/open");
   assert.equal((await site(env, "/repo/acme/open/")).headers.get("location"), "https://firmkit.cc/repo/acme/open");
   assert.equal((await site(env, "/repo/acme/")).headers.get("location"), "https://firmkit.cc/repo/acme");
@@ -849,7 +850,10 @@ await test("folders and files: listing, redirects, text with line numbers, image
   assert.ok(html.includes(`<img src="${RAW}/open/raw/apps/site/logo.png" alt="logo"`), "the folder's README, images from the raw host");
   assert.ok(html.includes('href="/repo/acme/open/blob/apps/site/index.html"') && html.includes('href="/repo/acme/open"'), "README links resolve in the folder");
   // A folder at /blob/ and a file at /tree/ go to the right place; /tree alone is the repo
-  assert.equal((await get("/open/blob/apps")).headers.get("location"), "https://firmkit.cc/repo/acme/open/tree/apps");
+  const folderAsFile = await get("/open/blob/apps");
+  assert.equal(folderAsFile.headers.get("location"), "https://firmkit.cc/repo/acme/open/tree/apps");
+  assert.equal(folderAsFile.status, 302, "only someone who sees the repo gets it: not a cacheable 301");
+  assert.equal(folderAsFile.headers.get("cache-control"), "no-store");
   assert.equal((await get("/open/tree/Mission")).headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission");
   assert.equal((await get("/open/tree")).headers.get("location"), "https://firmkit.cc/repo/acme/open");
   assert.equal((await get("/open.git/blob/Mission")).headers.get("location"), "https://firmkit.cc/repo/acme/open/blob/Mission");
