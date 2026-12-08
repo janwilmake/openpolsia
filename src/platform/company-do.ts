@@ -44,6 +44,7 @@ import {
   listRepos,
   type RepoCtx
 } from "../capabilities/git/repos";
+import { repoIndexKey, repoNames, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
 import { socialPublisher } from "../capabilities/social/social";
 import { colleagueCards, colleagueDecide, colleaguePost, type ColleaguePost } from "../capabilities/social/social-team";
@@ -74,6 +75,36 @@ export class CompanyDO extends DurableObject<Env> {
   /** ensureInit runs from the alarm handler (see alarm) */
   private inAlarm = false;
   private _apps?: CompanyApps;
+  /** The repo list last written to D1 (repo-index.ts); undefined: not read
+   *  from storage yet. Writes run one after another (repoIndexRun). */
+  private repoIndexWritten?: string | null;
+  private repoIndexRun: Promise<unknown> = Promise.resolve();
+
+  /** The company's repo names to D1 when they changed (repo-index.ts);
+   *  force: written even when unchanged (the backfill). */
+  private syncRepoIndex(force = false): Promise<number> {
+    const run = this.repoIndexRun.then(async () => {
+      if (!this.env.DB) return 0;
+      const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+      if (!companyId) return 0;
+      if (this.repoIndexWritten === undefined) this.repoIndexWritten = ((await this.ctx.storage.get("repoIndex")) as string | undefined) ?? null;
+      const names = repoNames(this.ctx.storage.sql);
+      const key = repoIndexKey(names);
+      if (!force && key === this.repoIndexWritten) return names.length;
+      await writeRepoIndex(this.env.DB, companyId, names);
+      this.repoIndexWritten = key;
+      await this.ctx.storage.put("repoIndex", key);
+      return names.length;
+    });
+    this.repoIndexRun = run.catch((e) => console.error("repo index not written", String(e).slice(0, 200)));
+    return run;
+  }
+
+  /** Admin backfill (admin.ts): this company's repo names to D1 now. Before
+   *  ensureInit: a DO that never ran (or was wiped) gets no tables. */
+  async repoIndexBackfill(): Promise<{ repos: number }> {
+    return { repos: await this.syncRepoIndex(true) };
+  }
 
   /** The company's apps (see apps.ts). */
   private get apps(): CompanyApps {
@@ -596,7 +627,12 @@ export class CompanyDO extends DurableObject<Env> {
     // The cards this call makes name the caller as their proposer (cards.ts):
     // someone in the team by their email, the owner by the one the DO keeps
     const who = typeof caller?.who === "string" ? caller.who : caller?.role === "owner" ? ((await this.ctx.storage.get("userEmail")) as string) || null : null;
-    return withProposer(who, () => mcpRunTool(ctx, String(name), args));
+    try {
+      return await withProposer(who, () => mcpRunTool(ctx, String(name), args));
+    } finally {
+      // createRepo, deleteRepo, restoreFromTrash...: /dashboard's list
+      this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));
+    }
   }
 
   /** The founder decides or edits a card over MCP (decideCard, mcp-apps.ts),
@@ -1153,6 +1189,15 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    try {
+      return await this.handleFetch(request);
+    } finally {
+      // The repos host's Delete repository and the like: /dashboard's list
+      if (new URL(request.url).pathname !== "/app-serve") this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));
+    }
+  }
+
+  private async handleFetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const sql = this.ctx.storage.sql;
     // Admin: analytics totals per app. Before
@@ -1189,7 +1234,10 @@ export class CompanyDO extends DurableObject<Env> {
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
       await deleteAllRepos(sql, this.env.ARTIFACTS);
+      const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
+      if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
       await this.ctx.storage.deleteAll();
+      this.repoIndexWritten = undefined;
       return Response.json({ ok: true });
     }
 
@@ -1822,6 +1870,8 @@ export class CompanyDO extends DurableObject<Env> {
       const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
       if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
     }
+    // The trash purged a repo, or this DO hasn't written its list yet
+    this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));
     await crons;
   }
 }

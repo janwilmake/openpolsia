@@ -1,15 +1,18 @@
 // The signed-in founder's pages, each with the menu (account-nav.ts):
 // - /dashboard: every company they own or are a member of, A to Z, with
-//   its live own domains as links (its apps-domain address when it has
-//   none) and how many are still pending; Add to Claude.
+//   its live own domains as links, each pending one with the address the
+//   app runs at meanwhile (its apps-domain address when it has neither),
+//   and its repos, each to its page on the repos host; Add to Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
-//   live or pending and a link to each one's settings, the apps-domain
-//   address, the email address) and its domain pages.
+//   live or pending, a pending one with where the app runs meanwhile, and
+//   a link to each one's settings, the apps-domain address, the email
+//   address), its repos and its domain pages.
 // - /account: Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
 // - /mcp in a browser, signed in: the connected agents with Revoke (POST
-//   /api/mcp/grants/:id/revoke, worker.ts) and the MCP address to paste.
+//   /api/mcp/grants/:id/revoke, worker.ts), the MCP address to paste and
+//   the landing page's "Also works in" row (landing.ts).
 // The return addresses of Stripe and Cloudflare that land on /dashboard
 // (and /dashboard/<company>) get one line (NOTICES), from a fixed list:
 // nothing from the URL is shown. New terms the founder was notified of get
@@ -19,6 +22,7 @@ import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain } from "../overview";
 import { ACCOUNT_NAV_CSS, accountNav, type AccountPage } from "./account-nav";
+import { ALSO_CSS, alsoWorksIn } from "./landing";
 
 export const ADD_TO_CLAUDE_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp";
@@ -128,9 +132,17 @@ ul.rows{list-style:none}
 .doms{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:14px;min-width:0}
 .doms a{color:var(--forest);overflow-wrap:anywhere}
 .doms .dim,.doms .dim a{color:var(--muted)}
+.addr{display:grid;gap:2px;min-width:0}
+.doms .to{display:inline-block;color:var(--muted)}
+.runs{color:var(--muted);font-size:14px;min-width:0;overflow-wrap:anywhere}
+.runs a{color:var(--forest)}
+.repos a{color:var(--ink)}
+.repos svg{width:14px;height:14px;color:var(--muted);flex:none;align-self:center}
+.rows.adr li{flex-wrap:wrap}
 .rows .co{display:flex;align-items:center;gap:8px;min-width:0}
 .url{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;width:100%;max-width:320px}
 .connect{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0}
+.connect .also{flex-basis:100%;margin-top:4px}
 .links{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
 .links a{color:var(--forest)}
 .empty{padding:28px 0 8px;display:grid;gap:14px;justify-items:start}
@@ -145,7 +157,10 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
   .card{padding:4px 16px}
   .rows.cos li{grid-template-columns:1fr;gap:4px}
 }
-${ACCOUNT_NAV_CSS}`;
+${ACCOUNT_NAV_CSS}${ALSO_CSS}`;
+
+/** A repo (a branch) */
+const REPO_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Repos" role="img"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 4.8-12 3-12 7.6"/></svg>`;
 
 const PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
 
@@ -175,18 +190,24 @@ function lines(notice: string | null | undefined, terms: TermsNotice | null | un
 }
 
 const ext = (host: string, cls = "") => `<a${cls ? ` class="${cls}"` : ""} href="https://${escapeHtml(host)}" target="_blank" rel="noopener">${escapeHtml(host)}</a>`;
+/** A link to a full https address, shown without "https://" */
+const extUrl = (url: string) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(url.replace(/^https:\/\//, ""))}</a>`;
 const companyPath = (id: string) => `/dashboard/${encodeURIComponent(id)}`;
 const domainPagePath = (id: string, app: string) => `${companyPath(id)}/domain?app=${encodeURIComponent(app)}`;
 
 /** A company's row on /dashboard: its live own domains (the website's
- *  first), else its apps-domain address; how many own domains aren't live. */
+ *  first), each pending one (dim, to the company's page) with where its
+ *  app runs meanwhile, else its apps-domain address; its repos. */
 function companyRow(c: OverviewCompany): string {
   const live = c.domains.filter((d) => d.live && d.env === "production");
-  const pending = c.domains.filter((d) => !d.live).length;
-  const doms = live.length ? live.map((d) => ext(d.hostname)).join("") : `<span class="dim">${ext(c.appsHost)}</span>`;
-  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</span><span class="doms">${doms}${
-    pending ? `<span class="dim"><a href="${companyPath(c.id)}">${pending} pending</a></span>` : ""
-  }</span></li>`;
+  const pending = c.domains.filter((d) => !d.live && d.runsAt);
+  const doms =
+    live.length || pending.length
+      ? live.map((d) => ext(d.hostname)).join("") +
+        pending.map((d) => `<span><a class="dim" href="${companyPath(c.id)}" title="Pending">${escapeHtml(d.hostname)}</a> <span class="to">→ ${extUrl(d.runsAt!)}</span></span>`).join("")
+      : `<span class="dim">${ext(c.appsHost)}</span>`;
+  const repos = c.repos.length ? `<span class="doms repos">${REPO_ICON}${c.repos.map((r) => `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>`).join("")}</span>` : "";
+  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</span><span class="addr"><span class="doms">${doms}</span>${repos}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {
@@ -220,7 +241,7 @@ export function companyPageHTML(i: { email: string; company: OverviewCompany; no
   const own = c.domains
     .map(
       (d) =>
-        `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span><span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
+        `<li><span class="name">${d.live ? ext(d.hostname) : escapeHtml(d.hostname)}</span>${d.runsAt ? `<span class="runs">→ ${extUrl(d.runsAt)}</span>` : ""}<span class="end">${appLabel(d)} <span class="pill${d.live ? "" : " off"}">${d.live ? "Live" : "Pending"}</span>${
           admin ? `<a href="${domainPagePath(c.id, d.app)}">Settings</a>` : ""
         }</span></li>`
     )
@@ -231,7 +252,9 @@ export function companyPageHTML(i: { email: string; company: OverviewCompany; no
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
-<div class="card"><h2>Addresses</h2><ul class="rows">${own}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+    c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
+  }${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
   }`;
   return shell({ title: c.name, brand, current: "companies", email: i.email, body, footer: siteFooter(brand), scripts: [i.terms ? TERMS_SCRIPT : ""] });
@@ -253,7 +276,7 @@ function agentRows(grants: GrantListItem[]): string {
 export function agentsPageHTML(i: { email: string; grants: GrantListItem[]; brand?: Brand }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Connected agents</h1></div>
-<div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span></div></div>
+<div class="card"><div class="connect">${addToClaude(brand)}<input class="url" readonly value="${escapeHtml(brandText(MCP_ADDRESS, brand))}" aria-label="MCP address" onfocus="this.select()"><span class="hint">Then ask Claude in a chat or in the Code tab.</span>${alsoWorksIn()}</div></div>
 <div class="card"><ul class="rows" id="agents">${agentRows(i.grants)}</ul></div>`;
   return shell({ title: "Connected agents", brand, current: "agents", email: i.email, body, footer: siteFooter(brand), scripts: [REVOKE_SCRIPT] });
 }

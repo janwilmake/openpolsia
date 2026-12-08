@@ -1,4 +1,4 @@
-// The menu at the top of every signed-in page: the brand (to /dashboard),
+// The menu at the top of every signed-in page: the brand (to /, the landing),
 // Companies, Billing, Agents, and at the right the founder's email with
 // Log out (a form POST to /sign-out, same origin only: worker.ts
 // isCrossSiteWrite) and Account (export, delete: pages/account-pages.ts). One line on
@@ -62,5 +62,5 @@ export function accountNav(o: { current?: AccountPage | null; email?: string | n
   const name = o.brand ? `<span>${escapeHtml(brandText("Open Polsia", o.brand))}</span>` : "";
   const out = `<form method="post" action="${SIGN_OUT_PATH}"><button type="submit">Log out</button></form>`;
   const me = `<div class="opn-me">${o.email ? `<span title="${escapeHtml(o.email)}">${escapeHtml(o.email)}</span>${out}` : ""}${link("account", ACCOUNT_PATH, "Account", o.current)}</div>`;
-  return `<header class="opn"><div class="opn-in"><a class="opn-brand" href="/dashboard">${MARK}${name}</a><div class="opn-links" role="navigation" aria-label="Account">${links}</div>${me}</div></header>`;
+  return `<header class="opn"><div class="opn-in"><a class="opn-brand" href="/">${MARK}${name}</a><div class="opn-links" role="navigation" aria-label="Account">${links}</div>${me}</div></header>`;
 }
