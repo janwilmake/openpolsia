@@ -20,7 +20,10 @@
 //   Cloudflare Registrar: cloudflare.com/products/registrar,
 //     developers.cloudflare.com/registrar/faq
 //   Stripe: stripe.com/pricing (US), stripe.com/nl/pricing (EEA)
-//   Quo: quo.com/pricing, support.quo.com/core-concepts/phone-numbers/overview
+//   Twilio: twilio.com/en-us/voice/pricing/us ("current as of October 2026"),
+//     twilio.com/en-us/sms/pricing/us ("current as of November 2026"),
+//     twilio.com/en-us/phone-numbers (100+ countries, Trust Hub),
+//     help.twilio.com/articles/1260803965530 (A2P 10DLC fees)
 //   Calendly: calendly.com/pricing, calendly.com/scheduling/calendar-connections,
 //     calendly.com/help/how-to-include-cancel-and-reschedule-links-for-invitees,
 //     calendly.com/help/how-to-schedule-with-video-conferencing
@@ -150,19 +153,21 @@ export const COMPARES: Compare[] = [
     id: "phone",
     name: "Phone",
     what: "A business number: forwarded to your mobile, voicemail by email, calls from the company number.",
-    rival: "Quo (formerly OpenPhone)",
-    why: "the usual business-number app for small teams",
+    rival: "Twilio",
+    why: "the best-known phone API, and what our phone runs on: the honest price check",
     rows: [
-      [SIGNUP, OURS, OWN()],
-      ["Numbers", ["yes", "US local without paperwork; other countries with the paperwork, done with your AI"], ["part", "US and Canada only"]],
-      ["Forwarding", ["yes", "To your mobile, announced as a company call"], ["yes", "To US and Canadian numbers"]],
-      ["Voicemail", ["yes", "Written out, emailed to you"], ["yes", "Transcribed"]],
-      ["Opening hours", ["yes", "Voicemail outside them"], ["yes", "Business hours"]],
-      ["Call from the company number", ["yes", "Your phone rings first, then the customer"], ["yes", "From its app"]],
-      ["Texts", ["part", "By email; US texting needs carrier registration"], ["yes", "In its app; carrier registration $19.50 + $1.50–3 a month"]],
-      ["Apps", ["no", "Your own phone, by forwarding"], ["yes", "Phone and desktop apps"]],
-      ["AI call summaries", ["no", "Not yet"], ["yes", "Business plan and up"]],
-      ["Price", ["yes", "Twilio's price + 10%: a US local number $1.27 a month, calls and texts per use; a daily spend cap"], ["yes", "Starter $15 per user a month (annual), $19 monthly; US and Canada calls and texts included (fair use)"]]
+      [SIGNUP, OURS, OWN("Its own account, card and console")],
+      ["Numbers", ["yes", "US local without paperwork; other countries with Twilio's paperwork, done with your AI"], ["yes", "100+ countries; regulatory verification in its Trust Hub"]],
+      ["US texting registration (A2P 10DLC)", ["part", "Your AI files it with you; the registration fees apply"], ["part", "You file it: brand $4.50–46 once, campaign $15 once + $1.50–10 a month"]],
+      ["Forward calls to your mobile", ["yes", "Announced as a company call; press 1 to take it"], ["part", "Build it yourself: code or a Studio flow"]],
+      ["Voicemail", ["yes", "Written out, emailed to you"], ["part", "Build it yourself; transcription $0.05 a minute"]],
+      ["Opening hours", ["yes", "Voicemail outside them"], ["part", "Build it yourself"]],
+      ["Call log", ["yes", "A private page: calls, voicemails, texts"], ["yes", "In its console"]],
+      ["Call me first", ["yes", "Your phone rings, then the customer, from the company number"], ["part", "Build it yourself"]],
+      ["Texts", ["part", "Incoming texts by email"], ["yes", "Send and receive by API"]],
+      ["Programmable", ["part", "The phone app is code in your company: your AI changes it; apps can call and text"], ["yes", "Voice, SMS, SIP and more, all by API"]],
+      ["Scale", ["part", "Low-risk calling countries; a daily spend cap, $10 to start"], ["yes", "Any volume, worldwide"]],
+      ["Price", ["yes", "Twilio's price + 10%: a US local number $1.27 a month; a forwarded call (two legs) about 2.5¢ a minute"], ["yes", "US local number $1.15 a month; calls in $0.0085, out $0.014 a minute; texts $0.0083 a segment + carrier fees"]]
     ]
   },
   {
@@ -336,7 +341,7 @@ ${COMPARES.map(compareSection).join("\n")}
   <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(faq)}</div></section>
   <section class="band"><div class="wrap"><div><h2>Add OpenPolsia to Claude</h2><p>All of the above, in the AI you already use.</p></div><div class="ctas"><a class="btn btn-ink" href="${COMPARE_ADD}" target="_blank" rel="noopener">Add to Claude</a></div></div></section>
   <div class="wrap"><p class="legal">Product names are their owners' trademarks, named only to compare. OpenPolsia is not affiliated with or endorsed by them. Their side: their own pages, read on 8 December 2026.</p></div>`;
-  const description = "Per capability, what your AI does through OpenPolsia next to Vercel, Google Workspace, GoDaddy, Stripe, Quo, Calendly, Zoom, Buffer, Google Ads and more.";
+  const description = "Per capability, what your AI does through OpenPolsia next to Vercel, Google Workspace, Cloudflare, Stripe, Twilio, Calendly, Zoom, Buffer, Google Ads and more.";
   return page({ path: "/capabilities", title: "OpenPolsia compared: website, email, domains, payments, phone, social, ads", description, body, footer, css: CSS, ld: [appLd("/capabilities", description), faqLd(faq)] });
 }
 
