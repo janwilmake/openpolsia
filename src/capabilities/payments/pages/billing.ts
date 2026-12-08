@@ -80,6 +80,7 @@ h3 small{font-family:var(--sans);font-weight:400;font-size:13px;color:var(--mute
 .stats.four{grid-template-columns:repeat(4,minmax(0,1fr))}
 .stats dt{font-size:13px;color:var(--muted)}
 .stats dd{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stats dd.lines{white-space:normal}
 .bar{display:block;height:4px;border-radius:2px;background:var(--rule);margin-top:6px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--forest);border-radius:2px}
 .bar.hi i{background:var(--amber)}
@@ -454,8 +455,8 @@ export function billingCompanyHTML(v: BillingCompanyView, brand: Brand = DEFAULT
   const summary = `<section class="card sum">
 <div><span class="k">Used this month</span><b class="big">${um(used)}</b></div>
 <dl class="stats${ads ? " four" : ""}">
-<div><dt>Sales this month</dt><dd>${salesText(f.sales)}</dd></div>
-<div><dt>Fees</dt><dd>${feesText(t.monthMicros, t.yearMicros)}</dd></div>
+<div><dt>Sales this month</dt><dd class="lines">${salesText(f.sales)}</dd></div>
+<div><dt>Fees</dt><dd class="lines">${feesText(t.monthMicros, t.yearMicros).replace(" · ", "<br>")}</dd></div>
 <div><dt>Next charge</dt><dd>${next ? escapeHtml(next.next!) : "—"}</dd></div>${ads ? `<div><dt>Ad balance</dt><dd>${um(f.adBalanceMicros!)}</dd></div>` : ""}
 </dl>
 </section>`;
