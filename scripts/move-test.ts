@@ -5,9 +5,10 @@
 // - The signed-in pages (pages/account-pages.ts) and their menu
 //   (account-nav.ts, the brand to /) on each, the billing and domain pages
 //   too: /dashboard lists the founder's companies A to Z with their live
-//   own domains, each pending one with where its app runs meanwhile, and
-//   their repos (two D1 reads with 30 companies, 100 domains and their
-//   repos, no company DO call), /dashboard/<company> its addresses and
+//   own domains, each pending one with where its app runs meanwhile, the
+//   domains they hold without an app (parked) and their repos (two D1
+//   reads with 30 companies, 100 domains, parked domains and repos, no
+//   company DO call), /dashboard/<company> its addresses and
 //   repos, /mcp in a browser the connected agents with Revoke (names
 //   escaped; another user's grant can't be revoked) and the landing's
 //   "Also works in" row while MCP clients get /mcp as before, /account
@@ -106,7 +107,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0096_company_repo"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0064_mail_domains", "0044_routine_triggers", "0046_signup_source", "0047_brand", "0051_onboarding", "0065_domain_sales", "0093_domain_import", "0097_company_repo"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -200,6 +201,23 @@ const repo = (company: string, name: string) => main.prepare(`INSERT INTO compan
 repo("c1", "site");
 repo("c1", "booking");
 repo("c2", "secret-repo");
+// Registered domains (domain-sales.ts): c1 holds acme.test (its www is on the
+// website: not parked), old-acme.test (no app: parked, auto-renew on),
+// star.test (a "*" on it: not parked) and a sandbox one; c2 one parked
+const reg = (domain: string, company: string, o: { sandbox?: number; state?: string; autoRenew?: number } = {}) =>
+  main
+    .prepare(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, expires_at, auto_renew, created_at, updated_at)
+       VALUES (?, ?, ?, 'u1', 1, ?, ?, 1000, 1000, 1100, '{}', ?, '2027-03-01T00:00:00.000Z', ?, ?, ?)`
+    )
+    .run("dr_" + domain, domain, company, o.state || "registered", o.sandbox || 0, now, o.autoRenew ?? 1, now, now);
+reg("acme.test", "c1");
+reg("old-acme.test", "c1");
+reg("star.test", "c1");
+reg("sandbox-acme.test", "c1", { sandbox: 1 });
+reg("lapsed-acme.test", "c1", { state: "lapsed" });
+reg("other-parked.test", "c2");
+main.prepare(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('star.test', 'c1', 't', ?, ?)`).run(now, now);
 // Members (members.ts): the companies one is a member of are listed too
 main.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
 
@@ -241,6 +259,9 @@ await test("/dashboard: every company of the founder's, A to Z, with its live ow
   assert.ok(html.includes('<a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">booking</a><a href="https://acme-repos.openpolsia.com/site" target="_blank" rel="noopener">site</a>'));
   assert.ok(!html.includes("secret-repo"), "another founder's repo isn't listed");
   assert.equal((html.match(/class="doms repos"/g) || []).length, 1, "no repos row for a company without repos");
+  // Held domains without an app: parked, dim, with their renewal date
+  assert.ok(html.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">old-acme.test</a> <span class="to">renews 2027-03-01</span></span>'));
+  assert.equal((html.match(/title="Parked"/g) || []).length, 1, "on an app, under a \"*\", the sandbox's, a lapsed one and another founder's: not parked");
   assert.ok(!html.includes(">acme.openpolsia.app<"), "a company with a live domain: not its apps-domain address");
   assert.ok(html.includes(">beta.firmkit.cloud</a>"), "no own domain: the address on its brand's apps domain");
   assert.ok(!html.includes("Other Co") && !html.includes("www.other.test"), "another founder's company isn't listed");
@@ -257,7 +278,7 @@ await test("/dashboard with no companies: one line and Add to Claude with the Co
   assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
 });
 
-await test("/dashboard with 30 companies, 100 domains and 60 repos: two D1 reads, every company listed", async () => {
+await test("/dashboard with 30 companies, 100 domains, 30 parked domains and 60 repos: two D1 reads, every company listed", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u30', 'Many', 'many@example.com', 1, ?, ?)`).run(now, now);
   main.prepare(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u30', 'member', ?)`).run(now);
   for (let i = 0; i < 30; i++) {
@@ -265,6 +286,7 @@ await test("/dashboard with 30 companies, 100 domains and 60 repos: two D1 reads
     for (let j = 0; j < (i < 10 ? 4 : 3); j++) dom(`d${j}.co${i}.test`, `m${i}`, j ? `app${j}` : null, "production", j < 2);
     repo(`m${i}`, "site");
     repo(`m${i}`, `app-${i}`);
+    reg(`parked-co${i}.test`, `m${i}`);
   }
   const reads: string[] = [];
   const prepare = DB.prepare;
@@ -286,6 +308,9 @@ await test("/dashboard with 30 companies, 100 domains and 60 repos: two D1 reads
     assert.ok(html.includes(">d1.co29.test</a>") && html.includes('title="Pending">d2.co0.test</a> <span class="to">→ <a href="https://app2--co0.openpolsia.app"'));
     assert.ok(html.includes('<a href="https://co29-repos.openpolsia.com/app-29" target="_blank" rel="noopener">app-29</a>'));
     assert.equal((html.match(/class="doms repos"/g) || []).length, 31);
+    // A parked domain each, in the same read (and c1's for its member, linked to its page)
+    assert.equal((html.match(/title="Parked"/g) || []).length, 31);
+    assert.ok(html.includes('<a class="dim" href="/dashboard/m29/domains" title="Parked">parked-co29.test</a>') && html.includes('<a class="dim" href="/dashboard/c1" title="Parked">old-acme.test</a>'));
   } finally {
     (DB as any).prepare = prepare;
   }
@@ -304,6 +329,8 @@ await test("/dashboard/<company>: its addresses (live or pending with where the 
       '<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">shop <span class="pill off">Pending</span><a href="/dashboard/c1/domain?app=shop">Settings</a>'
     )
   );
+  assert.ok(html.includes('<li><span class="name">old-acme.test</span><span class="end">parked · renews 2027-03-01</span></li>'));
+  assert.ok(!html.includes("star.test") && !html.includes("sandbox-acme.test") && !html.includes("other-parked.test"));
   assert.ok(html.includes('<h2>Repos</h2><ul class="rows"><li><span class="name"><a href="https://acme-repos.openpolsia.com/booking" target="_blank" rel="noopener">acme-repos.openpolsia.com/booking</a></span></li>'));
   assert.ok(!html.includes("secret-repo"));
   assert.ok(html.includes("website, preview"));

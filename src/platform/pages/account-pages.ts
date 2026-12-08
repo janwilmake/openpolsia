@@ -2,11 +2,13 @@
 // - /dashboard: every company they own or are a member of, A to Z, with
 //   its live own domains as links, each pending one with the address the
 //   app runs at meanwhile (its apps-domain address when it has neither),
-//   and its repos, each to its page on the repos host; Add to Claude.
+//   the domains it holds without an app (parked: dim, with when they renew
+//   or end) and its repos, each to its page on the repos host; Add to
+//   Claude.
 // - /dashboard/<company>: one company: its addresses (own domains with
 //   live or pending, a pending one with where the app runs meanwhile, and
-//   a link to each one's settings, the apps-domain address, the email
-//   address), its repos and its domain pages.
+//   a link to each one's settings, the parked domains, the apps-domain
+//   address, the email address), its repos and its domain pages.
 // - /account: Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
@@ -20,7 +22,7 @@
 import { escapeHtml } from "../types";
 import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
-import type { OverviewCompany, OverviewDomain } from "../overview";
+import type { OverviewCompany, OverviewDomain, OverviewParked } from "../overview";
 import { ACCOUNT_NAV_CSS, accountNav, type AccountPage } from "./account-nav";
 import { ALSO_CSS, alsoWorksIn } from "./landing";
 
@@ -195,9 +197,14 @@ const extUrl = (url: string) => `<a href="${escapeHtml(url)}" target="_blank" re
 const companyPath = (id: string) => `/dashboard/${encodeURIComponent(id)}`;
 const domainPagePath = (id: string, app: string) => `${companyPath(id)}/domain?app=${encodeURIComponent(app)}`;
 
+/** "renews 2027-03-01" (auto-renew on) or "ends 2027-03-01"; "" without a date */
+const parkedWhen = (p: OverviewParked) => (p.ends ? `${p.renews ? "renews" : "ends"} ${escapeHtml(p.ends)}` : "");
+
 /** A company's row on /dashboard: its live own domains (the website's
  *  first), each pending one (dim, to the company's page) with where its
- *  app runs meanwhile, else its apps-domain address; its repos. */
+ *  app runs meanwhile, else its apps-domain address; its parked domains
+ *  (dim, to the domains bought here for the owner, else the company's
+ *  page) with when they renew; its repos. */
 function companyRow(c: OverviewCompany): string {
   const live = c.domains.filter((d) => d.live && d.env === "production");
   const pending = c.domains.filter((d) => !d.live && d.runsAt);
@@ -206,8 +213,12 @@ function companyRow(c: OverviewCompany): string {
       ? live.map((d) => ext(d.hostname)).join("") +
         pending.map((d) => `<span><a class="dim" href="${companyPath(c.id)}" title="Pending">${escapeHtml(d.hostname)}</a> <span class="to">→ ${extUrl(d.runsAt!)}</span></span>`).join("")
       : `<span class="dim">${ext(c.appsHost)}</span>`;
+  const parkedTo = c.role === "owner" ? `${companyPath(c.id)}/domains` : companyPath(c.id);
+  const parked = c.parked
+    .map((p) => `<span><a class="dim" href="${parkedTo}" title="Parked">${escapeHtml(p.domain)}</a>${p.ends ? ` <span class="to">${parkedWhen(p)}</span>` : ""}</span>`)
+    .join("");
   const repos = c.repos.length ? `<span class="doms repos">${REPO_ICON}${c.repos.map((r) => `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.name)}</a>`).join("")}</span>` : "";
-  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</span><span class="addr"><span class="doms">${doms}</span>${repos}</span></li>`;
+  return `<li><span class="co"><a class="name" href="${companyPath(c.id)}">${escapeHtml(c.name)}</a>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</span><span class="addr"><span class="doms">${doms}${parked}</span>${repos}</span></li>`;
 }
 
 function siteFooter(brand: Brand): string {
@@ -252,7 +263,9 @@ export function companyPageHTML(i: { email: string; company: OverviewCompany; no
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
-<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
+    .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
+    .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
     c.repos.length ? `<div class="card"><h2>Repos</h2><ul class="rows">${c.repos.map((r) => `<li><span class="name">${extUrl(r.url)}</span></li>`).join("")}</ul></div>` : ""
   }${
     links.length ? `<div class="links">${links.join("")}</div>` : ""
