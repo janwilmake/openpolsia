@@ -476,7 +476,7 @@ const tool = async (env: any, a: Record<string, unknown>) => {
   return { ...JSON.parse(r.content[0].text), isError: r.isError };
 };
 
-await test("the wallet tool: propose is only a link to the founder's billing page; the agent can't start or raise it", async () => {
+await test("the wallet tool: propose is only a link (Stripe's checkout, confirmed there); the agent can't start or raise it", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   calls.length = 0;
