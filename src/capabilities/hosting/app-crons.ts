@@ -54,8 +54,14 @@ export const CRON_LIMITS = {
   /** Runs the company DO starts at once in one tick (the rest follow as
    *  these end, within the same tick) */
   parallel: 50,
-  /** Runs recorded per app (the newest) */
-  keepRuns: 50,
+  /** Runs recorded per cron (the newest) */
+  keepRuns: 20,
+  /** A cron that keeps failing becomes the app's error (and its routine
+   *  event) again at most this often */
+  errorEveryMs: 3600_000,
+  /** The alarm handler goes on looking at crons that come due while runs
+   *  still go, at most this long (then the next alarm takes over) */
+  alarmMaxMs: 10 * 60_000,
   /** Runs per company per UTC day, scheduled and manual together: only a
    *  guard against a runaway (1,000 crons every minute are 1,440,000); the
    *  monthly budget and the wallet are the real limit */
@@ -428,10 +434,11 @@ export function earlierAlarm(current: number | null, want: number | null): numbe
 export type CronTick = "ok" | "retry";
 
 export interface CronAlarmHost {
-  /** Run the production crons that are due; resolves when they finished.
-   *  When the company may not run crons, they pause (nextCronAt is then
-   *  null, or the next day for the daily limit). */
-  runDueCrons(): Promise<CronTick>;
+  /** Run the production crons that are due: resolves when they finished,
+   *  or (the object form) once they are claimed and started, `done` when
+   *  they finished. When the company may not run crons, they pause
+   *  (nextCronAt is then null, or the next day for the daily limit). */
+  runDueCrons(): Promise<CronTick | { tick: CronTick; done: Promise<unknown> }>;
   /** The time the alarm must wake for crons (ms), or null (none, or paused) */
   nextCronAt(): number | null;
   /** The task part of the alarm (sets its own next alarm) */
@@ -442,31 +449,46 @@ export interface CronAlarmHost {
 
 /**
  * The company DO's alarm with crons: due crons start right away, beside the
- * task (an AI task can take minutes, and the alarm doesn't fire again while
- * it runs, so crons that come due meanwhile run on an in-memory timer).
- * Afterwards the alarm is moved earlier for the next cron if the task part
- * set a later one (or none); after a failed plan check, no earlier than
- * CRON_LIMITS.retryMs from now. When the task part throws, the cron runs
- * are awaited and the error rethrown without touching the alarm (the
- * platform retries the alarm).
+ * task part. While runs still go (or the task part does), crons that come
+ * due meanwhile are looked at on an in-memory timer (the platform doesn't
+ * fire the alarm again while this handler runs), so a cron every minute
+ * runs every minute even when its runs are slow, and a run still going
+ * doesn't stop the next (as on Cloudflare; CRON_LIMITS.overlap and the
+ * company's CRON_LIMITS.parallel keep them from piling up). That goes on
+ * for at most CRON_LIMITS.alarmMaxMs. Afterwards the alarm is moved earlier
+ * for the next cron if the task part set a later one (or none); after a
+ * failed plan check, no earlier than CRON_LIMITS.retryMs from now. When the
+ * task part throws, the cron runs are awaited and the error rethrown
+ * without touching the alarm (the platform retries the alarm).
  */
-export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: number; retryMs?: number } = {}): Promise<void> {
-  const runs: Promise<CronTick>[] = [];
+export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: number; retryMs?: number; maxMs?: number } = {}): Promise<void> {
+  const started = Date.now();
+  const ticks = new Set<Promise<void>>();
+  const runs = new Set<Promise<unknown>>();
   let retry = false;
+  const track = <T>(set: Set<Promise<T>>, p: Promise<T>) => {
+    set.add(p);
+    p.finally(() => set.delete(p)).catch(() => {});
+  };
   const tick = () => {
-    const p = h.runDueCrons().catch((e): CronTick => {
-      console.error("crons: run failed", String(e).slice(0, 200));
-      return "retry";
-    });
-    runs.push(p);
-    return p.then((r) => {
-      if (r === "retry") retry = true;
-    });
+    const p = (async () => {
+      let r: CronTick | { tick: CronTick; done: Promise<unknown> };
+      try {
+        r = await h.runDueCrons();
+      } catch (e) {
+        console.error("crons: run failed", String(e).slice(0, 200));
+        r = "retry";
+      }
+      if ((typeof r === "string" ? r : r.tick) === "retry") retry = true;
+      if (typeof r !== "string") track(runs, r.done.catch(() => {}));
+    })();
+    track(ticks, p);
+    return p;
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const arm = () => {
-    if (stopped || retry) return;
+    if (stopped || retry || Date.now() - started > (opts.maxMs ?? CRON_LIMITS.alarmMaxMs)) return;
     let at: number | null = null;
     try {
       at = h.nextCronAt();
@@ -482,9 +504,10 @@ export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: numb
     await h.runTasks();
     tasksDone = true;
   } finally {
+    // The runs (and looks) still going; the timer may add more meanwhile
+    while (ticks.size || runs.size) await Promise.all([...ticks, ...runs]);
     stopped = true;
     clearTimeout(timer);
-    await Promise.all(runs);
     if (tasksDone) {
       try {
         let at = h.nextCronAt();

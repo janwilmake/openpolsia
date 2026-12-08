@@ -272,7 +272,7 @@ await test("many due at once: every one runs, at most CRON_LIMITS.parallel start
     };
     const due = c.cronRow("c0").next_at;
     await c.apps.runDueCrons(async () => true, due + 500);
-    assert.equal(c.runs().length, 50, "the newest 50 run records are kept");
+    assert.equal(c.runs().length, 60);
     assert.equal(most, CRON_LIMITS.parallel);
     assert.equal(c.sql.exec("SELECT COUNT(*) AS n FROM app_cron WHERE next_at = ?", due + 60_000).toArray()[0].n, 60, "all 60 moved on");
   } finally {
@@ -287,7 +287,7 @@ await test("a company has at most 1,000 live crons (Cloudflare Paid's per accoun
     for (let i = 0; i < 999; i++) c.sql.exec("INSERT INTO app_cron (app, name, schedule, next_at) VALUES ('other', ?, '0 9 * * 1', ?)", "c" + i, Date.now() + 86400_000);
     c.write("apps/two/index.js", PLAIN);
     c.write("apps/two/openpolsia.json", settings([{ name: "a", schedule: "0 * * * *" }, { name: "b", schedule: "0 * * * *" }]));
-    assert.match(String((await c.apps.deploy({ name: "two" }, "acme")).error), /the company's live apps have 1000 crons; with this app's 2 that is over 1000/);
+    assert.match(String((await c.apps.deploy({ name: "two" }, "acme")).error), /the company's apps have 1000 scheduled crons; with this app's 2 that is over 1000/);
     // news's own live cron is replaced, not added
     c.write("apps/news/openpolsia.json", settings([{ name: "newsletter", schedule: "0 9 * * 1" }]));
     assert.ok(!(await c.apps.deploy({ name: "news" }, "acme")).error);
@@ -388,7 +388,7 @@ await test("a due cron runs once in the live sandbox: event, env, ctx, log marke
     const ev = lines.find((l) => l.startsWith("log cron newsletter: event "));
     assert.ok(ev, lines.join("\n"));
     assert.deepEqual(JSON.parse(ev!.slice("log cron newsletter: event ".length)), { name: "newsletter", cron: "0 9 * * 1", t: due, ctx: "function", key: "string" });
-    assert.ok(lines.some((l) => /^info cron newsletter: ran in \d+ms \(scheduled 2026-11-30 09:00 UTC, run [0-9a-f]{8}\)$/.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /cron newsletter: ran in/.test(l)), "a scheduled run that went fine is in its record, not a log line each time");
     assert.ok(!lines.some((l) => l.startsWith("request")), "no request line for the internal operation");
     // Nothing due anymore: no second run, no gating check
     assert.equal(await c.apps.runDueCrons(async () => (asked++, true), now + 1000), "ok");
@@ -738,15 +738,47 @@ await test("daily cap: past the company's cron runs for today, runs are skipped"
   }
 });
 
-await test("run records: the newest 50 per app are kept", async () => {
+await test("a cron that keeps failing is the app's error when it starts failing, then at most once an hour", async () => {
+  const c = await setup({ index: `export default { async fetch() { return new Response("x"); }, async scheduled() { throw new Error("db down"); } };` });
+  try {
+    let errors = 0;
+    const real = (c.apps as any).recordError.bind(c.apps);
+    (c.apps as any).recordError = async (...args: unknown[]) => (errors++, real(...args));
+    for (let i = 0; i < 3; i++) assert.equal((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" })).ok, false);
+    assert.equal(errors, 1);
+    assert.equal(c.runs().length, 3, "each run is recorded");
+    assert.equal(c.logs().filter((l) => /^error cron newsletter: failed/.test(l)).length, 3, "and logged");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a database app's run past its time isn't aborted while another run uses the same object", async () => {
+  const c = await setup({ index: CLASS_APP, crons: [{ name: "hang", schedule: "0 9 * * 1" }, { name: "newsletter", schedule: "0 9 * * 1" }] });
+  try {
+    c.apps.cronTimeoutMs = 100;
+    const before = c.facets.aborted.length;
+    const [a, b] = await Promise.all([c.apps.runCronNow({ app: "news", name: "hang", env: "production" }), c.apps.runCronNow({ app: "news", name: "hang", env: "production" })]);
+    assert.equal(a.ok, false);
+    assert.equal(b.ok, false);
+    assert.equal(c.facets.aborted.length - before, 1, "the second to pass its time aborts it (the first had passed its own): never left hanging");
+  } finally {
+    c.apps.cronTimeoutMs = 30_000;
+    c.cleanup();
+  }
+});
+
+await test("run records: the newest 20 per cron are kept (another cron's stay)", async () => {
   const c = await setup();
   try {
-    for (let i = 0; i < 55; i++) {
+    for (let i = 0; i < 25; i++) {
       c.sql.exec("INSERT INTO app_cron_run (id, app, env, name, cron, scheduled_at, started_at, finished_at, ok, ms) VALUES (?, 'news', 'production', 'newsletter', '0 9 * * 1', ?, ?, ?, 1, 5)", "old" + i, i, i, i);
     }
+    c.sql.exec("INSERT INTO app_cron_run (id, app, env, name, cron, scheduled_at, started_at, finished_at, ok, ms) VALUES ('other', 'news', 'production', 'other', '0 9 * * 1', 0, 0, 0, 1, 5)");
     await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
-    const r = c.runs();
+    const r = c.runs().filter((x) => x.name === "newsletter");
     assert.equal(r.length, CRON_LIMITS.keepRuns);
+    assert.ok(c.runs().some((x) => x.id === "other"));
     assert.equal(r[r.length - 1].manual, 1);
     assert.ok(!r.some((x) => x.id === "old0"));
   } finally {
@@ -885,6 +917,31 @@ await test("alarm: a cron that comes due while a long task runs runs on time (in
   assert.equal(h.calls.filter((c) => c === "crons").length, 2, h.calls.join(","));
   assert.ok(h.calls.indexOf("tasks") < h.calls.lastIndexOf("crons"), "during the task");
   assert.equal(h.alarm, due, "then the alarm for the next one");
+});
+
+await test("alarm: a cron every minute whose runs are slow still runs on time: the next look claims while the last runs go (as on Cloudflare), then the alarm", async () => {
+  let due = Date.now() - 1;
+  let looks = 0;
+  const h = fakeHost({ cronAt: () => due, taskAlarm: null });
+  (h as any).runDueCrons = async () => {
+    looks++;
+    const now = Date.now();
+    if (now < due) return { tick: "ok", done: Promise.resolve() };
+    due = looks < 3 ? now + 40 : now + 3600_000;
+    // Each run takes longer than the gap to the next
+    return { tick: "ok", done: new Promise((r) => setTimeout(r, 70)) };
+  };
+  const t = Date.now();
+  await alarmWithCrons(h, { minTimerMs: 5 });
+  assert.ok(looks >= 3, String(looks));
+  assert.ok(Date.now() - t >= 70, "waited for the last runs");
+  assert.equal(h.alarm, due, "then the alarm for the next one");
+  // And not forever: maxMs
+  let n = 0;
+  const busy = fakeHost({ cronAt: () => Date.now() + 5, taskAlarm: null });
+  (busy as any).runDueCrons = async () => (n++, { tick: "ok", done: new Promise((r) => setTimeout(r, 20)) });
+  await alarmWithCrons(busy, { minTimerMs: 5, maxMs: 60 });
+  assert.ok(n >= 2 && n < 30, String(n));
 });
 
 await test("alarm: a failing cron check doesn't stop the task", async () => {

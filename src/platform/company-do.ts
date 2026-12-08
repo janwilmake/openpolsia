@@ -1270,7 +1270,9 @@ export class CompanyDO extends DurableObject<Env> {
     // Internal: the company became active, or the owner left the
     // subscription (plan.ts)
     if (url.pathname === "/wake" && request.method === "POST") {
-      // Crons paused for the plan get another look (app-crons.ts)
+      // Crons paused for the plan get another look (app-crons.ts), and a
+      // plan that changed is asked again at the next tick
+      this.cronsAllowedAt = 0;
       this.apps.resumeCrons();
       await this.ensureAlarm();
       return Response.json({ ok: true });
@@ -1770,9 +1772,11 @@ export class CompanyDO extends DurableObject<Env> {
       console.error("retired facets sweep failed", String(e).slice(0, 200));
     }
     // The crons of worker apps that are due run (and ones that come due
-    // meanwhile, on time); then the alarm is set for the next (app-crons.ts)
-    await alarmWithCrons({
-      runDueCrons: () => this.apps.runDueCrons(() => this.cronsAllowed()),
+    // meanwhile, on time); then the alarm is set for the next (app-crons.ts).
+    // Beside the rest of the alarm: slow runs don't hold up posts or a
+    // newsletter batch
+    const crons = alarmWithCrons({
+      runDueCrons: () => this.apps.startDueCrons(() => this.cronsAllowed()),
       nextCronAt: () => this.apps.nextCronAt(),
       runTasks: async () => {},
       getAlarm: () => this.ctx.storage.getAlarm(),
@@ -1818,5 +1822,6 @@ export class CompanyDO extends DurableObject<Env> {
       const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
       if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
     }
+    await crons;
   }
 }
