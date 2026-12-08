@@ -2,18 +2,22 @@
 // "Fraud rules": cloaking is egregious at every network): its text is kept
 // when the founder approves (the confirm page's click), and read again every
 // hour while the campaign runs. A material change pauses the campaign:
-// - the words differ (fewer than LANDING.minSimilar of them shared) on two
-//   readings in a row (one odd reading, a slot list or a date, isn't one);
-// - a redirect off the company's own pages, or the page gone (404, 410).
-// A slow page, a 408, a 429 or a 5xx is "not read now". A page with almost
-// no text (rendered in the browser) is watched for those two only.
+// - the words differ (fewer than LANDING.minSimilar of them shared), or a
+//   redirect off the company's own pages, or the page gone (404, 410), on
+//   two readings in a row an hour apart (one odd reading, a deploy, a slot
+//   list or a date, isn't one);
+// A slow page, a 408, a 429, a 5xx, or the company's domains not readable
+// is "not read now". A page with almost no text (rendered in the browser)
+// is watched for redirects and removal only. Text hidden from visitors
+// (hidden, display:none) isn't counted, and it is read as a browser would
+// ask (no sign of a check in the request).
 // It resumes once the page is back as approved, or after a person accepts the
 // new page (admin landing-accept); else the founder proposes a new campaign.
 // Pages are read only through the worker's own handler (self-fetch.ts: our
 // own hosts don't route back to us from a subrequest); without it nothing is read.
 import type { AdsEnv } from "./ad-network";
 import { sha256Hex } from "../../platform/encode";
-import { activeOwnDomains } from "../hosting/app-address";
+import { LIVE_STATUSES } from "../hosting/app-address";
 import { SITES_DOMAINS } from "../../platform/hosts";
 
 export const LANDING = {
@@ -32,7 +36,10 @@ export const LANDING = {
   timeoutMs: 15_000,
   /** Redirects followed (each on the company's own pages) */
   maxHops: 3,
-  userAgent: "FirmkitAdsCheck/1.0 (bot; landing page check; +https://firmkit.cc/report)"
+  /** Pages read per tick, at most (each is rendered in-process; the rest wait for the next tick) */
+  perTick: 25,
+  /** As a visitor's browser asks: a page can't serve the approved text to the check alone */
+  userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 } as const;
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
@@ -41,6 +48,8 @@ const nowIso = (now = Date.now()) => new Date(now).toISOString();
 export function landingText(html: string): string {
   return html
     .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1\s*>/gi, " ")
+    // Hidden from visitors (padding to keep the words alike): out, as far as a pattern can tell
+    .replace(/<([a-z][a-z0-9]*)\b[^>]*?(?:\shidden(?=[\s>=\/])|aria-hidden\s*=\s*["']?true|style\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden))[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ")
@@ -66,14 +75,19 @@ export function similarity(a: string, b: string): number {
   return both / (x.size + y.size - both);
 }
 
-/** The company's own pages (its live addresses here; its own domains). */
+/** The company's own pages: its live addresses here, and every verified domain of its that is served (any app; an
+ *  apex and its www both). A database that can't be read throws (the caller: not read now, never a change). */
 async function ownHost(env: AdsEnv, companyId: string, host: string): Promise<boolean> {
   const c = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
   if (!c) return false;
-  const h = host.toLowerCase();
+  const h = host.toLowerCase().replace(/\.$/, "");
   if (SITES_DOMAINS.some((d) => h === `${c.slug}.${d}` || (h.endsWith(`--${c.slug}.${d}`) && !h.includes("--preview-")))) return true;
-  const own = await activeOwnDomains(env.DB, companyId);
-  return Object.values(own).some((x) => String(x?.production || "").toLowerCase() === h);
+  const own = await env.DB.prepare(
+    `SELECT 1 AS x FROM custom_domain WHERE company_id = ? AND hostname = ? AND verified_at IS NOT NULL AND status IN (${LIVE_STATUSES.map(() => "?").join(", ")}) AND COALESCE(env, 'production') != 'preview' LIMIT 1`
+  )
+    .bind(companyId, h, ...LIVE_STATUSES)
+    .first();
+  return !!own;
 }
 
 /** ok: its text; else why, and whether that is a change (gone, or off the company's pages) or just not read now. */
@@ -119,7 +133,13 @@ export async function readLanding(env: AdsEnv, companyId: string, url: string): 
     } catch {
       return { ok: false, why: "not a valid address", change: true };
     }
-    if (u.protocol !== "https:" || !(await ownHost(env, companyId, u.hostname))) return { ok: false, why: `it leads to ${u.hostname}, not the company's own pages`, change: true };
+    let own: boolean;
+    try {
+      own = u.protocol === "https:" && (await ownHost(env, companyId, u.hostname));
+    } catch (e) {
+      return { ok: false, why: `the company's domains weren't readable (${String((e as Error)?.message || e).slice(0, 100)})`, change: false };
+    }
+    if (!own) return { ok: false, why: `it leads to ${u.hostname}, not the company's own pages`, change: true };
     let res: Response | null;
     try {
       // In-process, so the request's own signal can't stop it: a race does
@@ -173,12 +193,20 @@ export async function landingOf(db: D1Database, campaignId: string): Promise<Lan
   return db.prepare(`SELECT * FROM ad_landing WHERE campaign_id = ?`).bind(campaignId).first<LandingRow>();
 }
 
-/** Read it again (at most hourly unless forced): changed or not (with why), or null (not due, no snapshot, or not read now). */
-export async function checkLanding(env: AdsEnv, row: { id: string; company_id: string }, now = Date.now(), force = false): Promise<{ changed: boolean; why?: string } | null> {
+/** Pages left to read in this tick (LANDING.perTick) */
+export type LandingBudget = { left: number };
+
+/** Read it again (at most hourly unless forced): changed or not (with why), or null (not due, no snapshot, the tick's
+ *  budget used up, or not read now). */
+export async function checkLanding(env: AdsEnv, row: { id: string; company_id: string }, now = Date.now(), force = false, budget?: LandingBudget): Promise<{ changed: boolean; why?: string } | null> {
   if (!env.adsPageFetch) return null;
   const snap = await landingOf(env.DB, row.id);
   if (!snap) return null;
   if (!force && snap.checked_at && Date.parse(snap.checked_at) > now - LANDING.everyMs) return null;
+  if (budget) {
+    if (budget.left <= 0) return null;
+    budget.left--;
+  }
   const r = await readLanding(env, row.company_id, snap.url);
   if (!r.ok && !r.change) {
     await env.DB.prepare(`UPDATE ad_landing SET checked_at = ? WHERE campaign_id = ?`).bind(nowIso(now), row.id).run();
@@ -188,9 +216,9 @@ export async function checkLanding(env: AdsEnv, row: { id: string; company_id: s
   const short = snap.text.length < LANDING.minText;
   const sim = r.ok ? (short ? 1 : similarity(snap.text, r.text)) : 0;
   const differs = !r.ok || sim < LANDING.minSimilar;
-  // Gone or off-site at once; different words on two readings in a row
+  // Different words, gone or off-site: on two readings in a row (an hour apart), so a deploy or a lagging domain check isn't one
   const reads = differs ? snap.changed_reads + 1 : 0;
-  const changed = !r.ok || (differs && reads >= LANDING.changedReads);
+  const changed = differs && reads >= LANDING.changedReads;
   const why = !r.ok ? r.why : `its text changed (${Math.round(sim * 100)}% of its words the same as approved)`;
   await env.DB.prepare(
     `UPDATE ad_landing SET checked_at = ?1, status = ?2, last_text = ?3, last_why = ?4, changed_reads = ?6, changed_at = CASE WHEN ?2 = 'changed' THEN COALESCE(changed_at, ?1) ELSE NULL END WHERE campaign_id = ?5`

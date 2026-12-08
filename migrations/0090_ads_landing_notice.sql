@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS dsa_notice (
   brand TEXT,
   confirm_hash TEXT,                 -- the notifier's email confirmation link (only a confirmed notice pauses by itself)
   confirmed_at TEXT,
-  reminded_at TEXT                   -- unconfirmed and undecided after 24 hours: the admins reminded
+  reminded_at TEXT,                  -- unconfirmed and undecided after 24 hours: the admins reminded
+  stop_pending INTEGER NOT NULL DEFAULT 0  -- upheld, and a campaign it concerns not stopped yet (the tick tries again)
 );
 CREATE INDEX IF NOT EXISTS dsa_notice_status ON dsa_notice (status, created_at);
 
@@ -65,10 +66,13 @@ ALTER TABLE ad_campaign_period ADD COLUMN conversions REAL NOT NULL DEFAULT 0;
 -- 1 once a row carries the numbers (rows from before this migration don't: unknown, never zero)
 ALTER TABLE ad_campaign_period ADD COLUMN has_numbers INTEGER NOT NULL DEFAULT 0;
 
--- The monthly report sent to a company's owner (once per month)
+-- The monthly report to a company's owner (once per month): sent, skipped
+-- (no email or nothing to report), or failed (the admins told; not sent again
+-- by itself, since a send that failed may still have gone out)
 CREATE TABLE IF NOT EXISTS ad_report (
   company_id TEXT NOT NULL,
   period TEXT NOT NULL,
   sent_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'sent',
   PRIMARY KEY (company_id, period)
 );

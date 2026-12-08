@@ -51,8 +51,8 @@ import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
 import { tiktokAds } from "./ads-stubs";
 import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
-import { campaignsForHosts, NOTICE, tellNotice, type NoticeRow } from "./ads-notice";
-import { checkLanding, landingOf } from "./ads-landing";
+import { campaignsForHosts, NOTICE, siteKeyOf, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
+import { checkLanding, LANDING, landingOf, type LandingBudget } from "./ads-landing";
 import { kycOf, screenFounder } from "./ads-kyc";
 import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
@@ -576,8 +576,8 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   const st = await founderStanding(env, company.user_id, now);
   if (st.tier === 0) return { ok: false, error: st.why || "Ads aren't possible for this account now." };
   // A report about the page it leads to waits for a decision: nothing launches there meanwhile
-  const notice = await noticeOpenFor(db, specOf(row).landingUrl);
-  if (notice) return { ok: false, error: `A report about its landing page (#${notice}) waits for our decision; it launches once that is made.` };
+  const notice = await noticeOpenFor(db, specOf(row).landingUrl, 0, true, now);
+  if (notice) return { ok: false, error: `A report about its landing page (#${notice}) waits for our decision or was upheld; write to support.` };
   if (!row.reserved_micros) {
     // Tier limits: the company's running daily budgets together, and what is open for the founder
     const daily = await db.prepare(`SELECT COALESCE(SUM(daily_budget_cents), 0) AS n FROM ad_campaign WHERE company_id = ? AND status IN ('launching', 'active', 'paused')`).bind(companyId).first<{ n: number }>();
@@ -693,8 +693,8 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   }
   // A report about the page it leads to waits for a decision (whatever paused it): only support resumes it meanwhile
   if (by === "founder") {
-    const notice = await noticeOpenFor(env.DB, specOf(row).landingUrl);
-    if (notice) return { ok: false, error: `A report about its landing page (#${notice}) waits for our decision; it can run again once that is made.` };
+    const notice = await noticeOpenFor(env.DB, specOf(row).landingUrl, 0, true, now);
+    if (notice) return { ok: false, error: `A report about its landing page (#${notice}) waits for our decision or was upheld; write to support.` };
   }
   // Banned, held for a review, or not verified: nothing runs
   if (row.user_id) {
@@ -829,7 +829,7 @@ async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow,
 }
 
 /** One open campaign: numbers, then the rules (cap, end, balance, switches). */
-export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.now()): Promise<void> {
+export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.now(), budget?: LandingBudget): Promise<void> {
   const account = await accountOf(env.DB, row);
   if (!account || !extOf(row).campaign) return;
   if (row.status === "stopped") {
@@ -864,7 +864,7 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     if (rev?.rejected) return rejected(env, r, rev.reason || "", now);
   }
   // Paused for its landing page: read again hourly (back as approved: the founder may resume it)
-  if (r.status === "paused" && r.pause_reason === "landing") await checkLanding(env, r, now).catch(() => null);
+  if (r.status === "paused" && r.pause_reason === "landing") await checkLanding(env, r, now, false, budget).catch(() => null);
   if (r.status !== "active") return;
   // The person held for a review or banned meanwhile (a campaign that was launching then, a pause the network refused, another account of theirs): off
   const person = r.user_id || (await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(r.company_id).first<{ user_id: string }>())?.user_id;
@@ -875,7 +875,7 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
   if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
   // The landing page changed materially since approval (read hourly): paused until it is back or a person accepts it
-  const land = await checkLanding(env, r, now).catch((e) => {
+  const land = await checkLanding(env, r, now, false, budget).catch((e) => {
     console.error("ads: landing page not checked", r.id, String((e as Error)?.message || e).slice(0, 200));
     return null;
   });
@@ -1053,12 +1053,16 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
       LIMIT 50`
   ).all<CampaignRow & { why: string }>();
   for (const row of orphaned ?? []) await stopCampaign(env, row, row.why, now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
+  // Reports undecided after 24 hours: their campaigns paused meanwhile (ads-notice.ts); before the campaigns' reads
+  await noticeTick(env, now).catch((e) => console.error("ads: notices not handled", String((e as Error)?.message || e).slice(0, 200)));
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped') ORDER BY COALESCE(synced_at, '') LIMIT ?`).bind(ADS.perTick).all<CampaignRow>();
   let checked = 0;
   let failed = 0;
+  // Landing pages render in-process: a few per tick (the rest next tick, the oldest-synced campaigns first)
+  const budget: LandingBudget = { left: LANDING.perTick };
   for (const row of results ?? []) {
     try {
-      await checkCampaign(env, row, now);
+      await checkCampaign(env, row, now, budget);
       checked++;
     } catch (e) {
       failed++;
@@ -1074,8 +1078,6 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   }
   // Ended ads services (and former owners' balances): the rest refunded once their campaigns closed
   await sweepPendingRefunds(env as BalanceEnv, now).catch((e) => console.error("ads: pending refund sweep failed", String((e as Error)?.message || e).slice(0, 200)));
-  // Reports undecided after 24 hours: their campaigns paused meanwhile (ads-notice.ts)
-  await noticeTick(env, now).catch((e) => console.error("ads: notices not handled", String((e as Error)?.message || e).slice(0, 200)));
   // Bank transfers that never came: cancelled, out of the cap
   await expireAwaiting(env as BalanceEnv, now).catch((e) => console.error("ads: awaiting top-ups not expired", String((e as Error)?.message || e).slice(0, 200)));
   await refundEnded(env as BalanceEnv, now).catch((e) => console.error("ads: ended refunds failed", String((e as Error)?.message || e).slice(0, 200)));
@@ -1120,6 +1122,19 @@ export async function loadImage(env: AdsEnv, companyId: string, path: string): P
   return { bytes, contentType: got.contentType, name };
 }
 
+/** A company's campaigns on the ad balance that ran in a month (YYYY-MM): launched before its end, not closed before its start. */
+async function campaignsInMonth(db: D1Database, companyId: string, period: string): Promise<CampaignRow[]> {
+  const [y, m] = period.split("-").map(Number);
+  if (!y || !m) return [];
+  const start = new Date(Date.UTC(y, m - 1, 1)).toISOString();
+  const next = new Date(Date.UTC(y, m, 1)).toISOString();
+  const { results } = await db
+    .prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND funding = 'balance' AND launched_at IS NOT NULL AND launched_at < ? AND (closed_at IS NULL OR closed_at >= ?) ORDER BY created_at DESC LIMIT 1000`)
+    .bind(companyId, next, start)
+    .all<CampaignRow>();
+  return results ?? [];
+}
+
 /** For the founder's statement (and the networks' rules: Google's monthly
  *  report per account, Meta's spend apart from our fee): per campaign and
  *  per network, the network's cost, our fee (VAT apart), clicks,
@@ -1128,7 +1143,7 @@ export async function loadImage(env: AdsEnv, companyId: string, path: string): P
  *  whose earlier month has no numbers (from before they were kept) is left
  *  out of a month's report and named, never counted from zero. */
 export async function adsReport(env: AdsEnv, companyId: string, id?: string, period?: string, now = Date.now()) {
-  const all = id ? [await getCampaign(env.DB, companyId, id)].filter((r): r is CampaignRow => !!r) : period ? await listCampaigns(env.DB, companyId, true) : await listCampaigns(env.DB, companyId);
+  const all = id ? [await getCampaign(env.DB, companyId, id)].filter((r): r is CampaignRow => !!r) : period ? await campaignsInMonth(env.DB, companyId, period) : await listCampaigns(env.DB, companyId);
   // A month: only the ad balance's campaigns keep month-end numbers
   const rows = all.filter((r) => r.launched_at && (!period || r.funding === "balance"));
   type Nums = { spent: number; charged: number; impressions: number; clicks: number; conversions: number };
@@ -1146,6 +1161,7 @@ export async function adsReport(env: AdsEnv, companyId: string, id?: string, per
   const thisMonth = monthOfIso(nowIso(now))!;
   const nums = new Map<string, Nums>();
   const unknown: string[] = [];
+  const pending: string[] = [];
   for (const r of rows) {
     if (!period) {
       nums.set(r.id, live(r));
@@ -1153,6 +1169,11 @@ export async function adsReport(env: AdsEnv, companyId: string, id?: string, per
     }
     // A month that hasn't started: nothing; this month: now; a past month: its end (a campaign closed in it: its last numbers)
     if (period > thisMonth) continue;
+    // A past month it ran in, whose month-end numbers aren't written yet (its first read in a later month writes them): named, not zero
+    if (period < thisMonth && !(await env.DB.prepare(`SELECT 1 AS x FROM ad_campaign_period WHERE campaign_id = ? AND period = ?`).bind(r.id, period).first())) {
+      pending.push(r.id);
+      continue;
+    }
     const end = period === thisMonth ? live(r) : await at(r, period, true);
     const start = await at(r, period, false);
     if (end === "unknown" || start === "unknown") {
@@ -1192,12 +1213,23 @@ export async function adsReport(env: AdsEnv, companyId: string, id?: string, per
     campaigns: used.map((r) => (period ? { ...campaignView(r), month: { networkCostUsd: usd(nums.get(r.id)!.spent), feeUsd: usd(fee(r)), impressions: nums.get(r.id)!.impressions, clicks: nums.get(r.id)!.clicks } } : campaignView(r))),
     byNetwork,
     totals: { networkCostUsd: tot("networkCostUsd"), feeUsd: tot("feeUsd"), chargedExVatUsd: tot("chargedExVatUsd"), impressions: tot("impressions"), clicks: tot("clicks"), conversions: tot("conversions") },
-    ...(unknown.length ? { notInThisMonth: `${unknown.join(", ")}: no month-end numbers from before 8 Dec 2026 (see the lifetime report)` } : {}),
+    ...(unknown.length || pending.length
+      ? {
+          notInThisMonth: [
+            ...(unknown.length ? [`${unknown.join(", ")}: no month-end numbers from before they were kept (see the lifetime report)`] : []),
+            ...(pending.length ? [`${pending.join(", ")}: the month-end numbers aren't read yet`] : [])
+          ].join("; ")
+        }
+      : {}),
+    ...(pending.length ? { pending } : {}),
     note: `Network cost is what each network charged us for your ads, shown apart from our fee (${ADS_FEE_BPS / 100}%) and per network; VAT is on the monthly invoice. Numbers come from the networks every 15 minutes and can be a few hours behind. A network's account id is given on request (Google's third-party policy: ${GOOGLE_THIRD_PARTY_GUIDE}).`
   };
 }
 
-/** Daily in the first days of a month: last month's report per network to each company that ran ads in it (once; a send that fails is tried the next day). */
+/** Daily in the first days of a month (2-10): last month's report per network to each company that ran ads in it, once.
+ *  It waits while a campaign's month-end numbers aren't read yet (until day 10, then they are named). No email or
+ *  nothing to report: skipped. A send that fails is tried once more at once (the same key: never twice), then the
+ *  admins are told and it isn't sent again by itself (it may have gone out). */
 export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number> {
   const d = new Date(now);
   if (d.getUTCDate() < 2 || d.getUTCDate() > 10 || !env.RESEND_API_KEY) return 0;
@@ -1209,28 +1241,32 @@ export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number
     .bind(prev, prev)
     .all<{ company_id: string }>();
   let n = 0;
+  const mark = (companyId: string, status: "sent" | "skipped" | "failed") =>
+    env.DB.prepare(`INSERT INTO ad_report (company_id, period, sent_at, status) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(company_id, period) DO UPDATE SET status = ?4, sent_at = ?3`).bind(companyId, prev, nowIso(now), status).run();
   for (const r of results ?? []) {
     const rep = await adsReport(env, r.company_id, undefined, prev, now);
-    if (!rep.byNetwork.length) continue;
+    if (rep.pending?.length && d.getUTCDate() < 10) continue;
     const u = await env.DB.prepare(`SELECT u.email, u.brand, c.name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`).bind(r.company_id).first<{ email: string | null; brand: string | null; name: string }>();
-    if (!u?.email) continue;
-    // Claimed first (one email), given back when the send fails (tried again tomorrow)
-    const claim = await env.DB.prepare(`INSERT OR IGNORE INTO ad_report (company_id, period, sent_at) VALUES (?, ?, ?)`).bind(r.company_id, prev, nowIso(now)).run();
+    if (!rep.byNetwork.length || !u?.email) {
+      await mark(r.company_id, "skipped");
+      continue;
+    }
+    // Claimed first (one email)
+    const claim = await env.DB.prepare(`INSERT OR IGNORE INTO ad_report (company_id, period, sent_at, status) VALUES (?, ?, ?, 'sending')`).bind(r.company_id, prev, nowIso(now)).run();
     if (!claim.meta?.changes) continue;
     const lines = rep.byNetwork.map((x) => `- ${x.label}${x.accounts.length ? ` (account ${x.accounts.join(", ")})` : ""}: network cost ${money(x.networkCostUsd)}, ${x.impressions} impressions, ${x.clicks} clicks; our fee ${money(x.feeUsd)}`);
-    const sent = await sendPlatformEmail(
-      env.RESEND_API_KEY,
-      {
-        to: u.email,
-        subject: `Your ads in ${prev} (${u.name})`,
-        text: ["Hi,", "", `Your ads in ${prev}, per network (the network's cost apart from our ${ADS_FEE_BPS / 100}% fee):`, ...lines, "", `Total: ${money(rep.totals.chargedExVatUsd)} before VAT (network cost ${money(rep.totals.networkCostUsd)}, fee ${money(rep.totals.feeUsd)}); VAT is on the invoice.`, ...(rep.notInThisMonth ? ["", `Not in this month's numbers: ${rep.notInThisMonth}.`] : []), "", `How we run Google ads for you as a third party: ${GOOGLE_THIRD_PARTY_GUIDE}. Ask your AI for any network's account id or details.`, "", brandOf(u.brand).name].join("\n"),
-        brand: brandOf(u.brand),
-        replyTo: ADS_SELLER.support
-      },
-      `ads-report-${r.company_id}-${prev}`
-    ).catch(() => false);
+    const mail = {
+      to: u.email,
+      subject: `Your ads in ${prev} (${u.name})`,
+      text: ["Hi,", "", `Your ads in ${prev}, per network (the network's cost apart from our ${ADS_FEE_BPS / 100}% fee):`, ...lines, "", `Total: ${money(rep.totals.chargedExVatUsd)} before VAT (network cost ${money(rep.totals.networkCostUsd)}, fee ${money(rep.totals.feeUsd)}); VAT is on the invoice.`, ...(rep.notInThisMonth ? ["", `Not in this month's numbers: ${rep.notInThisMonth}.`] : []), "", `How we run Google ads for you as a third party: ${GOOGLE_THIRD_PARTY_GUIDE}. Ask your AI for any network's account id or details.`, "", brandOf(u.brand).name].join("\n"),
+      brand: brandOf(u.brand),
+      replyTo: ADS_SELLER.support
+    };
+    const key = `ads-report-${r.company_id}-${prev}`;
+    const sent = (await sendPlatformEmail(env.RESEND_API_KEY, mail, key).catch(() => false)) || (await sendPlatformEmail(env.RESEND_API_KEY, mail, key).catch(() => false));
+    await mark(r.company_id, sent ? "sent" : "failed");
     if (!sent) {
-      await env.DB.prepare(`DELETE FROM ad_report WHERE company_id = ? AND period = ?`).bind(r.company_id, prev).run();
+      await alertAdmins(env, `Ads: the monthly report for ${prev} wasn't sent`, `<p>Company ${esc(r.company_id)} (${esc(u.name)}): the email failed twice. It isn't sent again by itself (it may have gone out); send it by hand if it didn't (ads report with month ${esc(prev)}).</p>`);
       continue;
     }
     n++;
@@ -1243,39 +1279,63 @@ export async function reportMonth(env: AdsEnv, now = Date.now()): Promise<number
 /** Paused for these, a notice leaves the reason as it is (it holds the campaign already, or only support resumes it) */
 const NOTICE_KEEPS = new Set([...ADMIN_ONLY_RESUME, "landing", "start", "dispute", "fraud", "suspended", "strikes", "review", "frozen", "kill"]);
 
+/** An upheld notice keeps new campaigns off its page this long (support can still decide otherwise by hand) */
+const UPHELD_BLOCKS_MS = 180 * DAY_MS;
+
 /** Every 15 minutes: notices undecided after 24 hours. Confirmed by the notifier: their campaigns paused until a
- *  person decides. Not confirmed (anyone can file one): the admins reminded, once; nothing paused by itself. */
+ *  person decides. Not confirmed (anyone can file one): the admins reminded, once; nothing paused by itself. Child
+ *  sexual abuse material: one reminder to the admins every 6 hours for all such notices until each is decided.
+ *  Upheld notices whose stops failed: stopped again. */
 export async function noticeTick(env: AdsEnv, now = Date.now()): Promise<number> {
-  const { results } = await env.DB.prepare(`SELECT * FROM dsa_notice WHERE status = 'open' AND created_at < ? ORDER BY id LIMIT 20`).bind(nowIso(now - NOTICE.pauseAfterMs)).all<NoticeRow>();
+  const due = nowIso(now - NOTICE.pauseAfterMs);
+  // Only notices with something left to do (decided, reminded or CSAM-only ones would hold the queue), confirmed first
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM dsa_notice WHERE status = 'open' AND created_at < ? AND (confirmed_at IS NOT NULL OR (csam = 0 AND reminded_at IS NULL)) ORDER BY confirmed_at IS NULL, id LIMIT 20`
+  )
+    .bind(due)
+    .all<NoticeRow>();
   let n = 0;
   for (const notice of results ?? []) {
     if (notice.confirmed_at) {
       n += await pauseForNotice(env, notice, now);
       continue;
     }
-    // Child sexual abuse material (no notifier to confirm): the admins every 6 hours until they decide; others once
-    if (notice.csam) {
-      if (env.ADMIN_EMAILS && env.RESEND_API_KEY)
-        await alertOwner(env as any, `dsa_csam:${notice.id}`, `DSA notice #${notice.id} (CSAM): undecided`, `<p>Notice #${notice.id} reports child sexual abuse material at ${esc(JSON.parse(notice.urls || "[]").join(", "))}. Decide now (admin notice-decide), and take the page down by hand if it is.</p>`, 6 * 3600_000).catch(() => false);
-      continue;
-    }
-    if (notice.reminded_at) continue;
     await env.DB.prepare(`UPDATE dsa_notice SET reminded_at = ? WHERE id = ?`).bind(nowIso(now), notice.id).run();
     await alertAdmins(env, `DSA notice #${notice.id}: undecided after 24 hours`, `<p>Notice #${notice.id} (${esc(notice.kind)}: ${esc(JSON.parse(notice.urls || "[]").join(", "))}) waits for a decision. Its notifier didn't confirm their address, so nothing was paused by itself: decide now (admin notice-decide {id: ${notice.id}, decision: pause | upheld | rejected, note}).</p>`);
   }
+  // Child sexual abuse material (often anonymous: no notifier to confirm): one reminder for all of them
+  const { results: csam } = await env.DB.prepare(`SELECT id, urls FROM dsa_notice WHERE status = 'open' AND csam = 1 AND created_at < ? ORDER BY id LIMIT 50`).bind(due).all<{ id: number; urls: string }>();
+  if (csam?.length && env.ADMIN_EMAILS && env.RESEND_API_KEY)
+    await alertOwner(
+      env as any,
+      "dsa_csam",
+      `DSA notices about CSAM undecided: ${csam.length}`,
+      `<p>Reports of child sexual abuse material wait for a decision (admin notice-decide); take a page down by hand if it is:</p><ul>${csam.map((c) => `<li>#${c.id}: ${esc(JSON.parse(c.urls || "[]").join(", "))}</li>`).join("")}</ul>`,
+      6 * 3600_000
+    ).catch(() => false);
+  // Upheld, and a campaign it concerns not stopped yet (the network refused, or it was launching)
+  const { results: pending } = await env.DB.prepare(`SELECT * FROM dsa_notice WHERE status = 'upheld' AND stop_pending = 1 ORDER BY id LIMIT 20`).all<NoticeRow>();
+  for (const notice of pending ?? []) await stopForNotice(env, notice, now);
   return n;
 }
 
 /** Pause the campaigns a notice concerns (keeping a reason that holds them already), recorded with the reason they had;
- *  the notice is paused only when every one of them is, and then the businesses are told (a statement of reasons). */
+ *  the notice is paused only when every one of them is (one launching now is tried again next tick), and then the
+ *  businesses are told (a statement of reasons). */
 async function pauseForNotice(env: AdsEnv, notice: NoticeRow, now: number): Promise<number> {
   const matched = await campaignsForHosts(env.DB, JSON.parse(notice.hosts || "[]"));
   let n = 0;
   let failed = 0;
   for (const m of matched) {
     const row = await getCampaign(env.DB, m.company_id, m.id);
-    if (!row || row.status === "approved" || row.status === "launching") continue;
+    // Approved, not launched: the launch waits for the decision (noticeOpenFor)
+    if (!row || row.status === "approved") continue;
+    if (row.status === "launching") {
+      failed++;
+      continue;
+    }
     if (row.status === "paused" && NOTICE_KEEPS.has(row.pause_reason || "")) continue;
+    if (row.status !== "active" && row.status !== "paused") continue;
     try {
       await env.DB.prepare(`INSERT OR IGNORE INTO dsa_notice_pause (notice_id, campaign_id, prior_reason) VALUES (?, ?, ?)`).bind(notice.id, row.id, row.status === "paused" ? row.pause_reason : null).run();
       if (row.status === "active") await pauseCampaign(env, row, "notice", now);
@@ -1286,7 +1346,7 @@ async function pauseForNotice(env: AdsEnv, notice: NoticeRow, now: number): Prom
       console.error("ads: notice pause failed", row.id, String((e as Error)?.message || e).slice(0, 200));
     }
   }
-  // A pause the network refused: the notice stays open, the tick tries again
+  // A pause the network refused, or a launch in flight: the notice stays open, the tick tries again
   if (failed) return n;
   await env.DB.prepare(`UPDATE dsa_notice SET status = 'paused', paused_at = ? WHERE id = ? AND status = 'open'`).bind(nowIso(now), notice.id).run();
   if (matched.length)
@@ -1301,19 +1361,46 @@ async function pauseForNotice(env: AdsEnv, notice: NoticeRow, now: number): Prom
   return n;
 }
 
-/** An open report about a page a campaign leads to (confirmed, or pausing; not `except`): it doesn't launch or resume meanwhile. */
-export async function noticeOpenFor(db: D1Database, landingUrl: string, except = 0): Promise<number | null> {
-  let host = "";
-  try {
-    host = new URL(landingUrl).hostname.toLowerCase().replace(/^www\./, "");
-  } catch {
-    return null;
+/** Stop the campaigns an upheld notice concerns. One that isn't stopped (the network refused, or it is launching) keeps
+ *  the notice pending (the tick tries again) and the admins are told once a day. */
+async function stopForNotice(env: AdsEnv, notice: NoticeRow, now: number): Promise<number> {
+  const matched = await campaignsForHosts(env.DB, JSON.parse(notice.hosts || "[]"));
+  let n = 0;
+  const failed: string[] = [];
+  for (const m of matched) {
+    const row = await getCampaign(env.DB, m.company_id, m.id);
+    if (!row || row.status === "stopped" || row.status === "closed") continue;
+    if (row.status === "launching") {
+      failed.push(`${row.id} (launching)`);
+      continue;
+    }
+    const out = await stopCampaign(env, row, "notice", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
+    if (out.ok) n++;
+    else failed.push(`${row.id} (${String(out.error).slice(0, 200)})`);
   }
-  const r = await db
-    .prepare(`SELECT id FROM dsa_notice WHERE status IN ('open', 'paused') AND (confirmed_at IS NOT NULL OR status = 'paused') AND hosts LIKE ? AND id != ? LIMIT 1`)
-    .bind(`%"${host.replace(/[%_"]/g, "")}"%`, except)
-    .first<{ id: number }>();
-  return r ? r.id : null;
+  await env.DB.prepare(`UPDATE dsa_notice SET stop_pending = ? WHERE id = ?`).bind(failed.length ? 1 : 0, notice.id).run();
+  if (failed.length && env.ADMIN_EMAILS && env.RESEND_API_KEY)
+    await alertOwner(env as any, `dsa_stop:${notice.id}`, `DSA notice #${notice.id}: campaigns not stopped`, `<p>Notice #${notice.id} was upheld, but these campaigns aren't stopped yet (tried again every 15 minutes): ${esc(failed.join("; "))}. Stop them at the network by hand if this persists.</p>`, DAY_MS).catch(() => false);
+  return n;
+}
+
+/** A report about the site a campaign leads to (any of its addresses), not `except`: open and confirmed, or pausing;
+ *  with upheld: also one upheld in the last 180 days. Meanwhile the campaign doesn't launch or resume. */
+export async function noticeOpenFor(db: D1Database, landingUrl: string, except = 0, upheld = false, now = Date.now()): Promise<number | null> {
+  const cache: SiteKeyCache = new Map();
+  const key = await siteKeyOfUrl(db, landingUrl, cache);
+  if (!key) return null;
+  const { results } = await db
+    .prepare(
+      `SELECT id, hosts FROM dsa_notice WHERE id != ?1 AND ((status = 'open' AND confirmed_at IS NOT NULL) OR status = 'paused' OR (?3 = 1 AND status = 'upheld' AND decided_at > ?2)) ORDER BY id DESC LIMIT 500`
+    )
+    .bind(except, nowIso(now - UPHELD_BLOCKS_MS), upheld ? 1 : 0)
+    .all<{ id: number; hosts: string }>();
+  for (const r of results ?? []) {
+    const hosts: string[] = JSON.parse(r.hosts || "[]");
+    for (const h of hosts) if ((await siteKeyOf(db, h, cache)) === key) return r.id;
+  }
+  return null;
 }
 
 /** A person's decision on a notice: pause (credible: now, decided later), upheld (the campaigns stop), rejected (they may run
@@ -1327,20 +1414,17 @@ export async function decideNotice(env: AdsEnv, id: number, decision: "pause" | 
   let n = 0;
   // Decided first: another open report is then the only thing that can still hold them
   await env.DB.prepare(`UPDATE dsa_notice SET status = ?, decided_at = ?, decided_by = ?, decision = ? WHERE id = ?`).bind(decision, nowIso(now), actor.slice(0, 100), note.slice(0, 2000) || null, id).run();
-  for (const m of matched) {
+  if (decision === "upheld") n = await stopForNotice(env, { ...notice, status: "upheld" }, now);
+  else for (const m of matched) {
     const row = await getCampaign(env.DB, m.company_id, m.id);
     if (!row) continue;
-    if (decision === "upheld") {
-      if (row.status === "launching") continue;
-      const out = await stopCampaign(env, row, "notice", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
-      if (out.ok) n++;
-    } else if (row.status === "paused" && row.pause_reason === "notice") {
+    if (row.status === "paused" && row.pause_reason === "notice") {
       // Another report about the same page (confirmed or pausing) still holds it
       if (await noticeOpenFor(env.DB, specOf(row).landingUrl, id)) continue;
       // The reason it had when this notice paused it (else the earliest notice's that is still on record)
       const prior =
         (await env.DB.prepare(`SELECT prior_reason FROM dsa_notice_pause WHERE campaign_id = ? AND notice_id = ?`).bind(row.id, id).first<{ prior_reason: string | null }>()) ||
-        (await env.DB.prepare(`SELECT prior_reason FROM dsa_notice_pause WHERE campaign_id = ? AND prior_reason IS NOT NULL AND prior_reason != 'notice' ORDER BY notice_id DESC LIMIT 1`).bind(row.id).first<{ prior_reason: string | null }>());
+        (await env.DB.prepare(`SELECT prior_reason FROM dsa_notice_pause WHERE campaign_id = ? AND prior_reason IS NOT NULL AND prior_reason != 'notice' ORDER BY notice_id LIMIT 1`).bind(row.id).first<{ prior_reason: string | null }>());
       // The founder may resume it (nothing comes back on by itself)
       await setRow(env.DB, row.id, { pause_reason: prior?.prior_reason || "founder" }, ["paused"], now);
       n++;

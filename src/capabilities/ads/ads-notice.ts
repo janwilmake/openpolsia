@@ -23,9 +23,10 @@ import { sendPlatformEmail } from "../email/mail";
 import { brandOf, type Brand } from "../../platform/brand";
 import { b64url } from "../../platform/encode";
 import { ADS_SELLER } from "./ads-const";
+import { SITES_DOMAINS } from "../../platform/hosts";
 
 export const NOTICE_PATH = "/report";
-export const NOTICE = { pauseAfterMs: 24 * 3600_000, perIpPerDay: 5, perDay: 200, maxText: 5000, maxUrls: 10, maxBody: 20_000 } as const;
+export const NOTICE = { pauseAfterMs: 24 * 3600_000, perIpPerDay: 5, perDay: 200, perRecipientPerDay: 2, maxText: 5000, maxUrls: 10, maxBody: 20_000 } as const;
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 
 export interface NoticeRow {
@@ -41,6 +42,7 @@ export interface NoticeRow {
   brand: string | null;
   confirmed_at: string | null;
   reminded_at: string | null;
+  stop_pending: number;
   created_at: string;
   paused_at: string | null;
   decided_at: string | null;
@@ -59,19 +61,68 @@ export function noticeHosts(urls: string[]): string[] {
   return [...out];
 }
 
-/** The campaigns whose landing page is on one of these hosts (www. aside), not closed. */
-export async function campaignsForHosts(db: D1Database, hosts: string[]): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
+/** Site keys already looked up (per call: one notice, one tick). */
+export type SiteKeyCache = Map<string, Promise<string>>;
+
+/** The site a host serves: "<company id>:<app>" for a company's app on any of its addresses (each brand's apps domain,
+ *  previews, its own domains), so a notice about one address holds the others too; else "host:<host>". */
+export function siteKeyOf(db: D1Database, host: string, cache: SiteKeyCache = new Map()): Promise<string> {
+  const h = host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  let p = cache.get(h);
+  if (!p) {
+    p = (async () => {
+      const d = SITES_DOMAINS.find((x) => h.endsWith(`.${x}`));
+      if (d) {
+        // <slug>, <app>--<slug>, <app>--preview-<token>--<slug>
+        const parts = h.slice(0, -d.length - 1).split("--");
+        const slug = parts[parts.length - 1];
+        const app = parts.length > 1 ? parts[0] : "site";
+        const c = await db.prepare(`SELECT id FROM "company" WHERE slug = ?`).bind(slug).first<{ id: string }>();
+        return c ? `${c.id}:${app}` : `host:${h}`;
+      }
+      const own = await db.prepare(`SELECT company_id, app_name FROM custom_domain WHERE hostname IN (?1, ?2) ORDER BY created_at DESC LIMIT 1`).bind(h, `www.${h}`).first<{ company_id: string; app_name: string | null }>();
+      return own ? `${own.company_id}:${own.app_name || "site"}` : `host:${h}`;
+    })();
+    cache.set(h, p);
+  }
+  return p;
+}
+
+/** The site key of a page's address, or null (not an address). */
+export async function siteKeyOfUrl(db: D1Database, url: string, cache?: SiteKeyCache): Promise<string | null> {
+  let host = "";
+  try {
+    host = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).hostname;
+  } catch {
+    return null;
+  }
+  return host ? siteKeyOf(db, host, cache) : null;
+}
+
+/** The campaigns, not closed, whose landing page is on the same site as one of these hosts (any of its addresses). */
+export async function campaignsForHosts(db: D1Database, hosts: string[], cache: SiteKeyCache = new Map()): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
   if (!hosts.length) return [];
+  const keys = new Set(await Promise.all(hosts.map((h) => siteKeyOf(db, h, cache))));
   const { results } = await db
     .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused')`)
     .all<{ id: string; company_id: string; status: string; pause_reason: string | null; url: string | null }>();
-  return (results ?? []).filter((r) => {
-    try {
-      return hosts.includes(new URL(String(r.url)).hostname.toLowerCase().replace(/^www\./, ""));
-    } catch {
-      return false;
-    }
-  });
+  const out: { id: string; company_id: string; status: string; pause_reason: string | null }[] = [];
+  for (const r of results ?? []) {
+    const k = await siteKeyOfUrl(db, String(r.url || ""), cache);
+    if (k && keys.has(k)) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
+  }
+  return out;
+}
+
+/** The key a client's address is counted by: an IPv6 address by its /64 (one connection often holds a whole /64). */
+export function ipBucket(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const v = ip.toLowerCase().split("%")[0];
+  const [head, tail = ""] = v.split("::");
+  const a = head ? head.split(":") : [];
+  const b = v.includes("::") && tail ? tail.split(":") : [];
+  const groups = v.includes("::") ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill("0"), ...b] : a;
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
 }
 
 const page = (brand: Brand, title: string, body: string, status = 200) =>
@@ -145,7 +196,7 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
   if (why.length < 20) return page(brand, "Not sent", `<p>Say why it is illegal (a few sentences).</p>${back}`, 400);
   if (!csam && (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return page(brand, "Not sent", `<p>Your name and email are needed (except for child sexual abuse material).</p>${back}`, 400);
   if (f.get("good_faith") !== "1") return page(brand, "Not sent", `<p>Tick the statement of good faith.</p>${back}`, 400);
-  const ip = request.headers.get("cf-connecting-ip") || "";
+  const ip = ipBucket(request.headers.get("cf-connecting-ip") || "");
   const ipHash = (await sha256Hex(`notice-ip:${ip}`)).slice(0, 32);
   if (!(await reserveDailyLimit(env.DB, `dsa_notice:${ipHash}`, NOTICE.perIpPerDay)) || !(await reserveDailyLimit(env.DB, "dsa_notice", NOTICE.perDay)))
     return page(brand, "Not sent", `<p>Too many reports today; try again tomorrow or write to ${escapeHtml(ADS_SELLER.support)}.</p>`, 429);
@@ -163,17 +214,22 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
       `DSA notice #${id}: ${kind === "ad" ? "an ad" : "a hosted page"}${csam ? " (CSAM)" : ""}`,
       `<p>${escapeHtml(urls.join(", "))}</p><p>${escapeHtml(why)}</p><p>From ${escapeHtml(name || "(anonymous)")} ${escapeHtml(email)}. Campaigns on these hosts: ${matched.length ? escapeHtml(matched.map((m) => m.id).join(", ")) : "none"}.</p><p>Decide within 24 hours (admin notice-decide {id: ${id}, decision: pause | upheld | rejected, note}); undecided, the campaigns are paused then if the notifier confirmed their address. A hosted page itself: decide by hand.</p>`
     ).catch(() => {});
-  if (email && env.RESEND_API_KEY)
+  // The receipt carries nothing the sender chose but the hosts (no name, no addresses: it can't carry a message to a
+  // stranger), and goes to one address at most a few times a day
+  const receipt =
+    !!email && !!env.RESEND_API_KEY && (await reserveDailyLimit(env.DB, `dsa_notice_to:${(await sha256Hex(`notice-to:${email.toLowerCase()}`)).slice(0, 32)}`, NOTICE.perRecipientPerDay));
+  if (receipt)
     await sendPlatformEmail(
-      env.RESEND_API_KEY,
+      env.RESEND_API_KEY!,
       {
         to: email,
         subject: `We received your report (#${id})`,
+        textIsData: true,
         text: [
-          `Hi${name ? ` ${name}` : ""},`,
+          "Hi,",
           "",
-          `We received your report #${id} about:`,
-          ...urls.map((u) => `- ${u}`),
+          `We received your report #${id} about pages on:`,
+          ...hosts.map((h) => `- ${h}`),
           "",
           `Please confirm your email address: ${new URL(request.url).origin}${NOTICE_PATH}/confirm?n=${id}&t=${token}`,
           "",
@@ -186,7 +242,7 @@ export async function handleNotice(request: Request, env: Pick<Env, "DB" | "RESE
       },
       `dsa-notice-${id}`
     ).catch(() => false);
-  return page(brand, "Thank you", `<p>We received your report (#${id})${email ? " and emailed you a receipt" : ""}. We look at it within 24 hours${email ? " and tell you what we decided" : ""}.</p>`);
+  return page(brand, "Thank you", `<p>We received your report (#${id})${receipt ? " and emailed you a receipt with a link to confirm your address" : ""}. We look at it within 24 hours${email ? " and tell you what we decided" : ""}.</p>`);
 }
 
 /** The company owners of these campaigns, with their email and brand. */
@@ -199,17 +255,23 @@ export async function ownersOf(db: D1Database, companyIds: string[]): Promise<{ 
   return results ?? [];
 }
 
-/** An email to each side about a notice (the statement of reasons to the business, the outcome to the notifier). */
+/** An email to each side about a notice (the statement of reasons to the business, the outcome to the notifier). Each
+ *  business sees only the reported addresses on its own sites, as reported (never rebranded). */
 export async function tellNotice(env: { DB: D1Database; RESEND_API_KEY?: string }, n: NoticeRow, companyIds: string[], toBusiness: string[], toNotifier: string[] | null, stage: "paused" | "decided"): Promise<void> {
   if (!env.RESEND_API_KEY) return;
+  const cache: SiteKeyCache = new Map();
+  const urls: string[] = JSON.parse(n.urls || "[]");
+  const keyed = await Promise.all(urls.map(async (u) => ({ u, k: await siteKeyOfUrl(env.DB, u, cache) })));
   for (const o of await ownersOf(env.DB, [...new Set(companyIds)])) {
     if (!o.email) continue;
+    const own = keyed.filter((x) => x.k?.startsWith(`${o.company_id}:`)).map((x) => x.u);
+    const b = brandOf(o.brand);
     await sendPlatformEmail(
       env.RESEND_API_KEY,
-      { to: o.email, subject: `A report about your ads (${o.name})`, text: ["Hi,", "", ...toBusiness, "", "Reported:", ...JSON.parse(n.urls || "[]").map((u: string) => `- ${u}`), "", `What was said: ${n.explanation}`, "", "You can answer this email to give your side.", "", brandOf(o.brand).name].join("\n"), brand: brandOf(o.brand), replyTo: ADS_SELLER.support },
+      { to: o.email, subject: `A report about your ads (${o.name})`, textIsData: true, text: ["Hi,", "", ...toBusiness, "", "Reported:", ...own.map((u) => `- ${u}`), "", `What was said: ${n.explanation}`, "", "You can answer this email to give your side.", "", b.name].join("\n"), brand: b, replyTo: ADS_SELLER.support },
       `dsa-notice-${n.id}-${o.company_id}-${stage}`
     ).catch(() => false);
   }
   if (toNotifier && n.email)
-    await sendPlatformEmail(env.RESEND_API_KEY, { to: n.email, subject: `Our decision on your report (#${n.id})`, text: [`Hi${n.name ? ` ${n.name}` : ""},`, "", ...toNotifier, "", brandOf(n.brand).name].join("\n"), brand: brandOf(n.brand), replyTo: ADS_SELLER.support }, `dsa-notice-${n.id}-decided`).catch(() => false);
+    await sendPlatformEmail(env.RESEND_API_KEY, { to: n.email, subject: `Our decision on your report (#${n.id})`, textIsData: true, text: ["Hi,", "", ...toNotifier, "", brandOf(n.brand).name].join("\n"), brand: brandOf(n.brand), replyTo: ADS_SELLER.support }, `dsa-notice-${n.id}-decided`).catch(() => false);
 }

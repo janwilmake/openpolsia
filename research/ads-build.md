@@ -65,22 +65,25 @@ Migration `0090_ads_landing_notice.sql`.
 - **Landing page** (`ads-landing.ts`):
   - When the founder clicks Confirm, the page's visible text is stored. A page that doesn't load (or isn't the company's own) blocks the approval, and the link stays unused.
   - While the campaign runs, the page is read hourly through the worker's own handler (`self-fetch.ts`: our hosts don't route back to us from a subrequest).
-  - It is paused (`landing`) when fewer than 70% of its words are the same on two readings in a row, when a redirect leaves the company's pages, or when the page is gone (404, 410).
-  - A timeout, 408, 429 or 5xx is read again an hour later. A page with almost no text (drawn in the browser) is watched only for redirects and removal.
+  - It is paused (`landing`) when, on two readings in a row an hour apart, fewer than 70% of its words are the same, a redirect leaves the company's pages, or the page is gone (404, 410). The company's pages: its addresses here and every verified domain of its.
+  - A timeout, 408, 429, 5xx, or a database error reading the company's domains is "not read now". A page with almost no text (drawn in the browser) is watched only for redirects and removal. Hidden text isn't counted; the page is asked for as a browser would.
+  - At most 25 pages are read per tick (the rest next tick).
   - Admin paths read no pages: only the cron, with the worker's handler, does.
   - Back as approved, the founder may resume it. Admin `landing-accept {id}` takes the new page as the approved one.
 - **Notices** (`ads-notice.ts`, `/report` on both brands, linked in the site footer):
-  - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt and the admins an email with the campaigns that land on those hosts.
+  - The form has DSA art. 16(2)'s fields: what, where, why, name and email (not needed for CSAM), good faith. The notifier gets a receipt (only the hosts, nothing else they typed; at most 2 a day to one address) and the admins an email with the campaigns it concerns.
+  - A notice concerns the campaigns landing on the same site, by any of its addresses (each brand's apps domain, previews, its own domains).
   - The receipt has a link to a Confirm button (a button, so mail scanners that open links don't confirm). Confirming proves a working mailbox: it lowers the risk that a competitor's report pauses ads, but doesn't remove it.
-  - CSAM reports have no notifier to confirm: the admins get an email every 6 hours until they decide. A founder can't resume a campaign while a confirmed report about its page waits.
+  - CSAM reports have no notifier to confirm: the admins get one email for all of them every 6 hours until they decide. A founder can't resume a campaign while a confirmed report about its page waits.
   - Undecided after 24 hours, a confirmed notice pauses those campaigns (`notice`; only support resumes; a reason that already holds them stays) and the business is told. An unconfirmed one only reminds the admins, once (anyone can file one).
-  - While a notice waits, no new campaign launches to that page.
-  - Admin `notice-decide {id, decision: pause|upheld|rejected, note}`: upheld stops them; rejected restores the reason they had before (unless another report still holds them). Both sides get the decision and why, with support as the reply-to address.
+  - While a notice waits, and for 180 days after one is upheld, no new campaign launches to that site.
+  - A campaign launching when the notice pauses or stops: the notice is tried again next tick.
+  - Admin `notice-decide {id, decision: pause|upheld|rejected, note}`: upheld stops them (a stop the network refuses is tried again each tick, and the admins are told); rejected restores the reason they had before (unless another report still holds them). Both sides get the decision and why, with support as the reply-to address; each business sees only the reported addresses on its own sites.
   - Hosted pages themselves: an admin decides by hand.
-  - Limits: 5 reports a day per IP, 200 a day in all, and a honeypot field.
+  - Limits: 5 reports a day per IP (an IPv6 address by its /64), 200 a day in all, and a honeypot field.
 - **Reports**:
-  - `ads report` gives the numbers per network: network cost, our fee (VAT apart), impressions, clicks, the account id. A month whose earlier row has no numbers (from before 8 Dec) names that campaign instead of counting it from zero. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
-  - Days 2–10 of each month: an email to each company that ran ads, with last month per network and the link to Google's third-party policy (once: `ad_report`).
+  - `ads report` gives the numbers per network: network cost, our fee (VAT apart), impressions, clicks, the account id. A month whose earlier row has no numbers (from before they were kept) names that campaign instead of counting it from zero. With `month` (YYYY-MM): the month's end less the month before's, from the month-end snapshots (`ad_campaign_period` now keeps the numbers too).
+  - Days 2–10 of each month: an email to each company that ran ads, with last month per network and the link to Google's third-party policy (once: `ad_report`). It waits while a campaign's month-end numbers aren't read yet (until day 10, then names it). A send that fails twice isn't repeated by itself (it may have gone out): the admins are told.
 - Snapchat: a total cap of at least $22, since Snap's lifetime cap is at least $20 at the network.
 
 ## Flow
