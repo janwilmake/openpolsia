@@ -722,6 +722,9 @@ await test("domain page section: upsell, form, steps with Connect with Cloudflar
   const base = { companyId: "c1", slug: "acme", eligible: true, inactive: false, cloudflare: true, suggest: "acme.com", view: null, result: null };
   assert.match(mailPanelHTML({ ...base, eligible: false }), /comes with the Company plan\. <a href="\/pricing"/);
   assert.match(mailPanelHTML({ ...base, eligible: false, inactive: true }), /works once this company is active/);
+  // The address it emails from without the domain: the company's brand's
+  assert.match(mailPanelHTML(base), /instead of acme@openpolsia\.app\./);
+  assert.match(mailPanelHTML({ ...base, address: "acme@firmkit.cloud" }), /instead of acme@firmkit\.cloud\./);
   const form = mailPanelHTML(base);
   assert.match(form, /value="acme\.com"/);
   assert.match(form, /instead of acme@openpolsia\.app/);
@@ -1265,7 +1268,7 @@ await test("resolveFrom: the default without from; any part on a verified own do
   const err = (from: string, r = rows) => (resolveFrom("acme", r, from) as any).error as string;
   assert.match(err("other@openpolsia.app"), /sends only from acme@openpolsia\.app/);
   assert.deepEqual(resolveFrom("acme", rows, "acme@firmkit.cloud"), { address: "acme@firmkit.cloud", replyTo: null, custom: true }, "every brand's address of the company");
-  assert.match(err("other@firmkit.cloud"), /sends only from acme@openpolsia\.app/);
+  assert.match(err("other@firmkit.cloud"), /On firmkit\.cloud the company sends only from acme@firmkit\.cloud/, "its address on that domain");
   // A Firmkit company: its default and Reply-To on firmkit.cloud; its openpolsia.app address still its own
   assert.deepEqual(resolveFrom("acme", [], undefined, BRANDS.firmkit), { address: "acme@firmkit.cloud", replyTo: null, custom: false });
   assert.deepEqual(resolveFrom("acme", rows, "sales@acme.io", BRANDS.firmkit), { address: "sales@acme.io", replyTo: "acme@firmkit.cloud", custom: true });

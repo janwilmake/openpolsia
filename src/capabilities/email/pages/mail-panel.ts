@@ -12,6 +12,9 @@ import { DOMAIN_PANEL_CSS } from "../../domains/pages/domain-panel";
 export interface MailPanelInput {
   companyId: string;
   slug: string;
+  /** The company's address on its brand's mail domain (<slug>@openpolsia.app,
+   *  <slug>@firmkit.cloud); <slug>@openpolsia.app when not given */
+  address?: string;
   /** Company plan and an active company */
   eligible: boolean;
   inactive: boolean;
@@ -73,17 +76,19 @@ function steps(v: MailDomainView): string {
     + `<li>Add ${v.records.filter((r) => !r.ok).length > 1 ? "these records" : "this record"}. Type the ${e(v.labels.name)} exactly as shown, not the full domain. Keep the records you have.${table}</li></ol>`;
 }
 
-function receivingLine(v: MailDomainView, slug: string): string {
+function receivingLine(v: MailDomainView, address: string): string {
   if (!v.receivingPlanned) {
-    return `<div class="dp-line dp-muted">${e(v.domain)} already has email, so your inbox stays as it is. Replies to the AI still reach it (through ${e(slug)}@openpolsia.app).</div>`;
+    return `<div class="dp-line dp-muted">${e(v.domain)} already has email, so your inbox stays as it is. Replies to the AI still reach it (through ${e(address)}).</div>`;
   }
   if (v.receiving) return `<div class="dp-line"><span class="dp-ok">Replies come straight to the AI ✓</span></div>`;
   return v.status === "verified"
-    ? `<div class="dp-line dp-muted">Receiving is still being checked. Until then, replies reach the AI through ${e(slug)}@openpolsia.app.</div>`
+    ? `<div class="dp-line dp-muted">Receiving is still being checked. Until then, replies reach the AI through ${e(address)}.</div>`
     : "";
 }
 
 /** The section's content, in its container (the script finds it there). */
+const brandAddress = (i: MailPanelInput) => i.address || `${i.slug}@openpolsia.app`;
+
 export function mailPanelHTML(i: MailPanelInput): string {
   return `<div class="mail-panel" data-company="${e(i.companyId)}" data-slug="${e(i.slug)}"${i.view ? ` data-domain="${e(i.view.domain)}"` : ""}>${panelBody(i)}</div>`;
 }
@@ -109,20 +114,20 @@ function panelBody(i: MailPanelInput): string {
       + `<span style="align-self:center">@</span>`
       + `<input class="dp-input" data-mp-domain type="text" inputmode="url" placeholder="mybusiness.com" value="${e(i.suggest || "")}" maxlength="253" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your domain">`
       + `<button type="button" class="dp-btn" data-mp="create">Set up</button></div>`
-      + `<div class="dp-muted" style="margin-top:4px">The AI then emails from this address instead of ${e(i.slug)}@openpolsia.app.</div>${err}`;
+      + `<div class="dp-muted" style="margin-top:4px">The AI then emails from this address instead of ${e(brandAddress(i))}.</div>${err}`;
   }
 
   if (v.status === "failed") {
     return html
       + `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-action">Needs action</span></div>`
-      + `<div class="dp-line">We couldn't find the records within 72 hours, so we stopped. The AI emails from ${e(i.slug)}@openpolsia.app.</div>`
+      + `<div class="dp-line">We couldn't find the records within 72 hours, so we stopped. The AI emails from ${e(brandAddress(i))}.</div>`
       + `<div class="dp-foot"><button type="button" class="dp-link" data-mp="retry" data-mp-domain-value="${e(v.domain)}" data-mp-local-value="${e(v.localPart)}">Try again</button>${remove}</div>${err}`;
   }
 
   if (v.status === "verified") {
     html += `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-live">Live</span></div>`
       + `<div class="dp-line">${v.isDefault ? "The AI sends its email from this address." : `The AI can send from any address at ${e(v.domain)}.`}</div>`
-      + receivingLine(v, i.slug);
+      + receivingLine(v, brandAddress(i));
     if (v.receivingPlanned && !v.receiving) html += steps(v);
     return html
       + `<div class="dp-form" style="margin-top:10px"><input class="dp-input" data-mp-local type="text" value="${e(v.localPart)}" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="The part before the @" style="flex:0 1 120px">`
@@ -139,7 +144,7 @@ function panelBody(i: MailPanelInput): string {
       + `<span class="dp-muted">Records you already have stay as they are.</span></div></div>`
       + (steps(v) ? `<div class="dp-muted">Or add them by hand:</div>` : "");
   }
-  html += steps(v) + receivingLine(v, i.slug);
+  html += steps(v) + receivingLine(v, brandAddress(i));
   if (v.giveUpAt) html += `<div class="dp-line dp-muted">Not verified by ${e(when(v.giveUpAt))}? Then we stop, and you can try again.</div>`;
   return html + `<div class="dp-foot">${remove}</div>${err}`;
 }

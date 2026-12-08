@@ -20,10 +20,12 @@
 // is on a verified own domain (replyFromFor).
 //
 // A brand's sending domain that Resend refuses as not verified (a Firmkit
-// domain whose records are gone): the email goes out once more from
-// OpenPolsia's address (<slug>@openpolsia.app, noreply@openpolsia.com), and
-// the log says so. Both brands' company addresses receive, so replies still
-// reach the AI.
+// domain whose records are gone): sendMail, reply cards (sendCompanyEmail)
+// and platform mail (sendPlatformEmail) go out once more from OpenPolsia's
+// address (<slug>@openpolsia.app, noreply@openpolsia.com), and the log says
+// so. Both brands' company addresses receive, so replies still reach the AI.
+// App email, newsletters, forwards and notices don't fall back: they fail
+// like any other refusal.
 //
 // The daily limit is reserved in the company's SQLite before the send (one
 // synchronous UPDATE ... WHERE n < limit), so two sends running at the same
@@ -151,7 +153,10 @@ export function resolveFrom(
   if (at < 1 || a.length > 254) return { error: "`from` is one email address, like hello@example.com." };
   const domain = a.slice(at + 1).replace(/\.$/, "");
   if (companyAddresses(slug).includes(a)) return { address: a, replyTo: null, custom: true };
-  if (isSharedMailDomain(domain)) return { error: `On ${domain} the company sends only from ${platform}: other addresses need the company's own domain (setupMailDomain).` };
+  if (isSharedMailDomain(domain)) {
+    const own = companyAddresses(slug).find((x) => x.endsWith("@" + domain));
+    return { error: `On ${domain} the company sends only from ${own || platform}: other addresses need the company's own domain (setupMailDomain).` };
+  }
   const row = verified.find((r) => r.domain === domain);
   if (!row) {
     const own = verified.map((r) => r.domain);
@@ -468,7 +473,8 @@ export async function sendCompanyEmail(
       })
     });
   let resendRes: Response;
-  let err = "";
+  // The refused answer's body, once read (a body can be read only once)
+  let err: string | null = null;
   try {
     resendRes = await send(fromAddr, identity.replyTo, opts.idempotencyKey);
     // A brand address whose mail domain isn't (any more) verified at
@@ -480,7 +486,7 @@ export async function sendCompanyEmail(
       if (isUnverifiedDomainRefusal(resendRes.status, err)) {
         console.log(`company email: ${fromAddr.slice(fromAddr.lastIndexOf("@") + 1)} not verified at Resend, sent from ${brandMail(DEFAULT_BRAND).companyMailDomain}`);
         fromAddr = fallback;
-        err = "";
+        err = null;
         resendRes = await send(fromAddr, null, fallbackKey(opts.idempotencyKey));
       }
     }
@@ -491,7 +497,7 @@ export async function sendCompanyEmail(
 
   if (!resendRes.ok) {
     giveBack();
-    err = err || (await resendRes.text());
+    if (err === null) err = await resendRes.text().catch(() => "");
     return { error: "Failed to send email", details: err.slice(0, 500) };
   }
 

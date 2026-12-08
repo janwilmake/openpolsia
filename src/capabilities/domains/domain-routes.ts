@@ -68,7 +68,8 @@ import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "../email/mail-domain";
 import { mailPanelHTML } from "../email/pages/mail-panel";
-import { DEFAULT_BRAND, brandOfHost, siteBrandOf } from "../../platform/brand";
+import { DEFAULT_BRAND, brandOfHost, companyBrand, siteBrandOf } from "../../platform/brand";
+import { companyAddress } from "../../platform/hosts";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -322,6 +323,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     mail = mailPanelHTML({
       companyId: company.id,
       slug: company.slug,
+      address: companyAddress(company.slug, await companyBrand(env.DB, company.id)),
       eligible: plan.subscribed && !inactive,
       inactive,
       cloudflare: cloudflareConnectAvailable(env),
