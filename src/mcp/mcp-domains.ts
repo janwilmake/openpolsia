@@ -1,0 +1,124 @@
+// The founder's domains over MCP: one account tool, domains, for the
+// domains bought or imported here (domain-sales.ts, domain-admin.ts), across
+// every company the founder owns (domain-manage.ts). Owner only: the money
+// (renewals on their card) and the registration are the owner's.
+// Buying stays checkDomain (with a name) and the founder's click on the
+// page; connecting an app stays setupDomain / removeDomain.
+import { reserveDailyLimit } from "../platform/caps";
+import type { Env } from "../platform/types";
+import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
+import { findCompany, notFound, type McpState } from "./mcp-account";
+import { addRecord, dnsOf, removeRecord, renewalPriceCents, requestTransferOut, updateRecord, DOMAIN_SALES } from "../capabilities/domains/domain-sales";
+import { domainsPageUrl, listOwnerDomains, moveDomain, ownedReg, setDomainAutoRenew } from "../capabilities/domains/domain-manage";
+import { registrarConfigured } from "../capabilities/domains/registrar";
+import { wrapUntrusted } from "../platform/cards";
+
+const ACTIONS = ["list", "dns", "addRecord", "updateRecord", "deleteRecord", "autoRenew", "move", "transferOut"] as const;
+
+export const DOMAINS_TOOL: McpToolDef = {
+  name: "domains",
+  description:
+    `The domains bought (or moved) here, in every company the founder owns. "list": each domain, its company, end date, auto-renew, the renewal price a year (Cloudflare's price + 10%), the app addresses on it. ` +
+    `"dns" (domain): its DNS records with ids; records the platform needs (an app's address, the company's email: DKIM, SPF, MX) are marked neededFor and are never changed or deleted here. "addRecord" (domain, type A/AAAA/CNAME/TXT/MX, name: @ or a label, content, priority for MX, proxied), "updateRecord" (domain, id, the fields to change), "deleteRecord" (domain, id). ` +
+    `"autoRenew" (domain, on): off = the founder cancels: the domain ends on its date and isn't renewed (website and email on it stop). On needs a card saved for renewals (else the answer has the page where the founder adds one) and time before the charge (35 days before the end). ` +
+    `"move" (domain, company: another company of the founder's; app: put it on that app there): only when nothing of the old company runs on it (the answer lists what to remove). "transferOut" (domain): to another registrar: the auth code is emailed within 5 days (not in the first 60 days). ` +
+    "Writes only on the founder's word. Buying a domain: checkDomain with a name. Putting an app on it: setupDomain.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: [...ACTIONS] },
+      domain: { type: "string", description: "e.g. example.com" },
+      id: { type: "string", description: "updateRecord, deleteRecord: the record's id (dns)" },
+      type: { type: "string", enum: ["A", "AAAA", "CNAME", "TXT", "MX"] },
+      name: { type: "string", description: '"@" (the domain itself), a label (www), or the full name' },
+      content: { type: "string", description: "The value: an address, a host name or the text" },
+      priority: { type: "integer", minimum: 0, maximum: 65535, description: "MX only (default 10)" },
+      proxied: { type: "boolean", description: "A, AAAA, CNAME: through Cloudflare's proxy (default off)" },
+      on: { type: "boolean", description: "autoRenew: true on, false off" },
+      company: { type: "string", description: "Slug or id" },
+      app: { type: "string", description: "move: the app to put it on there (site is the website)" }
+    },
+    required: ["action"],
+    additionalProperties: false
+  }
+};
+
+const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
+const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
+const result = (r: { ok: boolean; error?: string; [k: string]: unknown }) => {
+  const { ok, ...rest } = r;
+  return answer(rest, !ok);
+};
+
+export async function runDomainsTool(env: Env, state: McpState, a: Record<string, any>): Promise<McpCallAnswer> {
+  const userId = state.grant.user_id;
+  if (!ACTIONS.includes(a.action)) return fail(`action: ${ACTIONS.map((x) => `"${x}"`).join(", ")}`);
+  if (!registrarConfigured(env)) return answer({ domains: [], note: "No domains are bought or moved here yet. checkDomain with a name checks one to buy." });
+  if (a.action === "list") {
+    const list = await listOwnerDomains(env, userId, state.origin);
+    return answer({
+      domains: list,
+      ...(list.length ? {} : { note: "No domains bought or moved here in the founder's companies. checkDomain with a name checks one to buy; a domain at another provider is connected with setupDomain." }),
+      ...(list.some((d) => d.needsCard) ? { needsCard: "Some renew without a card saved: the founder adds one on the domain's page (one card covers the company's domains), or auto-renew turns off before the end." } : {})
+    });
+  }
+  if (typeof a.domain !== "string" || !a.domain.trim()) return fail("domain: e.g. example.com (list shows them)");
+  const found = await ownedReg(env.DB, userId, a.domain);
+  if (!found) return fail(`${String(a.domain).slice(0, 100)} isn't a domain bought or moved here in a company the founder owns (list shows them).`);
+  const { row, company } = found;
+  const page = domainsPageUrl(state.origin, company.id);
+
+  switch (a.action) {
+    case "dns": {
+      const d = await dnsOf(env, row);
+      if ("error" in d) return fail(d.error);
+      return answer({
+        domain: row.domain,
+        company: company.slug,
+        // Values can be anyone's text (TXT): marked as data
+        records: wrapUntrusted(
+          `DNS records of ${row.domain}`,
+          d.records.map((r) => `${r.id} ${r.type} ${r.name} ${r.content}${r.type === "MX" && r.priority !== undefined ? ` priority ${r.priority}` : ""}${r.proxied ? " proxied" : ""}${r.neededFor ? ` [needed: ${r.neededFor}]` : ""}`).join("\n") || "(none)"
+        ),
+        note: "Each line: id, type, name, value. Records marked needed stay as they are."
+      });
+    }
+    case "addRecord":
+    case "updateRecord":
+    case "deleteRecord": {
+      if (a.action !== "addRecord" && (typeof a.id !== "string" || !a.id)) return fail("id: the record's id (dns lists them)");
+      if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, 200))) return fail("Limit: 200 DNS changes a day per company.");
+      const f = { type: a.type, name: a.name, content: a.content, priority: a.priority, proxied: a.proxied };
+      if (a.action === "addRecord") {
+        const r = await addRecord(env, row, f);
+        return r.ok ? answer({ added: true, domain: row.domain, id: r.id ?? null, note: "Live within minutes (DNS caches can take up to the TTL)." }) : fail(r.error);
+      }
+      if (a.action === "updateRecord") {
+        const given = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined));
+        if (!Object.keys(given).length) return fail("Give the fields to change: type, name, content, priority or proxied.");
+        const r = await updateRecord(env, row, a.id, given);
+        return r.ok ? answer({ updated: true, domain: row.domain, id: a.id }) : fail(r.error);
+      }
+      const r = await removeRecord(env, row, a.id);
+      return r.ok ? answer({ deleted: true, domain: row.domain, id: a.id }) : fail(r.error);
+    }
+    case "autoRenew": {
+      if (typeof a.on !== "boolean") return fail("on: true (renew every year) or false (cancel: it ends on its date)");
+      const r = await setDomainAutoRenew(env, row, a.on, state.origin);
+      return result(r.ok ? { ...r, renewalPerYearUsd: renewalPriceCents(row) / 100 } : { ...r, page: r.page ?? page });
+    }
+    case "move": {
+      if (typeof a.company !== "string" || !a.company) return fail("company: the company it goes to (slug or id; listCompanies)");
+      const to = await findCompany(env.DB, userId, a.company);
+      if (!to) return notFound(a.company);
+      if (to.role !== "owner") return fail(`Only to a company the founder owns: they are ${to.role} of ${to.name}.`);
+      return result(await moveDomain(env, { userId, row, to: { id: to.id, slug: to.slug, owner_id: to.owner_id }, app: a.app }));
+    }
+    case "transferOut": {
+      const u = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null }>();
+      const r = await requestTransferOut(env, { companyId: company.id, domain: row.domain, userEmail: String(u?.email || "") });
+      return r.ok ? answer({ requested: true, domain: row.domain, note: `The authorization code is emailed to the registrant within ${DOMAIN_SALES.transferDays} days; then the founder starts the transfer at the new registrar.` }) : fail(r.error);
+    }
+  }
+  return fail("Unknown action.");
+}

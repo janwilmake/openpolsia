@@ -13,6 +13,11 @@
 #
 #   scripts/opadmin.sh logs <company> <app> [production|preview] [--limit <n>] [--json]
 #       an app's last log lines (console, exceptions, requests)
+#   scripts/opadmin.sh domains-unclaimed                 registrations without a row here
+#   CF_SOURCE_TOKEN=... scripts/opadmin.sh copy-dns <domain> [--apply]
+#       a zone's records from another account into the registrar account (dry run first)
+#   scripts/opadmin.sh import-domain <domain> <company> [app]
+#       attach a moved-in registration to a company (research/domain-move-runbook.md)
 #
 # <company> is a company id or slug. The token lasts 30 days (or until its email
 # leaves ADMIN_EMAILS, or logout) and is kept in
@@ -94,8 +99,20 @@ case "${1:-}" in
     if [ $raw = 1 ]; then echo "$out"; else
       echo "$out" | jq -r 'if .error then "Error: \(.error)" elif (.lines | length) == 0 then "No log lines" else .lines[] | [.at, .level, (.status // "" | tostring), .text] | map(tostring) | map(select(. != "")) | join("  ") end' 2>/dev/null || echo "$out"
     fi ;;
+  domains-unclaimed)
+    api GET /admin/api/domains/unclaimed ;;
+  copy-dns)
+    # The source account's token comes from CF_SOURCE_TOKEN (never an
+    # argument: it would stay in the shell history); sent in the body only
+    [ -n "${2:-}" ] || { echo "Usage: CF_SOURCE_TOKEN=... $0 copy-dns <domain> [--apply]" >&2; exit 1; }
+    [ -n "${CF_SOURCE_TOKEN:-}" ] || { echo "Set CF_SOURCE_TOKEN (the source account's token: Zone Read, DNS Read)" >&2; exit 1; }
+    apply=false; [ "${3:-}" = "--apply" ] && apply=true
+    api POST /admin/api/domains/copy-dns "$(jq -cn --arg d "$2" --arg t "$CF_SOURCE_TOKEN" --argjson a "$apply" '{domain: $d, sourceToken: $t, apply: $a}')" ;;
+  import-domain)
+    [ $# -ge 3 ] || { echo "Usage: $0 import-domain <domain> <company> [app]" >&2; exit 1; }
+    api POST /admin/api/domains/import "$(jq -cn --arg d "$2" --arg c "$3" --arg a "${4:-}" '{domain: $d, company: $c} + (if $a == "" then {} else {app: $a} end)')" ;;
   logout)
     rm -f "$TOKEN_FILE"; echo "Logged out" ;;
   *)
-    sed -n 2,18p "$0"; exit 1 ;;
+    sed -n 2,25p "$0"; exit 1 ;;
 esac

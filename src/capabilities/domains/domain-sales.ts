@@ -60,12 +60,14 @@ import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
+import { storedRecords, type MailRecord } from "../email/mail-domain";
 import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { inboundMailboxRefusal, sameMailbox } from "../../platform/client-email";
 import {
   addDns,
   checkDomains,
   deleteDns,
+  updateDns,
   getRegistration,
   listDns,
   listRegistrations,
@@ -85,8 +87,13 @@ import {
 } from "./registrar";
 
 export const DOMAIN_SALES = {
-  /** Our margin on Cloudflare's price, per year (USD cents) */
-  marginCents: 300,
+  /** Our margin on Cloudflare's price, in basis points (1000 = 10%, as on
+   *  every resold service), rounded up to the cent: one price per ending
+   *  per year, for everyone */
+  marginBps: 1000,
+  /** The margin of domains bought before 2026-12-08 (margin_bps NULL):
+   *  Cloudflare's + $3 a year, as agreed then */
+  legacyMarginCents: 300,
   maxYears: 10,
   /** We charge the founder this many days before expiry (Cloudflare: about 30) */
   renewDays: 35,
@@ -126,7 +133,7 @@ export const DRA_URL = "https://www.cloudflare.com/domain-registration-agreement
 export const REGISTRANT_RIGHTS_URL = "https://www.icann.org/resources/pages/benefits-2013-09-16-en";
 /** What the founder agreed to, stored with the purchase: the DRA's address
  *  and our purchase page's terms (bump when that text changes) */
-export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-06`;
+export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-08`;
 const DAY = 86_400_000;
 
 // ---------- Names ----------
@@ -175,12 +182,25 @@ export function toCents(s: unknown): number | null {
 
 export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
+/** Cloudflare's price + our margin (marginBps of it, rounded up to the cent). */
+export const withMargin = (costCents: number, bps: number = DOMAIN_SALES.marginBps) => costCents + Math.ceil((costCents * bps) / 10_000);
+
 /** Cloudflare's price for `years` (conservative: the higher of the
- *  first-year and the renewal price, every year) and ours. */
+ *  first-year and the renewal price, every year) and ours: one price a
+ *  year (Cloudflare's + 10%) times the years. */
 export function priceFor(regCents: number, renewCents: number, years: number) {
-  const costCents = Math.max(regCents, renewCents) * years;
-  return { costCents, priceCents: costCents + DOMAIN_SALES.marginCents * years, renewalPriceCents: renewCents + DOMAIN_SALES.marginCents };
+  const perYear = Math.max(regCents, renewCents);
+  return { costCents: perYear * years, priceCents: withMargin(perYear) * years, renewalPriceCents: withMargin(renewCents) };
 }
+
+/** What a domain's yearly renewal costs the founder: Cloudflare's renewal
+ *  price + the margin it was bought (or imported) with. */
+export function renewalPriceCents(r: Pick<RegRow, "renewal_cost_cents" | "margin_bps">): number {
+  return r.margin_bps === null || r.margin_bps === undefined ? r.renewal_cost_cents + DOMAIN_SALES.legacyMarginCents : withMargin(r.renewal_cost_cents, r.margin_bps);
+}
+
+/** The margin in words, for the AI and the pages. */
+export const MARGIN_TEXT = `Cloudflare's price + ${DOMAIN_SALES.marginBps / 100}% (rounded up to the cent)`;
 
 const REASONS: Record<string, string> = {
   domain_unavailable: "taken",
@@ -280,6 +300,12 @@ export interface RegRow {
   /** A members transfer handed it over: the owner before (user id), and when */
   handed_over_from?: string | null;
   handed_over_at?: string | null;
+  /** Moved into the registrar account and attached by the admin (migration 0093) */
+  imported_at?: string | null;
+  /** The owner turned auto-renew off (domains tool or page): kept off, never charged, until they turn it on */
+  auto_renew_off_at?: string | null;
+  /** Our margin in basis points; null: bought before 2026-12-08 (+$3 a year) */
+  margin_bps?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -391,7 +417,8 @@ export function regView(r: RegRow, now = Date.now()) {
     state: r.state,
     sandbox: r.sandbox === 1 || undefined,
     years: r.years,
-    paidUsd: r.price_cents / 100,
+    ...(r.imported_at ? { imported: day(r.imported_at) } : { paidUsd: r.price_cents / 100 }),
+    renewalPerYearUsd: renewalPriceCents(r) / 100,
     // The client as registrant (bought for them): who the domain belongs to
     ...(r.registrant_email ? { registrant: `${r.registrant_email} (the business's owner)` } : {}),
     ...(r.handed_over_at ? { handedOver: day(r.handed_over_at) } : {}),
@@ -408,10 +435,12 @@ export function regView(r: RegRow, now = Date.now()) {
             ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
             : r.auto_renew === 1
               ? noCard
-                ? `no card saved: add one on the domains page before ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}, when ${usd(r.renewal_cost_cents + DOMAIN_SALES.marginCents)} is charged; without one auto-renew turns off then`
-                : `${usd(r.renewal_cost_cents + DOMAIN_SALES.marginCents)} charged on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
+                ? `no card saved: add one on the domains page before ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}, when ${usd(renewalPriceCents(r))} is charged; without one auto-renew turns off then`
+                : `${usd(renewalPriceCents(r))} charged on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
               : "off",
     ...(noCard && r.auto_renew === 1 && !renewalPaid && !renewalFailed ? { needsCard: true } : {}),
+    // Auto-renew off and no card: one first, then auto-renew can go on
+    ...(r.state === "registered" && !r.sandbox && (!r.payment_method_id || r.card_gone_at) && r.auto_renew !== 1 && !renewalPaid && !r.transfer_state && !!r.expires_at && Date.parse(r.expires_at) > now ? { cardFirst: true } : {}),
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
     transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
     connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
@@ -486,7 +515,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
       "The page asks whose name it is in: the founder's, or the client's (the business's owner, when the founder builds it for someone: an agency, a friend). In the client's name, the registrar emails the client to confirm their address, and the domain comes along when the company is handed over to them (members invite with role owner); in the founder's name it stays theirs (a handover waits until support changes the registrant).",
     note:
       `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, choose whose name it is in, accept Cloudflare's registration agreement and pay. Nothing is bought until they pay. ` +
-      `Price: Cloudflare's + $${DOMAIN_SALES.marginCents / 100} a year; not refundable once registered. Renews yearly: their card is charged ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
+      `Price: ${MARGIN_TEXT}, one price a year; not refundable once registered. Renews yearly: their card is charged ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
 
@@ -800,8 +829,8 @@ export async function startPurchase(
   const now = nowIso();
   try {
     await env.DB.prepare(
-      `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, agreed_version, agreed_ip, created_at, updated_at${registrantEmail ? ", registrant_email" : ""})
-       VALUES (?, ?, ?, ?, ?, ?, 'checkout', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${registrantEmail ? ", ?" : ""})`
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, agreed_version, agreed_ip, created_at, updated_at, margin_bps${registrantEmail ? ", registrant_email" : ""})
+       VALUES (?, ?, ?, ?, ?, ?, 'checkout', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${registrantEmail ? ", ?" : ""})`
     )
       .bind(
         id,
@@ -820,6 +849,7 @@ export async function startPurchase(
         (o.ip || "").slice(0, 64) || null,
         now,
         now,
+        DOMAIN_SALES.marginBps,
         ...(registrantEmail ? [registrantEmail] : [])
       )
       .run();
@@ -1484,7 +1514,7 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
   const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
   if (!due && row.renewal_failed_for !== row.expires_at) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
   if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
-  const cents = row.renewal_cost_cents + DOMAIN_SALES.marginCents;
+  const cents = renewalPriceCents(row);
   const metadata = { op_kind: RENEWAL_KIND, registration_id: row.id, for_expiry: row.expires_at, domain: row.domain, company_id: row.company_id, user_id: o.userId };
   const page = pageUrl(env, row, o.origin);
   try {
@@ -1576,7 +1606,7 @@ export async function emailDomainHandover(env: Env, regs: RegRow[], companyName:
   const lines = regs.map((r) => {
     const charge = r.expires_at ? day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays)) : null;
     const paid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
-    return `- ${r.domain}: ends ${day(r.expires_at) || "?"}; ${paid ? "this year's renewal is paid already" : `${usd(r.renewal_cost_cents + DOMAIN_SALES.marginCents)} charged on ${charge || "?"}`}`;
+    return `- ${r.domain}: ends ${day(r.expires_at) || "?"}; ${paid ? "this year's renewal is paid already" : `${usd(renewalPriceCents(r))} charged on ${charge || "?"}`}`;
   });
   const first = regs
     .filter((r) => r.expires_at && r.renewal_paid_for !== r.expires_at)
@@ -1723,7 +1753,7 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
     .run();
   if (paid.auto_renew !== 1) {
     const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
-    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1 WHERE id = ?`).bind(paid.id).run();
+    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1, auto_renew_off_at = NULL WHERE id = ?`).bind(paid.id).run();
     await alertOwner(
       env,
       `domain_renew_manual:${paid.id}:${forExpiry}`,
@@ -1747,7 +1777,7 @@ export async function renewalFailed(env: Env, row: RegRow, reason: string, opts:
   if (!claimed) return;
   const off = await setAutoRenew(env, row.sandbox === 1, row.domain, false);
   if (off.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE id = ?`).bind(row.id).run();
-  const cents = row.renewal_cost_cents + DOMAIN_SALES.marginCents;
+  const cents = renewalPriceCents(row);
   if (!opts.companyGone) await addPayment(env.DB, { reg: row, kind: "renewal", state: "failed", cents, cost: row.renewal_cost_cents, forExpiry: row.expires_at, note: reason });
   await alertOwner(
     env,
@@ -1793,7 +1823,7 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
   const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT r.*, c.id AS company_alive FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.auto_renew_off_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
   )
     .bind(until)
     .all<RegRow & { company_alive: string | null }>();
@@ -1813,11 +1843,12 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
       failed++;
       continue;
     }
-    const cents = row.renewal_cost_cents + DOMAIN_SALES.marginCents;
+    const cents = renewalPriceCents(row);
     if (!row.payment_method_id || !row.stripe_customer_id || !env.STRIPE_SECRET_KEY) {
       // Handed over (the old owner's card cleared): the new owner may still
       // add theirs until AUTO_RENEW_OFF_DAYS; never anyone else's card
-      if (row.handed_over_at && env.STRIPE_SECRET_KEY && left > DOMAIN_SALES.autoRenewOffDays) continue;
+      // Imported (moved in, never bought here): the same grace
+      if ((row.handed_over_at || row.imported_at) && env.STRIPE_SECRET_KEY && left > DOMAIN_SALES.autoRenewOffDays) continue;
       await renewalFailed(env, row, NO_CARD);
       failed++;
       continue;
@@ -1919,8 +1950,11 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
       await env.DB.prepare(
         `UPDATE domain_registration SET expires_at = COALESCE(?1, expires_at), auto_renew = COALESCE(?2, auto_renew), cf_status = ?3, state = ?4, missing_since = NULL, checked_at = ?5, updated_at = ?5 WHERE id = ?6`
       )
-        .bind(isoOf(r.expires_at), typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id)
+        .bind(isoOf(r.expires_at), row.auto_renew_off_at ? 0 : typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id)
         .run();
+      // The founder turned auto-renew off, Cloudflare still says on (the
+      // change didn't stick): again, until it does; never charged meanwhile
+      if (row.auto_renew_off_at && r.auto_renew !== false && state === "registered") await setAutoRenew(env, row.sandbox === 1, row.domain, false);
       n++;
     } else if (g.status === 404) {
       if (!(await confirmedGone(env, row, now))) {
@@ -1963,10 +1997,11 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
  * nobody, or refunded while it went through), and a registered row
  * Cloudflare doesn't list (only from a complete list): one owner alert.
  */
-export async function reconcileRegistrations(env: Env): Promise<{ orphans: string[]; missing: string[]; complete: boolean } | null> {
-  const box = sandboxOn(env) || !!(await env.DB.prepare(`SELECT 1 AS x FROM domain_registration WHERE sandbox = 1 LIMIT 1`).first().catch(() => null));
+export async function reconcileRegistrations(env: Env, now = Date.now()): Promise<{ orphans: string[]; missing: string[]; complete: boolean; unclaimed: number } | null> {
+  const box = await sandboxInUse(env);
   const orphans: string[] = [];
   const missing: string[] = [];
+  let unclaimed = 0;
   let complete = true;
   let answered = false;
   for (const mode of box ? [0, 1] : [0]) {
@@ -1974,12 +2009,22 @@ export async function reconcileRegistrations(env: Env): Promise<{ orphans: strin
     if (!list) continue;
     answered = true;
     const theirs = new Set(list.items.map((r) => r.domain_name.toLowerCase()));
-    const { results } = await env.DB.prepare(`SELECT domain, state FROM domain_registration WHERE sandbox = ? AND state IN ('paid', 'registering', 'registered')`)
-      .bind(mode)
-      .all<{ domain: string; state: string }>();
-    const ours = new Map((results || []).map((r) => [r.domain, r.state]));
+    const ours = await liveRowsByDomain(env, mode);
     const tag = mode ? " (sandbox)" : "";
-    orphans.push(...[...theirs].filter((d) => !ours.has(d)).map((d) => d + tag));
+    // Without a row here: an orphan to look at only when it looks like a
+    // purchase of ours gone wrong (registered in the last week), or when
+    // Cloudflare will renew it on our card soon (auto-renew on, ending
+    // within RENEW_DAYS). Older ones (moved in from another account) are
+    // unclaimed: the admin imports them (GET /admin/api/domains/unclaimed)
+    for (const r of list.items) {
+      const d = r.domain_name.toLowerCase();
+      if (ours.has(d)) continue;
+      const fresh = !!r.created_at && now - Date.parse(r.created_at) < 7 * DAY;
+      // A field Cloudflare left out counts against us: alerted, not just counted
+      const renewsSoon = r.auto_renew !== false && (!r.expires_at || !(Date.parse(r.expires_at) - now >= DOMAIN_SALES.renewDays * DAY));
+      if (fresh || renewsSoon) orphans.push(d + tag + (renewsSoon && !fresh ? ` (auto-renew on, ends ${day(isoOf(r.expires_at))})` : ""));
+      else unclaimed++;
+    }
     // "Not listed" only from a list whose count matches Cloudflare's total
     if (list.complete) missing.push(...[...ours].filter(([d, st]) => st === "registered" && !theirs.has(d)).map(([d]) => d + tag));
     else complete = false;
@@ -1991,14 +2036,47 @@ export async function reconcileRegistrations(env: Env): Promise<{ orphans: strin
     await alertOwner(
       env,
       "domain_reconcile",
-      `Domains: ${orphans.length} in Cloudflare without a purchase, ${missing.length} purchases not in Cloudflare`,
-      `${orphans.length ? `<p>In Domain Registration, no live purchase here (registered on our card for nobody?): ${orphans.map(escapeHtml).join(", ")}</p>` : ""}${
+      `Domains: ${orphans.length} in Cloudflare without a row here, ${missing.length} purchases not in Cloudflare`,
+      `${orphans.length ? `<p>In Domain Registration with no row here, registered this week or renewing on our card soon: ${orphans.map(escapeHtml).join(", ")}. Import it (POST /admin/api/domains/import) or turn auto-renew off.</p>` : ""}${
         missing.length ? `<p>Registered here, not listed by Cloudflare: ${missing.map(escapeHtml).join(", ")}</p>` : ""
-      }${complete ? "" : "<p>Cloudflare's list didn't give a matching total, so purchases missing from it aren't checked.</p>"}<p>Domains you registered yourself in this account show up here too.</p>`,
+      }${complete ? "" : "<p>Cloudflare's list didn't give a matching total, so purchases missing from it aren't checked.</p>"}${unclaimed ? `<p>${unclaimed} more unclaimed (moved in): GET /admin/api/domains/unclaimed.</p>` : ""}`,
       20 * 3600_000
     );
   }
-  return { orphans, missing, complete };
+  return { orphans, missing, complete, unclaimed };
+}
+
+/** The sandbox registrar is in use: the worker is in sandbox mode, or has sandbox rows. */
+export async function sandboxInUse(env: Env): Promise<boolean> {
+  return sandboxOn(env) || !!(await env.DB.prepare(`SELECT 1 AS x FROM domain_registration WHERE sandbox = 1 LIMIT 1`).first().catch(() => null));
+}
+
+/** Our live rows of one registrar (domain -> state). */
+async function liveRowsByDomain(env: Env, sandbox: number): Promise<Map<string, string>> {
+  const { results } = await env.DB.prepare(`SELECT domain, state FROM domain_registration WHERE sandbox = ? AND state IN ('paid', 'registering', 'registered')`)
+    .bind(sandbox)
+    .all<{ domain: string; state: string }>();
+  return new Map((results || []).map((r) => [r.domain, r.state]));
+}
+
+/** Registrations in the registrar account with no live row here (moved in
+ *  from another Cloudflare account, or a purchase gone wrong), per
+ *  registrar: what the admin can import. null when Cloudflare didn't answer. */
+export async function unclaimedRegistrations(env: Env): Promise<{ sandbox: boolean; domain: string; status: string | null; createdAt: string | null; expiresAt: string | null; autoRenew: boolean | null }[] | null> {
+  const out: { sandbox: boolean; domain: string; status: string | null; createdAt: string | null; expiresAt: string | null; autoRenew: boolean | null }[] = [];
+  let answered = false;
+  for (const mode of (await sandboxInUse(env)) ? [0, 1] : [0]) {
+    const list = await listRegistrations(env, mode === 1);
+    if (!list) continue;
+    answered = true;
+    const ours = await liveRowsByDomain(env, mode);
+    for (const r of list.items) {
+      const d = r.domain_name.toLowerCase();
+      if (!ours.has(d)) out.push({ sandbox: mode === 1, domain: d, status: r.status || null, createdAt: day(isoOf(r.created_at)), expiresAt: day(isoOf(r.expires_at)), autoRenew: typeof r.auto_renew === "boolean" ? r.auto_renew : null });
+    }
+  }
+  if (!answered) return null;
+  return out.sort((a, b) => String(a.expiresAt).localeCompare(String(b.expiresAt)));
 }
 
 /** Every 15 minutes (rows of both registrars, each call to the row's own):
@@ -2074,44 +2152,135 @@ export async function requestTransferOut(env: Env, o: { companyId: string; domai
 // ---------- DNS records (the domain page) ----------
 
 const DNS_TYPES = new Set(["A", "AAAA", "CNAME", "TXT", "MX"]);
+const PROXIABLE = new Set(["A", "AAAA", "CNAME"]);
 
-/** The records of a bought domain's zone (ours marked). */
-export async function dnsOf(env: Env, row: RegRow): Promise<{ records: (DnsRecord & { ours: boolean })[] } | { error: string }> {
+/** A TXT value as one string: quotes and the split into 255-character
+ *  strings ("a" "b") taken away, so ours match however Cloudflare shows them. */
+export const txtText = (v: string) => {
+  const s = String(v || "").trim();
+  if (!(s.startsWith('"') && s.endsWith('"'))) return s;
+  return (s.match(/"((?:[^"\\]|\\.)*)"/g) || []).map((p) => p.slice(1, -1)).join("");
+};
+
+/** What of a domain the platform itself uses: the addresses on apps (any
+ *  company's custom hostnames, bare domains and "*" under it) and the
+ *  email records of its email domain (Resend's DKIM, SPF and MX). */
+async function platformUse(env: Env, row: Pick<RegRow, "domain" | "company_id">): Promise<{ hosts: Set<string>; mail: MailRecord[] }> {
+  const domain = row.domain;
+  const like = "%." + domain;
+  // Only the companies of the domain's owner: another account's claim (an
+  // unproven "*", say) never locks the owner's records
+  const mine = `company_id IN (SELECT id FROM "company" WHERE user_id = (SELECT user_id FROM "company" WHERE id = ?3))`;
+  const rows = async (sql: string) => ((await env.DB.prepare(sql).bind(domain, like, row.company_id).all<{ h: string }>().catch(() => null))?.results || []).map((r) => String(r.h).toLowerCase());
+  const hosts = new Set([
+    ...(await rows(`SELECT hostname AS h FROM custom_domain WHERE (hostname = ?1 OR hostname LIKE ?2) AND ${mine}`)),
+    ...(await rows(`SELECT hostname AS h FROM domain_alias WHERE (hostname = ?1 OR hostname LIKE ?2) AND ${mine}`)),
+    ...(await rows(`SELECT '*.' || zone AS h FROM domain_wildcard WHERE (zone = ?1 OR zone LIKE ?2) AND ${mine}`))
+  ]);
+  const { results } = await env.DB.prepare(`SELECT records FROM mail_domain WHERE domain = ? AND status != 'failed' AND ${mine.replace("?3", "?2")}`)
+    .bind(domain, row.company_id)
+    .all<{ records: string | null }>()
+    .catch(() => ({ results: [] as { records: string | null }[] }));
+  return { hosts, mail: (results || []).flatMap((r) => storedRecords(r)) };
+}
+
+/** Why the platform needs a record (it is never changed or deleted
+ *  here), or null. */
+function neededFor(rec: Pick<DnsRecord, "type" | "name" | "content">, use: { hosts: Set<string>; mail: MailRecord[] }): string | null {
+  const name = rec.name.toLowerCase();
+  if (rec.type === "CNAME" && rec.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET && use.hosts.has(name)) return `keeps ${name} on its app`;
+  if (rec.type === "TXT" && /^_(openpolsia|cf-custom-hostname)\./.test(name) && use.hosts.size) return "proves the domain for its app addresses";
+  const m = use.mail.find((w) => w.type === rec.type && w.fqdn.toLowerCase() === name && (rec.type === "TXT" ? txtText(rec.content) === txtText(w.value) : rec.content.toLowerCase().replace(/\.$/, "") === w.value.toLowerCase().replace(/\.$/, "")));
+  return m ? `the company's email (${m.purpose})` : null;
+}
+
+export type ShownRecord = DnsRecord & { ours: boolean; neededFor?: string };
+
+/** The records of a domain's zone here: those the platform needs marked
+ *  (ours, with why). */
+export async function dnsOf(env: Env, row: RegRow): Promise<{ records: ShownRecord[] } | { error: string }> {
   if (!row.zone_id) return { error: row.sandbox ? "Sandbox domains have no DNS." : "Its DNS zone isn't made yet." };
   const r = await listDns(env, row.zone_id);
   if (!r.ok) return { error: "Cloudflare didn't list the records. Try again in a minute." };
-  return { records: (r.result || []).map((x) => ({ ...x, ours: x.type === "CNAME" && x.content.toLowerCase() === CNAME_TARGET && [row.domain, "www." + row.domain].includes(x.name.toLowerCase()) })) };
+  const use = await platformUse(env, row);
+  return {
+    records: (r.result || []).map((x) => {
+      const why = neededFor(x, use);
+      return { ...x, ours: !!why, ...(why ? { neededFor: why } : {}) };
+    })
+  };
 }
 
-/** Add a record (A, AAAA, CNAME, TXT, MX) to a bought domain's zone. */
-export async function addRecord(env: Env, row: RegRow, f: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!row.zone_id || row.state !== "registered") return { ok: false, error: "This domain has no DNS here." };
+/** A record from the page's form or the AI's call, checked: type (A, AAAA,
+ *  CNAME, TXT, MX), name (@, a label, or the full name under the domain),
+ *  value, MX priority, proxied (A, AAAA, CNAME; off by default). */
+function cleanRecord(row: RegRow, f: Record<string, unknown>): { rec: Omit<DnsRecord, "id"> } | { error: string } {
   const type = String(f.type || "").toUpperCase();
-  if (!DNS_TYPES.has(type)) return { ok: false, error: "Type: A, AAAA, CNAME, TXT or MX." };
+  if (!DNS_TYPES.has(type)) return { error: "Type: A, AAAA, CNAME, TXT or MX." };
   const short = String(f.name ?? "").trim().toLowerCase().replace(/\.$/, "");
   const name = !short || short === "@" ? row.domain : short === row.domain || short.endsWith("." + row.domain) ? short : `${short}.${row.domain}`;
-  if (name.length > 253 || !/^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9-]+\.[a-z0-9-]+$/.test(name)) return { ok: false, error: "That name doesn't look right." };
+  if (name.length > 253 || !/^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9-]+\.[a-z0-9-]+$/.test(name)) return { error: "That name doesn't look right." };
   const content = String(f.content ?? "").trim().slice(0, 2048);
-  if (!content) return { ok: false, error: "Enter the value." };
-  if (type === "A" && !/^\d{1,3}(\.\d{1,3}){3}$/.test(content)) return { ok: false, error: "An A record's value is an IPv4 address." };
-  if (type === "AAAA" && !/^[0-9a-f:]+$/i.test(content)) return { ok: false, error: "An AAAA record's value is an IPv6 address." };
-  if ((type === "CNAME" || type === "MX") && !/^[a-z0-9._-]+\.[a-z0-9-]+\.?$/i.test(content)) return { ok: false, error: "The value is a host name." };
+  if (!content) return { error: "Enter the value." };
+  if (type === "A" && !/^\d{1,3}(\.\d{1,3}){3}$/.test(content)) return { error: "An A record's value is an IPv4 address." };
+  if (type === "AAAA" && !/^[0-9a-f:]+$/i.test(content)) return { error: "An AAAA record's value is an IPv6 address." };
+  if ((type === "CNAME" || type === "MX") && !/^[a-z0-9._-]+\.[a-z0-9-]+\.?$/i.test(content)) return { error: "The value is a host name." };
   const priority = type === "MX" ? Math.min(65535, Math.max(0, Math.floor(Number(f.priority) || 10))) : undefined;
-  const r = await addDns(env, row.zone_id, { type, name, content, ttl: 1, proxied: false, ...(priority !== undefined ? { priority } : {}) });
-  return r.ok ? { ok: true } : { ok: false, error: `Cloudflare refused: ${r.error?.message || r.status}` };
+  const proxied = PROXIABLE.has(type) && (f.proxied === true || f.proxied === "1" || f.proxied === "true");
+  return { rec: { type, name, content, ttl: 1, proxied, ...(priority !== undefined ? { priority } : {}) } };
 }
 
-/** Delete a record; the website's own two CNAMEs stay while it's connected. */
-export async function removeRecord(env: Env, row: RegRow, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+const NO_DNS = "This domain has no DNS here.";
+const refused = (r: { error?: { message: string }; status: number }) => ({ ok: false as const, error: `Cloudflare refused: ${r.error?.message || r.status}` });
+
+/** Add a record (A, AAAA, CNAME, TXT, MX) to a domain's zone here. */
+export async function addRecord(env: Env, row: RegRow, f: Record<string, unknown>): Promise<{ ok: true; id?: string } | { ok: false; error: string }> {
+  if (!row.zone_id || row.state !== "registered") return { ok: false, error: NO_DNS };
+  const c = cleanRecord(row, f);
+  if ("error" in c) return { ok: false, error: c.error };
+  const r = await addDns(env, row.zone_id, c.rec);
+  return r.ok ? { ok: true, id: r.result?.id } : refused(r);
+}
+
+/** The record `id` of the zone, if the platform doesn't need it. */
+async function changeable(env: Env, row: RegRow, id: string): Promise<{ rec: ShownRecord } | { error: string }> {
   // Only while it is ours (a domain transferred out or lapsed keeps its zone, not to be touched)
-  if (row.state !== "registered" || !row.zone_id) return { ok: false, error: "This domain has no DNS here." };
+  if (row.state !== "registered" || !row.zone_id) return { error: NO_DNS };
   const list = await dnsOf(env, row);
-  if ("error" in list) return { ok: false, error: list.error };
+  if ("error" in list) return list;
   const rec = list.records.find((r) => r.id === id);
-  if (!rec) return { ok: false, error: "No such record." };
-  if (rec.ours && row.connected_at) return { ok: false, error: "That record keeps the website on this domain." };
+  if (!rec) return { error: "No such record (dns lists them with their id)." };
+  if (rec.neededFor) return { error: `That record is needed: it ${rec.neededFor}. Remove that use first (removeDomain, removeMailDomain), then the record.` };
+  if (rec.meta?.read_only) return { error: "Cloudflare keeps that record itself (read-only)." };
+  return { rec };
+}
+
+/** Change a record (any of type, name, value, priority, proxied; the rest
+ *  as it was), unless the platform needs it. */
+export async function updateRecord(env: Env, row: RegRow, id: string, f: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
+  const c0 = await changeable(env, row, id);
+  if ("error" in c0) return { ok: false, error: c0.error };
+  const old = c0.rec;
+  const merged = {
+    type: f.type ?? old.type,
+    name: f.name ?? old.name,
+    content: f.content ?? old.content,
+    priority: f.priority ?? old.priority,
+    proxied: f.proxied ?? (old.proxied ? "1" : "")
+  };
+  const c = cleanRecord(row, merged);
+  if ("error" in c) return { ok: false, error: c.error };
+  const r = await updateDns(env, row.zone_id!, id, c.rec);
+  return r.ok ? { ok: true } : refused(r);
+}
+
+/** Delete a record, unless the platform needs it (the app's CNAMEs while
+ *  an app is on it, the email records while email runs on it). */
+export async function removeRecord(env: Env, row: RegRow, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const c = await changeable(env, row, id);
+  if ("error" in c) return { ok: false, error: c.error };
   const r = await deleteDns(env, row.zone_id!, id);
-  return r.ok ? { ok: true } : { ok: false, error: `Cloudflare refused: ${r.error?.message || r.status}` };
+  return r.ok ? { ok: true } : refused(r);
 }
 
 /** Email on a domain bought here (setupMailDomain): its zone is ours, so

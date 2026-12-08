@@ -1,7 +1,7 @@
 // Tests for domains bought here (src/capabilities/domains/domain-sales.ts,
 // registrar.ts, domain-sales-routes.ts, pages/domain-sales-page.ts and their
 // use in checkDomain, stripe.ts and the crons): names (brands, ours,
-// subdomains, IDN), the price (Cloudflare's + $3 a year), checkDomain with a
+// subdomains, IDN), the price (Cloudflare's + 10%), checkDomain with a
 // name behind DOMAIN_SALES (and unchanged without it), the purchase page and
 // its form (contact, agreement, caps), Stripe's verified webhook registering
 // once (replays too), 201 and 202 registrations, refunds at once when
@@ -45,6 +45,7 @@ import {
   savedCard,
   settleRenewal,
   regView,
+  renewalPriceCents,
   domainsHandedOver,
   emailDomainHandover,
   type RegRow,
@@ -58,6 +59,11 @@ import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { trialArgsProblem } from "../src/mcp/trial-rules";
 import { argsSummary } from "../src/mcp/mcp";
+import { handleDomainsAdmin } from "../src/capabilities/domains/domain-admin";
+import { DOMAINS_TOOL, runDomainsTool } from "../src/mcp/mcp-domains";
+import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
+import { TOOL_ROLES } from "../src/platform/members";
+import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
 
 let passed = 0;
 let failed = 0;
@@ -131,12 +137,16 @@ interface FakeCf {
   zones: Map<string, string>;
   dns: Map<string, { id: string; type: string; name: string; content: string; comment?: string }[]>;
   calls: { method: string; path: string; body: any; token: string }[];
+  /** Another Cloudflare account (the DNS copy before a move): its zone and records, read with SRC_TOKEN only */
+  source: { zone: string; records: any[] };
 }
 let cf: FakeCf;
 function resetCf() {
-  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), zones: new Map(), dns: new Map(), calls: [] };
+  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] } };
 }
 const REG_ACCOUNT = "acc_reg";
+const SRC_TOKEN = "src_token_0123456789abcdef";
+const BAD_SRC_TOKEN = "src_bad_token_0123456789ab";
 resetCf();
 const emails: { to: string; subject: string; text: string; html?: string }[] = [];
 const cfJson = (result: unknown, status = 200, errors: unknown[] = []) => new Response(JSON.stringify({ success: status < 300, errors, messages: [], result }), { status, headers: { "content-type": "application/json" } });
@@ -162,6 +172,14 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (method === "GET") return cfJson({ id: p.split("/").pop(), hostname: "", status: "pending", ssl: { status: "pending_validation" } });
     return cfJson({ id: p.split("/").pop() });
   }
+  // The source account of a move (copy-dns): only read, only with its own token
+  if (token === SRC_TOKEN || token === BAD_SRC_TOKEN) {
+    assert.equal(method, "GET", "the source account is only read");
+    if (token === BAD_SRC_TOKEN) return cfJson(null, 403, [{ code: 10000, message: "Authentication error" }]);
+    if (p === "/zones") return cfJson(url.searchParams.get("name") === cf.source.zone ? [{ id: "src_zone", name: cf.source.zone }] : []);
+    if (p === "/zones/src_zone/dns_records") return new Response(JSON.stringify({ success: true, errors: [], result: cf.source.records, result_info: { page: 1, total_pages: 1 } }), { status: 200 });
+    throw new Error(`unexpected source call ${method} ${p}`);
+  }
   // Everything else is the registrar account's, with the registrar token only
   assert.equal(token, "cf_test_token", "registrar and zone calls with the registrar token: " + p);
   assert.ok(!p.startsWith("/zones/zone_op"), "never the platform zone with the registrar token");
@@ -185,7 +203,8 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (rest === "/domain-check" && method === "POST") {
       return cfJson({
         domains: body.domains.map((name: string) => {
-          const x = cf.prices.get(name) || { registrable: false, reason: "domain_unavailable" };
+          // A random free name of the same ending (domain-admin.ts renewalCostOf): free at the ending's price
+          const x = cf.prices.get(name) || (/^op[0-9a-f]{16}\./.test(name) ? { registrable: true, reg: "9.00", ren: "10.44" } : { registrable: false, reason: "domain_unavailable" });
           return x.registrable
             ? { name, registrable: true, tier: x.tier || "standard", pricing: { currency: "USD", registration_cost: x.reg || "10.00", renewal_cost: x.ren || "10.00" } }
             : { name, registrable: false, reason: x.reason || "domain_unavailable" };
@@ -257,6 +276,12 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (method === "DELETE") {
       cf.dns.set(dr[1], list.filter((r) => r.id !== dr[2]));
       return cfJson({ id: dr[2] });
+    }
+    if (method === "PATCH") {
+      const rec = list.find((r) => r.id === dr[2]);
+      if (!rec) return cfJson(null, 404, [{ code: 81044, message: "Record does not exist." }]);
+      Object.assign(rec, body);
+      return cfJson(rec);
     }
   }
   throw new Error(`unexpected Cloudflare call ${method} ${p}`);
@@ -387,10 +412,12 @@ await test("names: the registrable domain itself, plain letters; brands, ours, s
   assert.equal(brandTerm("my-apple-shop"), "apple");
 });
 
-await test("price: Cloudflare's (the higher of first year and renewal, every year) + $3 a year", () => {
-  assert.deepEqual(priceFor(1000, 1000, 1), { costCents: 1000, priceCents: 1300, renewalPriceCents: 1300 });
-  assert.deepEqual(priceFor(857, 1000, 2), { costCents: 2000, priceCents: 2600, renewalPriceCents: 1300 });
-  assert.equal(DOMAIN_SALES.marginCents, 300);
+await test("price: Cloudflare's (the higher of first year and renewal, every year) + 10% rounded up to the cent, one price a year; a domain bought before keeps + $3", () => {
+  assert.deepEqual(priceFor(1000, 1000, 1), { costCents: 1000, priceCents: 1100, renewalPriceCents: 1100 });
+  assert.deepEqual(priceFor(857, 1001, 2), { costCents: 2002, priceCents: 2204, renewalPriceCents: 1102 });
+  assert.equal(DOMAIN_SALES.marginBps, 1000);
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: 1000 }), 1149, "10.44 + 1.044, rounded up");
+  assert.equal(renewalPriceCents({ renewal_cost_cents: 1044, margin_bps: null }), 1344, "bought before: + $3");
 });
 
 await test("contact: name, email, E.164 phone, full address, two-letter country", () => {
@@ -461,8 +488,8 @@ await test("checkDomain name: free with our price and the purchase link; taken w
   assert.ok(Object.keys(tool.inputSchema.shape).includes("name"));
   const free = await tool.execute({ name: "MyBakery.com", years: 2 });
   assert.equal(free.available, true);
-  assert.equal(free.priceUsd, 26.88);
-  assert.equal(free.renewalPerYearUsd, 13.44);
+  assert.equal(free.priceUsd, 22.98);
+  assert.equal(free.renewalPerYearUsd, 11.49);
   assert.equal(free.buyUrl, `${ORIGIN}/dashboard/c1/domains?buy=mybakery.com&years=2`);
   assert.match(free.note, /Nothing is bought until they pay/);
   const taken = await tool.execute({ name: "taken.com" });
@@ -494,7 +521,7 @@ await test("purchase page: the price per term, the registrar named, the agreemen
   assert.match(res!.headers.get("content-security-policy")!, /form-action 'self' https:\/\/checkout.stripe.com/);
   const html = await res!.text();
   assert.ok(html.includes(DRA_URL) && html.includes(REGISTRANT_RIGHTS_URL));
-  assert.match(html, /<option value="3" selected>3 years: \$39\.00<\/option>/);
+  assert.match(html, /<option value="3" selected>3 years: \$33\.00<\/option>/);
   assert.match(html, /Cloudflare, Inc\., the ICANN-accredited registrar/);
   assert.match(html, /we aren&#39;t a registrar|we aren't a registrar/);
   assert.match(html, /value="ada@acme.example"/, "the founder's email filled in");
@@ -518,11 +545,11 @@ await test("checkout: needs the agreement and a full contact; makes Stripe's pag
   assert.equal(res!.status, 303);
   assert.match(res!.headers.get("location")!, /^https:\/\/checkout\.stripe\.com\//);
   const co = stripeCalls.find((c) => c.op === "checkout")!.args;
-  assert.equal(co.cents, 2600);
+  assert.equal(co.cents, 2200);
   assert.equal(co.metadata.op_kind, "domain_purchase");
   let row = reg(db, "mybakery.com")!;
   assert.equal(row.state, "checkout");
-  assert.equal(row.price_cents, 2600);
+  assert.equal(row.price_cents, 2200);
   assert.equal(row.cost_cents, 2000);
   assert.equal(JSON.parse(row.contact).phone, "+31612345678");
   assert.equal(registerCalls().length, 0, "nothing registered before payment");
@@ -804,16 +831,16 @@ await test("daily reconcile: a registration in the account without a live purcha
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await registered(db, env, "mybakery.com", 300);
-  assert.deepEqual(await reconcileRegistrations(env), { orphans: [], missing: [], complete: true });
+  assert.deepEqual(await reconcileRegistrations(env), { orphans: [], missing: [], complete: true, unclaimed: 0 });
   assert.ok(!emails.some((m) => /Domains:/.test(m.subject)));
   cf.registrations.set("stray.com", { status: "active", expires_at: new Date(Date.now() + 365 * DAY).toISOString(), auto_renew: true, created_at: new Date().toISOString() });
   cf.registrations.delete("mybakery.com");
-  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: ["mybakery.com"], complete: true });
-  const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 in Cloudflare without a purchase, 1 purchases not in Cloudflare/.test(m.subject))!;
+  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: ["mybakery.com"], complete: true, unclaimed: 0 });
+  const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 in Cloudflare without a row here, 1 purchases not in Cloudflare/.test(m.subject))!;
   assert.match(alert.html!, /stray\.com/);
   // No result_info: the list may be cut short, so nothing is called missing
   cf.listMode = "none";
-  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: [], complete: false });
+  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: [], complete: false, unclaimed: 0 });
   // 250 registrations: three pages by number, or a cursor, all collected
   for (let i = 0; i < 249; i++) cf.registrations.set(`bulk${i}.com`, { status: "active", expires_at: "2030-01-01T00:00:00.000Z", auto_renew: true, created_at: "2026-01-01T00:00:00.000Z" });
   for (const mode of ["pages", "cursor"] as const) {
@@ -821,7 +848,9 @@ await test("daily reconcile: a registration in the account without a live purcha
     cf.calls.length = 0;
     const r = (await reconcileRegistrations(env))!;
     assert.equal(r.complete, true, mode);
-    assert.equal(r.orphans.length, 250, mode);
+    // Moved in (registered long ago, not renewing within 35 days): unclaimed, not alerted one by one
+    assert.equal(r.orphans.length, 1, mode);
+    assert.equal(r.unclaimed, 249, mode);
     assert.equal(cf.calls.filter((c) => c.method === "GET" && /\/registrations\?/.test(c.path)).length, 3, mode);
   }
 });
@@ -1023,7 +1052,7 @@ async function registered(db: DatabaseSync, env: any, domain = "mybakery.com", d
   return reg(db, domain)!;
 }
 
-await test("renewal: charged once 35 days before expiry (renewal price + $3, idempotent key); not before; paid but not renewed at Cloudflare 25 days before: the owner looks", async () => {
+await test("renewal: charged once 35 days before expiry (renewal price + 10%, idempotent key); not before; paid but not renewed at Cloudflare 25 days before: the owner looks", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
@@ -1036,8 +1065,8 @@ await test("renewal: charged once 35 days before expiry (renewal price + $3, ide
   assert.deepEqual(r1, { charged: 1, failed: 0 });
   const charge = stripeCalls.filter((c) => c.op === "charge");
   assert.equal(charge.length, 1);
-  assert.equal(charge[0].args.cents, 1400);
-  assert.equal(charge[0].args.key, `domain-renew-${row.id}-${row.expires_at}-1400`);
+  assert.equal(charge[0].args.cents, 1210);
+  assert.equal(charge[0].args.key, `domain-renew-${row.id}-${row.expires_at}-1210`);
   assert.equal(charge[0].args.paymentMethod, "pm_card");
   assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
   assert.equal(reg(db, "later.com")!.renewal_paid_for, null, "60 days away: not yet");
@@ -1084,9 +1113,9 @@ await test("renewal fails: auto-renew off at Cloudflare at once, the founder ema
   const r = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/renew");
   assert.equal(r!.status, 303);
   const co = stripeCalls.filter((c) => c.op === "checkout").pop()!.args;
-  assert.equal(co.cents, 1400);
+  assert.equal(co.cents, 1210);
   assert.equal(co.metadata.op_kind, "domain_renewal");
-  payments.set("pi_manual", { id: "pi_manual", status: "succeeded", amount_received: 1400, currency: "usd", metadata: co.metadata, customer: "cus_ada", payment_method: "pm_new" });
+  payments.set("pi_manual", { id: "pi_manual", status: "succeeded", amount_received: 1210, currency: "usd", metadata: co.metadata, customer: "cus_ada", payment_method: "pm_new" });
   await webhook(env, "checkout.session.completed", { id: "cs_r", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_manual", metadata: co.metadata });
   const after = reg(db, "mybakery.com")!;
   assert.equal(after.renewal_paid_for, row.expires_at);
@@ -1158,7 +1187,7 @@ await test("renewal payments that can't count are refunded (per payment) with an
   assert.ok(charged);
   // A renewal paid by hand for the same year as well: refunded
   const meta = { op_kind: "domain_renewal", registration_id: row.id, for_expiry: row.expires_at! };
-  payments.set("pi_dup", { id: "pi_dup", status: "succeeded", amount_received: 1400, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  payments.set("pi_dup", { id: "pi_dup", status: "succeeded", amount_received: 1210, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
   await webhook(env, "checkout.session.completed", { id: "cs_dup", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_dup", metadata: meta });
   let refunds = stripeCalls.filter((c) => c.op === "refund");
   assert.deepEqual(refunds.map((r) => r.args), [{ paymentIntent: "pi_dup", key: "domain-renew-refund-pi_dup" }]);
@@ -1168,7 +1197,7 @@ await test("renewal payments that can't count are refunded (per payment) with an
   assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 1);
   // For an expiry that isn't the current one: refunded
   const old = { ...meta, for_expiry: "2020-01-01T00:00:00.000Z" };
-  payments.set("pi_old", { id: "pi_old", status: "succeeded", amount_received: 1400, currency: "usd", metadata: old, customer: "cus_ada", payment_method: "pm_card" });
+  payments.set("pi_old", { id: "pi_old", status: "succeeded", amount_received: 1210, currency: "usd", metadata: old, customer: "cus_ada", payment_method: "pm_card" });
   await webhook(env, "checkout.session.completed", { id: "cs_old", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_old", metadata: old });
   refunds = stripeCalls.filter((c) => c.op === "refund");
   assert.equal(refunds.pop()!.args.key, "domain-renew-refund-pi_old");
@@ -1212,7 +1241,7 @@ await test("B2: two different renewal payments for the same year settled at once
   const env = envOf(d1);
   const row = await registered(db, env, "race2.com", 34);
   const meta = { op_kind: "domain_renewal", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1" };
-  for (const id of ["pi_x1", "pi_x2"]) payments.set(id, { id, status: "succeeded", amount_received: 1400, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  for (const id of ["pi_x1", "pi_x2"]) payments.set(id, { id, status: "succeeded", amount_received: 1210, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
   await Promise.all([settleRenewal(env, row.id, "pi_x1", row.expires_at!), settleRenewal(env, row.id, "pi_x2", row.expires_at!)]);
   const counted = q(db, `SELECT payment_intent_id FROM domain_payment WHERE kind = 'renewal' AND state = 'succeeded'`).map((r) => r.payment_intent_id);
   const refunded = stripeCalls.filter((c) => c.op === "refund").map((c) => c.args.paymentIntent);
@@ -1237,7 +1266,7 @@ await test("a stuck claim (the worker died between the claim and counting it): a
   const env = envOf(d1);
   const row = await registered(db, env, "stuck.com", 34);
   const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1" };
-  payments.set("pi_stuck", { id: "pi_stuck", status: "succeeded", amount_received: 1400, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  payments.set("pi_stuck", { id: "pi_stuck", status: "succeeded", amount_received: 1210, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
   stuckClaim(db, row, "pi_stuck", 60_000);
   await webhook(env, "payment_intent.succeeded", { id: "pi_stuck", object: "payment_intent", metadata: meta });
   assert.equal(reg(db, "stuck.com")!.renewal_paid_for, null, "a fresh claim: another settle may still be running");
@@ -1383,14 +1412,14 @@ await test("DOMAIN_SALES as a list of company ids or slugs: only those see and c
 // ---------- Stripe Tax (STRIPE_TAX=1) ----------
 
 await test("Stripe Tax: Checkout with automatic tax, billing address, VAT id and exclusive prices; nothing of it without the flag; the page says excl. VAT", async () => {
-  const input = { customer: "cus_ada", cents: 1300, name: "Domain x.com, 1 year", description: "d", metadata: { op_kind: "domain_purchase" }, successUrl: "s", cancelUrl: "c", brand: {} as any };
+  const input = { customer: "cus_ada", cents: 1100, name: "Domain x.com, 1 year", description: "d", metadata: { op_kind: "domain_purchase" }, successUrl: "s", cancelUrl: "c", brand: {} as any };
   const on = checkoutParams({ STRIPE_TAX: "1" }, input) as any;
   assert.deepEqual(on.automatic_tax, { enabled: true });
   assert.equal(on.billing_address_collection, "required");
   assert.deepEqual(on.tax_id_collection, { enabled: true });
   assert.deepEqual(on.customer_update, { address: "auto", name: "auto" });
   assert.equal(on.line_items[0].price_data.tax_behavior, "exclusive");
-  assert.equal(on.line_items[0].price_data.unit_amount, 1300);
+  assert.equal(on.line_items[0].price_data.unit_amount, 1100);
   assert.equal(on.payment_intent_data.setup_future_usage, "off_session");
   const off = checkoutParams({}, input) as any;
   for (const k of ["automatic_tax", "billing_address_collection", "tax_id_collection", "customer_update"]) assert.equal(off[k], undefined, k);
@@ -1399,8 +1428,8 @@ await test("Stripe Tax: Checkout with automatic tax, billing address, VAT id and
   const { d1 } = freshDb();
   cf.prices.set("mybakery.com", { registrable: true });
   const withTax = await (await route(envOf(d1, { STRIPE_TAX: "1" }), "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text();
-  assert.match(withTax, /\$13\.00 a year, renews at \$13\.00 a year excl\. VAT/);
-  assert.match(withTax, /1 year: \$13\.00 excl\. VAT<\/option>/);
+  assert.match(withTax, /\$11\.00 a year, renews at \$11\.00 a year excl\. VAT/);
+  assert.match(withTax, /1 year: \$11\.00 excl\. VAT<\/option>/);
   assert.match(withTax, /EU reverse charge/);
   const noTax = await (await route(envOf(d1), "GET", "/dashboard/c1/domains?buy=mybakery.com"))!.text();
   assert.doesNotMatch(noTax, /VAT/);
@@ -1418,16 +1447,16 @@ await test("Stripe Tax on the off-session renewal: Tax Calculation API, the Paym
   db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE id = ?`).run(new Date(Date.now() - 400 * DAY).toISOString(), row.id);
   assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
   const quoteCall = stripeCalls.find((c) => c.op === "taxQuote")!;
-  assert.deepEqual(quoteCall.args, { customer: "cus_ada", cents: 1400, reference: `domain-renewal-${row.id}` });
+  assert.deepEqual(quoteCall.args, { customer: "cus_ada", cents: 1210, reference: `domain-renewal-${row.id}` });
   const charge = stripeCalls.find((c) => c.op === "charge")!.args;
-  assert.equal(charge.cents, 1694, "1400 + 21% VAT");
+  assert.equal(charge.cents, 1464, "1210 + 21% VAT");
   assert.equal(charge.metadata.tax_calculation, `taxcalc_domain-renewal-${row.id}`);
-  assert.equal(charge.key, `domain-renew-${row.id}-${row.expires_at}-1694`);
+  assert.equal(charge.key, `domain-renew-${row.id}-${row.expires_at}-1464`);
   const recorded = stripeCalls.find((c) => c.op === "taxRecord")!.args;
   assert.equal(recorded.calculation, charge.metadata.tax_calculation);
   const pay = q(db, `SELECT * FROM domain_payment WHERE kind = 'renewal' AND state = 'succeeded'`)[0];
-  assert.equal(pay.amount_cents, 1694);
-  assert.equal(pay.tax_cents, 294);
+  assert.equal(pay.amount_cents, 1464);
+  assert.equal(pay.tax_cents, 254);
   assert.equal(pay.tax_transaction_id, `tax_txn_${recorded.paymentIntent}`);
   // Moved away before Cloudflare renewed: the renewal is refunded and its tax reversed
   await requestTransferOut(env, { companyId: "c1", domain: "mybakery.com", userEmail: "ada@acme.example" });
@@ -1452,7 +1481,7 @@ await test("Stripe Tax can't calculate (no address): the renewal is still charge
     taxFails = false;
   }
   const charge = stripeCalls.find((c) => c.op === "charge")!.args;
-  assert.equal(charge.cents, 1400);
+  assert.equal(charge.cents, 1210);
   assert.equal(charge.metadata.tax_calculation, undefined);
   assert.ok(!stripeCalls.some((c) => c.op === "taxRecord"));
   assert.ok(emails.some((m) => m.to === "owner@op.example" && /no tax on its renewal/.test(m.subject)));
@@ -1466,7 +1495,7 @@ await test("without STRIPE_TAX: no tax calls on renewals", async () => {
   await registered(db, env, "mybakery.com", 34);
   await runDomainRenewals(env);
   assert.ok(!stripeCalls.some((c) => /^tax/.test(c.op)));
-  assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 1400);
+  assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 1210);
 });
 
 // ---------- Transfer out, DNS ----------
@@ -1669,7 +1698,7 @@ await test("company identity: saved from the first purchase (on by default), the
   cf.prices.set("second.com", { registrable: true });
   const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=second.com&years=2"))!.text();
   assert.match(page, /<dt>Registrant<\/dt><dd>Ada Lovelace, Acme BV<\/dd>/);
-  assert.match(page, /<button type="submit">Buy for \$26\.00<\/button>/);
+  assert.match(page, /<button type="submit">Buy for \$22\.00<\/button>/);
   assert.doesNotMatch(page.split("<details")[0], /name="street"/, "no form to fill");
   assert.match(page, /edit=1">Change details or term/);
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "second.com", years: "2", use_saved: "1", agree: "1" });
@@ -1749,13 +1778,13 @@ async function oneButton(env: any, domain: string) {
 await test("one click with a saved card: charged once with the founder on our page (no off_session; key = the form's purchase id), settled and registered; the success address names the purchase", async () => {
   const { db, env } = await withSavedCard(["two.com"]);
   const { html, form } = await oneButton(env, "two.com");
-  assert.match(html, /<button type="submit" name="pay" value="saved">Buy for \$13\.00 with Visa •••• 4242<\/button>/);
+  assert.match(html, /<button type="submit" name="pay" value="saved">Buy for \$11\.00 with Visa •••• 4242<\/button>/);
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
   assert.equal(res!.status, 303);
   assert.equal(new URL(res!.headers.get("location")!).search, `?done=paid&purchase=${form.purchase}`);
   const charge = stripeCalls.find((c) => c.op === "charge")!.args;
   assert.equal(charge.paymentMethod, "pm_card");
-  assert.equal(charge.cents, 1300);
+  assert.equal(charge.cents, 1100);
   assert.equal(charge.onSession, true, "the founder is on the page: not off-session");
   assert.equal(charge.key, `domain-buy-${form.purchase}`);
   assert.equal(reg(db, "two.com")!.id, form.purchase);
@@ -1810,11 +1839,11 @@ await test("B2: Stripe doesn't answer clearly: no Checkout (no second payment), 
   assert.ok(!stripeCalls.some((c) => c.op === "checkout"), "no Checkout page: it could pay twice");
   assert.match(await (await route(env, "GET", `/dashboard/c1/domains?done=pending&purchase=${form.purchase}`))!.text(), /The payment for unsure\.com is being confirmed: this page updates in a minute\. Don&#39;t pay again\.|Don't pay again\./);
   // It did go through: the webhook settles it
-  payments.set("pi_late", { id: "pi_late", status: "succeeded", amount_received: 1300, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: form.purchase }, customer: "cus_ada", payment_method: "pm_card" });
+  payments.set("pi_late", { id: "pi_late", status: "succeeded", amount_received: 1100, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: form.purchase }, customer: "cus_ada", payment_method: "pm_card" });
   await webhook(env, "payment_intent.succeeded", { id: "pi_late", object: "payment_intent", metadata: { op_kind: "domain_purchase", registration_id: form.purchase } });
   assert.equal(reg(db, "unsure.com")!.state, "registered");
   // And a second payment for it (say the founder also paid on a Checkout page): refunded once, the owner told
-  payments.set("pi_second", { id: "pi_second", status: "succeeded", amount_received: 1300, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: form.purchase }, customer: "cus_ada", payment_method: "pm_other" });
+  payments.set("pi_second", { id: "pi_second", status: "succeeded", amount_received: 1100, currency: "usd", metadata: { op_kind: "domain_purchase", registration_id: form.purchase }, customer: "cus_ada", payment_method: "pm_other" });
   await webhook(env, "payment_intent.succeeded", { id: "pi_second", object: "payment_intent", metadata: { op_kind: "domain_purchase", registration_id: form.purchase } });
   await webhook(env, "payment_intent.succeeded", { id: "pi_second", object: "payment_intent", metadata: { op_kind: "domain_purchase", registration_id: form.purchase } });
   const refunds = stripeCalls.filter((c) => c.op === "refund");
@@ -1847,8 +1876,8 @@ await test("the price on the button must still be the price: changed since, noth
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", form);
   assert.equal(res!.status, 400);
   const html = await res!.text();
-  assert.match(html, /The price of dear\.com changed: now \$14\.00/);
-  assert.match(html, /Buy for \$14\.00 with Visa/);
+  assert.match(html, /The price of dear\.com changed: now \$12\.10/);
+  assert.match(html, /Buy for \$12\.10 with Visa/);
   assert.ok(!stripeCalls.some((c) => c.op === "charge"));
   assert.equal(reg(db, "dear.com"), undefined);
 });
@@ -1857,7 +1886,7 @@ await test("one click is off while Stripe Tax is on (the total would differ from
   const { env } = await withSavedCard(["taxed.com"], { STRIPE_TAX: "1" });
   const html = await (await route(env, "GET", "/dashboard/c1/domains?buy=taxed.com"))!.text();
   assert.doesNotMatch(html, /name="pay" value="saved"/);
-  assert.match(html, /Buy for \$13\.00 excl\. VAT/);
+  assert.match(html, /Buy for \$11\.00 excl\. VAT/);
   const purchase = /name="purchase" value="(dr_[0-9a-f-]+)"/.exec(html)![1];
   const res = await route(env, "POST", "/api/company/c1/registrations/checkout", { domain: "taxed.com", years: "1", use_saved: "1", agree: "1", pay: "saved", purchase });
   assert.match(res!.headers.get("location")!, /checkout\.stripe\.com/);
@@ -1911,7 +1940,7 @@ await test("one click with a card that's gone at Stripe (resource_missing): no p
   assert.ok(q(db, `SELECT card_gone_at FROM domain_registration WHERE domain = 'one.com'`)[0].card_gone_at);
   const page = await (await route(env, "GET", "/dashboard/c1/domains?buy=next.com"))!.text();
   assert.doesNotMatch(page, /name="pay" value="saved"/);
-  assert.match(page, /<button type="submit">Buy for \$13\.00<\/button>/);
+  assert.match(page, /<button type="submit">Buy for \$11\.00<\/button>/);
 });
 
 await test("a purchase that timed out without a payment: the banner says nothing was paid and offers to try again; the page's 'under way' ends with startPurchase's 30 minutes", async () => {
@@ -2079,7 +2108,7 @@ await test("handed over: the renewal never charges the maker's card; without the
   assert.equal(reg(db, "mybakery.com")!.auto_renew, 0);
   const mail = emails.find((m) => /wasn't renewed/.test(m.subject))!;
   assert.equal(mail.to, "bob@free.example", "the new owner");
-  assert.match(mail.text, /No card is saved to renew mybakery\.com \(\$14\.00 a year\), so we couldn't charge it\./);
+  assert.match(mail.text, /No card is saved to renew mybakery\.com \(\$12\.10 a year\), so we couldn't charge it\./);
   assert.ok(!emails.some((m) => m.to === "ada@acme.example"), "nothing to the maker");
 });
 
@@ -2145,7 +2174,7 @@ await test("handed over: the new owner adds a card (setup mode, nothing charged)
   const exp = new Date(Date.now() + 30 * DAY).toISOString();
   db.prepare(`UPDATE domain_registration SET expires_at = ?, renewal_paid_for = NULL, renewal_paid_pi = NULL, renewal_failed_for = ? WHERE domain = 'mybakery.com'`).run(exp, exp);
   const row = reg(db, "mybakery.com")!;
-  payments.set("pi_maker_late", { id: "pi_maker_late", status: "succeeded", amount_received: 1400, currency: "usd", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp, user_id: "u1" }, customer: "cus_ada", payment_method: "pm_card" });
+  payments.set("pi_maker_late", { id: "pi_maker_late", status: "succeeded", amount_received: 1210, currency: "usd", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp, user_id: "u1" }, customer: "cus_ada", payment_method: "pm_card" });
   await webhook(env, "checkout.session.completed", { id: "cs_late", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_maker_late", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp } });
   const after = reg(db, "mybakery.com")!;
   assert.equal(after.renewal_paid_for, exp);
@@ -2153,7 +2182,7 @@ await test("handed over: the new owner adds a card (setup mode, nothing charged)
   // The new owner's own renewal by hand saves their card with its customer
   const exp2 = new Date(Date.now() + 31 * DAY).toISOString();
   db.prepare(`UPDATE domain_registration SET expires_at = ?, payment_method_id = NULL, stripe_customer_id = NULL WHERE domain = 'mybakery.com'`).run(exp2);
-  payments.set("pi_bob_hand", { id: "pi_bob_hand", status: "succeeded", amount_received: 1400, currency: "usd", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp2, user_id: "u2" }, customer: "cus_bob2", payment_method: "pm_bob2" });
+  payments.set("pi_bob_hand", { id: "pi_bob_hand", status: "succeeded", amount_received: 1210, currency: "usd", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp2, user_id: "u2" }, customer: "cus_bob2", payment_method: "pm_bob2" });
   await webhook(env, "checkout.session.completed", { id: "cs_bob", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_bob_hand", metadata: { op_kind: "domain_renewal", registration_id: row.id, for_expiry: exp2 } });
   assert.deepEqual([reg(db, "mybakery.com")!.payment_method_id, reg(db, "mybakery.com")!.stripe_customer_id], ["pm_bob2", "cus_bob2"]);
   // The old owner's one-click card no longer comes from this domain
@@ -2172,9 +2201,378 @@ await test("handed over: the new owner hears which domains renew on their card, 
   await emailDomainHandover(env, regs, "Acme");
   const mail = emails.find((m) => m.to === "bob@free.example")!;
   assert.equal(mail.subject, "Acme: add a card for your domain renewals");
-  assert.match(mail.text, /- mybakery\.com: ends \d{4}-\d{2}-\d{2}; \$14\.00 charged on \d{4}-\d{2}-\d{2}/);
+  assert.match(mail.text, /- mybakery\.com: ends \d{4}-\d{2}-\d{2}; \$12\.10 charged on \d{4}-\d{2}-\d{2}/);
   assert.match(mail.text, /Without a card, we turn auto-renew off then and email you/);
   assert.deepEqual(await domainsHandedOver(env, "c1", "u2", "u1"), []);
+});
+
+// ---------- Domains moved in: the import, the DNS copy, the founder's domains tool ----------
+
+const admin = async (env: any, method: string, path: string, body?: unknown) => {
+  const url = new URL(ORIGIN + path);
+  const res = (await handleDomainsAdmin(new Request(url, { method, ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) }), env, url))!;
+  return { status: res.status, body: (await res.json()) as any };
+};
+const movedIn = (domain: string, daysLeft: number, autoRenew = true) =>
+  cf.registrations.set(domain, { status: "active", expires_at: new Date(Date.now() + daysLeft * DAY).toISOString(), auto_renew: autoRenew, created_at: "2019-05-01T00:00:00.000Z" });
+const founder = (userId = "u1") => ({ grant: { id: "g1", user_id: userId, client_name: "t" }, sessionHash: null, company: null, origin: ORIGIN }) as any;
+const tool = async (a: Record<string, unknown>, userId = "u1", env?: any) => {
+  const r = await runDomainsTool(env, founder(userId), a);
+  return { error: !!r.isError, body: JSON.parse((r as any).content[0].text) };
+};
+
+await test("import: a registration moved into the registrar account (no row) is unclaimed, not an alert; the admin attaches it to a company (owner = its owner) with Cloudflare's dates, + 10% on the ending's renewal price; again, or one not there: refused", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("oldshop.com", 200);
+  // The daily reconcile: counted as unclaimed, no owner alert for it
+  const rec = (await reconcileRegistrations(env))!;
+  assert.deepEqual(rec.orphans, []);
+  assert.equal(rec.unclaimed, 1);
+  assert.ok(!emails.some((m) => /Domains:/.test(m.subject)));
+  // One renewing on our card within 35 days, unclaimed: that one does alert
+  movedIn("soon.com", 20);
+  const rec2 = (await reconcileRegistrations(env))!;
+  assert.equal(rec2.orphans.length, 1);
+  assert.match(rec2.orphans[0], /^soon\.com \(auto-renew on, ends /);
+  cf.registrations.delete("soon.com");
+  const un = await admin(env, "GET", "/admin/api/domains/unclaimed");
+  assert.deepEqual(un.body.unclaimed.map((x: any) => x.domain), ["oldshop.com"]);
+  // Imported into Acme (slug), parked: no app
+  const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "acme" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const row = reg(db, "oldshop.com")!;
+  assert.equal(row.state, "registered");
+  assert.equal(row.company_id, "c1");
+  assert.equal(row.user_id, "u1", "the company's owner");
+  assert.ok(row.imported_at);
+  assert.equal(row.margin_bps, 1000);
+  assert.equal(row.renewal_cost_cents, 1044, "the ending's renewal price (a free name of .com checked)");
+  assert.equal(renewalPriceCents(row), 1149);
+  assert.equal(row.price_cents, 0);
+  assert.equal(row.registered_at, "2019-05-01T00:00:00.000Z");
+  assert.equal(row.expires_at, cf.registrations.get("oldshop.com")!.expires_at);
+  assert.equal(row.auto_renew, 1);
+  assert.equal(row.zone_id, "z_oldshop_com", "its zone in the registrar account");
+  assert.equal(row.connected_at, null, "parked: no app");
+  assert.ok(!cf.calls.some((c) => c.path.includes("custom_hostnames")), "no app address made");
+  assert.ok(r.body.warnings.some((w: string) => /no card for renewals/.test(w)));
+  assert.equal(r.body.imported.renewalPerYearUsd, 11.49);
+  assert.deepEqual((await admin(env, "GET", "/admin/api/domains/unclaimed")).body.unclaimed, []);
+  // Again: a row exists; a domain not in the account: 404; nothing bought, nothing charged
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "acme" })).status, 409);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "notmoved.com", company: "acme" })).status, 404);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "oldshop.com", company: "nope" })).status, 404);
+  assert.ok(!registerCalls().length && !stripeCalls.some((c) => c.op === "charge"));
+  // An explicit renewal price (an ending the check can't price)
+  movedIn("other.net", 200);
+  const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "other.net", company: "c1", renewalCostUsd: "12.50" });
+  assert.equal(r2.status, 200);
+  assert.equal(reg(db, "other.net")!.renewal_cost_cents, 1250);
+});
+
+await test("import in the sandbox registrar, and with an app: registrar-sandbox paths only; an app gets www and the bare domain like a purchase", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { DOMAIN_SALES_SANDBOX: "1" });
+  movedIn("boxed.com", 200);
+  const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "boxed.com", company: "c1", sandbox: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(reg(db, "boxed.com")!.sandbox, 1);
+  assert.equal(reg(db, "boxed.com")!.zone_id, null, "the sandbox makes no zone");
+  assert.ok(cf.calls.filter((c) => c.path.includes("/registrar")).every((c) => c.path.includes("/registrar-sandbox/")), "sandbox paths only");
+  // Live, with the website: its CNAMEs and custom hostnames as after a purchase
+  movedIn("withsite.com", 200);
+  const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "withsite.com", company: "c1", app: "site" });
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+  const row = reg(db, "withsite.com")!;
+  assert.ok(row.connected_at, row.connect_error || "connected");
+  const recs = cf.dns.get(row.zone_id!)!;
+  assert.deepEqual(recs.map((x) => x.name).sort(), ["withsite.com", "www.withsite.com"]);
+});
+
+await test("an imported domain renews like a handed-over one: no card yet, no charge and no failure until 33 days before the end; then auto-renew off and the owner emailed; a card saved on the page, it is charged at + 10%", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("mine.com", 34);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "mine.com", company: "c1" })).status, 200);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 }, "34 days: the owner may still add a card");
+  assert.equal(reg(db, "mine.com")!.auto_renew, 1);
+  // A card saved for the company's renewals: charged at Cloudflare's + 10%
+  db.prepare(`UPDATE domain_registration SET payment_method_id = 'pm_mine', stripe_customer_id = 'cus_ada' WHERE domain = 'mine.com'`).run();
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 1149);
+  // Another, without a card, 32 days before the end: the failure path
+  movedIn("nocard.com", 32);
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "nocard.com", company: "c1" });
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 1 });
+  assert.equal(reg(db, "nocard.com")!.auto_renew, 0);
+  assert.equal(cf.registrations.get("nocard.com")!.auto_renew, false);
+  assert.ok(emails.some((m) => m.to === "ada@acme.example" && /nocard\.com wasn't renewed/.test(m.subject)));
+});
+
+await test("copy-dns: a dry run lists the source zone's records against the registrar account's (nothing made); apply makes the zone and adds them (MX, SPF, DKIM kept for the mail); the source token is only read, never answered or logged", async () => {
+  resetCf();
+  const { d1 } = freshDb();
+  const env = envOf(d1);
+  cf.source = {
+    zone: "family.com",
+    records: [
+      { id: "s1", type: "NS", name: "family.com", content: "ns1.cloudflare.com" },
+      { id: "s2", type: "MX", name: "family.com", content: "in1-smtp.messagingengine.com", priority: 10, ttl: 3600 },
+      { id: "s3", type: "MX", name: "family.com", content: "in2-smtp.messagingengine.com", priority: 20, ttl: 3600 },
+      { id: "s4", type: "TXT", name: "family.com", content: '"v=spf1 include:spf.messagingengine.com ?all"', ttl: 1 },
+      { id: "s5", type: "CNAME", name: "fm1._domainkey.family.com", content: "fm1.family.com.dkim.fmhosted.com", proxied: false, ttl: 1 },
+      { id: "s6", type: "A", name: "family.com", content: "192.0.2.10", proxied: true, ttl: 1, comment: "blog" },
+      { id: "s7", type: "MX", name: "family.com", content: "route1.mx.cloudflare.net", priority: 5, meta: { email_routing: true, read_only: true } }
+    ]
+  };
+  const logs: string[] = [];
+  const [log, err] = [console.log, console.error];
+  console.log = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  console.error = console.log;
+  try {
+    const dry = await admin(env, "POST", "/admin/api/domains/copy-dns", { domain: "family.com", sourceToken: SRC_TOKEN });
+    assert.equal(dry.status, 200, JSON.stringify(dry.body));
+    assert.equal(dry.body.dryRun, true);
+    assert.equal(dry.body.toAdd.length, 5);
+    assert.ok(dry.body.toAdd.includes("MX family.com in1-smtp.messagingengine.com (10)"));
+    assert.ok(dry.body.notCopied.some((x: string) => /^NS family\.com/.test(x)));
+    assert.ok(dry.body.notCopied.some((x: string) => /Email Routing/.test(x)));
+    assert.equal(dry.body.targetZone, "none yet: made on apply");
+    assert.ok(!cf.calls.some((c) => c.method !== "GET" && c.token === "cf_test_token"), "a dry run writes nothing");
+    const done = await admin(env, "POST", "/admin/api/domains/copy-dns", { domain: "family.com", sourceToken: SRC_TOKEN, apply: true });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal(done.body.added.length, 5);
+    const zone = cf.zones.get("family.com")!;
+    const made = cf.dns.get(zone)!;
+    assert.ok(made.some((x: any) => x.type === "MX" && x.priority === 20 && x.content === "in2-smtp.messagingengine.com"));
+    assert.ok(made.some((x: any) => x.type === "A" && x.proxied === true && x.comment === "blog"));
+    assert.ok(cf.calls.filter((c) => c.token === SRC_TOKEN).every((c) => c.method === "GET"));
+    // Again: everything there already
+    const again = await admin(env, "POST", "/admin/api/domains/copy-dns", { domain: "family.com", sourceToken: SRC_TOKEN });
+    assert.deepEqual(again.body.toAdd, []);
+    assert.equal(again.body.alreadyThere.length, 5);
+    // A token the source refuses, a missing token, the registrar's own: refused
+    const bad = await admin(env, "POST", "/admin/api/domains/copy-dns", { domain: "family.com", sourceToken: BAD_SRC_TOKEN });
+    assert.equal(bad.status, 400);
+    assert.equal((await admin(env, "POST", "/admin/api/domains/copy-dns", { domain: "family.com" })).status, 400);
+    for (const t of [SRC_TOKEN, BAD_SRC_TOKEN]) {
+      assert.ok(![dry, done, again, bad].some((x) => JSON.stringify(x.body).includes(t)), "never in an answer");
+      assert.ok(!logs.some((l) => l.includes(t)), "never logged");
+    }
+  } finally {
+    console.log = log;
+    console.error = err;
+  }
+});
+
+await test("domains tool: list across the founder's own companies (expiry, auto-renew, renewal price, apps); dns marks what the platform needs (app CNAMEs, the email's records) and never changes it; add, update and delete the rest", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  await registered(db, env, "mybakery.com", 200);
+  movedIn("parked.com", 300);
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "parked.com", company: "side" });
+  const list = await tool({ action: "list" }, "u1", env);
+  assert.deepEqual(list.body.domains.map((d: any) => [d.domain, d.company]), [["mybakery.com", "acme"], ["parked.com", "side"]]);
+  const bakery = list.body.domains[0];
+  assert.equal(bakery.renewalPerYearUsd, 12.1);
+  assert.equal(bakery.autoRenew, true);
+  assert.ok(bakery.apps.includes("www.mybakery.com -> site"));
+  assert.equal(list.body.domains[1].needsCard, true, "imported, auto-renew on, no card yet");
+  assert.equal(list.body.domains[1].imported?.length, 10);
+  // Bob sees none of them
+  assert.deepEqual((await tool({ action: "list" }, "u2", env)).body.domains, []);
+  assert.ok((await tool({ action: "dns", domain: "mybakery.com" }, "u2", env)).error);
+  // Email on it: Resend's records, in the zone
+  const row = reg(db, "mybakery.com")!;
+  const mailRecs = [
+    { purpose: "DKIM", type: "TXT", fqdn: "resend._domainkey.mybakery.com", value: "p=MIGfMA0GCSq", status: "verified" },
+    { purpose: "SPF", type: "TXT", fqdn: "send.mybakery.com", value: "v=spf1 include:amazonses.com ~all", status: "verified" },
+    { purpose: "Receiving", type: "MX", fqdn: "mybakery.com", value: "inbound-smtp.eu-west-1.amazonaws.com", priority: 10, status: "verified" }
+  ];
+  db.prepare(`INSERT INTO mail_domain (domain, company_id, resend_domain_id, status, records, created_at) VALUES ('mybakery.com', 'c1', 'rd_1', 'verified', ?, '2026-01-01')`).run(JSON.stringify(mailRecs));
+  const zone = cf.dns.get(row.zone_id!)!;
+  zone.push({ id: "m1", type: "TXT", name: "resend._domainkey.mybakery.com", content: '"p=MIGfMA0GCSq"' } as any);
+  zone.push({ id: "m2", type: "MX", name: "mybakery.com", content: "inbound-smtp.eu-west-1.amazonaws.com", priority: 10 } as any);
+  const dns = await tool({ action: "dns", domain: "mybakery.com" }, "u1", env);
+  assert.equal(dns.error, false);
+  const text = dns.body.records as string;
+  assert.match(text, /CNAME www\.mybakery\.com fallback\.openpolsia\.com \[needed: keeps www\.mybakery\.com on its app\]/);
+  assert.match(text, /m1 TXT resend\._domainkey\.mybakery\.com .*\[needed: the company's email \(DKIM\)\]/);
+  assert.match(text, /m2 MX mybakery\.com .*\[needed: the company's email \(Receiving\)\]/);
+  // Needed: never deleted or changed
+  const www = zone.find((x: any) => x.name === "www.mybakery.com")!;
+  for (const a of [{ action: "deleteRecord", id: www.id }, { action: "updateRecord", id: www.id, content: "evil.example.com" }, { action: "deleteRecord", id: "m1" }, { action: "updateRecord", id: "m2", content: "mx.evil.example" }]) {
+    const r = await tool({ domain: "mybakery.com", ...a }, "u1", env);
+    assert.ok(r.error, JSON.stringify(a));
+    assert.match(r.body.error, /needed/);
+  }
+  assert.ok(zone.some((x: any) => x.id === www.id) && zone.some((x: any) => x.id === "m1"));
+  // The rest: add, change, delete (a TXT for a site verification)
+  const add = await tool({ action: "addRecord", domain: "mybakery.com", type: "TXT", name: "@", content: "google-site-verification=abc" }, "u1", env);
+  assert.equal(add.error, false, JSON.stringify(add.body));
+  const id = add.body.id;
+  assert.ok(zone.some((x: any) => x.id === id && x.content === "google-site-verification=abc" && x.name === "mybakery.com"));
+  const up = await tool({ action: "updateRecord", domain: "mybakery.com", id, content: "google-site-verification=xyz" }, "u1", env);
+  assert.equal(up.error, false, JSON.stringify(up.body));
+  assert.equal(zone.find((x: any) => x.id === id).content, "google-site-verification=xyz");
+  assert.equal(zone.find((x: any) => x.id === id).type, "TXT", "the rest as it was");
+  assert.equal((await tool({ action: "deleteRecord", domain: "mybakery.com", id }, "u1", env)).error, false);
+  assert.ok(!cf.dns.get(row.zone_id!)!.some((x: any) => x.id === id));
+  // A bad record: refused before Cloudflare
+  assert.match((await tool({ action: "addRecord", domain: "mybakery.com", type: "A", name: "shop", content: "not-an-ip" }, "u1", env)).body.error, /IPv4/);
+  // The parked one's DNS (imported): its zone
+  assert.equal((await tool({ action: "addRecord", domain: "parked.com", type: "CNAME", name: "www", content: "parking.example.net" }, "u1", env)).error, false);
+});
+
+await test("domains tool: auto-renew off is the cancel (any time, not when this year's renewal is paid); on needs a card for renewals and time before the charge; the page has the switch", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 200);
+  const off = await tool({ action: "autoRenew", domain: "mybakery.com", on: false }, "u1", env);
+  assert.equal(off.error, false, JSON.stringify(off.body));
+  assert.match(off.body.note, /ends on \d{4}-\d{2}-\d{2} and isn't renewed/);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 0);
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, false);
+  // On again: the purchase's card renews it
+  const on = await tool({ action: "autoRenew", domain: "mybakery.com", on: true }, "u1", env);
+  assert.equal(on.error, false, JSON.stringify(on.body));
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, true);
+  // Imported, no card: on is refused with the page (auto-renew off first)
+  movedIn("parked.com", 300, false);
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "parked.com", company: "c1" });
+  const noCard = await tool({ action: "autoRenew", domain: "parked.com", on: true }, "u1", env);
+  assert.ok(noCard.error);
+  assert.equal(noCard.body.needsCard, true);
+  assert.match(noCard.body.page, /\/dashboard\/c1\/domains$/);
+  assert.equal(cf.registrations.get("parked.com")!.auto_renew, false, "nothing changed at Cloudflare");
+  // Too close to the end for the automatic charge: pay by hand
+  db.prepare(`UPDATE domain_registration SET payment_method_id = 'pm_x', stripe_customer_id = 'cus_ada', expires_at = ? WHERE domain = 'parked.com'`).run(new Date(Date.now() + 20 * DAY).toISOString());
+  const late = await tool({ action: "autoRenew", domain: "parked.com", on: true }, "u1", env);
+  assert.ok(late.error);
+  assert.match(late.body.payUrl, /\?renew=parked\.com$/);
+  // This year's renewal paid: off is refused (it renews at Cloudflare)
+  const r = reg(db, "mybakery.com")!;
+  db.prepare(`UPDATE domain_registration SET renewal_paid_for = expires_at WHERE id = ?`).run(r.id);
+  assert.match((await tool({ action: "autoRenew", domain: "mybakery.com", on: false }, "u1", env)).body.error, /paid already/);
+  db.prepare(`UPDATE domain_registration SET renewal_paid_for = NULL WHERE id = ?`).run(r.id);
+  // The page: the switch, and the needed records marked
+  const page = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(page, /action="\/api\/company\/c1\/registrations\/mybakery\.com\/auto-renew"/);
+  assert.match(page, /Turn auto-renew off \(it ends \d{4}-\d{2}-\d{2}\)/);
+  assert.match(page, /<span class="muted" title="keeps www\.mybakery\.com on its app">needed<\/span>/);
+  const res = (await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "0" }))!;
+  assert.equal(res.status, 303);
+  assert.match(res.headers.get("location")!, /done=renew_off/);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 0);
+  // Not the owner: nothing
+  assert.equal((await route(env, "POST", "/api/company/c1/registrations/mybakery.com/auto-renew", { on: "1" }, "u2"))!.status, 404);
+});
+
+await test("domains tool: move to another company of the founder's: only once nothing of the old company runs on it; never to someone else's; with app, put on it there", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  db.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c3', 'u1', 'Side', 'side', 'manual', '2026-01-01', 1)`);
+  await registered(db, env, "mybakery.com", 200);
+  const busy = await tool({ action: "move", domain: "mybakery.com", company: "side" }, "u1", env);
+  assert.ok(busy.error);
+  assert.ok(busy.body.inUse.some((x: string) => /www\.mybakery\.com \(app site: removeDomain\)/.test(x)));
+  assert.equal(reg(db, "mybakery.com")!.company_id, "c1");
+  // Someone else's company: not found for this founder
+  assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "free" }, "u1", env)).error);
+  // Freed (what removeDomain does: the addresses go)
+  db.exec(`DELETE FROM custom_domain WHERE company_id = 'c1'; DELETE FROM domain_alias WHERE company_id = 'c1';`);
+  const moved = await tool({ action: "move", domain: "mybakery.com", company: "side", app: "site" }, "u1", env);
+  assert.equal(moved.error, false, JSON.stringify(moved.body));
+  const row = reg(db, "mybakery.com")!;
+  assert.equal(row.company_id, "c3");
+  assert.equal(row.user_id, "u1");
+  assert.equal(row.payment_method_id, "pm_card", "the owner's card stays");
+  assert.ok(row.connected_at, row.connect_error || "put on Side's website");
+  assert.equal(db.prepare(`SELECT company_id FROM custom_domain WHERE hostname = 'www.mybakery.com'`).get()!.company_id, "c3");
+  // The same company: refused
+  assert.ok((await tool({ action: "move", domain: "mybakery.com", company: "side" }, "u1", env)).error);
+});
+
+await test("the owner's off is kept: Cloudflare still on (the change didn't stick) is sent off again by the daily refresh and never charged; on again clears it", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 34);
+  // Cloudflare refuses the change: still kept off here
+  cf.patchFails = true;
+  assert.equal((await tool({ action: "autoRenew", domain: "mybakery.com", on: false }, "u1", env)).error, false);
+  cf.patchFails = false;
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, true);
+  assert.ok(reg(db, "mybakery.com")!.auto_renew_off_at);
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  await refreshRegistrations(env);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 0, "Cloudflare's on doesn't undo the owner's off");
+  assert.equal(cf.registrations.get("mybakery.com")!.auto_renew, false, "sent again");
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+  // On again (more than 33 days left): the cancel is over
+  db.prepare(`UPDATE domain_registration SET expires_at = ? WHERE domain = 'mybakery.com'`).run(new Date(Date.now() + 40 * DAY).toISOString());
+  assert.equal((await tool({ action: "autoRenew", domain: "mybakery.com", on: true }, "u1", env)).error, false);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew_off_at, null);
+  assert.equal(reg(db, "mybakery.com")!.auto_renew, 1);
+});
+
+await test("review fixes: a premium or end-date-less import is refused; a moved-in name priced from its ending says so; off without a card shows the card button; another account's claim never locks the owner's records; a list without auto_renew alerts", async () => {
+  resetCf();
+  emails.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("gold.com", 200);
+  cf.prices.set("gold.com", { registrable: true, reg: "900.00", ren: "900.00", tier: "premium" } as any);
+  const prem = await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1" });
+  assert.equal(prem.status, 400);
+  assert.match(prem.body.error, /premium/);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "gold.com", company: "c1", renewalCostUsd: "900" })).status, 200);
+  cf.registrations.set("noend.com", { status: "active", auto_renew: true, created_at: "2019-01-01T00:00:00.000Z" } as any);
+  assert.equal((await admin(env, "POST", "/admin/api/domains/import", { domain: "noend.com", company: "c1" })).status, 409);
+  movedIn("plain.com", 200, false);
+  const plain = await admin(env, "POST", "/admin/api/domains/import", { domain: "plain.com", company: "c1" });
+  assert.ok(plain.body.warnings.some((w: string) => /the ending's standard price \(US\$10\.44\)/.test(w)));
+  // Imported with auto-renew off, no card: the page offers the card first
+  const page = await (await route(env, "GET", "/dashboard/c1/domains"))!.text();
+  assert.match(page, /action="\/api\/company\/c1\/registrations\/plain\.com\/card"/);
+  // A "*" claim by another account's company doesn't mark plain.com's records
+  const row = reg(db, "plain.com")!;
+  db.exec(`INSERT INTO domain_wildcard (zone, company_id, token, proof, created_at, updated_at) VALUES ('plain.com', 'c2', 't', 'new', '2026-01-01', '2026-01-01')`);
+  cf.dns.get(row.zone_id!)!.push({ id: "w1", type: "CNAME", name: "*.plain.com", content: "fallback.openpolsia.com" } as any);
+  const dns = await tool({ action: "dns", domain: "plain.com" }, "u1", env);
+  assert.doesNotMatch(dns.body.records, /needed/);
+  assert.equal((await tool({ action: "deleteRecord", domain: "plain.com", id: "w1" }, "u1", env)).error, false);
+  // Cloudflare's list without auto_renew or an end date: alerted, not only counted
+  cf.registrations.set("vague.com", { status: "active", created_at: "2019-01-01T00:00:00.000Z" } as any);
+  const rec = (await reconcileRegistrations(env))!;
+  assert.ok(rec.orphans.some((o) => o.startsWith("vague.com")), JSON.stringify(rec));
+});
+
+await test("domains tool: in the tool list once, owner-only role, writes audited; its texts name the same days as DOMAIN_SALES", () => {
+  assert.equal(ACCOUNT_TOOL_NAMES.filter((n) => n === "domains").length, 1);
+  assert.equal(TOOL_ROLES.domains, "self");
+  assert.equal(isAuditedCall("domains", { action: "list" }), false);
+  assert.equal(isAuditedCall("domains", { action: "dns" }), false);
+  assert.equal(isAuditedCall("domains", { action: "autoRenew" }), true);
+  assert.match(DOMAINS_TOOL.description!, new RegExp(`${DOMAIN_SALES.renewDays} days before the end`));
+  assert.match(DOMAINS_TOOL.description!, new RegExp(`within ${DOMAIN_SALES.transferDays} days \\(not in the first ${DOMAIN_SALES.transferLockDays} days\\)`));
+  assert.match(DOMAINS_TOOL.description!, new RegExp(`\\+ ${DOMAIN_SALES.marginBps / 100}%`));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

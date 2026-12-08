@@ -138,6 +138,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   setWalletCap: "self",
   autoRecharge: "self",
   members: "member",
+  // Only the domains of companies the caller owns (mcp-domains.ts)
+  domains: "self",
   // Reads
   whoami: "member",
   readFile: "member",

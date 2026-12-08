@@ -7,6 +7,7 @@
 //   POST /api/company/:id/registrations/:domain/card      a card for renewals (setup mode) -> Stripe's Checkout page
 //   POST /api/company/:id/registrations/:domain/transfer-out
 //   POST /api/company/:id/registrations/:domain/dns       op=add (type, name, content, priority) | op=delete (id)
+//   POST /api/company/:id/registrations/:domain/auto-renew on=1 | on=0 (off: the domain ends on its date)
 // Without CF_REGISTRAR_TOKEN none of this exists (null: the worker goes on
 // as before). Without DOMAIN_SALES the page still shows domains bought
 // earlier, but sells none.
@@ -28,6 +29,8 @@ import {
   quote,
   regView,
   removeRecord,
+  renewalPriceCents,
+  updateRecord,
   requestTransferOut,
   startPurchase,
   startRenewal,
@@ -41,6 +44,7 @@ import {
   type RegRow
 } from "./domain-sales";
 import { registrarConfigured, salesOn, salesOnFor, sandboxOn } from "./registrar";
+import { setDomainAutoRenew } from "./domain-manage";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
 import { reserveDailyLimit } from "../../platform/caps";
 import { clearIdentity, completeIdentity, getIdentity, updateIdentity, type CompanyIdentity } from "../../platform/company-identity";
@@ -48,7 +52,7 @@ import { clearIdentity, completeIdentity, getIdentity, updateIdentity, type Comp
 type Auth = ReturnType<typeof createAuth>;
 
 const PAGE_RE = /^\/dashboard\/([^/]+)\/domains\/?$/;
-const API_RE = /^\/api\/company\/([^/]+)\/(?:registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns|card))|(identity))$/;
+const API_RE = /^\/api\/company\/([^/]+)\/(?:registrations\/(?:(checkout)|([a-z0-9.-]{3,253})\/(renew|transfer-out|dns|card|auto-renew))|(identity))$/;
 
 const DONE: Record<string, string> = {
   paid: "Paid. The domain is being registered: this page shows it in a minute.",
@@ -56,6 +60,8 @@ const DONE: Record<string, string> = {
   card: "Card saved for renewals: nothing was charged. This page shows it in a minute.",
   transfer: "Transfer requested: you get the authorization code by email within 5 days.",
   dns: "DNS record saved.",
+  renew_on: "Auto-renew is on.",
+  renew_off: "Auto-renew is off: the domain ends on its date.",
   identity: "Company details saved.",
   identity_deleted: "Saved company details deleted."
 };
@@ -129,11 +135,17 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     const r = await requestTransferOut(env, { companyId: company.id, domain, userEmail: user.email });
     return r.ok ? back("transfer") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
   }
-  // dns
   const row = await companyReg(env.DB, company.id, domain);
   if (!row) return render(env, url, company, user, { notice: { ok: false, text: "No domain bought here by that name." } }, 404);
+  // The auto-renew switch (off: the domain ends on its date; on: a card for renewals first)
+  if (action === "auto-renew") {
+    if (form.on !== "1" && form.on !== "0") return render(env, url, company, user, { notice: { ok: false, text: "Choose on or off." } }, 400);
+    const r = await setDomainAutoRenew(env, row, form.on === "1", url.origin);
+    return r.ok ? back(form.on === "1" ? "renew_on" : "renew_off") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
+  }
+  // dns
   if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, 200))) return render(env, url, company, user, { notice: { ok: false, text: "Limit: 200 DNS changes a day." } }, 429);
-  const r = form.op === "delete" ? await removeRecord(env, row, String(form.id || "")) : await addRecord(env, row, form);
+  const r = form.op === "delete" ? await removeRecord(env, row, String(form.id || "")) : form.op === "update" ? await updateRecord(env, row, String(form.id || ""), form) : await addRecord(env, row, form);
   return r.ok ? back("dns") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
 }
 
@@ -241,7 +253,7 @@ async function render(
   }
   const renewName = url.searchParams.get("renew");
   const renewRow = renewName ? regs.find((r) => r.domain === renewName && r.state === "registered") : null;
-  const renew = renewRow ? { domain: renewRow.domain, cents: renewRow.renewal_cost_cents + DOMAIN_SALES.marginCents, expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
+  const renew = renewRow ? { domain: renewRow.domain, cents: renewalPriceCents(renewRow), expiresAt: renewRow.expires_at, tax: taxOn(env) } : null;
   const items = await Promise.all(
     regs.map(async (r) => ({ view: regView(r), dns: r.state === "registered" && r.zone_id ? await dnsOf(env, r) : null }))
   );

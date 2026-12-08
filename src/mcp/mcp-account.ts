@@ -66,6 +66,7 @@ import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../ca
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
 import { MEMBERS_TOOL, runMembersTool } from "./mcp-members";
+import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
 import { PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, isPaywallFeature, planOffer, planState, recordFunnel, subscribeLink, trialLink, trialUsedOf } from "../platform/paywall";
@@ -345,7 +346,9 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   // The usage wallet (wallet-tools.ts)
   ...WALLET_TOOLS,
   // The company's team: members, invites, ownership transfer (mcp-members.ts)
-  MEMBERS_TOOL
+  MEMBERS_TOOL,
+  // The domains bought or moved here, across the founder's companies (mcp-domains.ts)
+  DOMAINS_TOOL
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
@@ -477,7 +480,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   // wouldn't be an eval company (its mail would really go out), and a
   // company named in the call must be its own
   if (isEvalGrant(state.grant)) {
-    if (name === "switchCompany" || name === "createCompany") return fail("This is an eval run's connection: it works only on its eval company.");
+    if (name === "switchCompany" || name === "createCompany" || name === "domains") return fail("This is an eval run's connection: it works only on its eval company.");
     for (const ref of [a.company, a.replace]) {
       if (ref === undefined || ref === null) continue;
       const c = await findCompany(db, userId, ref);
@@ -485,6 +488,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
   }
   if (name === MEMBERS_TOOL.name) return runMembersTool(env, waitUntil, state, a);
+  if (name === DOMAINS_TOOL.name) return runDomainsTool(env, state, a);
   if (WALLET_TOOL_NAMES.includes(name)) {
     return runWalletTool(
       env,

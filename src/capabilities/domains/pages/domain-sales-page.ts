@@ -5,8 +5,7 @@
 // Stripe's Checkout page after the purchase form.
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
-import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type regView } from "../domain-sales";
-import type { DnsRecord } from "../registrar";
+import { DOMAIN_SALES, DRA_URL, MARGIN_TEXT, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type ShownRecord, type regView } from "../domain-sales";
 import type { CompanyIdentity } from "../../../platform/company-identity";
 
 export const SALES_PAGE_HEADERS = {
@@ -41,7 +40,7 @@ export interface BuyView {
 
 export interface RegItem {
   view: ReturnType<typeof regView>;
-  dns: { records: (DnsRecord & { ours: boolean })[] } | { error: string } | null;
+  dns: { records: ShownRecord[] } | { error: string } | null;
 }
 
 export interface SalesPageInput {
@@ -86,7 +85,6 @@ function buySection(companyId: string, b: BuyView): string {
   const vat = b.tax ? " excl. VAT" : "";
   const price = usd(priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents);
   const pageUrl = `/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(q.domain)}&amp;years=${b.years}`;
-  const margin = usd(DOMAIN_SALES.marginCents);
   // Whose name: the founder's, or the client's (an agency or a friend building the business for them)
   const client = b.form.registrant === "client";
   const choice = (mine: string) => `<fieldset><legend class="muted">Whose name is the domain in?</legend>
@@ -94,7 +92,7 @@ function buySection(companyId: string, b: BuyView): string {
 <label><input type="radio" name="registrant" value="client"${client ? " checked" : ""}>The client's: the business's owner, when you build it for someone. Use their details: the registrar emails them to confirm their address, and the domain goes with the company when you hand it over to them (their card pays the renewals then).</label></fieldset>`;
   const terms = `<ul class="terms">
 <li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in the registrant's name: yours, or the client's you choose above. We resell it; we aren't a registrar.</li>
-<li>Price: Cloudflare's + ${margin} a year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
+<li>Price: ${MARGIN_TEXT}, the same each year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
 <li>WHOIS privacy where the registry allows it. The registrar emails the registrant to confirm their address: click its link within 15 days.</li>
@@ -183,7 +181,12 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
       ? `<form method="POST" action="${base}/transfer-out"><button class="small" type="submit">Request transfer out</button></form>`
       : "";
   // No card for its renewals (it came with the company): add one, nothing charged now
-  const card = v.needsCard ? `<form method="POST" action="${base}/card"><button type="submit">Add a card for renewals</button></form>` : "";
+  const card = v.needsCard || v.cardFirst ? `<form method="POST" action="${base}/card"><button type="submit">Add a card for renewals</button></form>` : "";
+  // The auto-renew switch: off = the domain ends on its date (Cloudflare can't delete a registration)
+  const sw =
+    v.state === "registered" && v.autoRenew !== null && !v.transferOut
+      ? `<form method="POST" action="${base}/auto-renew" style="display:inline"><input type="hidden" name="on" value="${v.autoRenew ? "0" : "1"}"><button class="small" type="submit">${v.autoRenew ? "Turn auto-renew off (it ends " + e(v.expiresAt || "on its date") + ")" : "Turn auto-renew on"}</button></form>`
+      : "";
   // Not registered (failed, refunded): the purchase form again, with the same name and term
   const again = retry ? `<p style="margin-top:8px"><a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a></p>` : "";
   let dns = "";
@@ -193,7 +196,7 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
       .map(
         (r) =>
           `<tr><td>${e(r.type)}</td><td>${e(r.name)}</td><td>${e(r.content)}${r.priority !== undefined && r.type === "MX" ? ` (${e(r.priority)})` : ""}</td><td>${
-            r.ours || r.meta?.read_only ? "" : `<form method="POST" action="${base}/dns"><input type="hidden" name="op" value="delete"><input type="hidden" name="id" value="${e(r.id)}"><button class="small" type="submit">Delete</button></form>`
+            r.neededFor ? `<span class="muted" title="${e(r.neededFor)}">needed</span>` : r.meta?.read_only ? "" : `<form method="POST" action="${base}/dns"><input type="hidden" name="op" value="delete"><input type="hidden" name="id" value="${e(r.id)}"><button class="small" type="submit">Delete</button></form>`
           }</td></tr>`
       )
       .join("");
@@ -203,7 +206,7 @@ function regSection(companyId: string, item: RegItem, retry = false): string {
 <label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
 <label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="small" type="submit" style="flex:0 0 auto">Add</button></form>`;
   }
-  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${card}${transfer}${again}${dns}</div>`;
+  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${sw}${card}${transfer}${again}${dns}</div>`;
 }
 
 export function domainSalesPageHTML(i: SalesPageInput): string {
