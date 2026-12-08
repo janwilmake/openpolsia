@@ -50,7 +50,7 @@
 // then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
 import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { reserveDailyLimit } from "../platform/caps";
-import { accountLimitFactor, scaledLimit } from "../platform/limit-override";
+import { dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
 import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
 import { DELETE_LINK_TTL_MS as ACCOUNT_DELETE_TTL_MS, EXPORTS_PER_DAY, EXPORT_TTL_MS, requestDeleteLink, requestExport } from "../platform/account";
 import { b64url, sha256Hex } from "../platform/encode";
@@ -637,9 +637,9 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (link && !/^https?:\/\/\S+$/i.test(link)) return fail("link: an http(s) address.");
       const user = await founder(env, userId);
       if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
-      const newPerDay = scaledLimit(NEW_COMPANIES_PER_DAY, await accountLimitFactor(db, userId));
-      if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, newPerDay))) {
-        return fail(`Limit: ${newPerDay} new companies a day. Try again tomorrow (UTC).`);
+      const paid = await isPaidAccount(db, userId);
+      if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, dailyLimit(NEW_COMPANIES_PER_DAY, paid)))) {
+        return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).${payLifts(state.origin, state.chatgpt)}`);
       }
       // Made over firmkit.cc: a Firmkit company, whatever host the founder
       // signed up on; over openpolsia.com: the founder's brand, as before

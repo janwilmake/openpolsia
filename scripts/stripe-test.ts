@@ -77,6 +77,7 @@ import { bracketFee, bracketMonths, bracketNote, checkedMonth, checkedMonthOver,
 import { FEE_BPS, FEE_TEXT, feeFlatFrom, feeFlatFromProblem, feeOverRate, companyFeeBps, feeText, validFeeBps, paymentFee, feeMinOf } from "../src/capabilities/payments/fee";
 import { monthTarget, planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/capabilities/payments/stripe-fee-rebates";
 import { webhookWarningsHTML } from "../src/platform/pages/admin-metrics";
+import { forgetPaidAccounts, isPaidCompany } from "../src/platform/paid-limits";
 
 let passed = 0;
 let failed = 0;
@@ -2144,7 +2145,12 @@ await test("coupon and promotion code cards say what they give and that, without
   assert.match(d[1], /any number of sign-ups/);
 });
 
-await test(`live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved`, async () => {
+await test(`live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved, also for a paid account`, async () => {
+  // c1's owner has paid (a wallet top-up): money limits stay (paid-limits.ts)
+  d1db.exec(readFileSync(join(ROOT, "migrations/0055_wallet.sql"), "utf8"));
+  d1db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 20000000, 'pi:pi_paid', 'pi_paid', '2026-01-01')`).run();
+  forgetPaidAccounts();
+  assert.equal(await isPaidCompany(env.DB, "c1"), true);
   const key = (await c1.apps.stripe.aiLiveKey(true))!;
   const refund = async (body: string) =>
     handleStripeApi(

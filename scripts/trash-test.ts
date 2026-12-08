@@ -23,15 +23,19 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/platform/trash";
+import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, inTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/platform/trash";
 import { companyTools } from "../src/mcp/tools";
 import { fileTrashHandler, trashFileKey, handleFilesApi, trashedFileName, FILES_API_PATH } from "../src/capabilities/files/files";
-import { repoTools, repoTrashHandler, trashRepo, createRepo, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/capabilities/git/repos";
+import { repoTools, repoTrashHandler, trashRepo, createRepo, reserveToday, LINKS_PER_DAY, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/capabilities/git/repos";
 import { appTools } from "../src/capabilities/hosting/apps";
 import { DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/platform/doc-store";
 import { CARD_TABLE_SQL, createCard } from "../src/platform/cards";
 import { SECRET_TABLE_SQL } from "../src/platform/secrets";
 import { sqlShim, fakeCompany } from "./app-fakes";
+import { mcpRunTool } from "../src/mcp/mcp-tools";
+import { handleDeleteUnlockLink } from "../src/platform/delete-unlock";
+import { forgetPaidAccounts, PAID_CEILING } from "../src/platform/paid-limits";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
 
 let passed = 0;
 let failed = 0;
@@ -519,13 +523,6 @@ await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 file
   assert.equal(titles(sql).length, 101, "nothing deleted");
   assert.equal((await tools.deleteDocuments.execute({ ids: ["x0", "x1"] })).deleted.length, 2);
   assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left today/);
-  // An account's limit override (limit-override.ts): the budget times it, or lifted; the default unchanged
-  const raised = newDeleteBudget(doSql(), "mcp:g1:x20", 20);
-  assert.equal(raised.left("apps"), 60);
-  for (let i = 0; i < 60; i++) assert.equal(spendDeletes(raised, "apps"), null);
-  assert.match(spendDeletes(raised, "apps") || "", /at most 60 apps a day/);
-  assert.ok(newDeleteBudget(undefined, undefined, Infinity).left("repos") > 1e12, "unlimited");
-  assert.equal(newDeleteBudget(doSql(), "mcp:g2").left("apps"), 3, "no override: 3");
   // Files: 20 per budget, through the files API
   const r2 = new FakeR2();
   const fb = newDeleteBudget();
@@ -799,6 +796,102 @@ await test("no card approves a deletion: deleteApp and deleteRepo make none, and
   } finally {
     c.cleanup();
   }
+});
+
+await test("the delete limit's unlock link: blocked after 3, the owner's confirm unlocks this connection for 30 minutes, then blocked again; never for a member or another company's owner", async () => {
+  const db = d1(
+    `CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+     CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, created_at TEXT);
+     ${readFileSync("migrations/0013_daily_caps.sql", "utf8")}
+     ${readFileSync("migrations/0038_mcp.sql", "utf8")}
+     ${readFileSync("migrations/0050_mcp_grant_ref.sql", "utf8")}
+     ${readFileSync("migrations/0072_members.sql", "utf8")}
+     ${readFileSync("migrations/0102_delete_unlock.sql", "utf8")}
+     INSERT INTO "user" (id, email, name) VALUES ('u1', 'owner@example.com', 'O'), ('u2', 'other@example.com', 'X'), ('u3', 'member@example.com', 'M'), ('u4', 'admin@example.com', 'A');
+     INSERT INTO "company" (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme', 'acme', '2026-01-01'), ('c2', 'u2', 'Other', 'other', '2026-01-01');
+     INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u3', 'member', '2026-01-01'), ('c1', 'u4', 'admin', '2026-01-01');
+     INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'cl', 'Claude', '2026-01-01');`
+  );
+  const { c } = await appCompany("c1");
+  try {
+    for (const n of ["a1", "a2", "a3", "a4", "a5"]) {
+      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
+      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
+    }
+    const ctx: any = { sql: c.sql, db, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps, deleteBudgetId: "mcp:g1:today", mcp: { grantId: "g1", userId: "u1", origin: "https://openpolsia.com" } };
+    const del = async (name: string) => JSON.parse((await mcpRunTool(ctx, "deleteApp", { name }) as any).content[0].text);
+    for (const n of ["a1", "a2", "a3"]) assert.equal((await del(n)).error, undefined);
+    const blocked = await del("a4");
+    assert.match(blocked.error, /at most 3 apps a day/);
+    assert.ok(c.apps.hasApp("a4"), "not deleted");
+    const url = new URL(blocked.unlock.link);
+    assert.match(url.pathname, /^\/mcp\/unlock-deletes\/opdu_/);
+    assert.match(blocked.unlock.note, /can't open it yourself/);
+    const as = (user: string | null, method = "GET", body?: string) => {
+      const auth: any = { api: { getSession: async () => (user ? { user: { id: user, email: `${user}@example.com` } } : null) } };
+      return handleDeleteUnlockLink(new Request(url, { method, body, headers: body ? { "content-type": "application/x-www-form-urlencoded" } : {} }), { DB: db } as any, url, auth);
+    };
+    // A member, another company's owner: no link for them; signed out: not on POST
+    assert.equal((await as("u3")).status, 404, "a member");
+    assert.equal((await as("u2")).status, 404, "another company's owner");
+    assert.equal((await as("u2", "POST", "decision=confirm")).status, 404);
+    assert.equal((await as(null, "POST", "decision=confirm")).status, 401);
+    assert.match((await del("a4")).error, /at most 3 apps/, "still blocked: nobody confirmed");
+    // The owner: one line, then Confirm
+    const page = await as("u1");
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /delete apps, repos, documents and files in Acme beyond its daily limit/);
+    assert.match(html, /Connection: Claude\./);
+    assert.equal((await as("u1", "POST", "decision=confirm")).status, 200);
+    assert.equal((await as("u1", "POST", "decision=confirm")).status, 410, "one use");
+    assert.equal((await del("a4")).error, undefined, "unlocked: deleted");
+    assert.ok(!c.apps.hasApp("a4") && inTrash(c.sql, "app", "a4"), "to the trash");
+    // Another connection isn't unlocked
+    assert.match(JSON.parse((await mcpRunTool({ ...ctx, deleteBudgetId: "mcp:g9:today", mcp: { ...ctx.mcp, grantId: "g9" } }, "deleteApp", { name: "nope" }) as any).content[0].text).error, /No app/);
+    // 30 minutes later: the day's count again, and a new link (an admin may confirm it)
+    db.raw.prepare(`UPDATE delete_unlock SET unlocked_until = ? WHERE grant_id = 'g1'`).run(Date.now() - 1);
+    const again = await del("a5");
+    assert.match(again.error, /at most 3 apps a day/);
+    assert.ok(c.apps.hasApp("a5"));
+    const url2 = new URL(again.unlock.link);
+    const admin: any = { api: { getSession: async () => ({ user: { id: "u4", email: "admin@example.com" } }) } };
+    assert.equal((await handleDeleteUnlockLink(new Request(url2), { DB: db } as any, url2, admin)).status, 200, "an admin may");
+    // A link past its hour
+    db.raw.prepare(`UPDATE delete_unlock SET expires_at = ? WHERE used_at IS NULL`).run(Date.now() - 1);
+    assert.equal((await handleDeleteUnlockLink(new Request(url2), { DB: db } as any, url2, admin)).status, 410, "expired");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("repo commits and clone links: a paid company gets ten times the free limit, not unlimited (the platform-wide cap is shared); the pay line only for free ones", async () => {
+  const db = d1(
+    `CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT);
+     ${readFileSync("migrations/0013_daily_caps.sql", "utf8")}
+     CREATE TABLE wallet_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micros INTEGER NOT NULL, ref TEXT NOT NULL UNIQUE, stripe_id TEXT, created_at TEXT NOT NULL);
+     INSERT INTO "company" (id, user_id, name) VALUES ('c1', 'u1', 'Acme');`
+  );
+  const { sql, ctx } = repoCompany("c1");
+  sql.exec(MAIL_QUOTA_TABLE_SQL);
+  const rctx = { ...ctx, db };
+  const used = (n: number) => sql.exec("INSERT OR REPLACE INTO mail_quota (day, kind, n) VALUES (?, 'repo_link', ?)", new Date().toISOString().slice(0, 10), n);
+  forgetPaidAccounts();
+  used(LINKS_PER_DAY);
+  const free = await reserveToday(rctx, "repo_link");
+  assert.match(String((free as any)?.error), new RegExp(`limit of ${LINKS_PER_DAY} clone links.*Paying \\(a wallet top-up or the plan\\) raises this limit 10×`));
+  db.raw.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 10000000, 'pi:p1', 'p1', '2026-12-08')`).run();
+  forgetPaidAccounts();
+  assert.equal(await reserveToday(rctx, "repo_link"), null, "paid: past the free limit");
+  used(LINKS_PER_DAY * PAID_CEILING);
+  const ceiling = await reserveToday(rctx, "repo_link");
+  assert.match(String((ceiling as any)?.error), new RegExp(`limit of ${LINKS_PER_DAY * PAID_CEILING} clone links`));
+  assert.doesNotMatch(String((ceiling as any)?.error), /Paying/);
+  // The platform-wide cap still applies to a paid company
+  used(0);
+  db.raw.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'repo_link', 1000)`).run(new Date().toISOString().slice(0, 10));
+  assert.match(String(((await reserveToday(rctx, "repo_link")) as any)?.error), /OpenPolsia reached today's limit/);
+  forgetPaidAccounts();
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

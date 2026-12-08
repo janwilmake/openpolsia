@@ -47,8 +47,8 @@ import {
 import { registrarConfigured, salesOn, salesOnFor, sandboxOn } from "./registrar";
 import { setDomainAutoRenew } from "./domain-manage";
 import { SALES_PAGE_HEADERS, domainSalesPageHTML, type BuyView, type SalesPageInput } from "./pages/domain-sales-page";
-import { reserveDailyLimit } from "../../platform/caps";
-import { companyLimitFactor, scaledLimit } from "../../platform/limit-override";
+import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { clearIdentity, completeIdentity, getIdentity, updateIdentity, type CompanyIdentity } from "../../platform/company-identity";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -146,8 +146,9 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
     return r.ok ? back(form.on === "1" ? "renew_on" : "renew_off") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
   }
   // dns
-  const dnsPerDay = scaledLimit(200, await companyLimitFactor(env.DB, company.id));
-  if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, dnsPerDay))) return render(env, url, company, user, { notice: { ok: false, text: `Limit: ${dnsPerDay} DNS changes a day.` } }, 429);
+  const paid = await isPaidCompany(env.DB, company.id);
+  if (!(await reserveDailyLimit(env.DB, `domain_dns:${company.id}`, paidCeiling(DNS_CHANGES_PER_DAY, paid))))
+    return render(env, url, company, user, { notice: { ok: false, text: `Limit: ${paidCeiling(DNS_CHANGES_PER_DAY, paid)} DNS changes a day.${paid ? "" : payLifts(url.origin, false, true)}` } }, 429);
   const r = form.op === "delete" ? await removeRecord(env, row, String(form.id || "")) : form.op === "update" ? await updateRecord(env, row, String(form.id || ""), form) : await addRecord(env, row, form);
   return r.ok ? back("dns") : render(env, url, company, user, { notice: { ok: false, text: r.error } }, 400);
 }

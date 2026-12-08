@@ -24,8 +24,8 @@
 //    the record reaches us its status is held at "pending" (heldStatus).
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
-import { reserveDailyLimit } from "../../platform/caps";
-import { companyLimitFactor, scaledLimit } from "../../platform/limit-override";
+import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
+import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
 import { pricingV3On } from "../../platform/pricing";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
@@ -597,9 +597,9 @@ export async function connectDomain(
 
   // Each connect reaches Cloudflare (the platform's shared rate limit): a
   // limit per company and day, for the dashboard and MCP alike
-  const connects = scaledLimit(DOMAIN_CONNECTS_PER_DAY, await companyLimitFactor(env.DB, companyId));
-  if (!(await reserveDailyLimit(env.DB, `domain_connect:${companyId}`, connects))) {
-    return { ok: false, error: `This company connected domains ${connects} times today. Try again tomorrow (UTC).`, status: 429 };
+  const paid = await isPaidCompany(env.DB, companyId);
+  if (!(await reserveDailyLimit(env.DB, `domain_connect:${companyId}`, paidCeiling(DOMAIN_CONNECTS_PER_DAY, paid)))) {
+    return { ok: false, error: `This company connected domains ${paidCeiling(DOMAIN_CONNECTS_PER_DAY, paid)} times today. Try again tomorrow (UTC).${paid ? "" : payLifts(null, false, true)}`, status: 429 };
   }
 
   const taken = await getDomainByHostname(env, hostname);

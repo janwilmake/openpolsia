@@ -38,7 +38,7 @@
 // can't take the name of one whose folder is still being deleted.
 
 import { reserveDailyLimit } from "../../platform/caps";
-import { companyLimitFactor, scaledLimit } from "../../platform/limit-override";
+import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { readCapped } from "../../platform/net-guard";
 import type { TrashHandler } from "../../platform/trash";
 
@@ -383,9 +383,10 @@ export class ScopedFiles {
   }
 
   private async op(kind: "read" | "write") {
-    const limit = scaledLimit(FILE_DAILY_OPS[this.o.tier][kind], await companyLimitFactor(this.o.db, this.o.companyId));
-    if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, limit))) {
-      throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.`);
+    const limit = FILE_DAILY_OPS[this.o.tier][kind];
+    const paid = await isPaidCompany(this.o.db, this.o.companyId);
+    if (!(await reserveDailyLimit(this.o.db, `files_${kind}:${this.o.companyId}`, dailyLimit(limit, paid)))) {
+      throw new FilesError(429, `The daily limit of ${limit} file ${kind === "read" ? "reads" : "writes"} is reached. Try again tomorrow.${paid ? "" : payLifts()}`);
     }
   }
 

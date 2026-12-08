@@ -132,7 +132,7 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const sql = ctx.sql;
   // What these calls may still delete (DELETE_LIMITS; MCP: one budget per
   // grant and UTC day, see mcp-tools.ts)
-  const deleteBudget = newDeleteBudget(sql, ctx.deleteBudgetId, ctx.limitFactor);
+  const deleteBudget = newDeleteBudget(sql, ctx.deleteBudgetId, ctx.deletesUnlocked);
   const docs = documentTools(ctx);
   const info = companyInfoTools(ctx);
   // Repo pages in answers: on the site the agent connected to (repos.ts repoPageUrl)

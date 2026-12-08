@@ -43,7 +43,8 @@ import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
-import { companyLimitFactor, scaledLimit } from "../platform/limit-override";
+import { dailyLimit, isPaidCompany, payLifts } from "../platform/paid-limits";
+import { deletesUnlocked, unlockAnswer } from "../platform/delete-unlock";
 import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "../platform/doc-store";
 import { FilesError, ScopedFiles, trashedFileName } from "../capabilities/files/files";
@@ -54,7 +55,7 @@ import { issuerOf, liveGrant } from "./mcp-oauth";
 import { actingAs, companyAccess } from "./mcp-account";
 import { trialGrantUsable } from "./mcp-trial";
 import { argsSummary, logMcpCall, redactError } from "./mcp";
-import { MCP_NOTE_LABEL, mcpDeleteBudgetId, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
+import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
 import { MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES } from "../capabilities/hosting/apps";
 import type { Env } from "../platform/types";
@@ -573,19 +574,23 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // if nothing is saved) and the earlier versions of the documents it
   // changes (their own cap, MCP_VERSIONS_PER_DAY: editing never blocks
   // deleting)
-  const budget = newDeleteBudget(sql, mcpDeleteBudgetId(caller), caller.limitFactor);
+  // (unlocked by the founder for this connection: no count, delete-unlock.ts)
+  const unlocked = toTrash.length > 0 && (await deletesUnlocked(d.db, caller.grantId, d.companyId));
+  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`, unlocked);
   // (the drop zone keeps them one by one in step 6)
   const versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
   const toTrashCount = toTrash.length + versions.length;
   if (toTrash.length) {
     const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
     if (toTrash.length > max || !budget.take("documents", toTrash.length)) {
+      const overDay = toTrash.length <= MAX_TRASH_DOCUMENTS;
       return {
         status: 400,
         takenAt,
         body: {
-          error: `replace would move ${plural(toTrash.length, "document")} of ${folder}/ to the trash; this connection may delete ${Math.min(max, budget.left("documents"))} more today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload without replace, or delete with deleteDocuments in steps.`,
-          notSaved
+          error: `replace would move ${plural(toTrash.length, "document")} of ${folder}/ to the trash; this connection may delete ${Math.min(max, budget.left("documents"))} more today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload without replace, delete with deleteDocuments in steps${overDay ? ", or give the founder the unlock link and upload again once they confirmed" : ""}.`,
+          notSaved,
+          ...(overDay ? { unlock: await unlockAnswer(d.db, { grantId: caller.grantId, companyId: d.companyId, origin: caller.origin }) } : {})
         }
       };
     }
@@ -600,13 +605,12 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
 
   // 5. Today's bytes for the company (unpacked), and the earlier versions
   const total = writes.reduce((n, w) => n + w.p.bytes, 0) + filePlan.reduce((n, p) => n + p.data.byteLength, 0);
-  const bytesPerDay = scaledLimit(MCP_UPLOAD_BYTES_PER_DAY, await companyLimitFactor(d.db, d.companyId));
-  if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, bytesPerDay))) {
+  if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, dailyLimit(MCP_UPLOAD_BYTES_PER_DAY, await isPaidCompany(d.db, d.companyId))))) {
     giveBack();
     return {
       status: 429,
       takenAt,
-      body: { error: `This company's uploads would pass ${Math.round(bytesPerDay / MB)} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.` }
+      body: { error: `This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.${payLifts(caller.origin, caller.chatgpt)}` }
     };
   }
   if (versions.length && !(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, versions.length, MCP_VERSIONS_PER_DAY))) {
@@ -802,20 +806,24 @@ function runningNote(sql: any, noteId: string, folder: string, added: number): b
  *  restoring the entry puts them back and takes out the uploaded documents
  *  of the same names. Files (company or preview files) stay, as with
  *  uploadLink's replace. Runs in the company DO. */
-export function beginDropZone(d: McpDeps, caller: McpCaller, rawFolder: string): UploadAnswer {
+export async function beginDropZone(d: McpDeps, caller: McpCaller, rawFolder: string): Promise<UploadAnswer> {
   const sql = d.sql;
   const folder = cleanFolder(rawFolder);
   const bad = uploadFolderError(folder, true);
   if (bad) return { status: 400, body: { error: bad } };
+  const unlocked = await deletesUnlocked(d.db, caller.grantId, d.companyId);
+  // (read after the await: nothing else runs in the DO between here and the move)
   const docs = [...sql.exec("SELECT id FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")].map((r: any) => String(r.id));
   if (!docs.length) return { status: 200, body: { moved: 0 } };
-  const budget = newDeleteBudget(sql, mcpDeleteBudgetId(caller), caller.limitFactor);
+  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`, unlocked);
   const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
   if (docs.length > max || !budget.take("documents", docs.length)) {
+    const overDay = docs.length <= MAX_TRASH_DOCUMENTS;
     return {
       status: 400,
       body: {
-        error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; this connection may delete ${max} more today (at most ${DELETE_LIMITS.documents} a day, ${MAX_TRASH_DOCUMENTS} at once). Nothing was moved. Ask for a drop zone without replace.`
+        error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; this connection may delete ${max} more today (at most ${DELETE_LIMITS.documents} a day, ${MAX_TRASH_DOCUMENTS} at once). Nothing was moved. Ask for a drop zone without replace${overDay ? ", or give the founder the unlock link and try again once they confirmed" : ""}.`,
+        ...(overDay ? { unlock: await unlockAnswer(d.db, { grantId: caller.grantId, companyId: d.companyId, origin: caller.origin }) } : {})
       }
     };
   }

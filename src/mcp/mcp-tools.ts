@@ -24,6 +24,8 @@ import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
 import type { Role } from "../platform/members";
+import { DELETE_LIMIT_MARK } from "../platform/trash";
+import { deletesUnlocked, unlockAnswer } from "../platform/delete-unlock";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -51,9 +53,6 @@ export interface McpCaller {
   /** The caller's email when they aren't the owner (the owner's: the DO's
    *  own): the proposer of the cards the call makes (cards.ts withProposer) */
   who?: string;
-  /** The account's daily-limit override (limit-override.ts; the company DO
-   *  sets it): the connection's deletes and secret links a day, times this */
-  limitFactor?: number;
 }
 
 export interface McpToolDef {
@@ -109,10 +108,6 @@ export interface McpDeps {
 /** A tool result longer than this is cut (the agent's context is the limit). */
 const RESULT_MAX = 200_000;
 
-/** The grant's delete budget for today (trash.ts); with a limit override
- *  (limit-override.ts) one of its own, made with the raised limits */
-export const mcpDeleteBudgetId = (c: McpCaller) => `mcp:${c.grantId}:${new Date().toISOString().slice(0, 10)}${(c.limitFactor ?? 1) > 1 ? `:x${c.limitFactor}` : ""}`;
-
 /** The tools' context for one MCP call. */
 export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
   return {
@@ -134,8 +129,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     mailDryRun: d.mailDryRun,
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
-    deleteBudgetId: mcpDeleteBudgetId(caller),
-    limitFactor: caller.limitFactor,
+    deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
     mcp: {
       grantId: caller.grantId,
       userId: caller.userId,
@@ -347,6 +341,13 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
     const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
     // The tools' own way to fail: { error: "..." }
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
+    // A delete limit (trash.ts; nothing was deleted): unlocked by the
+    // founder for this connection, the call again without the count; else
+    // the one-time unlock link for the founder (delete-unlock.ts)
+    if (failed && ctx.mcp && !ctx.deletesUnlocked && DELETE_LIMIT_MARK.test(String((out as { error: string }).error))) {
+      if (await deletesUnlocked(ctx.db, ctx.mcp.grantId, ctx.companyId)) return mcpRunTool({ ...ctx, deletesUnlocked: true }, name, args);
+      (out as Record<string, unknown>).unlock = await unlockAnswer(ctx.db, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, origin: ctx.mcp.origin });
+    }
     const what = mcpWriteNote(name, input ?? {}, out, failed);
     if (what) mcpNote(ctx, what);
     // An image for the chat (screenshotPage): the rest as text first, then
