@@ -39,6 +39,7 @@ import {
   type FooterLinks
 } from "./site-kit";
 import { worksWithPage } from "./works-with";
+import { capabilitiesPage } from "./compare";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
@@ -423,7 +424,9 @@ export const GUIDE_PAGES: Record<string, string> = {
   "/vs/polsia": vsPolsia,
   "/vs/diy": vsDiy,
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
-  "/works-with": worksWithPage(FOOTER)
+  "/works-with": worksWithPage(FOOTER),
+  // Each capability next to the product founders use otherwise (compare.ts)
+  "/capabilities": capabilitiesPage(FOOTER)
 };
 
 /** Every page of the brand sites for search engines: the static pages in

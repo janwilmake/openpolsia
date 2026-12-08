@@ -594,7 +594,7 @@ export interface FooterLinks {
   capabilities: { path: string; name: string }[];
 }
 
-export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks }): string {
+export function page(o: { path: string; title: string; description: string; body: string; ld?: object[]; footer: FooterLinks; /** CSS of this page only */ css?: string }): string {
   const url = `${SITE}${o.path}`;
   const ld = o.ld && o.ld.length ? `\n  <script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@graph": o.ld }).replace(/</g, "\\u003c")}</script>` : "";
   const col = (h: string, links: { path: string; name: string }[]) => `<div><h4>${h}</h4><ul>${links.map((l) => `<li><a href="${l.path}">${l.name}</a></li>`).join("")}</ul></div>`;
@@ -616,7 +616,7 @@ export function page(o: { path: string; title: string; description: string; body
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <style>${CSS}</style>${ld}
+  <style>${CSS}${o.css || ""}</style>${ld}
 </head>
 <body>
   <nav class="top"><div class="wrap">
@@ -642,6 +642,7 @@ ${o.body}
         { path: "/docs", name: "Docs" },
         { path: "/vs/polsia", name: "vs Polsia" },
         { path: "/vs/diy", name: "vs DIY" },
+        { path: "/capabilities", name: "Compared" },
         { path: "/works-with", name: "Works with" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" },
