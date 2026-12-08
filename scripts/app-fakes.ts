@@ -5,10 +5,23 @@
 // apps.ts uses; they are not workerd: no isolation, no CPU limits, and
 // Node's Request/Response (undici) stand in for the runtime's.
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { registerHooks } from "node:module";
+
+// A text or JSON module of a fake sandbox (index.html, data.json) is
+// written as `export default ...` under its own name; Node loads every
+// such file of a sandbox folder as a module, as workerd does by its type.
+registerHooks({
+  load(url, context, next) {
+    if (/\/op-loader-[^/]+\/w\d+\//.test(url) && !/\.m?js(\?|$)/.test(url) && url.startsWith("file:")) {
+      return { format: "module", source: readFileSync(fileURLToPath(url.split("?")[0])), shortCircuit: true };
+    }
+    return next(url, context);
+  }
+});
 import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
 import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
 import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
@@ -221,7 +234,8 @@ export function fakeLoader() {
             const src = String(mod.js).replace(/(["'])cloudflare:workers\1/g, JSON.stringify(rel.replace("./../", "../")));
             writeFileSync(file, `const console = globalThis.__fakeConsoles[${JSON.stringify(key)}];\n` + src);
           }
-          else if (mod.json !== undefined) writeFileSync(file + ".mjs", `export default ${JSON.stringify(mod.json)};`);
+          // (package.json under another name: Node reads the folder's own)
+          else if (mod.json !== undefined) writeFileSync(/(^|\/)package\.json$/.test(path) ? file + ".mjs" : file, `export default ${JSON.stringify(mod.json)};`);
           else writeFileSync(file, `export default ${JSON.stringify(String(mod.text))};`);
         }
         const mod = await import(pathToFileURL(join(dir, code.mainModule)).href + `?v=${n}`);

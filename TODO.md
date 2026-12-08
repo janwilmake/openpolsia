@@ -16,7 +16,7 @@ Google, Meta and TikTok need a separate ad account per advertiser. So the shared
 | Microsoft | account 189418403 (on hold), developer token, Entra app, adapter; API user karsens@outlook.com (Super Admin); paused live test passed 8 Dec, twice (campaign, ad group, ad) | advertiser identity verification (Jan); Aggregator role later |
 | TikTok | Business Center | developer review (waiting); then the Marketing API app and adapter (Claude) |
 
-- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay); the BV's VAT number (Jan). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
+- [ ] **By 13 Dec**: payment methods in the BV's name with its VAT number on Google, Meta and Snapchat (Jan; Microsoft done, postpay; Meta and Snapchat have the BV's card, only the VAT number NL870221140B01 left to enter). In the BV's live Stripe: turn on iDEAL and bank transfers (Settings → Payment methods; test mode works), and Radar's early fraud warnings reach the webhook (subscribed).
 - [ ] **By 20 Dec**: approve [ads-terms-draft.md](research/ads-terms-draft.md) and the 30-day notice (Jan); Jan's "Before the first real euro" list in [ads-legal.md](research/ads-legal.md) (KvK activity, W–BV agreement, Stripe Tax on the BV, Snap's written OK to resell); `ADS_LIVE` on for Firmkit, one ~$50 real campaign per network end to end.
 - [ ] **By 31 Dec**: `ADS` open to every paid company, low caps for new companies; TikTok as soon as access comes.
 
@@ -65,14 +65,11 @@ Built and shown to work for founders in production. Next steps per capability; a
 ## Claude
 
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
+- [ ] Moving Workers in: `OP_SURVEY_DIR=<folder of repos> node scripts/check.mjs app-build-survey` deploys each as it is. Of about 260 Worker repos, 204 deploy; build gaps left: npm modules over 1.5 MB (twilio, workers-og: an `app_file` row's limit), `nodejs_compat` (Node built-ins), `.wasm` imports, decorators on class members. The rest isn't the build: files the repo doesn't have, other workers' Durable Objects, over 100 files.
 - [ ] Drop-off follow-ups ([drop-off.md](research/drop-off.md)): store failed MCP calls' error text; one name for the app argument (`app` vs `name`); run the funnel again on 22 Dec.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).
-- [ ] Repos: after any `git push` (repoPushLink, importRepo), `commitFolder` refuses until `restoreFromRepo`. Restoring overwrites the documents with the pushed tree, so a founder who pushes from git and then edits documents is stuck.
-  - Proposed fix 1: `commitFolder` accepts the push and records it when the documents equal the pushed head's tree, or that tree minus the files the push added.
-  - Proposed fix 2, at least: name the safe way out in the refusal (restore only when the documents are older than the push).
-  - Seen 8 Dec while moving 10 GitHub repos.
 - [ ] Queues ([queues.md](research/queues.md)), once deployed: a live smoke test on a moved worker that uses them (send, a batch by size and by timeout, a retry, the dead-letter queue, appLogs, appUsage), then move the ~12 workers with queues; one that consumes another worker's queue waits for service bindings.
 
 ## Waiting for others
