@@ -27,6 +27,13 @@
 //    Cloudflare's own words (cleaned, short) and "Try again": the token waits
 //    encrypted in a "retry" state row (10 minutes), so trying again needs no
 //    new sign-in; after that a new sign-in.
+// Move without downtime (domain-move.ts): when the address still serves a
+// site elsewhere, the first pass (the replace question) also proves the
+// zone, makes the hostname and adds the certificate's _acme-challenge
+// CNAME (prepareMoves); Replace waits until the certificate is there
+// (cert_wait: the question comes back, same 10 minutes), then each old
+// record is changed into ours in place (one PUT: no moment without a
+// record) and Cloudflare is asked to check at once (switchMoves).
 // 5. A locked name (a Worker's custom domain): we never change anything in
 //    the founder's Workers. The page names it and says to remove the
 //    Worker's custom domain in Cloudflare, then Try again (same token
@@ -56,8 +63,9 @@ import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
-import { refreshDomain } from "./domains";
-import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
+import { MOVE_WAITING, getCustomHostname, patchCustomHostname, refreshDomain } from "./domains";
+import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, refreshAlias, switchMoves, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
+import { moveRecords, storedVerification } from "./domain-move";
 import { getWildcard, markWildcardDone, markWildcardProven, wildcardName } from "./domain-wildcard";
 import { isActiveDomain } from "../hosting/app-address";
 import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "../email/mail-domain";
@@ -87,6 +95,8 @@ export type CfResultCode =
   | "worker_bare"
   /** The website address is done; Cloudflare refused the bare domain's record */
   | "bare_failed"
+  /** A move: the certificate isn't there yet; the replace question waits */
+  | "cert_wait"
   | "failed";
 
 /** Results after which "Try again" can reuse the token (a "retry" state). */
@@ -422,6 +432,79 @@ async function planRecords(
 
 const ourRecord = (name: string) => ({ type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
 
+/** The rows of `names` that move without downtime (this company's). */
+async function movingRows(env: Env, setup: Setup, names: string[]) {
+  const out: { table: "custom_domain" | "domain_alias"; hostname: string }[] = [];
+  for (const n of names) {
+    const d = await env.DB.prepare(`SELECT hostname FROM custom_domain WHERE hostname = ? AND company_id = ? AND move = ?`).bind(n, setup.companyId, MOVE_WAITING).first<{ hostname: string }>();
+    if (d) out.push({ table: "custom_domain", hostname: d.hostname });
+    const a = await env.DB.prepare(`SELECT hostname FROM domain_alias WHERE hostname = ? AND company_id = ? AND move = ?`).bind(n, setup.companyId, MOVE_WAITING).first<{ hostname: string }>();
+    if (a) out.push({ table: "domain_alias", hostname: a.hostname });
+  }
+  return out;
+}
+
+/** Move without downtime, first pass: the zone check passed, so the moving
+ *  addresses are proven and their hostnames made (TXT validation), and the
+ *  certificate's _acme-challenge CNAME goes in (never over a record that is
+ *  there). The old records stay: the site keeps running. */
+async function prepareMoves(env: Env, token: string, setup: Setup, plan: Plan): Promise<void> {
+  const moving = await movingRows(env, setup, plan.names);
+  if (!moving.length) return;
+  const zid = encodeURIComponent(plan.zoneId);
+  const now = new Date().toISOString();
+  for (const m of moving) {
+    let verification: string | null = null;
+    let cfId: string | null = null;
+    if (m.table === "custom_domain") {
+      await env.DB.prepare(
+        `UPDATE custom_domain SET setup_method = 'cloudflare', zone = COALESCE(zone, ?), provider = 'cloudflare', verified_at = COALESCE(verified_at, ?), updated_at = ? WHERE hostname = ? AND company_id = ?`
+      )
+        .bind(plan.zone, now, now, m.hostname, setup.companyId)
+        .run();
+      const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(m.hostname).first<DomainRow>();
+      let r = fresh ? await refreshDomain(env, fresh, true) : null;
+      // Just made: Cloudflare's answer may not have the records yet; read it again
+      if (r?.cf_id && !moveRecords(m.hostname, storedVerification(r.verification), true).length) r = await refreshDomain(env, r, true);
+      verification = r?.verification || null;
+      cfId = r?.cf_id || null;
+    } else {
+      await markAliasVerified(env.DB, m.hostname);
+      const alias = await env.DB.prepare(`SELECT * FROM domain_alias WHERE hostname = ?`).bind(m.hostname).first<Parameters<typeof refreshAlias>[1]>();
+      const primary = alias ? await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(alias.primary_hostname).first<DomainRow>() : null;
+      let r = alias && primary ? await refreshAlias(env, alias, primary, true) : null;
+      if (r?.cf_id && primary && !moveRecords(m.hostname, storedVerification(r.verification), true).length) r = await refreshAlias(env, r, primary, true);
+      verification = r?.verification || null;
+      cfId = r?.cf_id || null;
+    }
+    let added = false;
+    for (const rec of moveRecords(m.hostname, storedVerification(verification), true)) {
+      const at = await cfApi<DnsRecord[]>(token, "GET", `/zones/${zid}/dns_records?name=${encodeURIComponent(rec.fqdn)}&per_page=20`);
+      if (!at.ok || at.result.some((x) => String(x.name).toLowerCase() === rec.fqdn)) continue;
+      const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, { type: rec.type, name: rec.fqdn, content: rec.value, proxied: false, ttl: 1, comment: "OpenPolsia" });
+      if (r.ok) added = true;
+      else console.log("cloudflare connect: move record refused");
+    }
+    // Cloudflare checks now (not at its next retry)
+    if (added && cfId) await patchCustomHostname(env, cfId, "txt");
+  }
+}
+
+/** Move without downtime: every moving address of the plan has its
+ *  certificate (read from Cloudflare now; asked to check again when not). */
+async function movesReady(env: Env, setup: Setup, plan: Plan): Promise<boolean> {
+  for (const m of await movingRows(env, setup, plan.names)) {
+    const row = await env.DB.prepare(`SELECT cf_id FROM ${m.table} WHERE hostname = ?`).bind(m.hostname).first<{ cf_id: string | null }>();
+    if (!row?.cf_id) return false;
+    const h = await getCustomHostname(env, row.cf_id);
+    if (h.ok && h.result.ssl?.status === "active") continue;
+    const p = h.ok ? await patchCustomHostname(env, row.cf_id, "txt") : null;
+    if (p?.ok && p.result.ssl?.status === "active") continue;
+    return false;
+  }
+  return true;
+}
+
 /** What applyPlan did: the result, Cloudflare's own words when it refused,
  *  and the names that are locked (a Worker's custom domain). */
 interface Applied {
@@ -445,8 +528,14 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
   const out = (code: CfResultCode, error?: string): Applied => ({ code, error: error || undefined, locked: [...locked], ...(failedName ? { name: failedName } : {}) });
   /** The other name Cloudflare refused (not read-only) */
   let failedName: string | null = null;
+  // A move: proven, hostname and certificate records first (the old site
+  // stays); our records only once the certificate is there (the founder's
+  // Replace, which waits for it), also when nothing is in the way (a name
+  // served through "*")
+  if (mode === "ask") await prepareMoves(env, token, setup, plan);
   if (locked.has(primary)) return out("worker_domain");
   if (plan.conflicts.length && mode === "ask") return out("replace");
+  if (mode === "ask" && !(await movesReady(env, setup, plan))) return out("replace");
   const zid = encodeURIComponent(plan.zoneId);
   for (const id of plan.unproxy || []) {
     const r = await cfApi(token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(id)}`, { proxied: false });
@@ -488,10 +577,13 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
       const old = inTheWay(name);
       if (ready.has(name) || locked.has(name) || !old.length) continue;
       // A CNAME can't sit next to other records with the same name, so the
-      // old ones go first; when ours then fails, they come back
+      // others go first; the last one is changed into ours in place (no
+      // moment without a record; it stays as it was when that fails). What
+      // was deleted comes back when ours fails.
       const deleted: Conflict[] = [];
       let failure: { status: number; message: string } | null = null;
-      for (const c of old) {
+      const last = old[old.length - 1];
+      for (const c of old.slice(0, -1)) {
         const d = await cfApi(token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(c.id)}`);
         if (!d.ok && d.status !== 404) {
           failure = d;
@@ -500,7 +592,9 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
         deleted.push(c);
       }
       if (failure === null) {
-        const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
+        let r = await cfApi(token, "PUT", `/zones/${zid}/dns_records/${encodeURIComponent(last.id)}`, ourRecord(name));
+        // Gone since the question (deleted by hand): make ours
+        if (!r.ok && r.status === 404) r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
         if (!r.ok) failure = r;
       }
       if (failure !== null) {
@@ -516,6 +610,9 @@ async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode
     }
   }
   await finish(env, setup, plan.zone, ready, mode);
+  // A move: its record is ours now; Cloudflare checks at once (on Cloudflare
+  // DNS that activates the hostname within seconds)
+  await switchMoves(env, setup.companyId, [...ready]);
   if (ready.has(primary) && names.every((n) => ready.has(n) || locked.has(n) || (n !== primary && bareError !== null))) {
     if (bareError !== null) return out("bare_failed", bareError);
     return out(locked.size ? "worker_bare" : "done");
@@ -880,6 +977,12 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
       }
       if (!p.ok) return { result: p.code };
       plan = p.plan;
+    }
+    // A move: Replace waits for the certificate (same question, same 10
+    // minutes); a certificate record that is missing is added first
+    if (opts.mode === "replace" && !(await movesReady(env, setup, plan))) {
+      await prepareMoves(env, token, setup, plan);
+      if (!(await movesReady(env, setup, plan))) return { result: "cert_wait", state: await wait("replace", plan) };
     }
     const applied = await applyPlan(env, token, setup, plan, opts.mode);
     // Ask first. The token waits (encrypted) for at most 10 minutes.

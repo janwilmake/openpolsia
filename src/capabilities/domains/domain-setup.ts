@@ -21,6 +21,9 @@
 //   "*"'s records while they aren't working (extrasFor), so there is one
 //   place for every record and one Connect with Cloudflare for all
 //
+// - an address that still serves a site elsewhere moves without downtime
+//   (domain-move.ts): hostname and certificate first, then the record
+//
 // Every domain belongs to one app of a company and one of its versions:
 // (company_id, app_name, env). app_name "site" is the company's main app
 // (the website); env "production" is the live version, "preview" the latest
@@ -48,7 +51,13 @@ import {
   verificationOf,
   normalizeHostname,
   connectDomain,
+  heldStatus,
+  patchCustomHostname,
+  saveFromCloudflare,
+  MOVE_DONE,
+  MOVE_WAITING,
 } from "./domains";
+import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
 import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "../../platform/caps";
@@ -110,6 +119,8 @@ export interface AliasRow {
   active_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Move without downtime (domain-move.ts), as for the www address */
+  move?: string | null;
 }
 
 /** The version a domain row serves. */
@@ -188,8 +199,9 @@ export async function connectAppDomain(
   domainEnv: DomainEnv,
   input: unknown,
   /** bare: the bare domain comes along (default); exact: connect the
-   *  hostname as typed (a bare domain stays bare, not www) */
-  opts: { bare?: boolean; exact?: boolean } = {}
+   *  hostname as typed (a bare domain stays bare, not www); move: move
+   *  without downtime (default: when the address serves a site elsewhere now) */
+  opts: { bare?: boolean; exact?: boolean; move?: boolean } = {}
 ): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
   let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
@@ -201,10 +213,15 @@ export async function connectAppDomain(
     }
     c = { ...c, hostname: c.zone };
   }
-  const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv });
+  // Still serving a site elsewhere: hostname and certificate first, then
+  // the record (domain-move.ts); else the usual way (point the record first)
+  const move = opts.move ?? (await servesElsewhere(c.hostname));
+  const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv }, { move });
   if (!r.ok) return r;
   await saveZone(env.DB, c.hostname, c.zone, c.provider);
-  const row = await getRow(env.DB, c.hostname);
+  let row = await getRow(env.DB, c.hostname);
+  // Connected before, not live yet, and serving elsewhere: it moves now
+  if (row && move && !row.move && !row.active_at) row = (await startMove(env, row)) as DomainRow;
   // The bare domain comes along (not a step of its own) where the provider
   // can point it to us; addBareDomain keeps its own checks (in use
   // elsewhere, TXT proof when it was another company's). When it can't,
@@ -333,11 +350,14 @@ export async function addBareDomain(
   if (await getRow(env.DB, bare)) return { ok: false, error: `${bare} is already connected on OpenPolsia.`, status: 409 };
   const now = new Date().toISOString();
   const verifiedAt = opts.verified || !(await needsOwnershipProof(env, bare, primary.company_id)) ? now : null;
+  // The www address moves without downtime and the bare domain serves a site
+  // elsewhere too: it moves the same way (made now, switched with www)
+  const move = primary.move === MOVE_WAITING && !opts.pointed && (await servesElsewhere(bare)) ? MOVE_WAITING : null;
   try {
     await env.DB.prepare(
-      `INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)`
+      `INSERT INTO domain_alias (hostname, primary_hostname, company_id, verified_at, created_at, updated_at, move) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)`
     )
-      .bind(bare, primary.hostname, primary.company_id, verifiedAt, now)
+      .bind(bare, primary.hostname, primary.company_id, verifiedAt, now, move)
       .run();
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
@@ -378,17 +398,18 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
     alias = { ...alias, verified_at: now };
   }
   if (!alias.cf_id) {
-    // Wait for the founder's record (nothing at Cloudflare until then)
-    if (!opts.pointed && !(await pointsToUs(alias.hostname))) {
+    // Wait for the founder's record (nothing at Cloudflare until then); a
+    // move without downtime is made now (its records come first)
+    if (alias.move !== MOVE_WAITING && !opts.pointed && !(await pointsToUs(alias.hostname))) {
       await touch();
       return getAliasByHostname(env.DB, alias.hostname);
     }
-    const r = await createCustomHostname(env, alias.hostname);
+    const r = await createCustomHostname(env, alias.hostname, { move: alias.move === MOVE_WAITING });
     if (!r.ok) {
       await touch([/duplicate|already exists/i.test(r.error) ? "That domain is already in use on OpenPolsia." : "Cloudflare couldn't add that domain: " + r.error]);
       return getAliasByHostname(env.DB, alias.hostname);
     }
-    await saveAlias(env.DB, alias.hostname, r.result);
+    await saveAlias(env.DB, alias.hostname, r.result, alias.move);
     await recordConnected(env, alias.hostname, alias.company_id);
     return getAliasByHostname(env.DB, alias.hostname);
   }
@@ -403,19 +424,85 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
     await touch();
     return alias;
   }
-  await saveAlias(env.DB, alias.hostname, r.result);
+  let h = r.result;
+  // A move: switched once its record reaches us
+  const switched = alias.move === MOVE_WAITING && (await pointsToUs(alias.hostname));
+  if (switched) {
+    await env.DB.prepare(`UPDATE domain_alias SET move = ? WHERE hostname = ? AND move = ?`).bind(MOVE_DONE, alias.hostname, MOVE_WAITING).run();
+    alias = { ...alias, move: MOVE_DONE };
+  }
+  // ...and Cloudflare checks now, not at its next retry: at the switch (HTTP
+  // validation when the certificate isn't there yet), while the switched
+  // address isn't live yet, and while step 1's records wait for Cloudflare
+  const v = verificationOf(h);
+  const cfDns = onCloudflareDns(primary.provider, v);
+  // Waiting for Cloudflare: asked only once a record of step 1 is in DNS, at most every 20 s
+  const waits =
+    alias.move === MOVE_WAITING &&
+    (h.ssl?.status !== "active" || (h.status !== "active" && !cfDns)) &&
+    Object.values(await seenRecords(moveRecords(alias.hostname, v, cfDns))).some(Boolean) &&
+    mayNudge(alias.hostname);
+  if (switched || (alias.move === MOVE_DONE && !alias.active_at && h.status !== "active") || waits) {
+    const p = await patchCustomHostname(env, alias.cf_id!, alias.move === MOVE_WAITING || h.ssl?.status === "active" ? "txt" : "http");
+    if (p.ok) h = p.result;
+  }
+  await saveAlias(env.DB, alias.hostname, h, alias.move);
   return getAliasByHostname(env.DB, alias.hostname);
 }
 
-async function saveAlias(db: D1Database, hostname: string, h: Parameters<typeof verificationOf>[0]) {
+async function saveAlias(db: D1Database, hostname: string, h: Parameters<typeof verificationOf>[0], move?: string | null) {
   const now = new Date().toISOString();
-  const live = h.status === "active" && h.ssl?.status === "active";
+  const status = heldStatus(h.status, move);
+  const live = status === "active" && h.ssl?.status === "active";
   await db
     .prepare(
       `UPDATE domain_alias SET cf_id = ?, status = ?, ssl_status = ?, verification = ?, active_at = COALESCE(active_at, ?), updated_at = ? WHERE hostname = ?`
     )
-    .bind(h.id, h.status || null, h.ssl?.status || null, JSON.stringify(verificationOf(h)), live ? now : null, now, hostname)
+    .bind(h.id, status, h.ssl?.status || null, JSON.stringify(verificationOf(h)), live ? now : null, now, hostname)
     .run();
+}
+
+/** How often, and how many times, Cloudflare is asked to check a moved
+ *  address right after we changed its record ourselves (Connect with
+ *  Cloudflare). On Cloudflare DNS the hostname activates only once its
+ *  record points to us, usually within a few seconds of asking. */
+const SWITCH_TRIES = 8;
+const SWITCH_EVERY_MS = 1500;
+
+/** Move without downtime: the records of `names` were just made ours
+ *  (Connect with Cloudflare). Each moving address (www and bare domain) is
+ *  switched (move = 'done') and Cloudflare is asked to check at once, again
+ *  every SWITCH_EVERY_MS until it is active (at most SWITCH_TRIES). The
+ *  certificate is there already (Replace waited for it). */
+export async function switchMoves(env: Env, companyId: string, names: string[]): Promise<void> {
+  const pending: { table: "custom_domain" | "domain_alias"; hostname: string; cfId: string; ssl: string | null }[] = [];
+  for (const n of names) {
+    for (const table of ["custom_domain", "domain_alias"] as const) {
+      const row = await env.DB.prepare(`SELECT hostname, cf_id, ssl_status FROM ${table} WHERE hostname = ? AND company_id = ? AND move = ?`)
+        .bind(n, companyId, MOVE_WAITING)
+        .first<{ hostname: string; cf_id: string | null; ssl_status: string | null }>();
+      if (!row?.cf_id) continue;
+      const done = await env.DB.prepare(`UPDATE ${table} SET move = ? WHERE hostname = ? AND move = ?`).bind(MOVE_DONE, row.hostname, MOVE_WAITING).run();
+      if (done.meta.changes) pending.push({ table, hostname: row.hostname, cfId: row.cf_id, ssl: row.ssl_status });
+    }
+  }
+  for (let i = 0; i < SWITCH_TRIES && pending.length; i++) {
+    if (i) await new Promise((r) => setTimeout(r, SWITCH_EVERY_MS));
+    for (const m of [...pending]) {
+      const r = await patchCustomHostname(env, m.cfId, m.ssl === "active" ? "txt" : "http");
+      if (!r.ok) continue;
+      if (m.table === "custom_domain") {
+        const row = await getRow(env.DB, m.hostname);
+        if (row) await saveFromCloudflare(env, row, r.result);
+      } else await saveAlias(env.DB, m.hostname, r.result, MOVE_DONE);
+      if (r.result.status === "active") pending.splice(pending.indexOf(m), 1);
+    }
+  }
+  if (pending.length) console.log("domain move: not active yet after the switch", pending.length);
+  for (const n of names) {
+    const row = await getRow(env.DB, n);
+    if (row && row.company_id === companyId) await maybeEmailLive(env, row);
+  }
 }
 
 /** Remove a bare domain at Cloudflare and in D1 (force: even when Cloudflare fails). */
@@ -540,6 +627,18 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
   });
   // The bare domain's own Cloudflare stage
   if (diagnosis.apex && alias) diagnosis.apex.ok = diagnosis.apex.ok && isLive(alias);
+  // A move: which of step 1's records DNS shows
+  const moving = [row, alias].filter((r): r is DomainRow | AliasRow => !!r && r.move === MOVE_WAITING);
+  if (moving.length) {
+    const recs = moving.flatMap((r) => {
+      const v = storedVerification(r.verification);
+      return moveRecords(r.hostname, v, onCloudflareDns(provider, v));
+    });
+    diagnosis.moveSeen = await seenRecords(recs);
+    // Our ownership TXT comes first in step 1 while it's needed
+    if (!row.verified_at) diagnosis.moveSeen[txtName(row.hostname)] = await hasTxt(txtName(row.hostname), txtValue(row.token));
+    if (alias && !alias.verified_at) diagnosis.moveSeen[txtName(alias.hostname)] = await hasTxt(txtName(alias.hostname), txtValue(row.token));
+  }
   const now = new Date().toISOString();
   const zone = snap.zoneFound ? snap.zone : row.zone || snap.zone;
   await db
@@ -591,6 +690,8 @@ export interface DomainStatus {
   extra?: { preview: string | null; wildcard: string | null; email?: boolean };
   /** This (preview) address's record is in the production address's table */
   inMain?: boolean;
+  /** Move without downtime (domain-move.ts): step 1 (records) or 2 (switch) */
+  move?: MoveView | null;
 }
 
 /** Status of a row: refresh from Cloudflare (rate limited in refreshDomain)
@@ -610,6 +711,16 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
     const d = await diagnoseRow(env.DB, r, alias, !!opts.forceDns);
     r = d.row;
     diagnosis = d.diagnosis;
+  }
+  // A move: switched once the record reaches us (looked at on every check,
+  // so the page sees it within seconds), Cloudflare asked to check at once
+  if (opts.refresh && (r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
+    const reaches = r.move === MOVE_WAITING ? await pointsToUs(r.hostname) : undefined;
+    const moved = (await advanceMove(env, r, { reaches, seen: diagnosis?.moveSeen })) as DomainRow;
+    if (moved.move !== r.move || moved.status !== r.status || moved.ssl_status !== r.ssl_status) {
+      r = { ...moved, diagnosis: r.diagnosis, dns_checked_at: r.dns_checked_at };
+      await maybeEmailLive(env, r);
+    }
   }
   const s = statusOf(r, alias, diagnosis, await extrasFor(env.DB, r));
   s.inMain = await inMainTable(env.DB, r);
@@ -660,16 +771,39 @@ export async function storedDomainSummaries(db: D1Database, companyId: string): 
   return (await storedDomainStatuses(db, companyId)).map(domainSummary);
 }
 
+/** The status line of a move (domain-move.ts). */
+export const MOVE_LABELS = {
+  records: "Step 1 of 2: add the records below. Your site stays up meanwhile.",
+  switch: "Ready. Step 2: change the record now.",
+};
+
 function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null, extras?: Extras): DomainStatus {
   // The same rule as the redirect (app-address.ts): the card and the
   // openpolsia.app address agree on whether this is the app's address
   const live = isActiveDomain(r);
-  const stage: Stage = live ? "live" : r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
+  const move = live ? null : moveView(r, alias, diagnosis?.moveSeen);
+  const stage: Stage = live ? "live" : !move && r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
   const guide = guideFor(r, alias, extras?.records || []);
+  if (move) {
+    // Not proven yet: our ownership TXT is the first record of step 1 (its
+    // Cloudflare hostname, and so the other records, come after it)
+    const seen = diagnosis?.moveSeen || null;
+    const own = guide.table.filter((x) => x.type === "TXT" && !!x.fqdn && x.fqdn.startsWith("_openpolsia."));
+    move.records.unshift(...own.map((x) => ({ ...x, note: undefined, seen: seen && x.fqdn! in seen ? !!seen[x.fqdn!] : null })));
+    if (own.length) move.step = "records";
+  }
   const bare = bareOf(r);
-  const problem = live ? null : problemLine(diagnosis);
-  const badge: DomainBadge = live ? "live" : stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard")) ? "setting_up" : "action";
+  // A move's address still points elsewhere on purpose: no problem line for that
+  const problem = live || move ? null : problemLine(diagnosis);
+  const badge: DomainBadge = live
+    ? "live"
+    : move
+      ? move.step === "records" && move.records.length > 0 && move.records.every((x) => x.seen) ? "setting_up" : "action"
+      : stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard"))
+        ? "setting_up"
+        : "action";
   return {
+    move,
     badge,
     problem,
     app: r.app_name,
@@ -679,7 +813,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     provider: { key: guide.provider.key, name: guide.provider.name },
     live,
     stage,
-    stageLabel: STAGE_LABELS[stage],
+    stageLabel: move ? MOVE_LABELS[move.step] : STAGE_LABELS[stage],
     verified: !!r.verified_at,
     status: r.verified_at ? r.status || "pending" : "unverified",
     sslStatus: r.ssl_status || "initializing",
@@ -734,6 +868,8 @@ export interface ShareView {
   text: string;
   checks: Diagnosis["checks"];
   bare: Diagnosis["apex"];
+  /** Move without downtime: records first, then the switch */
+  move?: MoveView | null;
 }
 
 export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Promise<ShareView> {
@@ -752,8 +888,10 @@ export async function shareView(env: Env, row: DomainRow, checkDns: boolean): Pr
     stage: s.stage,
     stageLabel: s.stageLabel,
     guide: s.guide,
-    text: guideText(s.guide),
-    checks: s.live ? [] : diagnosis?.checks || [],
+    text: s.move ? moveText(s.hostname, s.move, s.guide.labels, s.guide.proxy) : guideText(s.guide),
+    // A move's address points elsewhere on purpose until step 2
+    checks: s.live || s.move ? [] : diagnosis?.checks || [],
+    move: s.move || null,
     bare: diagnosis?.apex || null,
   };
 }
@@ -1178,7 +1316,14 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
   if (!fresh) return;
   if (isLive(fresh)) return maybeEmailLive(env, fresh);
   const alias = await getAlias(env.DB, fresh.hostname);
-  const { row: r, diagnosis } = await diagnoseRow(env.DB, fresh, alias, true);
+  const { row: r0, diagnosis } = await diagnoseRow(env.DB, fresh, alias, true);
+  let r = r0;
+  // A move: switched (its record reaches us), or step 1's records seen
+  if (companyActive && (r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
+    const moved = await advanceMove(env, r, { reaches: r.move === MOVE_WAITING ? diagnosis.recordOk : undefined, seen: diagnosis.moveSeen });
+    r = { ...r, ...moved, diagnosis: r.diagnosis, dns_checked_at: r.dns_checked_at } as DomainRow;
+    if (isLive(r)) return maybeEmailLive(env, r);
+  }
   const age = now - Date.parse(r.created_at);
   const why = diagnosisText(diagnosis);
   const dash = dashboardUrl(env, r);

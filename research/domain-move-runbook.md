@@ -78,3 +78,29 @@ unset CF_SOURCE_TOKEN
   in the last 7 days) or ones that renew on our card within 35 days.
 - A moved domain can't move registrar again for 60 days (ICANN lock); a
   transfer out (the `domains` tool, transferOut) works after that.
+
+## Switching a live site to Firmkit without downtime
+
+The platform does this for founders (src/capabilities/domains/domain-move.ts):
+an address that serves a site elsewhere gets its hostname and certificate
+first (a CNAME `_acme-challenge.<address>` to Cloudflare, and off Cloudflare
+DNS a TXT `_cf-custom-hostname.<address>`); then the record changes. Off
+Cloudflare DNS that is instant. On Cloudflare DNS Cloudflare for SaaS can't
+pre-validate the hostname: it activates when the record points to us, within
+a few seconds of our asking (measured 8 Dec: about 5 s of 522).
+
+For a site of our own that a Worker serves as a custom domain, on a zone in
+our account, this gets 0 failed requests (measured 8 Dec, 1 request every
+0.5 s):
+
+1. Connect the address on Firmkit; add the `_acme-challenge` CNAME; wait for
+   the certificate (`ssl.status` active, about 1.5 min).
+2. Add a Worker route `<address>/*` to the old worker.
+3. Detach the Worker custom domain and at once add a proxied CNAME
+   `<address>` to `fallback.openpolsia.com`: the route keeps serving the old
+   worker.
+4. PATCH the custom hostname (same `ssl` settings) every 2 s until it is
+   active (seconds).
+5. Delete the route: traffic goes to Firmkit. Then make the CNAME DNS only.
+
+Log every change with its record or route id; undo is the same steps back.

@@ -33,6 +33,7 @@ import { canOwnDomain, getPlan, passesGate } from "../platform/plan";
 import { paywall, paywallError, type PaywallFeature } from "../platform/paywall";
 import { MAIN_APP, boughtHere, boughtSettling, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
 import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
+import { moveText } from "../capabilities/domains/domain-move";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
@@ -135,8 +136,9 @@ function addressView(s: DomainStatus, links: { cloudflare?: string; share?: stri
     provider: s.provider.name,
     problem: s.problem || undefined,
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, note: s.bare.note || undefined } : undefined,
-    steps: s.live ? undefined : guideText(s.guide),
-    dns: s.live || !s.diagnosis ? undefined : diagnosisText(s.diagnosis),
+    // Still serving a site elsewhere: move without downtime (records first, then the switch)
+    steps: s.live ? undefined : s.move ? moveText(s.hostname, s.move, s.guide.labels, s.guide.proxy) : guideText(s.guide),
+    dns: s.live || s.move || !s.diagnosis ? undefined : diagnosisText(s.diagnosis),
     connectWithCloudflare: links.cloudflare,
     shareLink: links.share
   };
