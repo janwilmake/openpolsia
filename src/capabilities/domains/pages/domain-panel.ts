@@ -211,7 +211,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     var one = m.step === 'records';
     var ready = 'Padlock: ' + (m.certReady ? '<span class="dp-ok">ready ✓</span>' : 'being made') + (m.cloudflareDns ? '' : ' · Address: ' + (m.hostReady ? '<span class="dp-ok">ready ✓</span>' : 'waiting'));
     return '<ol>'
-      + '<li' + (one ? '' : ' class="dp-muted"') + '>Add ' + (m.records.length > 1 ? 'these records' : 'this record') + '. Your site stays up.' + (m.records.length ? tbl(m.records, true) : '<div class="dp-muted">Loading…</div>') + '<div class="dp-line">' + ready + '</div>' + (one ? '<div class="dp-muted">Nothing to keep up? Skip to step 2.</div>' : '') + '</li>'
+      + '<li' + (one ? '' : ' class="dp-muted"') + '>Add ' + (m.records.length > 1 ? 'these records' : 'this record') + '. Your site stays up.' + (m.records.length ? tbl(m.records, true) : '<div class="dp-muted">Cloudflare is preparing them: a minute.</div>') + '<div class="dp-line">' + ready + '</div>' + (one ? '<div class="dp-muted">Nothing to keep up? Skip to step 2.</div>' : '') + '</li>'
       + '<li' + (one ? ' class="dp-muted"' : '') + '>' + (one ? 'Then change ' : 'Now change ') + (m.changes.length > 1 ? 'these records' : 'the record') + ' to ours. '
       + (m.cloudflareDns ? 'Keep this page open: live within seconds.' : 'Live at once.') + tbl(m.changes, false) + '</li></ol>';
   }

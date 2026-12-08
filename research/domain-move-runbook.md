@@ -101,6 +101,9 @@ our account, this gets 0 failed requests (measured 8 Dec, 1 request every
    worker.
 4. PATCH the custom hostname (same `ssl` settings) every 2 s until it is
    active (seconds).
-5. Delete the route: traffic goes to Firmkit. Then make the CNAME DNS only.
+5. Make the CNAME DNS only (traffic goes straight to Firmkit), wait 90 s,
+   then delete the route. Deleting the route first leaves a proxied phase
+   without it: one 522 on www.shadowfs.com (8 Dec), none on shadowfs.com
+   in this order.
 
 Log every change with its record or route id; undo is the same steps back.
