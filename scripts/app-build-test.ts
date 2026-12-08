@@ -10,6 +10,7 @@
 // Run: npm run check:app-build (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
+import { appTools } from "../src/capabilities/hosting/apps";
 import { findEntry, relativeSpec, npmSpec, stripTypes, ENTRY_MODULE, NPM_LIMITS } from "../src/capabilities/hosting/app-build";
 
 let passed = 0;
@@ -64,6 +65,9 @@ function fakeEsm(path: string): Response {
   if (path.startsWith("/huge@") && !path.includes("/es2022/")) return js(`/* esm.sh - huge@1.0.0 */\nexport * from "/huge@1.0.0/es2022/huge.mjs";\n`);
   if (path === "/huge@1.0.0/es2022/huge.mjs") return js("export const x = '" + "x".repeat(NPM_LIMITS.moduleBytes + 10) + "';");
   if (path.startsWith("/nope-pkg@")) return js("package 'nope-pkg' not found", 404);
+  // An npm package named like a Node built-in
+  if (path.startsWith("/events@") && !path.includes("/es2022/")) return js(`/* esm.sh - events@3.3.0 */\nexport * from "/events@3.3.0/es2022/events.mjs";\n`);
+  if (path === "/events@3.3.0/es2022/events.mjs") return js(`export class EventEmitter { on() { return "npm events"; } }`);
   return js("not found: " + path, 404);
 }
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -279,6 +283,67 @@ await test("esm.sh that doesn't answer stops the deploy with a clear error (no h
     globalThis.fetch = prev;
     NPM_LIMITS.fetchMs = saved;
   }
+});
+
+await test("npm: an unchanged redeploy reuses the build (no fetch, unchanged); a package named like a built-in, listed, works", async () => {
+  const c = fakeCompany();
+  c.write("apps/demo/package.json", JSON.stringify({ dependencies: { "tiny-count": "^1.0.0", events: "^3.3.0" } }));
+  c.write("apps/demo/index.ts", `import name from "tiny-count";\nimport { EventEmitter } from "events";\nexport default { fetch(): Response { return new Response(name() + " " + new EventEmitter().on()); } };`);
+  const first = (await c.apps.deploy({ name: "demo" }, "acme")) as any;
+  assert.ok(!first.error, String(first.error));
+  const r = await c.apps.serve("demo", "preview", new Request("https://demo--acme.openpolsia.app/"));
+  assert.equal(await r.response.text(), "tiny-count npm events");
+  fetched.length = 0;
+  const again = (await c.apps.deploy({ name: "demo" }, "acme")) as any;
+  assert.equal(again.unchanged, true, JSON.stringify(again));
+  assert.equal(fetched.length, 0, fetched.join("\n"));
+});
+
+await test("Imports with comments inside count; a comment that looks like an import doesn't", async () => {
+  const { out, text } = await deployAndGet({
+    "package.json": JSON.stringify({ dependencies: { "tiny-count": "^1.0.0" } }),
+    "index.js": `// import x from "not-a-package";\nimport {\n  bump, // the counter\n  counter /* shared */\n} from "tiny-count";\nexport default { fetch() { bump(); return new Response(String(counter.n)); } };`
+  });
+  assert.ok(!out.error, String(out.error));
+  assert.equal(text, "1");
+});
+
+await test("A static site with an index.ts helper or a wrangler.toml stays static", async () => {
+  const c = fakeCompany();
+  c.write("apps/demo/index.html", "<h1>site</h1>");
+  c.write("apps/demo/index.ts", "export const helper = (x: number) => x + 1;");
+  c.write("apps/demo/wrangler.toml", 'main = "src/gone.ts"');
+  const out = (await c.apps.deploy({ name: "demo" }, "acme")) as any;
+  assert.ok(!out.error, String(out.error));
+  assert.equal(out.kind, "static");
+});
+
+await test("JSX sources are never served; an app script imports the built TypeScript", async () => {
+  const c = fakeCompany();
+  c.write("apps/demo/index.ts", `import { DurableObject } from "cloudflare:workers";
+import { serveFiles } from "./__openpolsia.js";
+import { label } from "./lib/label";
+export class App extends DurableObject {
+  async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname !== "/") return serveFiles(request);
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (v TEXT)");
+    return new Response(label("ok"));
+  }
+}
+`);
+  c.write("apps/demo/lib/label.ts", "export const label = (s: string): string => `[${s}]`;");
+  c.write("apps/demo/view.jsx", "export const V = () => <b>x</b>;");
+  c.write("apps/demo/scripts/fill.js", `import { label } from "../lib/label.js";\nexport default async function (db) { db.exec("INSERT INTO t VALUES (?)", label("s")); return db.exec("SELECT v FROM t").toArray(); }`);
+  const out = (await c.apps.deploy({ name: "demo" }, "acme")) as any;
+  assert.ok(!out.error, String(out.error));
+  const home = await c.apps.serve("demo", "preview", new Request("https://demo--acme.openpolsia.app/"));
+  assert.equal(await home.response.text(), "[ok]");
+  const jsx = await c.apps.serve("demo", "preview", new Request("https://demo--acme.openpolsia.app/view.jsx"));
+  assert.equal(jsx.response.status, 404);
+  const tools = appTools(c.apps, () => "acme") as any;
+  const run = await tools.runAppScript.execute({ app: "demo", script: "fill.js", env: "preview" }, {} as any);
+  assert.equal(run.ok, true, JSON.stringify(run));
+  assert.match(run.returned, /\[s\]/);
 });
 
 // ---------- Live (opt-in) ----------

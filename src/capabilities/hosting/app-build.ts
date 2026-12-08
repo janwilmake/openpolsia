@@ -22,6 +22,7 @@
 // that needs nothing changed stays where it is. An app with index.js that
 // needs none of this isn't built at all (no output, same as before).
 import { transform } from "sucrase";
+import { init as lexerInit, parse as lexerParse } from "es-module-lexer/minimal/js";
 
 export const BUILD_DIR = "__openpolsia/";
 /** The built entry module (the wrapper imports it instead of index.js). */
@@ -51,30 +52,74 @@ const isTsPath = (p: string) => /\.(m?ts|tsx|jsx)$/i.test(p);
 
 // ---------- Imports ----------
 
-const IMPORT_RE =
-  /(?:^|[;\s}/])import\s*(?:[\w*{}\s,$]+\s*from\s*)?(["'])([^"'\n]+)\1|\bimport\s*\(\s*(["'])([^"'\n]+)\3\s*\)|\bexport\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(["'])([^"'\n]+)\5/g;
+// Imports are found with es-module-lexer (a real lexer: comments and
+// strings don't count, linear time). A file it can't read (not valid
+// JavaScript, e.g. JSX in a .js file) falls back to a regex, which can be
+// fooled by a comment but never backtracks badly (no part of it that
+// repeats can end in whitespace that the next part also matches).
+let lexerReady = false;
+const lexerLoaded = lexerInit().then(() => {
+  lexerReady = true;
+});
 
-/** The module specifiers a JavaScript file imports (static, export ... from,
- *  and, with `dynamic`, import("...") with a string). A static look: an
- *  import inside a comment or string counts too. */
-export function importSpecifiers(src: string, dynamic = true): string[] {
-  const out: string[] = [];
+const IMPORT_RE =
+  /(?:^|[;\s}/])import\s*(?:[\w*{},$](?:[\w*{}\s,$]*[\w*{},$])?\s*from\s*)?(["'])([^"'\n]+)\1|\bimport\s*\(\s*(["'])([^"'\n]+)\3\s*\)|\bexport\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(["'])([^"'\n]+)\5/g;
+
+type FoundImport = { spec: string; dynamic: boolean; start: number; end: number };
+
+/** Each import with a string specifier: where the specifier's text is. */
+function findImports(src: string): FoundImport[] {
+  if (lexerReady) {
+    try {
+      const out: FoundImport[] = [];
+      for (const i of lexerParse(src)[0]) {
+        if (i.n === undefined || (i.t !== 1 && i.t !== 2)) continue;
+        let start = i.s;
+        let end = i.e;
+        if (i.t === 2) {
+          // A dynamic import's span is the string literal, quotes included
+          const q = src[start];
+          if (!(q === '"' || q === "'" || q === "`") || src[end - 1] !== q) continue;
+          start++;
+          end--;
+        }
+        if (src.slice(start, end) !== i.n) continue; // escapes in the text: left alone
+        out.push({ spec: i.n, dynamic: i.t === 2, start, end });
+      }
+      return out;
+    } catch {
+      // Not valid JavaScript for the lexer: the regex below
+    }
+  }
+  const out: FoundImport[] = [];
   for (const m of src.matchAll(IMPORT_RE)) {
-    const spec = m[2] || (dynamic ? m[4] : undefined) || m[6];
-    if (spec) out.push(spec);
+    const spec = m[2] || m[4] || m[6];
+    if (!spec) continue;
+    const end = m.index! + m[0].lastIndexOf(spec) + spec.length;
+    out.push({ spec, dynamic: !!m[4], start: end - spec.length, end });
   }
   return out;
 }
 
+/** The module specifiers a JavaScript file imports (static, export ... from,
+ *  and, with `dynamic`, import("...") with a string). */
+export function importSpecifiers(src: string, dynamic = true): string[] {
+  return findImports(src)
+    .filter((i) => dynamic || !i.dynamic)
+    .map((i) => i.spec);
+}
+
 /** Each import's specifier passed through f (null keeps it). */
 function rewriteSpecifiers(src: string, f: (spec: string, dynamic: boolean) => string | null): string {
-  return src.replace(IMPORT_RE, (all, _q1, s1, _q3, s3, _q5, s5) => {
-    const spec = s1 || s3 || s5;
-    const to = f(spec, !!s3);
-    if (to === null || to === spec) return all;
-    const at = all.lastIndexOf(spec);
-    return all.slice(0, at) + to + all.slice(at + spec.length);
-  });
+  let out = "";
+  let at = 0;
+  for (const i of findImports(src)) {
+    const to = f(i.spec, i.dynamic);
+    if (to === null || to === i.spec) continue;
+    out += src.slice(at, i.start) + to;
+    at = i.end;
+  }
+  return out + src.slice(at);
 }
 
 /** A specifier that points at a file of the app itself: relative ("./x.js",
@@ -154,10 +199,15 @@ const normalizePath = (p: string) => p.trim().replace(/^\.?\/+/, "").replace(/^(
 
 /** A worker app's entry module: index.js, index.ts, wrangler's "main", or
  *  package.json's (only without index.html). null: no entry (a static app
- *  when there is index.html). */
+ *  when there is index.html). Next to index.html, index.ts or wrangler's
+ *  main counts only when it exports a handler (export default or class
+ *  App), and a broken wrangler file is ignored: a static site with such
+ *  files stays static. */
 export function findEntry(have: Map<string, string>): { entry: string } | { error: string } | null {
   if (have.has("index.js")) return { entry: "index.js" };
-  if (have.has("index.ts")) return { entry: "index.ts" };
+  const site = have.has("index.html");
+  const handler = (path: string) => !site || /\bexport\s+(default\b|class\s+App\b)|\bexport\s*\{[^}]*\b(default|App)\b[^}]*\}/.test(have.get(path) || "");
+  if (have.has("index.ts") && handler("index.ts")) return { entry: "index.ts" };
   for (const file of ["wrangler.toml", "wrangler.json", "wrangler.jsonc"]) {
     const text = have.get(file);
     if (text === undefined) continue;
@@ -165,15 +215,19 @@ export function findEntry(have: Map<string, string>): { entry: string } | { erro
     try {
       main = file.endsWith(".toml") ? tomlMain(text) : (parseJsonc(text)?.main ?? null);
     } catch {
+      if (site) continue;
       return { error: `${file} isn't valid JSON (with comments).` };
     }
     if (!main) continue;
     const path = normalizePath(String(main));
-    if (!have.has(path)) return { error: `${file} says main = "${main}", but the app folder has no ${path}.` };
-    if (!isCodePath(path)) return { error: `${file} main "${main}" isn't a .js or .ts file.` };
+    if (!have.has(path) || !isCodePath(path)) {
+      if (site) continue;
+      return { error: have.has(path) ? `${file} main "${main}" isn't a .js or .ts file.` : `${file} says main = "${main}", but the app folder has no ${path}.` };
+    }
+    if (!handler(path)) continue;
     return { entry: path };
   }
-  if (!have.has("index.html") && have.has("package.json")) {
+  if (!site && have.has("package.json")) {
     let pkg: any;
     try {
       pkg = JSON.parse(have.get("package.json")!);
@@ -213,7 +267,7 @@ export function stripTypes(path: string, src: string, jsxImportSource = "react")
 
 /** The app path an import of another app file finds: the file itself, or
  *  as TypeScript resolves it (./x, ./x.js -> x.ts, x.tsx, x/index.ts). */
-function findAppFile(path: string, have: Map<string, string>): string | null {
+function findAppFile(path: string, have: { has(p: string): boolean }): string | null {
   if (have.has(path)) return path;
   const cands: string[] = [];
   const m = path.match(/^(.*)\.(m?)(js|jsx)$/i);
@@ -265,6 +319,7 @@ function wantedVersion(name: string, info: PackageInfo): { name: string; version
   let real = name;
   const alias = range.match(/^npm:((?:@[^/@]+\/)?[^@]+)(?:@(.*))?$/);
   if (alias) {
+    if (!npmSpec(alias[1]) || npmSpec(alias[1])!.sub) return { error: `package.json: "${name}": "${info.deps[name]}" isn't a valid npm alias.` };
     real = alias[1];
     range = alias[2] || "latest";
   }
@@ -328,7 +383,12 @@ class EsmFetcher {
         if (url.origin !== NPM_ORIGIN) throw new NpmError(`${pkg}: esm.sh redirected outside esm.sh.`);
         continue;
       }
-      const text = await readText(res, NPM_LIMITS.moduleBytes);
+      let text: string | null;
+      try {
+        text = await readText(res, NPM_LIMITS.moduleBytes, this.deadline);
+      } catch (e) {
+        throw new NpmError(`${pkg}: esm.sh ${(e as Error)?.name === "TimeoutError" || (e as Error)?.name === "AbortError" || e instanceof DeadlineError ? "didn't answer in time" : "broke off its answer"} (${url.pathname.slice(0, 100)}). Try the deploy again.`);
+      }
       if (!res.ok) {
         const why = text === null ? "" : text.trim().slice(0, 200);
         throw new NpmError(`${pkg} couldn't be installed: esm.sh answered ${res.status}${why ? ` (${why})` : ""}. Check the name and version in package.json.`);
@@ -346,14 +406,28 @@ class EsmFetcher {
   }
 }
 
-/** A body as text, or null when it is over max bytes. */
-async function readText(res: Response, max: number): Promise<string | null> {
+class DeadlineError extends Error {}
+
+/** A body as text, or null when it is over max bytes; throws after deadline. */
+async function readText(res: Response, max: number, deadline: number): Promise<string | null> {
   if (!res.body) return "";
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
-    const r = await reader.read();
+    const left = deadline - Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const r = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DeadlineError("deadline")), Math.max(0, left));
+      })
+    ])
+      .catch((e) => {
+        reader.cancel().catch(() => {});
+        throw e;
+      })
+      .finally(() => clearTimeout(timer));
     if (r.done) break;
     total += r.value.length;
     if (total > max) {
@@ -539,6 +613,7 @@ export type BuildResult =
  * names the file or package. Fetches from esm.sh only for npm imports.
  */
 export async function buildApp(files: { path: string; content: string }[], entry: string): Promise<BuildResult | { error: string }> {
+  await lexerLoaded;
   const have = new Map(files.map((f) => [f.path, f.content]));
   let jsxImportSource = "react";
   const tsconfig = have.get("tsconfig.json");
@@ -595,16 +670,17 @@ export async function buildApp(files: { path: string; content: string }[], entry
         if (isCodePath(found)) queue.push(found);
         continue;
       }
-      if (spec.startsWith("node:") || NODE_BUILTINS.has(spec.split("/")[0])) {
-        return { error: `${path} imports "${spec}": Node.js built-ins aren't available in apps (no nodejs_compat). Use the Web APIs instead (fetch, crypto.subtle, TextEncoder, URL, streams).` };
-      }
-      const npm = npmSpec(spec);
-      if (!npm) return { error: `${path} imports "${spec.slice(0, 120)}": import app files ("./other.js"), "cloudflare:workers" or an npm package listed in package.json.` };
       if (info === undefined) {
         const got = packageInfo(have);
         if (got && "error" in got) return got;
         info = got;
       }
+      const listed = npmSpec(spec);
+      if (spec.startsWith("node:") || (NODE_BUILTINS.has(spec.split("/")[0]) && !(listed && info && listed.name in info.deps))) {
+        return { error: `${path} imports "${spec}": Node.js built-ins aren't available in apps (no nodejs_compat). Use the Web APIs instead (fetch, crypto.subtle, TextEncoder, URL, streams).` };
+      }
+      const npm = npmSpec(spec);
+      if (!npm) return { error: `${path} imports "${spec.slice(0, 120)}": import app files ("./other.js"), "cloudflare:workers" or an npm package listed in package.json.` };
       if (!info) return { error: `${path} imports "${spec}", and the app has no package.json. Add one with the package in "dependencies", like {"dependencies": {"${npm.name}": "^1.0.0"}} (its real version).` };
       if (!(npm.name in info.deps)) return { error: `${path} imports "${spec}", but package.json doesn't list "${npm.name}" in "dependencies". Add it with a version (like "${npm.name}": "^1.0.0").` };
       npmImports.set(npm.name + npm.sub, npm);
@@ -677,4 +753,28 @@ export async function buildApp(files: { path: string; content: string }[], entry
     npmBytes,
     notes: npm?.notes || []
   };
+}
+
+/** An app script's source for a built version: its imports of app files
+ *  point at the built copies (TypeScript, the entry, rewritten modules),
+ *  as the app's own code does. `paths`: every file of the version. */
+export function scriptSource(scriptPath: string, src: string, paths: string[]): string {
+  const have = new Set(paths);
+  if (!have.has(ENTRY_MODULE)) return src;
+  return rewriteSpecifiers(src, (spec) => {
+    if (!isAppFileImport(spec)) return null;
+    const literal = resolvePath(scriptPath, spec);
+    const found = literal === null ? null : findAppFile(literal, have);
+    if (!found) return null;
+    const copy = SRC_DIR + found + (isTsPath(found) ? ".js" : "");
+    if (have.has(copy)) return relativeSpec(scriptPath, copy);
+    if (isTsPath(found) || found === "index.js") return relativeSpec(scriptPath, ENTRY_MODULE);
+    return found === literal ? null : relativeSpec(scriptPath, found);
+  });
+}
+
+/** A file of the version that a built copy replaces when the app runs. */
+export function supersededBy(path: string, have: Set<string>): boolean {
+  if (!have.has(ENTRY_MODULE)) return false;
+  return path === "index.js" || have.has(SRC_DIR + path) || have.has(SRC_DIR + path + ".js");
 }

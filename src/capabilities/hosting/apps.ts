@@ -273,7 +273,7 @@ import { paywall, paywallError } from "../../platform/paywall";
 import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
-import { ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport } from "./app-build";
+import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, scriptSource, supersededBy } from "./app-build";
 import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
@@ -296,6 +296,9 @@ export const MAX_APP_BYTES_PAID = 10 * 1024 * 1024;
 /** The main app holds the website's images too, so it may be larger. */
 export const MAX_MAIN_APP_FILES = 300;
 export const MAX_MAIN_APP_BYTES = 8 * 1024 * 1024;
+/** A built worker (app-build.ts): its files, the built copies and the npm
+ *  packages together, all loaded into its sandbox */
+export const MAX_APP_CODE_BYTES = 16 * 1024 * 1024;
 const KEEP_PREVIEW_VERSIONS = 5;
 const KEEP_PRODUCTION_VERSIONS = 10;
 
@@ -2393,7 +2396,10 @@ export class CompanyApps {
       }
       const cjs = files.filter((f) => /\.cjs$/i.test(f.path)).map((f) => f.path);
       if (cjs.length) return { error: `CommonJS files (.cjs) don't run: apps are ES modules (import/export). Rewrite or remove: ${cjs.join(", ")}.` };
-      build = await buildApp(files, entry!);
+      // The same sources as the current preview: its build again (no
+      // fetch from esm.sh, and the deploy is "unchanged")
+      build = existing ? await this.sameBuild(existing.preview_version, files) : null;
+      build ??= await buildApp(files, entry!);
       if ("error" in build) return { error: build.error };
       if (!build.built) {
         // Plain index.js: the checks as before the build step
@@ -2415,7 +2421,7 @@ export class CompanyApps {
         }
       }
       for (const f of files) {
-        if (!/\.json$/i.test(f.path) || f.path === "package-lock.json" || /^(tsconfig|jsconfig|wrangler)\.jsonc?$/.test(f.path)) continue;
+        if (!/\.json$/i.test(f.path) || /(^|\/)package-lock\.json$/.test(f.path) || /(^|\/)(tsconfig|jsconfig|wrangler)[\w.-]*\.jsonc?$/.test(f.path)) continue;
         try {
           JSON.parse(f.content);
         } catch {
@@ -2442,7 +2448,13 @@ export class CompanyApps {
     // start with __openpolsia/, which no app file can); they count toward
     // its hash, not toward its files and size
     const built = build && build.built ? build : null;
-    const stored = built ? [...files, ...built.modules] : files;
+    const stored = (built ? [...files, ...built.modules] : files).sort((a, b) => (a.path < b.path ? -1 : 1));
+    if (built) {
+      const total = stored.reduce((n, f) => n + utf8Bytes(f.content), 0);
+      if (total > MAX_APP_CODE_BYTES) {
+        return { error: `The app with its built modules and npm packages is ${mb(total)}; at most ${mb(MAX_APP_CODE_BYTES)} can run. Use fewer or smaller packages, or move big files to env.FILES.` };
+      }
+    }
 
     const hash = await hashFiles(stored);
     const current = existing ? this.version(existing.preview_version) : undefined;
@@ -3037,6 +3049,35 @@ export class CompanyApps {
 
   /** Per version (versions never change): its file paths, server modules
    *  and exported classes. Keyed by where the files are (filesId). */
+  /** Every file path of a version, built modules included. */
+  private versionPaths(v: VersionRow): string[] {
+    return ([...this.sql.exec("SELECT path FROM app_file WHERE version_id = ?", v.source_version || v.id)] as { path: string }[]).map((r) => r.path);
+  }
+
+  /** The build of a version whose sources are exactly `files` (deploy
+   *  reuses it), or null. */
+  private async sameBuild(versionId: string | null, files: { path: string; content: string }[]): Promise<Awaited<ReturnType<typeof buildApp>> | null> {
+    const v = this.version(versionId);
+    if (!v || v.kind !== "worker") return null;
+    const filesId = v.source_version || v.id;
+    if (![...this.sql.exec("SELECT 1 FROM app_file WHERE version_id = ? AND path = ?", filesId, ENTRY_MODULE)].length) return null;
+    const rows = ([...this.sql.exec("SELECT path, content FROM app_file WHERE version_id = ?", filesId)] as { path: string; content: string }[]).sort((a, b) => (a.path < b.path ? -1 : 1));
+    const src = rows.filter((r) => !r.path.startsWith(BUILD_DIR));
+    if ((await hashFiles(src)) !== (await hashFiles(files))) return null;
+    const modules = rows.filter((r) => r.path.startsWith(BUILD_DIR));
+    return {
+      built: true,
+      modules,
+      entrySource: modules.find((m) => m.path === ENTRY_MODULE)?.content || "",
+      appModules: modules.filter((m) => !m.path.startsWith(BUILD_DIR + "npm/")),
+      typescript: 0,
+      packages: [],
+      npmModules: 0,
+      npmBytes: 0,
+      notes: []
+    };
+  }
+
   private versionMeta = new Map<string, { files: string[]; serverModules: string[]; classes: string[]; entry: string }>();
 
   private metaOf(v: VersionRow): { files: string[]; serverModules: string[]; classes: string[]; entry: string } {
@@ -3053,8 +3094,9 @@ export class CompanyApps {
       const index = rows.find((r) => r.path === entry)?.content || "";
       m = {
         entry,
-        files: rows.map((r) => r.path),
-        serverModules: rows.filter((r) => r.content !== null && isServerModule(r.path, r.content)).map((r) => r.path),
+        // The built modules aren't files of the app (never served)
+        files: rows.filter((r) => !r.path.startsWith(BUILD_DIR)).map((r) => r.path),
+        serverModules: rows.filter((r) => !r.path.startsWith(BUILD_DIR) && isServerModule(r.path, r.content || "")).map((r) => r.path),
         // A worker's exported classes: its Durable Object classes (App
         // first when it has one), env.OBJECTS
         classes: v.kind === "worker" ? exportedClasses(index).filter((c) => c !== "Main") : []
@@ -3100,7 +3142,10 @@ export class CompanyApps {
   private async sandboxCode(name: string, env: AppEnv, v: VersionRow, companyId: string, script?: SandboxScript): Promise<SandboxCode> {
     const files = this.files(v);
     const modules: AppWorkerCode["modules"] = {};
+    const paths = new Set(files.map((f) => f.path));
     for (const f of files) {
+      // A file a built copy replaces (app-build.ts) isn't loaded
+      if (supersededBy(f.path, paths)) continue;
       if (/\.m?js$/i.test(f.path)) modules[f.path] = { js: f.content };
       // TypeScript sources run as their built modules (app-build.ts); a
       // JSON file that doesn't parse (tsconfig.json with comments) isn't one
@@ -4237,7 +4282,7 @@ export class CompanyApps {
     const settled = (async () => {
       let data: Record<string, any>;
       try {
-        const res = await this.runWorker(a, env, v, req, logs, p.kind === "js" ? { path: p.path, source: content, hash } : undefined, undefined, obj);
+        const res = await this.runWorker(a, env, v, req, logs, p.kind === "js" ? { path: p.path, source: scriptSource(p.path, content, this.versionPaths(v)), hash } : undefined, undefined, obj);
         data = (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
       } catch (e) {
         data = { ok: false, error: String((e as Error)?.message || e).slice(0, 2000) };

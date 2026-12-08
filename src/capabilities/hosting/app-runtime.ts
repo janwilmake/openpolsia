@@ -1193,7 +1193,7 @@ export function isServerModule(path: string, content: string): boolean {
   if (path === "index.js") return true;
   // TypeScript sources and the modules built from them and from npm
   // packages (app-build.ts)
-  if (/\.(m?ts|tsx)$/i.test(path) || path.startsWith("__openpolsia/")) return true;
+  if (/\.(m?ts|tsx|jsx)$/i.test(path) || path.startsWith("__openpolsia/")) return true;
   return /\.m?js$/i.test(path) && /^\s*(import|export)\b/m.test(content);
 }
 
