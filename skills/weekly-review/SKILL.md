@@ -21,14 +21,14 @@ Rules:
    - `getAnalytics` (range 7d) for the website and each app with visitors: the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors (404s worth fixing).
    - New sign-ups and enquiries this week: `queryAppDb` on every table where an app stores form submissions (signups, enquiries, contacts, leads, submissions, or any with an email column; list them with SELECT name FROM sqlite_master WHERE type = 'table').
    - This week's payments: `stripeStatus` (the overview has the month).
-4. What waits, by name: the cards (`listCards`) and the customer emails waiting for a reply (`listMail` with needsReply).
+4. What waits, by name: the cards (`listCards`), the customer emails waiting for a reply (`listMail` with needsReply), and set-up left half done: a website that is only a preview (`whoami` stage previewOnly) or live payments "not finished" (`stripeStatus` liveMode), each with the one step that finishes it.
 
 ## Write
 
 In this order, a few lines each:
 
 1. Growth first: "Tried X, result Y."
-2. "You have N things waiting for you", each named in one line (cards, emails waiting for a reply).
+2. "You have N things waiting for you", each named in one line (cards, emails waiting for a reply, set-up left half done).
 3. Results: visitors, sign-ups, revenue, with last week's numbers next to them, and errors worth fixing.
 4. One to three things the founder can do this week, each under 15 minutes and ready to use: a post with the exact text and the link tagged ?ref=<channel>, a message to a specific person or group (say exactly whom), or a decision only they can make.
 5. If the website has sign-ups or interest but nothing to buy yet: propose a concrete pre-order offer (what the buyer gets, when, for how much). The launch skill builds it once the founder agrees.

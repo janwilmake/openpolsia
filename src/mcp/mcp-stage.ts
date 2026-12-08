@@ -18,6 +18,10 @@ export interface StageFacts {
   signUps: number;
   /** Live Stripe payments are set up (verified, charges enabled) */
   livePayments: boolean;
+  /** The website has a preview but no live version (only when true):
+   *  founders' agents deployed previews and never put them live
+   *  (research/drop-off.md) */
+  previewOnly?: true;
 }
 
 export interface NextSkill {
@@ -32,6 +36,8 @@ export const STAGE_RULES =
 /** The skill for this stage (null: the founder has no company). */
 export function nextSkill(facts: StageFacts | null): NextSkill {
   if (!facts) return { skill: "start-my-business", why: "The founder has no company yet." };
+  if (!facts.liveWebsite && facts.previewOnly)
+    return { skill: "start-my-business", why: 'The website has a preview, but nothing is live: nobody else can see it. Show the founder the preview and, with their OK, promoteApp "site".' };
   if (!facts.liveWebsite) return { skill: "start-my-business", why: "The website isn't live yet." };
   if (facts.signUps <= 0) return { skill: "grow", why: "The website is live but has no sign-ups yet." };
   if (!facts.livePayments) return { skill: "launch", why: "There are sign-ups, but live payments aren't set up yet." };

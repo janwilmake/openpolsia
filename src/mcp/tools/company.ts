@@ -421,7 +421,10 @@ export function whoamiTool(ctx: ToolContext) {
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
-      const liveWebsite = !!apps?.list(ctx.companySlug).find((a) => a.main)?.production;
+      const site = apps?.list(ctx.companySlug).find((a) => a.main);
+      const liveWebsite = !!site?.production;
+      // A preview that never went live (research/drop-off.md): say so
+      const previewOnly = !liveWebsite && !!site?.preview;
       const [tier, usage, own, signups, live, weekly, planNow] = await Promise.all([
         apps ? apps.tier().catch(() => null) : null,
         apps ? apps.usageStatus().catch(() => null) : null,
@@ -437,7 +440,7 @@ export function whoamiTool(ctx: ToolContext) {
         forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
       } catch {}
       const timeZone = knownTimeZone(ctx.sql);
-      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
+      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled, ...(previewOnly ? { previewOnly: true as const } : {}) };
       const trial = await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       const notOwner = !!ctx.mcp?.role && ctx.mcp.role !== "owner";

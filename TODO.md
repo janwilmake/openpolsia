@@ -55,6 +55,7 @@ Built and shown to work for founders in production. Next steps per capability; a
   - [ ] Move date: `scripts/opadmin.sh post /admin/api/billing/plan-move '{}'` (dry run), then `"apply":true`.
   - [ ] Set `USAGE_MARKUP_FROM` = the email's [usage month], e.g. `2027-02-01T00:00:00Z` (deploy before that day: a month already started would be marked up whole; usage above the included amount at cost + 10% from then; texts switch by themselves).
   - [ ] Stripe Tax on our own sales (NL + EU OSS, `txcd_10103001`), then `STRIPE_TAX` = `1`. Not before the $20 exclusive price.
+- [ ] **Drop-off** ([drop-off.md](research/drop-off.md)): a personal email to the 6 paying and 6 past-due founders (none connected since the move), with /call; say yes to Claude rewriting the connect email and a welcome email for founders who already have a company.
 - [ ] **Google Business Profile API**: make sure the access request is sent; Claude builds it once granted.
 - [ ] **ChatGPT app**: OpenAI ID check (Organization settings → Verifications); a Google account for OpenAI's reviewers (send Claude the address).
 - [ ] **Stores, your login needed** (Claude has the values): Gemini Connected Apps form, Perplexity connector form, Meta Muse, ClawHub publish script, Kimi, Rakazo, n8n template. Later: Copilot Studio, awesome-copilot.
@@ -63,6 +64,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 ## Claude
 
 - [ ] After 13 Dec: drop `mail_domain_v1` and `social_account_v1` (Jan OK'd 8 Dec).
+- [ ] Drop-off follow-ups ([drop-off.md](research/drop-off.md)): store failed MCP calls' error text; one name for the app argument (`app` vs `name`); run the funnel again on 22 Dec.
 - [ ] ChatGPT demo video (5 test cases), after the reviewer login.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank.
 - [ ] Weekly, until Jan picks a relay or API: `node scripts/ofac-push.mjs` (needs `scripts/opadmin.sh login`).

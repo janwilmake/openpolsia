@@ -30,7 +30,7 @@ The simplest way to sell is a payment link:
 
 1. `stripeWrite` mode "test": create the product, its price (amounts in cents) and a payment link (payments.md has the calls).
 2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, `screenshotPage` the preview on desktop and phone (the start-my-business skill's visual check: fix what looks wrong, at most 3 rounds), and show the founder the preview. A product image, if the page needs one: the founder's own, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/.
-3. The founder (or you, in a browser) pays once in test mode: card 4242 4242 4242 4242, any future date, any CVC. `stripeStatus` shows the test payment.
+3. The founder (or you, in a browser) pays once in test mode: card 4242 4242 4242 4242, any future date, any CVC. `stripeStatus` shows the test payment. Once it works, go on to real payments (step 3) in the same session: ask "Shall we make it take real payments now? About 5 minutes with Stripe."
 
 A checkout inside an app (a shop, bookings, subscriptions) is a worker app with Stripe: see payments.md.
 
@@ -42,6 +42,7 @@ Physical goods the founder makes or stocks themselves (a shop with several produ
 
 - Before the first real sale: the legal pages (legal.md).
 - `stripeStatus` says whether live payments are ready. If not, `setupPayments` (ask the founder for the country of their business first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do.
+- `stripeStatus` liveMode "not finished": the founder started Stripe's form and stopped, so nobody can pay yet. Say in one line what Stripe still needs, and call `setupPayments` again (the same country): its card opens the form where they left off. Bring it up at the start of each session until it's done.
 - Once live is ready: make the same product, price and payment link with mode "live" (each waits for the founder's click on its confirm link; `listCards` shows its result once confirmed), swap the link on the website, `deployApp`, `testApp`, `screenshotPage` desktop and phone, and `promoteApp` with the founder's yes. Give them the live link.
 
 ## 4. Tell people

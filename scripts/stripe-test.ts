@@ -1476,6 +1476,14 @@ await test("stripeStatus: taking payments, but Stripe needs details or payouts a
   assert.doesNotMatch(due.ai, /dashboard/);
   const paused = at({ payoutsEnabled: false, disabledReason: "requirements.past_due" });
   assert.match(paused.ai, /^taking real payments, but payouts are paused \(requirements past due\)/);
+  // Not verified yet: the founder never finished Stripe's form (whose move it is), or Stripe is checking
+  const setup = (live: Partial<typeof base.live>) => liveModeText({ ...base, live: { ...base.live, state: "setting_up" as const, chargesEnabled: false, payoutsEnabled: false, disabledReason: "requirements.past_due", ...live } });
+  const unfinished = setup({ detailsSubmitted: false, due: ["external_account", "individual.dob.day"] });
+  assert.match(unfinished, /^not finished: Stripe's form was never completed \(still needed: external_account, individual\.dob\.day\), so nobody can pay for real\./);
+  assert.match(unfinished, /setupPayments opens the form again where it was left off/);
+  assert.match(setup({ detailsSubmitted: false, due: [] }), /^not finished: Stripe's form was never completed, so nobody/);
+  assert.match(setup({ detailsSubmitted: true, due: ["individual.verification.document"] }), /^Stripe is checking the founder's details; still needed: individual\.verification\.document$/);
+  assert.doesNotMatch(setup({ detailsSubmitted: true, due: [] }), /not finished/);
   const both = at({ due: ["external_account"], payoutsEnabled: false });
   assert.ok(both.ai.includes("Stripe needs details: external_account") && both.ai.includes("payouts are paused") && both.ai.includes("adding the details above lifts it"), both.ai);
 });
