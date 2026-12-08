@@ -288,8 +288,8 @@ export const MAIN_APP_FOLDER = "apps/site";
 /** Apps besides the main app (the website doesn't count). */
 export const MAX_APPS_FREE = 1;
 export const MAX_APPS_PAID = 10;
-/** Pricing v3: no plan limit, only an abuse cap per company (apps besides the website) */
-export const MAX_APPS_V3 = 50;
+/** Pricing v3: no plan limit, only an abuse cap per company (apps besides the website), as Cloudflare's 500 Workers per account */
+export const MAX_APPS_V3 = 500;
 export const MAX_APP_FILES = 100;
 /** Total stored size of one version (images count as their base64 text);
  *  also keeps every app_file row far below the ~2 MB row limit. */
