@@ -46,7 +46,7 @@ Owner and size (S: hours, M: a day or two, L: more).
 2. In prod on Firmkit: deploy, preview, promote, rollbackApp, restoreAppDb, a cron that fires by itself. (Claude, S)
 3. Sign in with Google for apps (#230): Jan checks both callback URIs on the OAuth client; then Claude signs in on a Firmkit app. (Jan S, Claude S)
 4. Split `src/capabilities/hosting/apps.ts` (5,000+ lines). (Claude, M)
-5. A Cloudflare Worker moved with its data: KV and R2 by `importAppData` (#333); Durable Objects through the move kit on the old worker (`/move-kit.js`: an export route the object reads itself by, a write freeze, `onlyChanged` for the last changes) and the worker's own secrets handed over server to server to one-time links (`uploadSecretLink` names). Try both on one real worker in prod. (Claude, S)
+5. A Cloudflare Worker moved with its data: KV and R2 by `importAppData` (#333); Durable Objects through the move kit on the old worker (the npm package `firmkit-move`, `packages/firmkit-move`: an export route the object reads itself by, a write freeze, `onlyChanged` for the last changes) and the worker's own secrets handed over server to server to one-time links (`uploadSecretLink` names). Try both on one real worker in prod. (Claude, S)
 
 **2. Files, docs, repos**
 1. In prod on Firmkit: createRepo, commitFolder, clone with repoCloneLink on a laptop, repoHistory, restoreFromRepo, a public repo's page. (Claude, S)

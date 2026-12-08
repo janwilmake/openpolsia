@@ -1,6 +1,7 @@
 // importAppData from "durable-object": an old Cloudflare Worker's Durable
 // Objects copied into the app's objects of the same binding, object by
-// object, by name. The old worker runs the move kit (move-kit.ts): its
+// object, by name. The old worker runs the move kit (the npm package
+// firmkit-move, packages/firmkit-move; its version: move-kit.ts): its
 // /__firmkit/export route reads each object's storage from inside the
 // object, in the format of a move between companies, and the pages go into
 // the new object with the wrapper's MOVE_IMPORT_OP phases (begin empties
@@ -44,6 +45,7 @@
 // listed (wiped) for the activity.
 import { cfJson, CF_API, ImportError, HEX32 } from "./app-import";
 import { isOpenPolsiaHost } from "../../platform/hosts";
+import { MOVE_KIT_VERSION_HEADER, moveKitVersionError } from "./move-kit";
 
 export const DO_IMPORT_LIMITS = {
   /** Objects named in one list (objects or ids) */
@@ -570,6 +572,11 @@ export async function exportRequest(base: string, token: string, body: Record<st
     );
   }
   if (res.status >= 300 && res.status < 400) throw new ImportError(`${url} redirects (${res.status}): give exportUrl the worker's own address.`);
+  const old = moveKitVersionError(res.headers.get(MOVE_KIT_VERSION_HEADER));
+  if (old) {
+    res.body?.cancel().catch(() => {});
+    throw new ImportError(`${url}: ${old}`);
+  }
   const text = await cappedText(res, DO_IMPORT_LIMITS.responseBytes);
   // One object's page too large (a huge value): that object fails, the run goes on
   if (text === null) return { ok: false, error: `the old worker's answer for it is larger than ${mb(DO_IMPORT_LIMITS.responseBytes)} (a value too large to copy?).` };
