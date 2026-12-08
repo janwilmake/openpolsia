@@ -563,9 +563,9 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
   const runs = { crons: 0 };
   d._apps = {
     nextCronAt: () => nextCron,
-    runDueCrons: async () => {
+    startDueCrons: async () => {
       runs.crons++;
-      return "ok";
+      return { tick: "ok", done: Promise.resolve() };
     },
     flushLogs: () => {},
     sweepRetiredFacets: () => {},
