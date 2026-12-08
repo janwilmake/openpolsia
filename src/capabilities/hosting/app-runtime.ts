@@ -1455,13 +1455,16 @@ function __servedMark(self) {
 /** Cloudflare's error once an instance made its 1,000 subrequests (they
  *  add up over its whole life: AppHost restarts it) */
 function __outOfCalls(text) { return /Too many subrequests by single Worker invocation/i.test(String(text || "")); }
-/** The answer tells the AppHost this instance is out of subrequests and
- *  may restart once idle; not while it holds WebSockets (a restart closes
- *  them) */
+/** The answer tells the AppHost this instance is out of subrequests
+ *  (spent: a queue's alarm is set there) and whether it may restart once
+ *  idle: not while it holds WebSockets, hibernating or ws.accept()ed (a
+ *  restart closes them; keep) */
 function __spentMark(self, out) {
   if (!self || !self.spent || !out || typeof out !== "object") return;
-  try { if (typeof self.ctx.getWebSockets === "function" && self.ctx.getWebSockets().length) return; } catch (e) {}
   out.spent = true;
+  let open = __ws.open > 0;
+  try { if (!open && typeof self.ctx.getWebSockets === "function" && self.ctx.getWebSockets().length) open = true; } catch (e) {}
+  if (open) out.keep = true;
 }
 function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
@@ -1958,10 +1961,8 @@ export const QUEUE_CLASS = "__Queue";
  *  oldest ready message waited `lagMs` past its batch timeout, and says
  *  so to the first object at most every `reportGapMs`; the width doubles
  *  at most every `growGapMs` and halves after `shrinkAfterMs` with no
- *  shard behind. An object out of subrequests: a batch that ran out in an
- *  instance that had delivered before isn't counted, at most
- *  `uncountedTries` times in a row (AppHost restarts the object and sets
- *  its alarm). */
+ *  shard behind. An object out of subrequests delivers nothing more until
+ *  it restarts (AppHost restarts it once idle and sets its alarm). */
 export const QUEUE_LIMITS = {
   messageBytes: 128_000,
   batchMessages: 100,
@@ -1985,7 +1986,6 @@ export const QUEUE_LIMITS = {
   defaultShards: 8,
   maxShards: 32,
   leaseReserve: 50,
-  uncountedTries: 2,
   widthCacheMs: 10_000,
   lagMs: 5_000,
   reportGapMs: 5_000,
@@ -2037,11 +2037,12 @@ export const QUEUE_LIMITS = {
  *
  * Out of subrequests (Cloudflare counts them over an instance's life):
  * the batch that ran out isn't an attempt when this instance delivered
- * before (others used them up), at most uncountedTries times in a row; in
- * a fresh instance, or after that, it is a failed attempt (a handler that
- * needs over 1,000 calls per batch reaches max_retries and the dead-letter
- * queue). The answer says spent: the AppHost restarts the object once idle
- * and sets its alarm (this instance can't: setAlarm is a subrequest).
+ * before (others used them up); in a fresh instance it is a failed
+ * attempt (a handler that needs over 1,000 calls per batch reaches
+ * max_retries and the dead-letter queue). The instance delivers nothing
+ * more: its alarms return at once until it is restarted. The answer says
+ * spent: the AppHost restarts the object once idle and sets its alarm
+ * (this instance can't: setAlarm is a subrequest).
  */
 const QUEUE_STORE_JS = `const __QL = ${JSON.stringify(QUEUE_LIMITS)};
 const __QC = __QUEUE_CONSUMERS__;
@@ -2303,6 +2304,10 @@ class __QueueStore extends __DO {
   }
   async alarm() {
     this.__alarmAt = null;
+    // Out of subrequests: nothing more from this instance (each batch would
+    // fail, and count once more); the answer says spent, so the AppHost
+    // sets the alarm again and restarts it once idle
+    if (this.__openpolsia && this.__openpolsia.spent) return;
     // A delivery still runs in this instance (it ends by handlerMs): again later
     if (this.__running) {
       await this.ctx.storage.setAlarm(Date.now() + __QL.busyRetryMs);
@@ -2436,18 +2441,17 @@ class __QueueStore extends __DO {
     // The object ran out of subrequests (they add up over an instance's
     // life): when this instance delivered before, other batches may have
     // used them up, so it isn't an attempt (what the handler decided itself
-    // stands), at most uncountedTries times in a row; in a fresh instance,
-    // or after that, the batch itself needs too many: a failed attempt
+    // stands); in a fresh instance the batch itself needs too many: a
+    // failed attempt. Either way this instance delivers nothing more
     const outOfCalls = !!error && __outOfCalls(__qText(error));
     let skip = false;
     if (outOfCalls) {
       this.__outOfCalls = true;
       this.__spentNow();
-      skip = !freshInstance && (this.__uncounted || 0) < __QL.uncountedTries;
-      this.__uncounted = skip ? (this.__uncounted || 0) + 1 : 0;
+      skip = !freshInstance;
       if (skip) console.warn("queue " + label + ": this object made its 1,000 subrequests (they add up over its life), so the batch isn't counted as an attempt; it restarts and the batch runs again.");
-      else console.error("queue " + label + ": the queue handler ran out of subrequests " + (freshInstance ? "in a fresh object" : "again") + " (at most 1,000 per object): the batch counts as a failed attempt. Make fewer calls per batch (a smaller max_batch_size).");
-    } else this.__uncounted = 0;
+      else console.error("queue " + label + ": the queue handler ran out of subrequests in a fresh object (at most 1,000 per object): the batch counts as a failed attempt. Make fewer calls per batch (a smaller max_batch_size).");
+    }
     for (const { row, seq } of items) {
       if (skip && !decided.has(seq) && !all) continue;
       const d = decided.get(seq) || all || (error ? { ack: false, delay: null } : { ack: true });

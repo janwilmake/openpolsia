@@ -580,13 +580,15 @@ export class AppHost extends DurableObject<Env> {
    *  Worker invocation" until the instance is replaced; a queue stalled
    *  there every ~900 batches). The runtime (r20 on) marks its answer
    *  spent when its own code saw Cloudflare's error (never from the app's
-   *  log lines) and it holds no WebSockets: the facet restarts once no
-   *  request, call, alarm or cron is in progress (end), never under one.
+   *  log lines). Unless it holds WebSockets (keep: hibernating or
+   *  ws.accept()ed), the facet restarts once no request, call, alarm or
+   *  cron is in progress (end), never under one.
    *  A queue's object can't set its alarm then (a subrequest): set here.
    *  Only RPC calls and alarms are watched, not fetch (serveOne). */
   private async spent(spec: HostSpec, out: any) {
     if (out?.spent !== true) return;
-    this.facetSpent = true;
+    // keep: it holds WebSockets (a restart would close them)
+    this.facetSpent = out.keep !== true;
     if (spec.cls !== QUEUE_CLASS) return;
     try {
       const at = Date.now() + HOST_LIMITS.spentAlarmMs;

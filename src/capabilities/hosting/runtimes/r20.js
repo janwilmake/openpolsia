@@ -1,5 +1,5 @@
 // Frozen app runtime r20: wrapperSource and runtimeModuleSource of
-// app-runtime.ts as released (on top of 5351df1), written by scripts/runtime-freeze.mjs.
+// app-runtime.ts as released (on top of bdef96b), written by scripts/runtime-freeze.mjs.
 // Never edit this file: app versions pinned to r20 run exactly this code.
 // The rules are at the top of app-runtime.ts.
 // src/capabilities/hosting/app-runtime.ts
@@ -1184,13 +1184,16 @@ function __servedMark(self) {
 /** Cloudflare's error once an instance made its 1,000 subrequests (they
  *  add up over its whole life: AppHost restarts it) */
 function __outOfCalls(text) { return /Too many subrequests by single Worker invocation/i.test(String(text || "")); }
-/** The answer tells the AppHost this instance is out of subrequests and
- *  may restart once idle; not while it holds WebSockets (a restart closes
- *  them) */
+/** The answer tells the AppHost this instance is out of subrequests
+ *  (spent: a queue's alarm is set there) and whether it may restart once
+ *  idle: not while it holds WebSockets, hibernating or ws.accept()ed (a
+ *  restart closes them; keep) */
 function __spentMark(self, out) {
   if (!self || !self.spent || !out || typeof out !== "object") return;
-  try { if (typeof self.ctx.getWebSockets === "function" && self.ctx.getWebSockets().length) return; } catch (e) {}
   out.spent = true;
+  let open = __ws.open > 0;
+  try { if (!open && typeof self.ctx.getWebSockets === "function" && self.ctx.getWebSockets().length) open = true; } catch (e) {}
+  if (open) out.keep = true;
 }
 function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
@@ -1648,7 +1651,6 @@ var QUEUE_LIMITS = {
   defaultShards: 8,
   maxShards: 32,
   leaseReserve: 50,
-  uncountedTries: 2,
   widthCacheMs: 1e4,
   lagMs: 5e3,
   reportGapMs: 5e3,
@@ -1915,6 +1917,10 @@ class __QueueStore extends __DO {
   }
   async alarm() {
     this.__alarmAt = null;
+    // Out of subrequests: nothing more from this instance (each batch would
+    // fail, and count once more); the answer says spent, so the AppHost
+    // sets the alarm again and restarts it once idle
+    if (this.__openpolsia && this.__openpolsia.spent) return;
     // A delivery still runs in this instance (it ends by handlerMs): again later
     if (this.__running) {
       await this.ctx.storage.setAlarm(Date.now() + __QL.busyRetryMs);
@@ -2048,18 +2054,17 @@ class __QueueStore extends __DO {
     // The object ran out of subrequests (they add up over an instance's
     // life): when this instance delivered before, other batches may have
     // used them up, so it isn't an attempt (what the handler decided itself
-    // stands), at most uncountedTries times in a row; in a fresh instance,
-    // or after that, the batch itself needs too many: a failed attempt
+    // stands); in a fresh instance the batch itself needs too many: a
+    // failed attempt. Either way this instance delivers nothing more
     const outOfCalls = !!error && __outOfCalls(__qText(error));
     let skip = false;
     if (outOfCalls) {
       this.__outOfCalls = true;
       this.__spentNow();
-      skip = !freshInstance && (this.__uncounted || 0) < __QL.uncountedTries;
-      this.__uncounted = skip ? (this.__uncounted || 0) + 1 : 0;
+      skip = !freshInstance;
       if (skip) console.warn("queue " + label + ": this object made its 1,000 subrequests (they add up over its life), so the batch isn't counted as an attempt; it restarts and the batch runs again.");
-      else console.error("queue " + label + ": the queue handler ran out of subrequests " + (freshInstance ? "in a fresh object" : "again") + " (at most 1,000 per object): the batch counts as a failed attempt. Make fewer calls per batch (a smaller max_batch_size).");
-    } else this.__uncounted = 0;
+      else console.error("queue " + label + ": the queue handler ran out of subrequests in a fresh object (at most 1,000 per object): the batch counts as a failed attempt. Make fewer calls per batch (a smaller max_batch_size).");
+    }
     for (const { row, seq } of items) {
       if (skip && !decided.has(seq) && !all) continue;
       const d = decided.get(seq) || all || (error ? { ack: false, delay: null } : { ack: true });

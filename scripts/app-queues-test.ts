@@ -7,8 +7,8 @@
 // max_retries to the dead-letter queue (and dropped without one), a
 // delivery that never ended, 4 days' retention, no queue handler, the
 // object limits and metering; an object out of subrequests (not counted
-// at most twice, counted in a fresh object, restarted only when idle, its
-// alarm set again); shards: a queue's width grows under a backlog (at
+// after earlier deliveries, counted in a fresh object, nothing delivered
+// until it restarts, restarted only when idle, its alarm set again); shards: a queue's width grows under a backlog (at
 // most 8, not while few busy objects are free) and shrinks when drained,
 // nothing is lost across a shrink, a send is stored once, dead letters
 // from a shard, no rollback to a runtime before shards while they hold
@@ -658,7 +658,7 @@ await test("an object out of subrequests after it delivered before (on Cloudflar
   }
 });
 
-await test("a batch that needs more than 1,000 subrequests: never restarted under a request in progress; not counted at most twice in a row, then an attempt; in a fresh object each try counts, so it reaches max_retries and the dead-letter queue", async () => {
+await test("a batch that needs more than 1,000 subrequests: an object out of them delivers nothing more until it restarts, which waits for no request in progress (its alarm is set again meanwhile); in a fresh object each try counts, so it reaches max_retries and the dead-letter queue", async () => {
   const t = await deployed();
   try {
     await t.req("/batch?n=3");
@@ -670,25 +670,33 @@ await test("a batch that needs more than 1,000 subrequests: never restarted unde
     await t.req('/send?body={"mode":"heavy","k":"h"}');
     t.c.facets.aborted.length = 0;
     const tries: number[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       later(2100);
+      await hostAlarm(t).deleteAlarm();
       await t.fire();
       tries.push(t.rows()[0].attempts);
+      const at = await t.alarmOf("jobs");
+      assert.ok(at !== null && at <= Date.now() + HOST_LIMITS.spentAlarmMs, "the alarm is set again each time");
     }
-    assert.deepEqual(tries, [0, 0, 1], "2 tries not counted, then one counted");
+    assert.deepEqual(tries, [0, 0, 0, 0], "never counted while it can't restart");
+    const heavy = () => t.req("/seen").then((r) => r.json.filter((s: any) => s.body.k === "h").length);
+    assert.equal(await heavy(), 1, "the spent object delivered it once, then nothing");
     await t.c.hosts.settle();
     assert.deepEqual(t.c.facets.aborted, [], "not restarted while busy");
     // Idle: restarted
     h.end();
     assert.deepEqual(t.c.facets.aborted, [`demo:preview:${QUEUE_CLASS}:jobs`]);
     // A fresh object runs out too: an attempt each time (restarted after each)
-    later(2100);
-    await t.fire();
-    assert.equal(t.rows()[0].attempts, 2);
+    for (const n of [1, 2]) {
+      later(2100);
+      await t.fire();
+      assert.equal(t.rows()[0].attempts, n);
+    }
     later(2100);
     await t.fire();
     assert.equal(t.rows().length, 0);
     assert.equal(t.rows("jobs-dlq").length, 1, "max_retries 2: to the dead-letter queue");
+    assert.equal(await heavy(), 4);
     const lines = await t.logs();
     assert.ok(lines.some((l) => /queue jobs: the queue handler ran out of subrequests in a fresh object .* counts as a failed attempt/.test(l)), lines.join("\n"));
     assert.ok(lines.some((l) => /queue jobs: 1 message\(s\) failed 3 time\(s\) .*dead-letter queue jobs-dlq/.test(l)), lines.join("\n"));
@@ -939,7 +947,7 @@ await test("shards: a send is stored once: a shard that refuses before the inser
   }
 });
 
-await test("shards: live doesn't go back to a runtime before shards (r19: rollback or promote) while a shard past the first holds messages; once they're delivered it does", async () => {
+await test("shards: live doesn't go back to a runtime before shards (r19: rollback or promote) while a queue spreads over more objects (or did seconds ago) or any shard past the first holds messages (every one checked); once they're delivered it does", async () => {
   const t = await deployed();
   try {
     const apps = t.c.apps as any;
@@ -961,6 +969,24 @@ await test("shards: live doesn't go back to a runtime before shards (r19: rollba
     assert.match(await apps.shardsRefusal("demo", "promote"), /demo wasn't put live: .*jobs#1 \(1\)/);
     // Delivered: it goes on
     t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#1`)!.sql.exec("DELETE FROM msg");
+    assert.equal(await apps.shardsRefusal("demo", "rollback"), null);
+    // The queue still spreads (its width on the first object), or did seconds ago
+    const spec0 = await apps.specFor(a, "production", apps.version(a.production_version), QUEUE_CLASS, "jobs");
+    await hostStub(t.c.workerEnv, spec0, QUEUE_CLASS, "jobs").call(spec0, "send", [[{ body: "b", type: "text", delay: 0 }]]);
+    const st0 = t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs`)!;
+    st0.sql.exec("CREATE TABLE IF NOT EXISTS qmeta (id INTEGER PRIMARY KEY CHECK (id = 1), width INTEGER NOT NULL, changed_at INTEGER NOT NULL)");
+    st0.sql.exec("INSERT OR REPLACE INTO qmeta (id, width, changed_at) VALUES (1, 2, ?)", Date.now() - 60_000);
+    assert.match(await apps.shardsRefusal("demo", "rollback"), /these queues still spread over more objects: jobs \(2 objects\)/);
+    st0.sql.exec("UPDATE qmeta SET width = 1, changed_at = ?", Date.now() - 1000);
+    assert.match(await apps.shardsRefusal("demo", "rollback"), /jobs \(back to 1 object seconds ago\)/, "a producer may still send to a shard for 10 s");
+    st0.sql.exec("UPDATE qmeta SET changed_at = ?", Date.now() - QUEUE_LIMITS.widthCacheMs - 1);
+    assert.equal(await apps.shardsRefusal("demo", "rollback"), null, "messages on the first object are fine");
+    // Every shard is checked: 101 of them, the last (by name) holds one
+    for (let i = 2; i <= 101; i++) t.c.sql.exec("INSERT INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES ('demo', 'production', ?, ?, ?, 0, ?)", QUEUE_CLASS, `jobs#${i}`, a.created_at, new Date().toISOString());
+    const spec99 = await apps.specFor(a, "production", apps.version(a.production_version), QUEUE_CLASS, "jobs#99");
+    await hostStub(t.c.workerEnv, spec99, QUEUE_CLASS, "jobs#99").call(spec99, "send", [[{ body: "c", type: "text", delay: 0 }]]);
+    assert.match(await apps.shardsRefusal("demo", "rollback"), /hold messages: jobs#99 \(1\)/);
+    t.c.facets.storages.get(`demo:production:${QUEUE_CLASS}:jobs#99`)!.sql.exec("DELETE FROM msg");
     assert.equal(await apps.shardsRefusal("demo", "rollback"), null);
     assert.equal(apps.rollback("demo", "acme").error, undefined);
     // Back to a version on r20 or later: never checked

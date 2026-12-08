@@ -116,9 +116,11 @@ second per queue with up to 250 consumers. So a queue spreads:
 6. Shards are runtime r20: a version deployed before stays one object
    until it is deployed again or upgraded (opadmin.sh runtime-upgrade).
    An older runtime delivers only shard 0, so promoteApp and rollbackApp
-   refuse to put a version on r19 or before live while a live shard past
-   the first holds messages (they say which; deployApp always gives the
-   current runtime).
+   refuse to put a version on r19 or before live while a live queue
+   spreads over more than one object (its width above 1, or changed in
+   the last 10 s while producers may still use the old one) or any live
+   shard past the first holds messages; every shard is checked and the
+   refusal names them (deployApp always gives the current runtime).
 7. Deleting the app deletes every shard (they are the app's objects in
    `app_object`, swept like any other). Backlog per shard: queryAppDb
    className `__Queue`, objectName `jobs`, `jobs#1`, ...; the width:
@@ -173,14 +175,16 @@ messages wait (4 days).
   stalled there every ~900 batches (one call by the handler, one alarm set
   per 10 batches) for ~30 s, and its batch counted as a failed attempt.
   Now (r20) the object's answer says `spent` when its own code saw that
-  error (not the app's log lines) and it holds no WebSockets; the AppHost
-  restarts it once no request, call, alarm or cron is in progress, and for
-  a queue sets its alarm 2 s later (the object can't: setAlarm is a
-  subrequest). The batch that ran out isn't an attempt when the instance
-  had delivered before, at most twice in a row; in a fresh instance (or
-  the third time) it is, so a handler that needs over 1,000 calls per
-  batch reaches max_retries and the dead-letter queue. Only RPC calls and
-  alarms are watched, not fetch.
+  error (not the app's log lines); the AppHost restarts it once no
+  request, call, alarm or cron is in progress and it holds no WebSockets
+  (hibernating or `ws.accept()`ed), and for a queue sets its alarm 2 s
+  later (the object can't: setAlarm is a subrequest). The batch that ran
+  out isn't an attempt when the instance had delivered before; in a fresh
+  instance it is, so a handler that needs over 1,000 calls per batch
+  reaches max_retries and the dead-letter queue. A spent queue object
+  delivers nothing more until it restarts (its alarms return at once), so
+  a restart that waits for idle never costs healthy messages attempts.
+  Only RPC calls and alarms are watched, not fetch.
 - Backlog: a queue's object is limited like any object (10 GB), and while
   the company's objects are full sends throw (deliveries go on). A queue
   object over the soft limit still runs its alarm (other objects' alarms

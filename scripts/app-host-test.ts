@@ -795,6 +795,53 @@ await test("WebSockets without hibernation (ws.accept()): the object counts as b
   }
 });
 
+await test("an object out of subrequests (the runtime's own spent mark) restarts once idle, but not while it holds a WebSocket it ws.accept()ed; an app's own error text alone restarts nothing", async () => {
+  const Real = (globalThis as any).WebSocket;
+  class FakeWS {
+    l: Record<string, ((...a: unknown[]) => void)[]> = {};
+    accept() {}
+    addEventListener(type: string, f: (...a: unknown[]) => void) {
+      (this.l[type] ||= []).push(f);
+    }
+    close() {
+      for (const f of this.l.close || []) f({});
+    }
+  }
+  (globalThis as any).WebSocket = FakeWS;
+  const app = `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) {
+    const room = this.env.OBJECTS.Room.get("r1");
+    try { return new Response(String(await room[new URL(request.url).pathname.slice(1)]())); } catch (e) { return new Response("error: " + e.message); }
+  }
+}
+export class Room extends DurableObject {
+  async open() { const ws = new WebSocket("wss://example.com"); ws.accept(); globalThis.__acceptedWs = ws; return "open"; }
+  async spend() { throw new Error("Too many subrequests by single Worker invocation. To configure this limit, refer to https://developers.cloudflare.com/workers/wrangler/configuration/#limits"); }
+  async says() { throw new Error("the API said: too many subrequests, slow down"); }
+}
+`;
+  const t = await setup({ files: { "index.js": app } });
+  try {
+    const room = "objs:preview:Room:r1";
+    t.c.facets.aborted.length = 0;
+    assert.match((await t.text("/says")).body, /the API said/);
+    await t.settle();
+    assert.deepEqual(t.c.facets.aborted, [], "not Cloudflare's error");
+    assert.equal((await t.text("/open")).body, "open");
+    assert.match((await t.text("/spend")).body, /Too many subrequests/);
+    await t.settle();
+    assert.deepEqual(t.c.facets.aborted, [], "a WebSocket is open: kept");
+    (globalThis as any).__acceptedWs.close();
+    assert.match((await t.text("/spend")).body, /Too many subrequests/);
+    await t.settle();
+    assert.deepEqual(t.c.facets.aborted, [room], "restarted once idle, with no socket open");
+  } finally {
+    (globalThis as any).WebSocket = Real;
+    t.c.cleanup();
+  }
+});
+
 await test("env.FILES: at most 100 operations per request in a stateless app, and per second in a Durable Object (a runaway loop stops there)", async () => {
   const LOOP = `let n = 0; try { for (let i = 0; i < 150; i++) { await env.FILES.get("a"); n++; } } catch (e) { return new Response(n + ": " + e.message); } return new Response("all " + n);`;
   const files = { get: async () => null, head: async () => null, put: async () => ({}), list: async () => ({ objects: [] }), delete: async () => {} };

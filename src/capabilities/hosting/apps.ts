@@ -354,8 +354,6 @@ const BUSY_LEASE_MS = 5_000;
  *  wait 4 days and go. Live doesn't go back to an older runtime while
  *  shards hold messages (CompanyApps.shardsRefusal). */
 const QUEUE_SHARDS_RUNTIME = "r20";
-/** Shards checked before such a rollback or promote */
-const SHARDS_CHECKED = 100;
 /** Objects stopped at once when the budget is reached, and per invocation
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
@@ -3059,11 +3057,15 @@ export class CompanyApps {
   }
 
   /** Before promote (the preview) or rollback (the previous live version)
-   *  puts a version on a runtime older than QUEUE_SHARDS_RUNTIME live: the
-   *  live queues' shards past the first (jobs#1, ...) must be empty, since
-   *  that runtime never delivers them (their messages would go after 4
-   *  days). The refusal, or null. promoteApp and rollbackApp ask it first;
-   *  deploys always get the current runtime. */
+   *  puts a version on a runtime older than QUEUE_SHARDS_RUNTIME live: that
+   *  runtime never delivers a queue's shards past the first (jobs#1, ...),
+   *  so their messages would go after 4 days. Refused while any live queue
+   *  spreads over more than one object (its width, qmeta on its first
+   *  object, is above 1 or changed within the producers' widthCacheMs: a
+   *  send may still land on a shard checked as empty), or while any of its
+   *  shards holds messages (every one is checked). The refusal, or null.
+   *  promoteApp and rollbackApp ask it first; deploys always get the
+   *  current runtime. */
   async shardsRefusal(name: string, action: "promote" | "rollback"): Promise<string | null> {
     const a = this.app(name);
     const live = a ? this.version(a.production_version) : null;
@@ -3072,37 +3074,53 @@ export class CompanyApps {
     if (!target) return null;
     const rt = this.runtimeOf(target).id;
     if (rt === QUEUE_SHARDS_RUNTIME || runtimeOrder([rt, QUEUE_SHARDS_RUNTIME])[0] !== rt) return null;
-    const shards = ([...this.sql.exec(
-      "SELECT name FROM app_object WHERE app = ? AND env = 'production' AND cls = ? AND incarnation = ? AND instr(name, '#') > 0 ORDER BY name LIMIT ?",
+    const objects = ([...this.sql.exec(
+      "SELECT name FROM app_object WHERE app = ? AND env = 'production' AND cls = ? AND incarnation = ? ORDER BY name",
       a.name,
       QUEUE_CLASS,
-      a.created_at,
-      SHARDS_CHECKED
+      a.created_at
     )] as { name: string }[]).map((r) => r.name);
-    if (!shards.length) return null;
+    if (!objects.length) return null;
+    const not = `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: that version runs on runtime ${rt}, which delivers only each queue's first object`;
+    // One read-only query on a queue object: its rows, or [] without the table
+    const ask = async (object: string, sql: string): Promise<Record<string, unknown>[]> => {
+      const req = new Request("https://openpolsia.internal/__openpolsia/query", {
+        method: "POST",
+        headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
+        body: JSON.stringify({ sql, maxRows: 1, maxBytes: 1000 })
+      });
+      const res = await this.runWorker(a, "production", live, req, undefined, undefined, undefined, { cls: QUEUE_CLASS, name: object });
+      const data = (await res.json().catch(() => null)) as { rows?: Record<string, unknown>[]; error?: string } | null;
+      if (data?.error && /no such table/i.test(data.error)) return [];
+      if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data?.error || `answered ${res.status}`);
+      return data.rows;
+    };
+    const spread: string[] = [];
     const held: string[] = [];
-    for (const shard of shards) {
-      let n = 0;
+    for (const object of objects) {
+      const shard = object.includes("#");
       try {
-        const req = new Request("https://openpolsia.internal/__openpolsia/query", {
-          method: "POST",
-          headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
-          body: JSON.stringify({ sql: "SELECT COUNT(*) AS n FROM msg", maxRows: 1, maxBytes: 1000 })
-        });
-        const res = await this.runWorker(a, "production", live, req, undefined, undefined, undefined, { cls: QUEUE_CLASS, name: shard });
-        const data = (await res.json().catch(() => null)) as { rows?: { n?: number }[]; error?: string } | null;
-        if (data?.error && /no such table/i.test(data.error)) continue;
-        if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data?.error || `answered ${res.status}`);
-        n = Number(data.rows[0]?.n) || 0;
+        if (!shard) {
+          const r = (await ask(object, "SELECT width, changed_at FROM qmeta WHERE id = 1"))[0];
+          const width = Number(r?.width) || 1;
+          if (width > 1) spread.push(`${object} (${width} objects)`);
+          else if (r && Date.now() - Number(r.changed_at) < QUEUE_LIMITS.widthCacheMs) spread.push(`${object} (back to 1 object seconds ago)`);
+        } else {
+          const n = Number((await ask(object, "SELECT COUNT(*) AS n FROM msg"))[0]?.n) || 0;
+          if (n > 0) held.push(`${object} (${n})`);
+        }
       } catch (e) {
-        return `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: the version it would put live runs on runtime ${rt}, which doesn't deliver a queue's extra objects (${shard}, ...), and ${shard} couldn't be checked (${String((e as Error)?.message || e).slice(0, 150)}). Try again in a minute.`;
+        return `${not}, and the queue object ${object} couldn't be checked (${String((e as Error)?.message || e).slice(0, 150)}). Try again in a minute.`;
       }
-      if (n > 0) held.push(`${shard} (${n})`);
     }
-    if (!held.length) return null;
+    const list = (xs: string[]) => (xs.length > 20 ? `${xs.slice(0, 20).join(", ")} and ${xs.length - 20} more` : xs.join(", "));
+    const parts: string[] = [];
+    if (spread.length) parts.push(`these queues still spread over more objects: ${list(spread)} (a queue goes back to one 3 minutes after its backlog is gone, one halving at a time)`);
+    if (held.length) parts.push(`these extra objects still hold messages: ${list(held)}`);
+    if (!parts.length) return null;
     return (
-      `${name} wasn't ${action === "promote" ? "put live" : "rolled back"}: that version runs on runtime ${rt}, which delivers only each queue's first object, and these extra objects still hold messages: ${held.join(", ")}. ` +
-      `Their messages would wait and be deleted after 4 days. Wait until they're delivered (queryAppDb className "${QUEUE_CLASS}", objectName "${shards[0]}": SELECT COUNT(*) FROM msg), or deploy the version again instead (deployApp gives it the current runtime), then promoteApp.`
+      `${not}, and ${parts.join("; ")}. Their messages would wait and be deleted after 4 days. ` +
+      `Wait until they're delivered (queryAppDb className "${QUEUE_CLASS}": SELECT width FROM qmeta on the queue's object, SELECT COUNT(*) FROM msg on "<queue>#1", ...), or deploy the version again instead (deployApp gives it the current runtime), then promoteApp.`
     );
   }
 
