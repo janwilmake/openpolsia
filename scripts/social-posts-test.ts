@@ -876,7 +876,7 @@ function makeDO(st: ReturnType<typeof doStorage>) {
   d.env = env;
   d._apps = {
     nextCronAt: () => null,
-    runDueCrons: async () => "ok",
+    startDueCrons: async () => ({ tick: "ok", done: Promise.resolve() }),
     flushLogs: () => {},
     sweepRetiredFacets: () => {},
     mirrorUsageNow: async () => {},

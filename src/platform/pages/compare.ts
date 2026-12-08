@@ -86,7 +86,7 @@ export const COMPARES: Compare[] = [
       ["Code", ["part", "Static sites and Workers: TypeScript, npm packages; a wrangler repo deploys as is. No Next.js server"], ["yes", "Next.js and other frameworks, Node.js functions"]],
       ["Deploy from Git", ["part", "Import a repo with its history, git push; your AI deploys"], ["yes", "On every push from GitHub, GitLab, Bitbucket"]],
       ["Database", ["yes", "One per app, with restore"], ["part", "Postgres and Redis through partners (Neon, Supabase, Upstash)"]],
-      ["Scheduled jobs", ["yes", "Crons and scripts per app"], ["yes", "100 per project; once a day on Hobby"]],
+      ["Scheduled jobs", ["yes", "Crons down to every minute, and scripts, per app"], ["yes", "100 per project; once a day on Hobby"]],
       ["Sign-up form", ["yes", "Saves sign-ups, no code, also without a card"], ["no", "Bring your own"]],
       ["Own domain, SSL", ["yes", "Free SSL, apps on subdomains"], ["yes", "Free certificates"]],
       ["Visitor stats", ["yes", "Cookie-free, on every site"], ["yes", "Web Analytics; 50,000 events a month on Hobby"]],

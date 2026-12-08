@@ -25,7 +25,7 @@ import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
-import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
+import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
 /** Emails about scheduled posts that didn't go out, per company and UTC day */
@@ -1270,7 +1270,9 @@ export class CompanyDO extends DurableObject<Env> {
     // Internal: the company became active, or the owner left the
     // subscription (plan.ts)
     if (url.pathname === "/wake" && request.method === "POST") {
-      // Crons paused for the plan get another look (app-crons.ts)
+      // Crons paused for the plan get another look (app-crons.ts), and a
+      // plan that changed is asked again at the next tick
+      this.cronsAllowedAt = 0;
       this.apps.resumeCrons();
       await this.ensureAlarm();
       return Response.json({ ok: true });
@@ -1721,6 +1723,16 @@ export class CompanyDO extends DurableObject<Env> {
   /** Crons of worker apps run like routines: only while the company has an
    *  active trial or subscription and is active. */
   private async cronsAllowed(): Promise<boolean> {
+    // A yes is trusted a few minutes: a cron every minute doesn't ask D1
+    // every minute (a no pauses the crons, so it is never cached)
+    if (Date.now() - this.cronsAllowedAt < CRON_LIMITS.allowedCacheMs) return true;
+    const ok = await this.cronsAllowedNow();
+    this.cronsAllowedAt = ok ? Date.now() : 0;
+    return ok;
+  }
+  private cronsAllowedAt = 0;
+
+  private async cronsAllowedNow(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
     // Pricing v3: no plan slots; the same gate as worker apps
@@ -1760,9 +1772,11 @@ export class CompanyDO extends DurableObject<Env> {
       console.error("retired facets sweep failed", String(e).slice(0, 200));
     }
     // The crons of worker apps that are due run (and ones that come due
-    // meanwhile, on time); then the alarm is set for the next (app-crons.ts)
-    await alarmWithCrons({
-      runDueCrons: () => this.apps.runDueCrons(() => this.cronsAllowed()),
+    // meanwhile, on time); then the alarm is set for the next (app-crons.ts).
+    // Beside the rest of the alarm: slow runs don't hold up posts or a
+    // newsletter batch
+    const crons = alarmWithCrons({
+      runDueCrons: () => this.apps.startDueCrons(() => this.cronsAllowed()),
       nextCronAt: () => this.apps.nextCronAt(),
       runTasks: async () => {},
       getAlarm: () => this.ctx.storage.getAlarm(),
@@ -1808,5 +1822,6 @@ export class CompanyDO extends DurableObject<Env> {
       const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
       if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
     }
+    await crons;
   }
 }
