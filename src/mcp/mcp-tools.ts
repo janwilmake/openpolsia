@@ -173,6 +173,9 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
         : `ran ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)})`,
   runAppCron: (a) => `ran the cron ${q(a.name)} of ${q(a.app)} (${short(a.env, 12)})`,
   createRepo: (a) => `created the repo ${q(a.name)}`,
+  importRepo: (a, out) => `imported the repo ${q(out?.repo?.name || a.name)} from ${a.url ? q(a.url, 100) : `the bundle ${q(a.bundle, 100)}`} with its history`,
+  // Never the URL (it holds the token)
+  repoPushLink: (a, out) => `made a git push link for the repo ${q(a.repo)}, until ${q(out?.expiresAt, 25)}`,
   commitFolder: (a) => `committed to the repo ${q(a.repo)}: ${q(a.message)}`,
   restoreFromRepo: (a) => `put the folder of the repo ${q(a.repo)} back to commit ${q(a.commit, 12)}`,
   deleteApp: (a) => `deleted the app ${q(a.name)} (in the trash)`,

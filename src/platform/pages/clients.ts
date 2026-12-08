@@ -27,7 +27,7 @@ export const USES = {
   booking: { cap: "calendar", title: "Book and pay for calls", does: "A booking page from your weekly hours: invites, a cancel link, paid bookings through Stripe.", tools: ["deployApp", "testAppWrite", "promoteApp"] },
   analytics: { cap: "chart", title: "See what brings visitors", does: "Cookie-free visitor stats, sign-ups and revenue, and share links tagged per channel.", tools: ["getAnalytics", "shareLinks", "overview"] },
   weekly: { cap: "chart", title: "A weekly review by email", does: "A scheduled task on your Claude account reads the week's numbers and emails you what to do next.", tools: ["sendWeeklyUpdate", "getAnalytics"] },
-  repo: { cap: "git", title: "Keep the code in Git", does: "The company's own Git repos: commit the app, see its history, restore any version.", tools: ["createRepo", "commitFolder", "restoreFromRepo"] }
+  repo: { cap: "git", title: "Keep the code in Git", does: "The company's own Git repos: commit the app, see its history, restore any version; import a repo from GitHub with its history and push to it.", tools: ["createRepo", "importRepo", "commitFolder", "restoreFromRepo", "repoPushLink"] }
 } as const;
 export type UseId = keyof typeof USES;
 

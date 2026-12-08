@@ -192,6 +192,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   createRepo: "member",
   commitFolder: "member",
   restoreFromRepo: "member",
+  importRepo: "member",
   deleteApp: "member",
   deleteDocuments: "member",
   restoreFromTrash: "member",
@@ -221,6 +222,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   removeMailRoute: "admin",
   restoreAppDb: "admin",
   deleteRepo: "admin",
+  // Its token can force-push and delete branches
+  repoPushLink: "admin",
   deleteSignups: "admin",
   stripeBranding: "admin",
   setRoutineTrigger: "admin",

@@ -144,6 +144,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   restoreFromRepo: destructive("Restore Files from Repo", true),
   deleteRepo: destructive("Delete Repo", true, true),
   repoCloneLink: read("Repo Clone Link"),
+  // Creates a repo from a repository elsewhere (fetches it)
+  importRepo: write("Import Repo", false, true),
+  // A write token for git push: it can force-push
+  repoPushLink: destructive("Repo Push Link", false),
 
   deleteDocuments: destructive("Delete Documents", true),
   listTrash: read("List Trash"),

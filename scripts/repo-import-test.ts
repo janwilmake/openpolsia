@@ -1,0 +1,509 @@
+// Tests for Git with history (src/capabilities/git/git-import.ts and
+// importRepo, repoPushLink, the branch sync and commitFolder's guard in
+// src/capabilities/git/repos.ts). Real Git does the serving: the source
+// repository answers smart HTTP through `git upload-pack --stateless-rpc`,
+// and the fake Artifacts keeps each repo as a bare repository that takes
+// pushes through `git receive-pack --stateless-rpc` and answers log,
+// readTree, readCommit and readBlob from `git`. Node's built-in SQLite
+// stands in for the company DO; R2 and D1 are small fakes.
+// Run: npm run check:repos (scripts/check.mjs bundles this).
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+// First, as the worker loads them: cards.ts and the social modules import each other
+import "../src/capabilities/hosting/apps";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, importRepo, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, hostRepoPage, listRepos, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { TRASH_SQL } from "../src/platform/trash";
+import { DOC_REV_SQL } from "../src/platform/doc-store";
+
+/** The DO's sql.exec on Node's SQLite (rows, iterable) */
+function sqlShim(db: DatabaseSync) {
+  return {
+    exec(q: string, ...args: any[]) {
+      if (!args.length && q.trim().replace(/;\s*$/, "").includes(";")) {
+        db.exec(q);
+        return Object.assign([] as any[], { toArray: () => [] });
+      }
+      const st = db.prepare(q);
+      const rows = /^\s*(SELECT|WITH|PRAGMA)/i.test(q) || /\bRETURNING\b/i.test(q) ? (st.all(...args) as any[]).map((r) => ({ ...r })) : (st.run(...args), []);
+      return Object.assign(rows, { toArray: () => rows });
+    }
+  };
+}
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- Git ----------
+
+const ROOT = mkdtempSync(join(tmpdir(), "repo-import-"));
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Dev",
+  GIT_AUTHOR_EMAIL: "dev@example.com",
+  GIT_COMMITTER_NAME: "Dev",
+  GIT_COMMITTER_EMAIL: "dev@example.com",
+  GIT_PROTOCOL: ""
+};
+function git(cwd: string, args: string[], input?: Uint8Array): Buffer {
+  const r = spawnSync("git", args, { cwd, env: GIT_ENV, input, maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${String(r.stderr).slice(0, 400)}`);
+  return r.stdout;
+}
+const out = (cwd: string, args: string[]) => git(cwd, args).toString().trim();
+
+/** A working repository: main with 5 commits (a binary and an executable
+ *  file among them), a branch with 2 more, an annotated and a lightweight
+ *  tag, and a pull request ref (left out of imports). */
+function makeSource(dir: string, opts: { head?: string; binary?: boolean } = {}) {
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q", "-b", "main"]);
+  for (let i = 1; i <= 5; i++) {
+    writeFileSync(join(dir, "README.md"), `# Shop\n\nversion ${i}\n`);
+    if (i === 2) {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src/index.js"), "export default {};\n");
+      writeFileSync(join(dir, "run.sh"), "#!/bin/sh\necho hi\n");
+      chmodSync(join(dir, "run.sh"), 0o755);
+    }
+    if (i === 3 && opts.binary !== false) writeFileSync(join(dir, "font.woff"), Buffer.from([0x77, 0x4f, 0x46, 0x46, 0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28]));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", `Commit ${i}`]);
+    if (i === 1) git(dir, ["tag", "v0"]);
+  }
+  git(dir, ["tag", "-a", "v1", "-m", "Release 1"]);
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  for (let i = 1; i <= 2; i++) {
+    writeFileSync(join(dir, `feature-${i}.txt`), `f${i}\n`);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", `Feature ${i}`]);
+  }
+  git(dir, ["checkout", "-q", "main"]);
+  git(dir, ["update-ref", "refs/pull/1/head", "feature"]);
+  if (opts.head) git(dir, ["branch", "-m", "main", opts.head]);
+  return dir;
+}
+
+/** One smart HTTP request against a repository on disk (what
+ *  git-http-backend does). */
+async function serveGit(dir: string, url: URL, init?: RequestInit): Promise<Response> {
+  const service = url.searchParams.get("service") || (url.pathname.endsWith("/git-receive-pack") ? "git-receive-pack" : "git-upload-pack");
+  const cmd = service.slice(4);
+  if (url.pathname.endsWith("/info/refs")) {
+    const adv = git(dir, [cmd, "--stateless-rpc", "--advertise-refs", "."]);
+    const head = `# service=${service}\n`;
+    const pkt = (head.length + 4).toString(16).padStart(4, "0") + head + "0000";
+    return new Response(Buffer.concat([Buffer.from(pkt), adv]), { headers: { "Content-Type": `application/x-${service}-advertisement` } });
+  }
+  const body = new Uint8Array(await new Response(init?.body as any).arrayBuffer());
+  const r = spawnSync("git", [cmd, "--stateless-rpc", "."], { cwd: dir, env: GIT_ENV, input: body, maxBuffer: 256 * 1024 * 1024 });
+  return new Response(r.stdout, { headers: { "Content-Type": `application/x-${service}-result` } });
+}
+
+// ---------- Artifacts, on bare repositories ----------
+
+function fakeArtifacts() {
+  const repos = new Map<string, { dir: string; tokens: { id: string; plaintext: string; scope: string; state: string; expiresAt: string }[] }>();
+  let n = 0;
+  const remoteOf = (name: string) => `https://art.example.net/git/ns/${name}.git`;
+  const mint = (name: string, scope: string, ttl: number) => {
+    const t = { id: "tok" + ++n, plaintext: `art_v1_secret${n}?expires=${Math.floor(Date.now() / 1000) + ttl}`, scope, state: "active", expiresAt: new Date(Date.now() + ttl * 1000).toISOString() };
+    repos.get(name)!.tokens.push(t);
+    return t;
+  };
+  const handle = (name: string) => {
+    const r = repos.get(name);
+    if (!r) throw Object.assign(new Error("not found"), { code: "NOT_FOUND" });
+    const dir = r.dir;
+    const tryOut = (args: string[]) => {
+      const p = spawnSync("git", args, { cwd: dir, env: GIT_ENV, maxBuffer: 64 * 1024 * 1024 });
+      return p.status === 0 ? p.stdout : null;
+    };
+    const commitOf = (hash: string) => {
+      const o = tryOut(["log", "-1", "--format=%H%x00%T%x00%P%x00%an%x00%ae%x00%ct%x00%B", hash, "--"]);
+      if (!o) return null;
+      const [h, t, p, an, ae, ct, ...msg] = o.toString().split("\0");
+      return { hash: h, treeHash: t, parents: p ? p.split(" ") : [], author: { name: an, email: ae }, committer: { name: an, email: ae }, authoredAt: Number(ct), committedAt: Number(ct), message: msg.join("\0").replace(/\n+$/, "") };
+    };
+    return {
+      info: async () => ({ remote: remoteOf(name) }),
+      createToken: async (scope = "write", ttl = 86400) => mint(name, scope, ttl),
+      revokeToken: async (idOrToken: string) => {
+        const t = r.tokens.find((x) => x.id === idOrToken || x.plaintext === idOrToken);
+        if (!t || t.state !== "active") return false;
+        t.state = "revoked";
+        return true;
+      },
+      listTokens: async () => ({ tokens: r.tokens.map(({ plaintext, ...t }) => t), total: r.tokens.length }),
+      log: async ({ ref, limit }: { ref: string; limit: number }) => {
+        const o = tryOut(["log", "--first-parent", `-n${limit}`, "--format=%H", ref, "--"]);
+        return o ? o.toString().trim().split("\n").filter(Boolean).map((h) => commitOf(h)!) : [];
+      },
+      readCommit: async (hash: string) => commitOf(hash),
+      readTree: async (hash: string) => {
+        const o = tryOut(["ls-tree", hash]);
+        if (!o) return null;
+        return o
+          .toString()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => {
+            const [meta, name] = l.split("\t");
+            const [mode, , h] = meta.split(" ");
+            const type = mode === "040000" ? "tree" : mode === "100755" ? "exec" : mode === "120000" ? "symlink" : mode === "160000" ? "gitlink" : "blob";
+            return { name, mode, hash: h, type };
+          });
+      },
+      readBlob: async (hash: string) => {
+        const o = tryOut(["cat-file", "blob", hash]);
+        return o ? new Blob([o]) : null;
+      },
+      [Symbol.dispose]() {}
+    };
+  };
+  const artifacts = {
+    create: async (name: string, opts: { setDefaultBranch?: string } = {}) => {
+      if (repos.has(name)) throw Object.assign(new Error("exists"), { code: "ALREADY_EXISTS" });
+      const dir = join(ROOT, "art-" + name);
+      mkdirSync(dir, { recursive: true });
+      git(dir, ["init", "-q", "--bare", "-b", opts.setDefaultBranch || "main"]);
+      repos.set(name, { dir, tokens: [] });
+      const t = mint(name, "write", 86400);
+      return { id: name, name, description: null, defaultBranch: opts.setDefaultBranch || "main", remote: remoteOf(name), token: t.plaintext };
+    },
+    get: async (name: string) => handle(name),
+    delete: async (name: string) => {
+      const r = repos.get(name);
+      if (!r) return false;
+      rmSync(r.dir, { recursive: true, force: true });
+      repos.delete(name);
+      return true;
+    }
+  } as unknown as Artifacts;
+  /** Only the repo's active tokens open it (Bearer, or Basic x:<secret>) */
+  const authorized = (name: string, auth: string | null, write: boolean) => {
+    const r = repos.get(name);
+    if (!r || !auth) return false;
+    const secret = auth.startsWith("Bearer ") ? auth.slice(7).split("?")[0] : Buffer.from(auth.replace(/^Basic /, ""), "base64").toString().split(":")[1];
+    return r.tokens.some((t) => t.state === "active" && t.plaintext.split("?")[0] === secret && (!write || t.scope === "write"));
+  };
+  return { artifacts, repos, authorized, remoteOf };
+}
+
+// ---------- The world ----------
+
+const SOURCES = new Map<string, string>(); // "host/path" -> working repository
+let refuseReceive = false;
+const ART = fakeArtifacts();
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: any, init?: RequestInit) => {
+  const req = new Request(input, init);
+  const url = new URL(req.url);
+  if (url.hostname === "art.example.net") {
+    const name = url.pathname.match(/^\/git\/ns\/([^/]+)\.git\//)?.[1] || "";
+    const repo = ART.repos.get(name);
+    const receive = url.pathname.endsWith("git-receive-pack") || url.searchParams.get("service") === "git-receive-pack";
+    if (!repo) return new Response("not found", { status: 404 });
+    if (!ART.authorized(name, req.headers.get("authorization"), receive)) return new Response("unauthorized", { status: 401 });
+    if (receive && refuseReceive && req.method === "POST") return new Response("boom", { status: 500 });
+    return serveGit(repo.dir, url, init);
+  }
+  const key = url.hostname + url.pathname.replace(/\/(info\/refs|git-upload-pack)$/, "");
+  if (url.hostname === "private.example.com") return new Response("auth", { status: 401 });
+  const dir = SOURCES.get(key);
+  if (dir) return serveGit(dir, url, init);
+  return new Response("not found", { status: 404 });
+}) as typeof fetch;
+
+/** An R2 bucket in memory (what ScopedFiles.get reads) */
+function fakeBucket() {
+  const objects = new Map<string, Uint8Array>();
+  return {
+    objects,
+    get: async (key: string) => {
+      const b = objects.get(key);
+      return b ? { key, size: b.byteLength, uploaded: new Date(), httpMetadata: {}, body: new Blob([b]).stream() } : null;
+    },
+    head: async (key: string) => (objects.has(key) ? { key, size: objects.get(key)!.byteLength, uploaded: new Date(), httpMetadata: {} } : null)
+  };
+}
+/** D1 with what the daily limits use */
+function fakeD1() {
+  const raw = new DatabaseSync(":memory:");
+  raw.exec("CREATE TABLE daily_cap (day TEXT, kind TEXT, n INTEGER, PRIMARY KEY (day, kind))");
+  const stmt = (q: string, args: any[] = []) => ({
+    bind: (...a: any[]) => stmt(q, a),
+    first: async () => (raw.prepare(q).get(...args) as any) ?? null,
+    run: async () => (raw.prepare(q).run(...args), { success: true }),
+    all: async () => ({ results: raw.prepare(q).all(...args) })
+  });
+  return { prepare: (q: string) => stmt(q) } as any;
+}
+
+let companyN = 0;
+function company(paid = true) {
+  const sql = sqlShim(new DatabaseSync(":memory:")) as any;
+  sql.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
+  for (const s of [DOC_REV_SQL, TRASH_SQL, CARD_TABLE_SQL, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, MAIL_QUOTA_TABLE_SQL]) sql.exec(s);
+  const bucket = fakeBucket();
+  const companyId = "co" + ++companyN;
+  const ctx: RepoCtx = { sql, db: fakeD1(), artifacts: ART.artifacts, companyId, companySlug: "acme" + companyN, companyName: "Acme", paidSubscriber: paid, env: { FILES: bucket as unknown as R2Bucket } };
+  return { ctx, sql, bucket, companyId };
+}
+const rowOf = (sql: any, name: string) => [...sql.exec("SELECT * FROM repo WHERE name = ?", name)][0] as any;
+const artDir = (companyId: string, name: string) => ART.repos.get(`${companyId}--${name}`)?.dir || "";
+const isErr = (x: unknown): x is { error: string } => !!x && typeof x === "object" && "error" in (x as any);
+
+const SRC = makeSource(join(ROOT, "src-shop"));
+SOURCES.set("git.example.com/acme/shop", SRC);
+const SRC_MASTER = makeSource(join(ROOT, "src-old"), { head: "master" });
+SOURCES.set("git.example.com/acme/old", SRC_MASTER);
+const SRC_TEXT = makeSource(join(ROOT, "src-text"), { binary: false });
+SOURCES.set("git.example.com/acme/text", SRC_TEXT);
+
+// ---------- Units ----------
+
+await test("sourceUrl: public https only, no credentials, no IPs, a GitHub repo address", () => {
+  assert.equal(sourceUrl("https://github.com/acme/shop.git/"), "https://github.com/acme/shop.git");
+  assert.equal(sourceUrl("https://gitlab.com/group/sub/repo"), "https://gitlab.com/group/sub/repo");
+  for (const bad of ["http://github.com/a/b", "git@github.com:a/b.git", "https://user:pass@github.com/a/b", "https://127.0.0.1/a/b", "https://localhost/a", "https://github.com/a/b/tree/main", "https://github.com/a/b?x=1", "nonsense"]) {
+    assert.ok(typeof sourceUrl(bad) === "object", bad);
+  }
+});
+
+await test("wantedRef and pickDefaultBranch: branches and tags only; HEAD, then main, master", () => {
+  assert.ok(wantedRef("refs/heads/main") && wantedRef("refs/tags/v1.0") && wantedRef("refs/heads/feat/x"));
+  for (const r of ["refs/pull/1/head", "HEAD", "refs/heads/a..b", "refs/heads/x.lock", "refs/heads/.hidden", "refs/heads/a b", "refs/tags/v1^{}"]) assert.ok(!wantedRef(r), r);
+  const refs = [
+    { name: "refs/heads/dev", sha: "a".repeat(40) },
+    { name: "refs/heads/master", sha: "b".repeat(40) }
+  ];
+  assert.equal(pickDefaultBranch(refs, "refs/heads/dev"), "refs/heads/dev");
+  assert.equal(pickDefaultBranch(refs, null), "refs/heads/master");
+  assert.equal(pickDefaultBranch(refs, "refs/heads/gone"), "refs/heads/master");
+});
+
+await test("checkedPack: refuses what isn't a pack, too many objects and too many bytes, with what to do", async () => {
+  const header = (objects: number) => {
+    const h = new Uint8Array(12);
+    h.set(new TextEncoder().encode("PACK"));
+    new DataView(h.buffer).setUint32(4, 2);
+    new DataView(h.buffer).setUint32(8, objects);
+    return h;
+  };
+  const read = (bytes: Uint8Array, max?: number) => new Response(checkedPack(new Blob([bytes as any]).stream(), max)).arrayBuffer();
+  assert.equal((await read(header(3))).byteLength, 12);
+  await assert.rejects(read(new TextEncoder().encode("NOTAPACK1234")), /didn't send a Git pack/);
+  await assert.rejects(read(header(IMPORT_LIMITS.objects + 1)), (e: any) => e instanceof ImportError && /50001 Git objects/.test(e.message) && /repoPushLink/.test(e.message));
+  await assert.rejects(read(new Uint8Array(2000), 1000), (e: any) => e instanceof ImportError && /larger than/.test(e.message) && /repoPushLink/.test(e.message));
+});
+
+await test("bundleSource: refuses a file that isn't a bundle, and one made from a range", async () => {
+  await assert.rejects(bundleSource(new Blob(["hello world\n"]).stream()), /isn't a git bundle/);
+  const range = join(ROOT, "range.bundle");
+  git(SRC, ["bundle", "create", "-q", range, "main~2..main"]);
+  await assert.rejects(bundleSource(new Blob([readFileSync(range)]).stream()), /needs commits it doesn't contain/);
+});
+
+// ---------- importRepo from a URL ----------
+
+await test("importRepo url: every branch and tag with the whole history, no pull refs; the repo opens on the source's branch", async () => {
+  const { ctx, sql, companyId } = company();
+  const res = await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" });
+  assert.ok(!isErr(res), JSON.stringify(res));
+  assert.equal(res.branch, "main");
+  assert.equal(res.branches, 2);
+  assert.equal(res.tags, 2);
+  assert.equal(res.commits, 5);
+  const dir = artDir(companyId, "shop");
+  assert.deepEqual(out(dir, ["for-each-ref", "--format=%(refname)"]).split("\n").sort(), ["refs/heads/feature", "refs/heads/main", "refs/tags/v0", "refs/tags/v1"]);
+  assert.equal(out(dir, ["rev-list", "--all", "--count"]), out(SRC, ["rev-list", "--branches", "--tags", "--count"]));
+  assert.equal(out(dir, ["rev-parse", "main"]), out(SRC, ["rev-parse", "main"]));
+  assert.equal(out(dir, ["cat-file", "-t", "v1"]), "tag", "an annotated tag stays a tag object");
+  assert.equal(out(dir, ["symbolic-ref", "HEAD"]), "refs/heads/main");
+  // The row follows the branch; the documents match none of it
+  const row = rowOf(sql, "shop");
+  assert.equal(row.last_commit, out(SRC, ["rev-parse", "main"]));
+  assert.equal(row.docs_commit, "");
+  assert.equal(row.folder, "repos/shop");
+  assert.deepEqual(Object.keys(JSON.parse(row.files)).sort(), ["README.md", "font.woff", "run.sh", "src/index.js"]);
+  // The import's own token is revoked
+  assert.ok(ART.repos.get(`${companyId}--shop`)!.tokens.every((t) => t.state !== "active"));
+  const page = await hostRepoPage(ctx, "shop", true);
+  assert.ok(page && "entries" in page && page.entries.some((e) => e.name === "src" && e.dir));
+  const h = await repoHistory(ctx, { repo: "shop", limit: 3 });
+  assert.ok(!isErr(h) && h.commits.length === 3 && h.commits[0].message === "Commit 5");
+});
+
+await test("importRepo url: a source on master opens on master, and commitFolder writes there", async () => {
+  const { ctx, sql, companyId } = company();
+  const res = await importRepo(ctx, { name: "old", url: "https://git.example.com/acme/old" });
+  assert.ok(!isErr(res), JSON.stringify(res));
+  assert.equal(res.branch, "master");
+  assert.equal(rowOf(sql, "old").branch, "master");
+  assert.equal(out(artDir(companyId, "old"), ["symbolic-ref", "HEAD"]), "refs/heads/master");
+});
+
+await test("importRepo url: a private or missing repo says to use a bundle; nothing is left behind", async () => {
+  const { ctx, sql, companyId } = company();
+  const res = await importRepo(ctx, { name: "secret", url: "https://private.example.com/acme/secret" });
+  assert.ok(isErr(res) && /private/.test(res.error) && /git bundle create/.test(res.error), JSON.stringify(res));
+  assert.equal(rowOf(sql, "secret"), undefined);
+  assert.ok(!ART.repos.has(`${companyId}--secret`));
+  const bad = await importRepo(ctx, { name: "x", url: "http://github.com/a/b" });
+  assert.ok(isErr(bad) && /https/.test(bad.error));
+  const both = await importRepo(ctx, { name: "x", url: "https://git.example.com/acme/shop", bundle: "a.bundle" });
+  assert.ok(isErr(both) && /one of them/.test(both.error));
+});
+
+await test("importRepo: a push the server refuses leaves no row and no storage behind", async () => {
+  const { ctx, sql, companyId } = company();
+  refuseReceive = true;
+  try {
+    const res = await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" });
+    assert.ok(isErr(res), JSON.stringify(res));
+  } finally {
+    refuseReceive = false;
+  }
+  assert.equal(rowOf(sql, "shop"), undefined);
+  assert.ok(!ART.repos.has(`${companyId}--shop`));
+  // The name is free again
+  assert.ok(!isErr(await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+});
+
+await test("importRepo: the repo limit of the plan applies", async () => {
+  const { ctx } = company(false);
+  assert.ok(!isErr(await importRepo(ctx, { name: "a", url: "https://git.example.com/acme/shop" })));
+  assert.ok(!isErr(await importRepo(ctx, { name: "b", url: "https://git.example.com/acme/text" })));
+  const third = await importRepo(ctx, { name: "c", url: "https://git.example.com/acme/shop" });
+  assert.ok(isErr(third) && /2 of 2 repos/.test(third.error));
+});
+
+// ---------- importRepo from a bundle ----------
+
+await test("importRepo bundle: an uploaded git bundle (--all) comes in with its whole history", async () => {
+  const { ctx, sql, bucket, companyId } = company();
+  const file = join(ROOT, "shop.bundle");
+  git(SRC, ["bundle", "create", "-q", file, "--all"]);
+  bucket.objects.set(`${companyId}/files/imports/shop.bundle`, new Uint8Array(readFileSync(file)));
+  const res = await importRepo(ctx, { name: "shop", bundle: "imports/shop.bundle" });
+  assert.ok(!isErr(res), JSON.stringify(res));
+  assert.equal(res.branch, "main");
+  assert.equal(res.tags, 2);
+  const dir = artDir(companyId, "shop");
+  assert.equal(out(dir, ["rev-list", "--all", "--count"]), out(SRC, ["rev-list", "--branches", "--tags", "--count"]));
+  assert.equal(rowOf(sql, "shop").last_commit, out(SRC, ["rev-parse", "main"]));
+  const missing = await importRepo(ctx, { name: "other", bundle: "imports/nope.bundle" });
+  assert.ok(isErr(missing) && /uploadLink/.test(missing.error));
+});
+
+// ---------- Pushes, and the documents ----------
+
+await test("commitFolder won't build on what came in by git; restoreFromRepo of a binary commit refuses; of a text one joins them", async () => {
+  const { ctx, sql, companyId } = company();
+  assert.ok(!isErr(await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop", folder: "apps/shop" })));
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d1', 'apps/shop/index.html', '<h1>new</h1>', ?)", new Date().toISOString());
+  const head = rowOf(sql, "shop").last_commit;
+  const refused = await commitFolder(ctx, { repo: "shop", message: "Snapshot" });
+  assert.ok(isErr(refused) && refused.error.includes(head) && /restoreFromRepo/.test(refused.error), JSON.stringify(refused));
+  assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "the branch didn't move");
+  const bin = await restoreFromRepo(ctx, { repo: "shop", commit: head });
+  assert.ok(isErr(bin) && /font\.woff/.test(bin.error), JSON.stringify(bin));
+  assert.equal(out(artDir(companyId, "shop"), ["rev-parse", "main"]), head, "nothing was committed");
+
+  // A text-only repo: restore its head into the documents, then commitFolder works on top
+  assert.ok(!isErr(await importRepo(ctx, { name: "text", url: "https://git.example.com/acme/text", folder: "apps/text" })));
+  const textHead = rowOf(sql, "text").last_commit;
+  const restored = await restoreFromRepo(ctx, { repo: "text", commit: textHead });
+  assert.ok(!isErr(restored), JSON.stringify(restored));
+  const docs = [...sql.exec("SELECT title FROM document WHERE title LIKE 'apps/text/%' ORDER BY title")].map((d: any) => d.title);
+  assert.deepEqual(docs, ["apps/text/README.md", "apps/text/run.sh", "apps/text/src/index.js"]);
+  const textDir = artDir(companyId, "text");
+  // The restore's commit sits on the imported head (history kept)
+  assert.equal(out(textDir, ["rev-list", "--count", "main"]), "6");
+  assert.equal(rowOf(sql, "text").docs_commit, rowOf(sql, "text").last_commit);
+  sql.exec("UPDATE document SET content = '# Changed' WHERE title = 'apps/text/README.md'");
+  const c = await commitFolder(ctx, { repo: "text", message: "Edit README" });
+  assert.ok(!isErr(c) && "commit" in c, JSON.stringify(c));
+  assert.equal(out(textDir, ["log", "-1", "--format=%s", "main"]), "Edit README");
+});
+
+await test("repoPushLink: a write URL for git push; the pages follow the push, commitFolder then refuses", async () => {
+  const { ctx, sql, companyId } = company();
+  assert.ok(!isErr(await importRepo(ctx, { name: "text", url: "https://git.example.com/acme/text", folder: "apps/text" })));
+  assert.ok(!isErr(await restoreFromRepo(ctx, { repo: "text", commit: rowOf(sql, "text").last_commit })));
+  const link = await pushLink(ctx, { repo: "text", hours: 2 });
+  assert.ok(!isErr(link), JSON.stringify(link));
+  const u = new URL(link.pushUrl);
+  assert.equal(u.username, "x");
+  assert.ok(u.password.startsWith("art_v1_") && !u.password.includes("expires"));
+  assert.match(link.commands.pushAll, /git push '.+' --all && git push '.+' --tags/);
+  const name = `${companyId}--text`;
+  assert.ok(ART.authorized(name, "Basic " + Buffer.from(`x:${u.password}`).toString("base64"), true), "the URL's token can push");
+  assert.ok(rowOf(sql, "text").push_until > Date.now() + 3600_000);
+
+  // A push from the founder's shell (straight into the bare repository)
+  const work = join(ROOT, "push-" + companyId);
+  git(ROOT, ["clone", "-q", artDir(companyId, "text"), work]);
+  writeFileSync(join(work, "pushed.md"), "from git\n");
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "-q", "-m", "Pushed by git"]);
+  git(work, ["push", "-q", "origin", "main"]);
+  const pushed = out(work, ["rev-parse", "HEAD"]);
+
+  const page = await hostRepoPage(ctx, "text", true);
+  assert.ok(page && "entries" in page && page.entries.some((e) => e.name === "pushed.md"), "the page shows the pushed file");
+  assert.equal(rowOf(sql, "text").last_commit, pushed);
+  const h = await repoHistory(ctx, { repo: "text" });
+  assert.ok(!isErr(h) && h.commits[0].message === "Pushed by git");
+  const refused = await commitFolder(ctx, { repo: "text", message: "Snapshot" });
+  assert.ok(isErr(refused) && refused.error.includes(pushed));
+  // restoreFromRepo of the pushed commit joins the documents again
+  assert.ok(!isErr(await restoreFromRepo(ctx, { repo: "text", commit: pushed })));
+  assert.ok([...sql.exec("SELECT 1 FROM document WHERE title = 'apps/text/pushed.md'")].length === 1);
+  assert.equal(rowOf(sql, "text").docs_commit, rowOf(sql, "text").last_commit);
+});
+
+await test("the tools: importRepo and repoPushLink exist with short descriptions", () => {
+  const { ctx } = company();
+  const tools = repoTools(ctx) as Record<string, any>;
+  for (const n of ["importRepo", "repoPushLink"]) {
+    assert.ok(tools[n], n);
+    assert.ok(tools[n].description.length < 700, `${n}: ${tools[n].description.length} characters`);
+  }
+});
+
+await test("deleteRepo (the trash) revokes push links too", async () => {
+  const { ctx, companyId } = company();
+  assert.ok(!isErr(await importRepo(ctx, { name: "shop", url: "https://git.example.com/acme/shop" })));
+  const link = await pushLink(ctx, { repo: "shop" });
+  assert.ok(!isErr(link));
+  const out2 = await trashRepo(ctx, { repo: "shop" });
+  assert.ok(!isErr(out2));
+  const tokens = ART.repos.get(`${companyId}--shop`)!.tokens;
+  assert.ok(tokens.every((t) => t.state !== "active"), "no token works after the delete");
+  assert.equal(listRepos(ctx.sql).length, 0);
+});
+
+globalThis.fetch = realFetch;
+if (existsSync(ROOT)) rmSync(ROOT, { recursive: true, force: true });
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

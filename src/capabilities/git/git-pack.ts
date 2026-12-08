@@ -258,18 +258,71 @@ export async function advertisedRefs(t: PushTarget): Promise<{ refs: Map<string,
  * since oldSha was read: Git then refuses the update instead of losing work).
  */
 export async function pushPack(t: PushTarget, ref: string, oldSha: string, newSha: string, pack: Blob, caps: Set<string>): Promise<void> {
-  const want = ["report-status", "agent=openpolsia"].filter((c) => c.startsWith("agent=") || caps.has(c));
-  const body = new Blob([pktLine(`${oldSha} ${newSha} ${ref}\0${want.join(" ")}\n`), FLUSH, pack]);
-  const res = await fetch(`${t.remote}/git-receive-pack`, {
-    method: "POST",
-    headers: gitHeaders(t, {
-      "Content-Type": "application/x-git-receive-pack-request",
-      Accept: "application/x-git-receive-pack-result"
-    }),
-    body,
-    signal: AbortSignal.timeout(60_000)
-  });
+  await pushRefs(t, [{ ref, oldSha, newSha }], pack, caps);
+}
+
+export interface RefUpdate {
+  ref: string;
+  oldSha: string;
+  newSha: string;
+}
+
+/**
+ * Several ref updates with one pack: a Blob, or a stream (sent as it
+ * arrives, so a large pack is never held in memory). With the server's
+ * "atomic" capability they all happen or none. Throws with the server's
+ * reason when any is refused, or with the stream's own error when reading
+ * the pack failed.
+ */
+export async function pushRefs(t: PushTarget, updates: RefUpdate[], pack: Blob | ReadableStream<Uint8Array>, caps: Set<string>, timeoutMs = 60_000): Promise<void> {
+  if (!updates.length) throw new Error("Nothing to push");
+  const want = ["report-status", "atomic", "agent=openpolsia"].filter((c) => c.startsWith("agent=") || caps.has(c));
+  const commands = concat([...updates.map((u, i) => pktLine(`${u.oldSha} ${u.newSha} ${u.ref}${i === 0 ? "\0" + want.join(" ") : ""}\n`)), FLUSH]);
+  let body: Blob | ReadableStream<Uint8Array>;
+  // The pack stream's own error (a size limit, a broken source): reported as it is
+  let packError: unknown = null;
+  if (pack instanceof Blob) body = new Blob([commands, pack]);
+  else {
+    const reader = pack.getReader();
+    let started = false;
+    body = new ReadableStream<Uint8Array>({
+      async pull(c) {
+        if (!started) {
+          started = true;
+          return c.enqueue(commands);
+        }
+        try {
+          const { value, done } = await reader.read();
+          if (done) c.close();
+          else c.enqueue(value);
+        } catch (e) {
+          packError = e;
+          c.error(e);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      }
+    });
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${t.remote}/git-receive-pack`, {
+      method: "POST",
+      headers: gitHeaders(t, {
+        "Content-Type": "application/x-git-receive-pack-request",
+        Accept: "application/x-git-receive-pack-result"
+      }),
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+      // Node's fetch needs this for a stream body; Workers ignore it
+      ...(body instanceof ReadableStream ? { duplex: "half" } : {})
+    } as RequestInit);
+  } catch (e) {
+    throw packError || e;
+  }
   const out = new Uint8Array(await res.arrayBuffer());
+  if (packError) throw packError;
   if (!res.ok) throw new Error(`Git push failed (HTTP ${res.status}): ${dec.decode(out.subarray(0, 200))}`);
   if (!want.includes("report-status")) return;
   const lines = readPktLines(out).map((l) => l.replace(/\n$/, ""));
@@ -277,5 +330,5 @@ export async function pushPack(t: PushTarget, ref: string, oldSha: string, newSh
   if (unpack && unpack !== "unpack ok") throw new Error(`Git push failed: ${unpack.slice(0, 200)}`);
   const ng = lines.find((l) => l.startsWith("ng "));
   if (ng) throw new Error(`Git push refused: ${ng.slice(3, 200)}`);
-  if (!lines.some((l) => l === `ok ${ref}`)) throw new Error(`Git push not confirmed: ${lines.join(" | ").slice(0, 200)}`);
+  if (updates.some((u) => !lines.includes(`ok ${u.ref}`))) throw new Error(`Git push not confirmed: ${lines.join(" | ").slice(0, 200)}`);
 }
