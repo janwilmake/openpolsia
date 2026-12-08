@@ -114,7 +114,7 @@ export function landingText(html: string): string {
     }
     if (RAW.has(name)) {
       // To its closing tag, any case (none: the rest of the page)
-      const close = new RegExp(`</${name}`, "ig");
+      const close = new RegExp(`</${name}(?=[\\s/>])`, "ig");
       close.lastIndex = i;
       const end = close.exec(html);
       const stop = end ? html.indexOf(">", end.index) : -1;
@@ -146,20 +146,26 @@ const ENTITY: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", 
 /** Elements a new one of the same name closes */
 const IMPLIED_CLOSE = new Set(["p", "li", "dt", "dd", "option", "tr", "td", "th"]);
 
-/** Where a tag ends: the first ">" outside quoted values (an unclosed quote: the first ">" after it). Linear over the
- *  page: a quote is looked for to its end only when none follows (then never again for that quote). */
+/** Where a tag ends: the first ">" outside quoted values (a quote opens a value only right after "="; an unclosed one:
+ *  the first ">" after it). Linear: ">" is looked for again only when a value runs past it, and from there. */
 function tagEnd(html: string, from: number): number {
-  let j = from;
-  for (;;) {
-    const gt = html.indexOf(">", j);
-    if (gt < 0) return -1;
-    let k = j;
-    while (k < gt && html[k] !== '"' && html[k] !== "'") k++;
-    if (k === gt) return gt;
-    const q = html.indexOf(html[k], k + 1);
-    if (q < 0) return gt;
-    j = q + 1;
+  let gt = html.indexOf(">", from);
+  let k = from;
+  let prev = "";
+  while (gt >= 0 && k < gt) {
+    const c = html[k];
+    if ((c === '"' || c === "'") && prev === "=") {
+      const q = html.indexOf(c, k + 1);
+      if (q < 0) return gt;
+      k = q + 1;
+      prev = c;
+      if (q > gt) gt = html.indexOf(">", k);
+      continue;
+    }
+    if (c !== " " && c !== "\t" && c !== "\n" && c !== "\r") prev = c;
+    k++;
   }
+  return gt;
 }
 
 /** How alike two texts are: the words they share over all their words (1: the same). */

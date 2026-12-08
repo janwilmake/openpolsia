@@ -127,9 +127,10 @@ export function noticeHostOf(url: string): string | null {
 }
 
 /** The campaigns, not closed, whose landing page is on one of these sites (any of its addresses), or on one of the
- *  hosts named (so a site whose domain moved to another app or company since still matches its old address). One query
- *  for the candidates (the companies named, or a landing address on a host), then each candidate checked exactly. */
-export async function campaignsForKeys(db: D1Database, keys: string[], cache: SiteKeyCache = new Map(), named: string[] = []): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
+ *  hosts named (so a site whose domain moved to another app since still matches its old address): by host only for the
+ *  companies the notice named, or campaigns made before it (a host another company took over later isn't theirs).
+ *  One query for the candidates (the companies named, or a landing address on a host), then each checked exactly. */
+export async function campaignsForKeys(db: D1Database, keys: string[], cache: SiteKeyCache = new Map(), named: string[] = [], since = ""): Promise<{ id: string; company_id: string; status: string; pause_reason: string | null }[]> {
   const companies = [...new Set(keys.filter((k) => !k.startsWith("host:")).map((k) => k.slice(0, k.indexOf(":"))))];
   const hosts = [...new Set([...keys.filter((k) => k.startsWith("host:")).map((k) => k.slice(5)), ...named])].filter((h) => h.includes("."));
   const where = [
@@ -139,17 +140,19 @@ export async function campaignsForKeys(db: D1Database, keys: string[], cache: Si
   ];
   if (!where.length) return [];
   const { results } = await db
-    .prepare(`SELECT id, company_id, status, pause_reason, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused') AND (${where.join(" OR ")}) LIMIT 5000`)
+    .prepare(`SELECT id, company_id, status, pause_reason, created_at, json_extract(spec, '$.landingUrl') AS url FROM ad_campaign WHERE status IN ('approved', 'launching', 'active', 'paused') AND (${where.join(" OR ")}) LIMIT 5000`)
     .bind(...companies, ...hosts.flatMap((h) => [h, h]))
-    .all<{ id: string; company_id: string; status: string; pause_reason: string | null; url: string | null }>();
+    .all<{ id: string; company_id: string; status: string; pause_reason: string | null; created_at: string; url: string | null }>();
   const want = new Set(keys);
   const wantHosts = new Set(named);
+  const theirs = new Set(companies);
   const out: { id: string; company_id: string; status: string; pause_reason: string | null }[] = [];
   for (const r of results ?? []) {
     const url = String(r.url || "");
     const host = noticeHostOf(url);
-    const k = host && wantHosts.has(host) ? null : await siteKeyOfUrl(db, url, cache);
-    if ((host && wantHosts.has(host)) || (k && want.has(k))) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
+    const byHost = !!host && wantHosts.has(host) && (theirs.has(r.company_id) || !since || r.created_at < since);
+    const k = byHost ? null : await siteKeyOfUrl(db, url, cache);
+    if (byHost || (k && want.has(k))) out.push({ id: r.id, company_id: r.company_id, status: r.status, pause_reason: r.pause_reason });
   }
   return out;
 }

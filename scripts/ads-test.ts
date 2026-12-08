@@ -21,7 +21,7 @@ import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-n
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
 import { endCompanyAds } from "../src/capabilities/ads/ads";
-import { decideNotice, reportMonth, recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
+import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS } from "../src/capabilities/ads/ads";
 import { adsCardActions } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
@@ -1783,7 +1783,14 @@ await test("the landing page: its text kept at approval, read hourly while it ru
   assert.equal(landingText(`<p hidden>a<p>b</p><div hidden/>c</div>d`), "b d");
   assert.equal(landingText(`&amp;lt; &lt; &#65;`), "&lt; < A");
   // In one pass: a megabyte of hidden void tags or unclosed tags reads fast
-  for (const junk of ["<br hidden>", "<img aria-hidden=\"true\">", "<script>", "<a<a<a", "<!--"]) {
+  // An apostrophe in an unquoted value isn't a quote; "</scripts>" doesn't end a script
+  assert.equal(landingText(`<img alt=Jan's photo><p>Our offer. Don't miss it.</p>`), "Our offer. Don't miss it.");
+  assert.equal(landingText(`<script>a("</scripts>")</script>shown`), "shown");
+  // One tag with a megabyte of quoted values: read once
+  const t1 = performance.now();
+  assert.equal(landingText(`<a ${'x="" '.repeat(200_000)}>ok</a>`), "ok");
+  assert.ok(performance.now() - t1 < 500, `one long tag: ${Math.round(performance.now() - t1)} ms`);
+  for (const junk of ["<br hidden>", "<img aria-hidden=\"true\">", "<script>", "<a<a<a", "<!--", '<a x="" y="" z="">', "<a style='style='"]) {
     const t0 = performance.now();
     landingText(`<p>${"x ".repeat(1000)}</p>` + junk.repeat(Math.floor(1_000_000 / junk.length)));
     assert.ok(performance.now() - t0 < 500, `${junk}: ${Math.round(performance.now() - t0)} ms`);
@@ -1974,6 +1981,10 @@ await test("notices, the edges: stale reminded ones don't hold a confirmed one b
   d.db.exec(`UPDATE custom_domain SET app_name = 'shop' WHERE hostname = 'www.acme.example'`);
   const r5 = await approved(e4, { ...googleDraft, name: "Fifth", landingUrl: "https://www.acme.example/x" }, { company: { id: "c1", slug: "acme2" } });
   assert.match(((await approveCampaign(e4, "c1", r5.id, r5.spec_hash)) as any).result, /report about its landing page/);
+  // Another company took the domain over later: the notice about it was about c1, not them
+  d.db.exec(`UPDATE custom_domain SET company_id = 'c2', app_name = NULL WHERE hostname = 'www.acme.example'`);
+  assert.equal(await noticeOpenFor(e.DB, "https://www.acme.example/x", 0, true, Date.now(), "c2"), null);
+  assert.ok(await noticeOpenFor(e.DB, "https://www.acme.example/x", 0, true, Date.now(), "c1"));
 });
 
 await test("reports per network: lifetime and per month (the month's end less the month before's), network cost apart from our fee, clicks, impressions, the account id; the monthly email once per company", async () => {
