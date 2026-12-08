@@ -97,7 +97,9 @@ const balance = (db: DatabaseSync) => Number((db.prepare(`SELECT COALESCE(SUM(am
 // ---------- Twilio and Resend, faked ----------
 
 const MAIN = { sid: "AC" + "0".repeat(32), key: "SK" + "1".repeat(32), secret: "main-secret-value", token: "main-auth-token-value" };
-const SUB = "AC" + "a".repeat(32);
+const SUB0 = "AC" + "a".repeat(32);
+/** The subaccount Twilio made last (a new one after a close) */
+let SUB = SUB0;
 const SUB_TOKEN = "subaccount-auth-token-0123456789";
 interface Call {
   method: string;
@@ -123,6 +125,7 @@ let tw: {
   createdName?: string;
 };
 function resetTwilio() {
+  SUB = SUB0;
   tw = {
     calls: [],
     accountStatus: "active",
@@ -171,12 +174,17 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (url.hostname === "api.twilio.com") {
     if (p === "/2010-04-01/Accounts.json" && req.method === "GET") {
       const name = tw.createdName || (tw.lostAccount ? form.get("FriendlyName") : null);
-      return Response.json({ accounts: name && name === form.get("FriendlyName") ? [{ sid: SUB, friendly_name: name, status: "active", auth_token: tok }] : [] });
+      return Response.json({ accounts: name && name === form.get("FriendlyName") ? [{ sid: SUB, friendly_name: name, status: tw.accountStatus, auth_token: tok }] : [] });
     }
     if (p === "/2010-04-01/Accounts.json" && req.method === "POST") {
       if (!isMain && !isOwner) return bad(401, "auth");
       if (tw.failStep === "account") return bad(500, "down");
       tw.createdName = form.get("FriendlyName")!;
+      // The last one closed: a new subaccount, its own SID
+      if (tw.accountStatus === "closed") {
+        SUB = "AC" + "b".repeat(32);
+        tw.accountStatus = "active";
+      }
       return Response.json({ sid: SUB, auth_token: tok, status: "active", friendly_name: form.get("FriendlyName") });
     }
     if (p === `/2010-04-01/Accounts/${SUB}.json`) {
@@ -893,6 +901,63 @@ await test("the add-phone template: deployed with \"phone\", only signed request
   const rec = await send("/phone/bridge", { CallSid: "CA4" });
   assert.match(rec.body, /can't be called/);
   c.cleanup?.();
+});
+
+await test("phone on again after a close: a new subaccount from the start (the wallet checked again), its day charged from zero, not against the old one's", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb(50);
+  const env = envOf(d1);
+  const mod = await import("../src/capabilities/phone/phone");
+  assert.ok((await enablePhone(env, "c1")).ok);
+  const today = new Date().toISOString().slice(0, 10);
+  tw.dayUsage[today] = { total: 2, numbers: 0 };
+  assert.equal((await meterPhoneUsage(env, Date.now(), { companyId: "c1", today: true })).micros, 2_200_000);
+  assert.ok(await mod.closePhone(env, "c1", "closed by the founder"));
+  assert.equal(tw.accountStatus, "closed");
+  assert.match(String((await mod.phoneView(env, "c1")).how), /action "on" starts phone afresh/);
+  // Too little in the wallet: refused, still closed
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'adjustment', ?, 'adj:drain', ?)`).run(-40_000_000, new Date().toISOString());
+  const short = await enablePhone(env, "c1");
+  assert.ok(!short.ok && /phone needs at least \$10\.00/.test(short.error), JSON.stringify(short));
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "closed");
+  db.prepare(`DELETE FROM wallet_ledger WHERE ref = 'adj:drain'`).run();
+  // Not open for the company anymore: refused too
+  assert.match(((await enablePhone(envOf(d1, { PHONE: "" }), "c1")) as any).error, /isn't open/);
+  // On again: a new subaccount, key and trigger
+  const made = callsTo(/2010-04-01\/Accounts\.json$/, "POST").length;
+  const r = await enablePhone(env, "c1");
+  assert.ok(r.ok, JSON.stringify(r));
+  const row = (await phoneAccount(d1, "c1"))!;
+  assert.equal(row.status, "active");
+  assert.equal(row.account_sid, "AC" + "b".repeat(32), "a new subaccount");
+  assert.notEqual(row.account_sid, SUB0);
+  assert.equal(callsTo(/2010-04-01\/Accounts\.json$/, "POST").length, made + 1);
+  assert.ok(row.key_sid && row.trigger_sid && row.dialing_set === 1);
+  assert.equal(row.suspend_reason, null);
+  assert.deepEqual(q(db, `SELECT * FROM phone_usage_day`), [], "the old subaccount's days gone");
+  // Its own usage today: charged in full (not less the old one's $2.20)
+  tw.dayUsage[today] = { total: 0.5, numbers: 0 };
+  const before = balance(db);
+  assert.equal((await meterPhoneUsage(env, Date.now(), { companyId: "c1", today: true })).micros, 550_000);
+  assert.equal(Math.round((before - balance(db)) * 100), 55);
+  // Run again: nothing more
+  assert.equal((await meterPhoneUsage(env, Date.now(), { companyId: "c1", today: true })).micros, 0);
+  assert.equal(Math.round((before - balance(db)) * 100), 55);
+  // On once more: nothing new made
+  const n = tw.calls.length;
+  assert.ok((await enablePhone(env, "c1")).ok);
+  assert.equal(tw.calls.length, n);
+  // A stale tick row (the old subaccount, past its grace) closes nothing new
+  const stale = { ...row, account_sid: SUB0 };
+  assert.equal(await mod.closePhone(env, "c1", "unpaid (wallet)", Date.now(), stale.account_sid), false);
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
+  // A support stop, closed by the founder: stays closed until support opens it
+  db.exec(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'admin'`);
+  assert.ok(await mod.closePhone(env, "c1", "closed by the founder"));
+  assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "admin");
+  const again = await enablePhone(env, "c1");
+  assert.ok(!again.ok && /stopped by OpenPolsia support/.test(again.error), JSON.stringify(again));
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "closed");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

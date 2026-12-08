@@ -15,7 +15,7 @@ export function phoneTools(ctx: ToolContext) {
   return {
     phone: tool({
       description:
-        `The company's phone (calls and texts, on Twilio, billed to the usage wallet at Twilio's price + ${PHONE_MARKUP_BPS / 100}%): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company's monthly wallet cap); "rotate" gives the apps a new key; "close" ends it for good and releases every number (only after the founder said yes). Skill add-phone builds the app that takes the calls.`,
+        `The company's phone (calls and texts, on Twilio, billed to the usage wallet at Twilio's price + ${PHONE_MARKUP_BPS / 100}%): its status, numbers, apps and daily spend cap. action "on" turns it on (paid plan, credit in the wallet); "cap" sets the daily spend cap (at most the company's monthly wallet cap); "rotate" gives the apps a new key; "close" ends it and releases every number for good (only after the founder said yes; "on" later starts afresh, with new numbers). Skill add-phone builds the app that takes the calls.`,
       inputSchema: z.object({
         action: z.enum(["status", "on", "cap", "rotate", "close"]).optional().describe("Default status"),
         dailyCapUsd: z.number().optional().describe(`cap: the most phone may spend a day (USD, ${PHONE.dailyCapMinCents / 100} to ${PHONE.dailyCapMaxCents / 100}); reached, calls stop until tomorrow (UTC)`),

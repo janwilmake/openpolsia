@@ -278,11 +278,29 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
-  if (row?.status === "closed") return { ok: false, error: "Phone was closed for this company; its numbers were released. Ask OpenPolsia support to open it again." };
-  if (!row && !phoneOnFor(env, el.company)) return { ok: false, error: "Phone isn't open for this company yet." };
-  if (!row || row.status === "setup") {
+  if ((!row || row.status === "closed") && !phoneOnFor(env, el.company)) return { ok: false, error: "Phone isn't open for this company yet." };
+  if (!row || row.status === "setup" || row.status === "closed") {
     const have = await availableUsd(env.DB, el.company.user_id);
     if (have < PHONE.minWalletUsd) return { ok: false, error: walletShort(have, PHONE.minWalletUsd) };
+  }
+  if (row?.status === "closed" && row.suspend_reason === "admin") return { ok: false, error: "Phone was stopped by OpenPolsia support for this company. Ask support to open it again." };
+  if (row?.status === "closed") {
+    // Closed before (by the founder, or unpaid past the grace: its email
+    // says "turn phone on again"): a new subaccount, from the start. The
+    // old one's last days were charged when it closed; its day rows go, so
+    // the new subaccount's days are charged from zero (the ledger's refs
+    // carry the subaccount, so they don't meet the old ones)
+    // One batch: the day rows go only with the reset (and never half)
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM phone_usage_day WHERE company_id = ? AND EXISTS (SELECT 1 FROM phone_account WHERE company_id = ? AND status = 'closed' AND COALESCE(suspend_reason, '') != 'admin')`).bind(companyId, companyId),
+      env.DB.prepare(
+        `UPDATE phone_account SET account_sid = NULL, auth_token_sealed = NULL, key_sid = NULL, key_secret_sealed = NULL, trigger_sid = NULL, dialing_set = 0,
+           status = 'setup', suspend_reason = NULL, suspended_at = NULL, warned_at = NULL, checked_at = NULL, user_id = ?2, updated_at = ?3
+         WHERE company_id = ?1 AND status = 'closed' AND COALESCE(suspend_reason, '') != 'admin'`
+      ).bind(companyId, el.company.user_id, nowIso(now))
+    ]);
+    row = await phoneAccount(env.DB, companyId);
+    if (!row || row.status === "closed") return { ok: false, error: "Phone is being set up already; try again in a few minutes." };
   }
   if (!row) {
     await env.DB.prepare(`INSERT OR IGNORE INTO phone_account (company_id, user_id, status, daily_cap_cents, created_at, updated_at) VALUES (?, ?, 'setup', ?, ?, ?)`)
@@ -631,10 +649,12 @@ export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.n
 
 /** Close the subaccount for good: Twilio releases every number. The row
  *  stays (closed), for the records. */
-export async function closePhone(env: PhoneEnv, companyId: string, why: string, now = Date.now()): Promise<boolean> {
+export async function closePhone(env: PhoneEnv, companyId: string, why: string, now = Date.now(), onlySid?: string | null): Promise<boolean> {
   const main = mainCreds(env);
   const row = await phoneAccount(env.DB, companyId);
   if (!main || !row || row.status === "closed") return false;
+  // The caller's row was of another subaccount (closed and opened again since): not this one
+  if (onlySid !== undefined && row.account_sid !== onlySid) return false;
   if (row.account_sid?.startsWith("AC")) {
     // No call left running, then its usage charged (today and the last
     // days). Twilio shows a subaccount's usage only while it isn't closed
@@ -665,7 +685,8 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
       }
     }
   }
-  await update(env.DB, companyId, { status: "closed", suspend_reason: why.slice(0, 40), key_secret_sealed: null }, now);
+  // A support stop stays one (enablePhone opens it only through support)
+  await update(env.DB, companyId, { status: "closed", suspend_reason: row.suspend_reason === "admin" ? "admin" : why.slice(0, 40), key_secret_sealed: null }, now);
   await env.DB.prepare(`UPDATE phone_number SET released_at = ?, updated_at = ? WHERE company_id = ? AND released_at IS NULL`).bind(nowIso(now), nowIso(now), companyId).run();
   await notifyPhoneChanged(env, companyId);
   return true;
@@ -942,12 +963,14 @@ export async function chargeDay(env: PhoneEnv, row: PhoneAccountRow, creds: Twil
   if (cost <= charged) return 0;
   await env.DB.prepare(`INSERT OR IGNORE INTO phone_usage_day (company_id, day, charged_micros, updated_at) VALUES (?, ?, 0, ?)`).bind(row.company_id, day, nowIso(now)).run();
   // One batch: the ledger row only while the day still says what was read
-  // (a compare-and-set), then the day moved on; a rerun books nothing
+  // (a compare-and-set), then the day moved on; a rerun books nothing. The
+  // ref names the subaccount: one opened again after a close starts its
+  // days from zero (enablePhone)
   const [ins] = await env.DB.batch([
     env.DB.prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, company_id, day, ref, note, created_at)
        SELECT ?1, 'phone', ?2, ?3, ?4, ?5, ?6, ?7 FROM phone_usage_day WHERE company_id = ?3 AND day = ?4 AND charged_micros = ?8`
-    ).bind(row.user_id, -(cost - charged), row.company_id, day, `phone:usage:${row.company_id}:${day}:${charged}`, `phone calls and texts ${day}`, nowIso(now), charged),
+    ).bind(row.user_id, -(cost - charged), row.company_id, day, `phone:usage:${row.company_id}:${row.account_sid}:${day}:${charged}`, `phone calls and texts ${day}`, nowIso(now), charged),
     env.DB.prepare(`UPDATE phone_usage_day SET charged_micros = ?, updated_at = ? WHERE company_id = ? AND day = ? AND charged_micros = ?`).bind(cost, nowIso(now), row.company_id, day, charged)
   ]);
   return ins?.meta?.changes ? cost - charged : 0;
@@ -1024,7 +1047,9 @@ export async function phoneTick(env: PhoneEnv, now = Date.now()): Promise<void> 
 /** A number's month is up: charge the next (prepaid), or stop the account. */
 async function renewNumber(env: PhoneEnv, n: PhoneNumberRow, now: number): Promise<void> {
   const row = await phoneAccount(env.DB, n.company_id);
-  if (!row) return;
+  if (!row || row.status === "closed" || row.status === "setup") return;
+  // Released since the list was read (a close): not charged
+  if (!(await env.DB.prepare(`SELECT 1 AS x FROM phone_number WHERE sid = ? AND released_at IS NULL`).bind(n.sid).first())) return;
   const r = await chargeWallet(env.DB, {
     userId: row.user_id,
     companyId: n.company_id,
@@ -1048,12 +1073,12 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   // The company gone: closed at once
   const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?`).bind(row.company_id).first();
   if (!company) {
-    await closePhone(env, row.company_id, "company deleted", now);
+    await closePhone(env, row.company_id, "company deleted", now, row.account_sid);
     return;
   }
   // Past the grace (wallet or plan): closed, numbers released by Twilio
   if (row.status === "suspended" && (row.suspend_reason === "wallet" || row.suspend_reason === "plan") && row.suspended_at && Date.parse(row.suspended_at) + PHONE.graceDays * DAY_MS <= now) {
-    await closePhone(env, row.company_id, `unpaid (${row.suspend_reason})`, now);
+    if (!(await closePhone(env, row.company_id, `unpaid (${row.suspend_reason})`, now, row.account_sid))) return;
     await emailOwner(env, row, "Your company's phone numbers were released", ["Your company's phone stayed paused for " + PHONE.graceDays + " days, so its numbers were released. Turn phone on again to get new ones."], `phone-closed-${row.company_id}`);
     return;
   }
@@ -1164,6 +1189,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
     on: row.status !== "closed",
     status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
     ...(row.status === "setup" ? { setup: 'not finished: action "on" again continues it' } : {}),
+    ...(row.status === "closed" ? { how: row.suspend_reason === "admin" ? "closed by OpenPolsia support: ask support to open it again" : 'closed, its numbers released: action "on" starts phone afresh (a new account; numbers bought again)' } : {}),
     dailyCap: money(row.daily_cap_cents / 100),
     chargedThisMonth: money(Math.max(0, Number(spent?.m) || 0) / MICROS),
     numbers: numbers.map((n) => ({
