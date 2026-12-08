@@ -30,7 +30,7 @@ Ad money is the BV's, never W's usage wallet (research/ads-legal.md). `ads-balan
 
 ## The fraud rules (since PR D)
 
-`ads-risk.ts`, migration `0088_ads_risk.sql`, numbers in `ads-const.ts` (`AD_TIERS`, `AD_CARD_CAP`):
+`ads-risk.ts`, migration `0089_ads_risk.sql`, numbers in `ads-const.ts` (`AD_TIERS`, `AD_CARD_CAP`):
 - **Tiers**, on top of `ADS` and checked at every launch (`ads` status shows them as `limits`):
   - Tier 0: not verified, held for a review, or banned. Nothing launches or resumes.
   - Tier 1: €20 a day per company (all its running daily budgets together), €200 open per founder.
