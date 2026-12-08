@@ -36,9 +36,9 @@ Built and shown to work for founders in production. Next steps per capability; a
 - [ ] **9 Meetings**: `add-meetings` in a real browser with a host and the waiting room (Claude); an eval scenario for add-meetings (Claude).
 - [ ] **10 Analytics**: one week of the Firmkit site's numbers against an independent count (Claude).
 - [ ] **11 Recipes / skills**: skill evals after each recipe change: `node scripts/evals/run.mjs <scenario>` (Claude Code as the founder's Claude on an eval company; `--all` for every skill-*.json, the older ones not run yet) (Claude); eval scenarios for add-meetings, answer-email and run-ads (Claude).
-- [ ] **12 Phone**: in progress: e2e test + fixes.
-- [ ] **13 Team**: in progress: e2e test + fixes.
-- [ ] **14 Routines**: in progress: e2e test + fixes.
+- [ ] **12 Phone**: platform verified live on Firmkit 8 Dec up to the purchase (on, search, cap, paperwork requirements, close, on again; [#314](https://github.com/janwilmake/openpolsia/pull/314), [#315](https://github.com/janwilmake/openpolsia/pull/315)). Jan: top up the wallet ($10 minimum), say yes to one US local number ($1.27 a month: Twilio's $1.15 + 10%, no refund), add-phone's app, a test call and a text (cents), then release it.
+- [ ] **13 Team**: invite, email, link and revoke verified live 8 Dec. Jan: invite a second Google account of his (e.g. wijnand@karsens.com), join from a browser signed in as it, check its agent sees Firmkit, remove it. Invites work only for an email that is a Google account (Claude, later: say so where founders invite).
+- [ ] **14 Routines**: store, token link, test fire to Anthropic's endpoint (401 on a dummy token, as expected) and delete verified live 8 Dec; runs now pass `company`, never `switchCompany` ([#314](https://github.com/janwilmake/openpolsia/pull/314)). Jan: a routine at claude.ai/code/routines with the OpenPolsia connector and an API trigger; give Claude its fire URL, paste the token on the `setRoutineTrigger` link, `testRoutineTrigger`; the run should show Firmkit's tools. Then Firmkit's weekly review routine (see 6 Email).
 - [ ] **15 Account**: Export data and Delete account signed in with a spare Google account (the download and the Delete click were checked live only up to the sign-in; the deletion itself ran live through the cron) (Claude); `phone_compliance` and ads rows deleted with a company ([promises-check.md](research/promises-check.md)) (Claude).
 - [ ] **16 Trust**: legal text: Jan OKs the proposed /privacy and /terms wording in [promises-check.md](research/promises-check.md) (Twilio as a processor, breach notice, sessions, cookies, mail limits; self-serve export and account deletion, live since 8 Dec but the pages still say "email support"), Claude puts it live with the notice; an outside check of `/status.json`, since /status runs in the worker it reports on (Claude); /dpa and /security to the BV with the move (Claude).
 
@@ -86,7 +86,6 @@ Goals: 10 WAF two weeks running by 31 Dec 2026; 10 paying companies and a first 
 - Jan, when there's time: **Newsletter**: optional Turnstile widget (`TURNSTILE_SITE_KEY`, secret `TURNSTILE_SECRET_KEY`); check 20,000 emails a day fits the Resend plan.
 - Jan, when there's time: **Frontier models in apps**: optional daily spend cap on the gateway; top up the AI Gateway credits before they run out.
 - Jan, when there's time: **Agent trial**: decide worker apps for trials and a fourth tier ([agent-first-trial.md](research/agent-first-trial.md)). File the Public Suffix List entry ([psl-submission.md](research/psl-submission.md)).
-- Jan, when there's time: **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, `testRoutineTrigger`; check it has the Firmkit tools.
 - Jan, when there's time: **Phone assistants** ([phone-assistants.md](research/phone-assistants.md)): a Poke Kitchen recipe; ask Pally to recognise Firmkit by name.
 - Jan, when there's time: **Stripe**: ask for Stripe Provisioning (hosting) and a Stripe Directory profile.
 - Ads at scale: a client account per company, credit lines, Meta 2-tier, Microsoft Aggregator, Paved ([ads.md](research/ads.md)).
