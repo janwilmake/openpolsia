@@ -314,6 +314,25 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
 });
 
+await test("/dashboard: two sites on x and www.x, the www hosts on www apps (one a redirect), repos named after an app and the company: two entries, each with its repo icon", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'Two', 'two@example.com', 1, ?, ?)`).run(now, now);
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('t2', 'u5', 'Co Two', 'cotwo', 'describe', ?)`).run(now);
+  for (const [host, app] of [["shopper.test", "shopper"], ["www.shopper.test", "www-shopper"], ["cotwo.test", "site"], ["www.cotwo.test", "www"]]) dom(host, "t2", app, "production", true);
+  liveApp("t2", "shopper");
+  liveApp("t2", "www-shopper");
+  main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES ('t2', 'www', 2)`).run();
+  repo("t2", "shopper");
+  repo("t2", "cotwo");
+  const { html } = await page("/dashboard", await sessionCookie("u5"));
+  const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
+  const T = ' target="_blank" rel="noopener"';
+  const icon = (name: string) => `<a class="ri" href="https://openpolsia.com/repo/cotwo/${name}"${T} title="${name}" aria-label="Repo ${name}"><svg`;
+  assert.ok(row.startsWith(`<span class="doms"><span><a href="https://cotwo.test"${T}>cotwo.test</a>${icon("cotwo")}`), row);
+  assert.ok(row.includes(`</svg></a></span><span><a href="https://shopper.test"${T}>shopper.test</a>${icon("shopper")}`), row);
+  assert.equal((row.match(/<span>/g) || []).length, 2, row);
+  assert.ok(!/>www|>shopper<|>cotwo</.test(row), row);
+});
+
 await test("/dashboard with no companies: one line and Add to Claude with the Code tab hint", () => {
   const html = dashboardHTML({ email: "x@example.com", companies: [] });
   assert.match(html, /None yet\. Start one in Claude\./);
@@ -936,7 +955,7 @@ await test("the company DO: no chat, admin chat turns, support tasks, founder em
   assert.equal(st.kv.get("founderEmailQueue"), undefined, "no queued email");
 });
 
-await test("the company DO: its repos (each with the app whose folder it mirrors) and its apps (live, or only a preview) to D1 after a request when they changed (A to Z), not again when unchanged; none after /destroy", async () => {
+await test("the company DO: its repos (each with the app whose folder it mirrors) and its apps (live, only a preview, or a redirect) to D1 after a request when they changed (A to Z), not again when unchanged; none after /destroy", async () => {
   const st = doStorage();
   const { d, waits } = makeDO(st);
   await d.ensureInit();
@@ -961,6 +980,10 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   app("beta", false, false, true);
   app("off", true, true);
   app("site", true);
+  // A redirect (openpolsia.json "redirect"): its live version says so
+  app("www", true);
+  st.sql.exec("UPDATE app SET production_version = 'vr' WHERE name = 'www'");
+  st.sql.exec("INSERT INTO app_version (id, app, env, kind, hash, created_at, config) VALUES ('vr', 'www', 'production', 'static', 'h', ?, ?)", now, JSON.stringify({ redirect: "https://repos.test" }));
   const rows = () => q(`SELECT name FROM company_repo WHERE company_id = 'r1' ORDER BY name`).map((r) => r.name);
   const apps = () => q(`SELECT name FROM company_app WHERE company_id = 'r1' ORDER BY name`).map((r) => r.name);
   const settle = async () => {
@@ -970,8 +993,12 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
   await settle();
   assert.deepEqual(rows(), ["alpha", "zeta"]);
   assert.deepEqual(q(`SELECT name, app FROM company_repo WHERE company_id = 'r1' ORDER BY name`), [{ name: "alpha", app: null }, { name: "zeta", app: "crm" }], "each repo with the app whose folder it mirrors");
-  assert.deepEqual(apps(), ["beta", "crm", "pipeline"], "no draft without a version, no turned-off app, not the website");
-  assert.deepEqual(q(`SELECT name, live FROM company_app WHERE company_id = 'r1' ORDER BY name`).map((r) => [r.name, r.live]), [["beta", 0], ["crm", 1], ["pipeline", 1]], "beta: only a preview");
+  assert.deepEqual(apps(), ["beta", "crm", "pipeline", "www"], "no draft without a version, no turned-off app, not the website");
+  assert.deepEqual(
+    q(`SELECT name, live FROM company_app WHERE company_id = 'r1' ORDER BY name`).map((r) => [r.name, r.live]),
+    [["beta", 0], ["crm", 1], ["pipeline", 1], ["www", 2]],
+    "beta: only a preview; www: a redirect"
+  );
   // Unchanged: no D1 write
   const batch = DB.batch;
   let batches = 0;
@@ -990,7 +1017,7 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     await doReq(d, "/nothing-here", "GET");
     await settle();
     assert.equal(batches, 2);
-    assert.deepEqual(apps(), ["beta", "pipeline"]);
+    assert.deepEqual(apps(), ["beta", "pipeline", "www"]);
     assert.deepEqual(q(`SELECT name, app FROM company_repo WHERE company_id = 'r1' ORDER BY name`), [{ name: "alpha", app: null }]);
     // A fresh instance reads what was written last: no write
     const fresh = makeDO(st);
@@ -998,7 +1025,7 @@ await test("the company DO: its repos (each with the app whose folder it mirrors
     while (fresh.waits.length) await Promise.all(fresh.waits.splice(0));
     assert.equal(batches, 2);
     // The admin's backfill writes it anyway
-    assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 2 });
+    assert.deepEqual(await fresh.d.repoIndexBackfill(), { repos: 1, apps: 3 });
     assert.equal(batches, 3);
   } finally {
     (DB as any).batch = batch;

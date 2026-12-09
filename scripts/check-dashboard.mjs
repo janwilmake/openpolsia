@@ -14,9 +14,12 @@
 //   an app without an own domain by its name (to its apps-domain address;
 //   only a preview: dim, to its preview link); with one (www and the bare
 //   one as one) by the domain (pending: dim, to where the app runs); with
-//   more by its name and a domain count that lists them on hover; a repo
-//   of an app as a small icon after it, one without as its own entry; the
-//   parked domains dim with when they renew or end. Its page: the cards,
+//   more by its name and a domain count that lists them on hover; www.x
+//   on another app (a www or redirect app) with x's entry, that app with
+//   none, a redirect's other domains dim; a repo of an app (by folder,
+//   else by name, the company's slug the website's) as a small icon after
+//   it, one without as its own entry; nothing twice; the parked domains
+//   dim with when they renew or end. Its page: the cards,
 //   the arrow to where an app runs only for a domain not live yet. Its
 //   people as a small stack of
 //   pictures (only Google's, no referrer, lazy; else the initial) when it
@@ -196,6 +199,51 @@ const check = (name, ok, detail) => {
       (s, i, all) => at(s) >= 0 && (i === 0 || at(all[i - 1]) < at(s))
     ) && !html.includes('a"<b>'),
     row
+  );
+  // Two sites, each on x and www.x, the www hosts on apps of their own
+  // (www apps); the repos named after an app and after the company, linked
+  // to none by folder
+  const dom = (hostname, app) => ({ hostname, app, env: "production", live: true, alias: null, runsAt: null });
+  const app = (name, o = {}) => ({ name, url: `https://${name}--cotwo.openpolsia.app`, home: `https://${name}--cotwo.openpolsia.app`, live: true, redirect: false, ...o });
+  const two = {
+    ...company, id: "c2", name: "Co Two", slug: "cotwo", appsHost: "cotwo.openpolsia.app", parked: [], people: [],
+    domains: [dom("shopper.test", "shopper"), dom("www.shopper.test", "www-shopper"), dom("cotwo.test", "site"), dom("www.cotwo.test", "www")],
+    apps: [app("shopper"), app("www"), app("www-shopper")],
+    repos: [{ name: "shopper", url: "https://openpolsia.com/repo/cotwo/shopper", app: null }, { name: "cotwo", url: "https://openpolsia.com/repo/cotwo/cotwo", app: null }]
+  };
+  const rowOf = (co) => {
+    const h = m.dashboardHTML({ email, companies: [co] });
+    return h.slice(h.indexOf('<span class="doms">'), h.indexOf("</li>", h.indexOf('<span class="doms">')));
+  };
+  const twoRow = rowOf(two);
+  const icon = (name) => `<a class="ri" href="https://openpolsia.com/repo/cotwo/${name}"${T} title="${name}" aria-label="Repo ${name}"><svg`;
+  check(
+    "dashboard: www.x on a www app goes with x's entry (the website's too); the www apps have none; repos named after an app or the company go with it as icons: two entries",
+    twoRow.startsWith(`<span class="doms"><span><a href="https://cotwo.test"${T}>cotwo.test</a>${icon("cotwo")}`) &&
+      twoRow.includes(`</svg></a></span><span><a href="https://shopper.test"${T}>shopper.test</a>${icon("shopper")}`) &&
+      (twoRow.match(/<span>/g) || []).length === 2 &&
+      !/>www|>shopper<|>cotwo</.test(twoRow),
+    twoRow
+  );
+  const redirects = rowOf({
+    ...two,
+    domains: [...two.domains, dom("old-shopper.test", "old"), dom("www.other.test", "site-www"), dom("other.test", "other")],
+    apps: [app("shopper"), app("www", { redirect: true }), app("www-shopper", { redirect: true }), app("old", { redirect: true }), app("gone", { redirect: true }), app("site-www"), app("other", { redirect: true })]
+  });
+  check(
+    "dashboard: a redirect app has no entry: its www.x/x goes with the other app's entry (even the www one), its other domains dim (Redirect), none without a domain",
+    redirects.includes(`<span><a class="dim" title="Redirect" href="https://old-shopper.test"${T}>old-shopper.test</a></span>`) &&
+      redirects.includes(`<span><a href="https://other.test"${T}>other.test</a></span>`) &&
+      !redirects.includes(">gone<") && !redirects.includes(">old<") && !redirects.includes(">site-www<") &&
+      (redirects.match(/<span>/g) || []).length === 4,
+    redirects
+  );
+  check(
+    "dashboard: nothing twice: a repo named like an entry goes with it; a repo of a www app goes with the entry it went into",
+    (() => {
+      const r = rowOf({ ...two, repos: [...two.repos, { name: "shopper.test", url: "https://openpolsia.com/repo/cotwo/shopper.test", app: null }, { name: "w", url: "https://openpolsia.com/repo/cotwo/w", app: "www" }] });
+      return (r.match(/<span>/g) || []).length === 2 && r.includes(icon("shopper.test")) && r.includes(`${icon("cotwo")}`) && r.includes(icon("w")) && !r.includes(">shopper.test</a></span><span class=\"rp\">");
+    })()
   );
   check(
     "company page: a pending domain with the address its app runs at (a link, no https:// shown); a live one without the arrow; a pending preview without one",
