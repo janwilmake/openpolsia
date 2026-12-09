@@ -2,7 +2,7 @@
 
 Every recipe of this skill imports it. Copy it as it is into the app's folder, next to index.js. Nothing in it changes.
 
-The login is the platform's, not this file's: `handleAuth` and `getUser` from "./__openpolsia.js", with `"auth": {"google": true}` and `"email": true` in the app's openpolsia.json (the start-my-business skill's customer-login.md has the details). The visitor signs in with Google, or types their email and gets a link that works once, for 15 minutes; a session cookie keeps them signed in for 30 days. The recipes pass `allowed`: only those addresses get a link or a session, and everyone sees the same answer, so nobody learns who has access. The sign-in page is /auth/login, signing out a POST to /auth/logout. `setAppEnabled` with signOutUsers signs everyone out of an app.
+The login is the platform's, not this file's: `handleAuth` and `getUser` from "./__openpolsia.js", with `"auth": true` in the app's openpolsia.json (the start-my-business skill's customer-login.md has the details). The visitor signs in with Google or Microsoft, or types their email and gets a link that works once, for 15 minutes; a session cookie keeps them signed in for 30 days. The recipes pass `allowed`: only those addresses get a link or a session, and everyone sees the same answer, so nobody learns who has access. The sign-in page is /auth/login, signing out a POST to /auth/logout. `setAppEnabled` with signOutUsers signs everyone out of an app.
 
 ## apps/<app>/lib.js
 

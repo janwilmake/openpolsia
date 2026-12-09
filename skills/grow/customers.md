@@ -72,7 +72,7 @@ export default {
 ## apps/customers/openpolsia.json
 
 ```json
-{ "auth": { "google": true }, "email": true, "stripe": true, "crons": [{ "name": "stripe", "schedule": "0 * * * *" }, { "name": "digest", "schedule": "0 7 * * 1" }] }
+{ "auth": true, "email": true, "stripe": true, "crons": [{ "name": "stripe", "schedule": "0 * * * *" }, { "name": "digest", "schedule": "0 7 * * 1" }] }
 ```
 
 ## apps/customers/page.js

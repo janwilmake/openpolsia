@@ -69,7 +69,7 @@ export default {
 ## apps/shop/openpolsia.json
 
 ```json
-{ "email": true, "auth": { "google": true }, "stripe": { "webhook": "/stripe/webhook", "events": ["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed", "checkout.session.expired"] } }
+{ "email": true, "auth": true, "stripe": { "webhook": "/stripe/webhook", "events": ["checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed", "checkout.session.expired"] } }
 ```
 
 ## apps/shop/lib.js

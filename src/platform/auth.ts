@@ -377,6 +377,29 @@ export function microsoftVerifiedEmail(claims: Record<string, unknown>): string 
   return edov === true || edov === 1 || edov === "1" || edov === "true" ? email : null;
 }
 
+/** The claims of a Microsoft ID token for this request, or null: issued
+ *  for us (aud), by the tenant it names (iss = the tid's issuer), not
+ *  expired, this request's nonce, an account id (oid). The email isn't
+ *  checked here (microsoftVerifiedEmail). Also the apps' broker's
+ *  (app-auth.ts), so both sign-ins keep one set of rules. */
+export function microsoftClaims(idToken: string | undefined, want: { clientId: string; nonce: string }, now = Date.now()): (Record<string, unknown> & { tid: string; oid: string }) | null {
+  let claims: Record<string, unknown>;
+  try {
+    const part = String(idToken || "").split(".")[1];
+    claims = JSON.parse(new TextDecoder().decode(fromB64url(part || "")));
+  } catch {
+    return null;
+  }
+  if (!claims || typeof claims !== "object") return null;
+  const { tid, oid, aud, exp, nonce } = claims;
+  if (typeof tid !== "string" || !/^[0-9a-f-]{36}$/i.test(tid) || typeof oid !== "string" || !oid) return null;
+  if (claims.iss !== `https://login.microsoftonline.com/${tid}/v2.0`) return null;
+  if (!want.clientId || aud !== want.clientId) return null;
+  if (typeof exp !== "number" || exp * 1000 < now - 5 * 60_000) return null;
+  if (typeof nonce !== "string" || !want.nonce || !timingSafeEqual(nonce, want.nonce)) return null;
+  return claims as Record<string, unknown> & { tid: string; oid: string };
+}
+
 /** The user of a Microsoft sign-in's ID token, or null (no sign-in). The
  *  token came from Microsoft's token endpoint over TLS for our client
  *  secret, so its signature isn't checked again (OIDC Core 3.1.3.7); its
@@ -389,20 +412,9 @@ export function microsoftUserInfo(
   want: { clientId: string; nonce: string },
   now = Date.now()
 ): { user: { name: string; email: string; emailVerified: boolean }; data: Record<string, any> & { oid: string } } | null {
-  let claims: Record<string, unknown>;
-  try {
-    const part = String(idToken || "").split(".")[1];
-    claims = JSON.parse(new TextDecoder().decode(fromB64url(part || "")));
-  } catch {
-    return null;
-  }
-  if (!claims || typeof claims !== "object") return null;
-  const { tid, oid, aud, exp, nonce } = claims;
-  if (typeof tid !== "string" || !/^[0-9a-f-]{36}$/i.test(tid) || typeof oid !== "string" || !oid) return null;
-  if (claims.iss !== `https://login.microsoftonline.com/${tid}/v2.0`) return null;
-  if (aud !== want.clientId) return null;
-  if (typeof exp !== "number" || exp * 1000 < now - 5 * 60_000) return null;
-  if (typeof nonce !== "string" || !want.nonce || !timingSafeEqual(nonce, want.nonce)) return null;
+  const claims = microsoftClaims(idToken, want, now);
+  if (!claims) return null;
+  const { oid } = claims;
   const email = microsoftVerifiedEmail(claims);
   if (!email) return null;
   const name = typeof claims.name === "string" && claims.name.trim() ? claims.name.trim().slice(0, 200) : email.split("@")[0];

@@ -266,7 +266,7 @@ await test("the skill serves the template's four files; its settings pass deploy
   assert.ok(!("error" in s), JSON.stringify(s));
   assert.deepEqual(s.meet, { webhook: null, events: [] });
   assert.equal(s.email, true);
-  assert.deepEqual(s.auth, { google: true });
+  assert.equal(s.auth, true);
   for (const f of ["config.js", "openpolsia.json", "page.js", "index.js", "template.md", "template-server.md"]) assert.ok(SKILL_MD.includes(f), `SKILL.md names ${f}`);
   for (const [f, code] of Object.entries(TEMPLATE)) for (const [, dep] of code.matchAll(/from "\.\/([a-z_-]+\.js)"/g)) assert.ok(dep === "__openpolsia.js" || dep in TEMPLATE, `${f} imports ${dep}`);
   // The UI kit and SDK at a pinned major version, not @latest

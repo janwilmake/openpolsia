@@ -406,12 +406,11 @@ export class CompanyDO extends DurableObject<Env> {
     return { usage };
   }
 
-  // --- Sign in with Google for apps (app-auth.ts): the broker and
-  // AppGateway call these ---
+  // --- Sign-in for apps (app-auth.ts): the broker and AppGateway call these ---
 
-  /** Does this app environment sign in with Google (a preview on its app
+  /** Does this app environment sign in ("auth"; a preview on its app
    *  host only with its token)? */
-  async appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<{ google: boolean } | { error: string }> {
+  async appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<{ on: boolean } | { error: string }> {
     if (!this.hasApps()) return { error: "no apps" };
     await this.ensureInit();
     return this.apps.authInfo(String(app), this.envOf(env), typeof previewToken === "string" ? previewToken : null);

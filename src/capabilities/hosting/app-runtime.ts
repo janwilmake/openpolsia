@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r23";
+export const RUNTIME_VERSION = "r24";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -3536,22 +3536,23 @@ export async function handleSignup(request, sql) {
 /**
  * Sign-in for an app's own users (app-auth.ts), part of "./__openpolsia.js":
  * handleAuth(request, env, opts) answers /auth/*, getUser(request, env)
- * reads the session. Needs openpolsia.json "auth" (env.AUTH_SECRET; with
- * "google": true also env.AUTH_URL, the broker). opts: { name (for pages
- * and emails), allowed: async (email) => true/false (who may sign in;
- * everyone without it) }.
- * - GET /auth/login?next=/path: a sign-in page (Google, if on, and email).
- * - GET /auth/google?next=/path: a random s in a cookie sealed with
- *   AUTH_SECRET (10 minutes), then the broker with SHA-256(s) as the state.
+ * reads the session. Needs openpolsia.json (or firmkit.json) "auth": true
+ * (env.AUTH_SECRET, env.AUTH_URL: the broker; env.RESEND_KEY for the email
+ * links). opts: { name (for pages and emails), allowed: async (email, { team })
+ * => true/false (who may sign in; everyone without it) }.
+ * - GET /auth/login?next=/path: a sign-in page (Google, Microsoft, email).
+ * - GET /auth/google and /auth/microsoft?next=/path (since r24): a random s
+ *   in a cookie sealed with AUTH_SECRET (10 minutes), then the broker with
+ *   SHA-256(s) as the state.
  * - GET /auth/callback: the sealed cookie first (no cookie, or a token
  *   for another state: refused before the token is spent), then the token,
  *   checked by AppGateway (this app environment only, single-use), an
- *   unverified Google email and an address opts.allowed refuses turned
- *   away; then the session. A leaked token can't sign in another browser.
+ *   unverified email and an address opts.allowed refuses turned away;
+ *   then the session. A leaked token can't sign in another browser.
  * - POST /auth/email with an email field (form or JSON; this site's own
  *   pages only): the platform's throttle (per app and per visitor a day),
  *   then, if allowed, a link signed with AUTH_SECRET with a single-use id,
- *   valid 15 minutes, emailed from the company address ("email": true).
+ *   valid 15 minutes, emailed from the company address.
  *   Everyone gets the same answer. GET of the link shows a button; only its
  *   same-origin POST signs in (mail scanners open links), once.
  * - POST /auth/logout (this site's own pages): the session cookie removed;
@@ -3562,16 +3563,24 @@ export async function handleSignup(request, sql) {
  * request that changes something (not GET or HEAD) unless it comes from
  * this app's own pages (Sec-Fetch-Site same-origin, or its Origin), and
  * for a WebSocket upgrade unless its Origin is the app's own. User ids are
- * the platform's per company (g_ Google, e_ email) and survive signOutUsers.
+ * the platform's per company (g_ Google, m_ Microsoft, e_ email) and
+ * survive signOutUsers.
+ * The team (since r24): getUser's user.team is that email's role in the
+ * app's company on the platform ("owner", "admin", "member" or null),
+ * asked live (AUTH_API /team, answered by AppGateway for the app's own
+ * company only) once per request object, so a removal counts at once;
+ * allowed() gets it as its second argument; teamOf(env, email) asks it for
+ * any address (a cron's recipients). Unreachable: null (closed).
  * Claude for a founder (callApp, app-auth.ts AGENT_HEADER; since r23):
  * handleAuth checks the platform's proof (sealed with AUTH_SECRET, this
  * method, path and body, a minute) and opts.allowed, answers 401 or 403 itself,
- * and getUser then returns { ..., via: "agent" } for that request only,
+ * and getUser then returns { ..., via: "agent", team } for that request only,
  * also for a POST (the proof is its CSRF check); no cookie is read or set.
  */
 export const AUTH_HELPER_JS = String.raw`
-// ---------- Sign-in: handleAuth and getUser (openpolsia.json "auth") ----------
+// ---------- Sign-in: handleAuth and getUser (openpolsia.json or firmkit.json "auth": true) ----------
 const AUTH_PREFIX = "/auth";
+const AUTH_SETTINGS = "openpolsia.json (or firmkit.json)";
 const AUTH_COOKIE = "__Host-op_session";
 const AUTH_STATE_COOKIE = "__Host-op_auth_state";
 const AUTH_API = "https://auth.openpolsia.internal";
@@ -3580,13 +3589,15 @@ const LINK_MINUTES = 15;
 const AGENT_HEADER = "x-openpolsia-agent";
 // The requests whose agent proof handleAuth accepted: getUser's user for them
 const agentUsers = new WeakMap();
+// getUser's answer per request object (the team asked once per request)
+const requestUsers = new WeakMap();
 const authEnc = new TextEncoder();
 function b64u(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
 function unb64u(s) { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); }
 async function sha256b64u(text) { return b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", authEnc.encode(text)))); }
 let authKey = null, authKeyOf = null;
 async function authHmac(env) {
-  if (!env || !env.AUTH_SECRET) throw new Error('Sign-in needs "auth" in openpolsia.json, like {"auth": {"google": true}}; deploy again after adding it.');
+  if (!env || !env.AUTH_SECRET) throw new Error('Sign-in needs "auth": true in ' + AUTH_SETTINGS + '; deploy again after adding it.');
   if (authKeyOf !== env.AUTH_SECRET) { authKey = await crypto.subtle.importKey("raw", authEnc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]); authKeyOf = env.AUTH_SECRET; }
   return authKey;
 }
@@ -3662,17 +3673,38 @@ async function authApi(path, body) {
     return Object.assign({ status: res.status }, j && typeof j === "object" ? j : {});
   } catch (e) { return { status: 503, error: "unavailable" }; }
 }
-async function mayUse(opts, email) {
+/** This email's role in the app's company on the platform: "owner", "admin",
+ *  "member" or null. Asked live (a removal counts at once); null when the
+ *  platform can't be reached. */
+async function askTeam(email) {
+  const a = await authApi("/team", { email: email });
+  return a.team === "owner" || a.team === "admin" || a.team === "member" ? a.team : null;
+}
+/** The same for the app's own code (a cron that emails the team, say): an
+ *  address's role now. Needs "auth". It says nothing about who is asking:
+ *  that is getUser. */
+export async function teamOf(env, email) {
+  if (!env || !env.AUTH_SECRET) return null;
+  const e = String(email || "").trim().toLowerCase();
+  return validEmail(e) ? askTeam(e) : null;
+}
+/** opts.allowed(email, { team }) said yes (team: asked here unless given). */
+async function mayUse(opts, email, team) {
   if (!opts || typeof opts.allowed !== "function") return true;
-  try { return (await opts.allowed(email)) === true; } catch (e) { console.error("auth: allowed() failed", String(e && e.message || e)); return false; }
+  try { return (await opts.allowed(email, { team: team === undefined ? await askTeam(email) : team })) === true; } catch (e) { console.error("auth: allowed() failed", String(e && e.message || e)); return false; }
 }
 
-/** The signed-in user ({ id, email, name, picture, via: "google" | "email" | "agent" }), or null.
- *  A request that changes something counts only from this site's own pages. */
+/** The signed-in user ({ id, email, name, picture, via: "google" | "microsoft" | "email" | "agent",
+ *  team: "owner" | "admin" | "member" | null }), or null. team: the person's role in the app's
+ *  company, asked once per request. A request that changes something counts only from this site's own pages. */
 export async function getUser(request, env) {
   if (!env || !env.AUTH_SECRET) return null;
   // Claude for a founder: only as handleAuth checked it, never a cookie with it
   if (request.headers.has(AGENT_HEADER)) return agentUsers.get(request) || null;
+  if (!requestUsers.has(request)) requestUsers.set(request, sessionUser(request, env).then(async (u) => (u ? Object.assign({}, u, { team: await askTeam(u.email) }) : null)));
+  return requestUsers.get(request);
+}
+async function sessionUser(request, env) {
   // A WebSocket is a GET another site's page can open with the cookie: only from this app's own origin
   if ((request.headers.get("upgrade") || "").toLowerCase() === "websocket") {
     if (request.headers.get("origin") !== new URL(request.url).origin) return null;
@@ -3681,7 +3713,8 @@ export async function getUser(request, env) {
   return s && s.user && typeof s.user.email === "string" ? s.user : null;
 }
 
-/** Sign this user in (a session cookie for 30 days), then on to next. */
+/** Sign this user in (a session cookie for 30 days), then on to next. Only an
+ *  email the app verified: getUser's team is that address's role. */
 export async function signIn(request, env, user, next) {
   const exp = Date.now() + SESSION_DAYS * 86400000;
   const value = await seal(env, "session", { user: { id: String(user.id), email: String(user.email).toLowerCase(), name: user.name || null, picture: user.picture || null, via: user.via || null }, exp: exp });
@@ -3696,9 +3729,9 @@ export async function signInLink(request, env, email, next) {
   return new URL(request.url).origin + AUTH_PREFIX + "/email?t=" + encodeURIComponent(t);
 }
 
-/** Email that link from the company address (needs "email": true). Answers { ok: true } or { error }. */
+/** Email that link from the company address (needs "auth": true). Answers { ok: true } or { error }. */
 export async function sendSignInLink(request, env, email, next, opts) {
-  if (!env.RESEND_KEY) return { error: 'Sending sign-in links needs "email": true in openpolsia.json.' };
+  if (!env.RESEND_KEY) return { error: 'Sending sign-in links needs "auth": true in ' + AUTH_SETTINGS + ' (and no RESEND_KEY of your own in "secrets").' };
   let link;
   try { link = await signInLink(request, env, email, next); } catch (e) { return { error: "Please enter a valid email address." }; }
   const name = (opts && opts.name) || new URL(request.url).host;
@@ -3717,9 +3750,10 @@ export async function sendSignInLink(request, env, email, next, opts) {
 }
 
 /** Answers the sign-in routes under /auth: /auth/login, /auth/google,
- *  /auth/callback, /auth/email, /auth/logout. Null for every other path.
- *  opts: { name, from, allowed: async (email) => true/false, brand: { ink,
- *  paper, primary, font, logo, fontUrl } (the app's look; checked values only) }. */
+ *  /auth/microsoft, /auth/callback, /auth/email, /auth/logout. Null for every other path.
+ *  opts: { name, from, allowed: async (email, { team }) => true/false (team: the
+ *  person's role in the company, or null), brand: { ink, paper, primary, font,
+ *  logo, fontUrl } (the app's look; checked values only) }. */
 export async function handleAuth(request, env, opts) {
   const url = new URL(request.url);
   if (request.headers.has(AGENT_HEADER)) {
@@ -3729,8 +3763,9 @@ export async function handleAuth(request, env, opts) {
     const bodyHash = async () => b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", await request.clone().arrayBuffer())));
     if (!a || a.m !== request.method || a.p !== url.pathname + url.search || !validEmail(a.email) || typeof a.b !== "string" || a.b !== (await bodyHash())) return no(401, "The agent's sign-in expired or isn't for this request.");
     if (url.pathname.startsWith(AUTH_PREFIX + "/")) return no(400, "Already signed in as " + a.email + ".");
-    if (!(await mayUse(opts, a.email))) return no(403, a.email + " has no access here.");
-    agentUsers.set(request, { id: String(a.id), email: a.email, name: a.name || null, picture: null, via: "agent" });
+    const team = await askTeam(a.email);
+    if (!(await mayUse(opts, a.email, team))) return no(403, a.email + " has no access here.");
+    agentUsers.set(request, { id: String(a.id), email: a.email, name: a.name || null, picture: null, via: "agent", team: team });
     return null;
   }
   if (!url.pathname.startsWith(AUTH_PREFIX + "/")) return null;
@@ -3743,19 +3778,23 @@ export async function handleAuth(request, env, opts) {
   const page = (status, title, inner) => authPage(status, title, inner, brand);
   const msg = (status, text, link, label) => authMessage(status, text, link, label, brand);
   if (route === "/login" && get) {
-    const google = env.AUTH_URL ? '<p><a href="' + esc(AUTH_PREFIX + "/google?next=" + encodeURIComponent(next)) + '" class="btn">Sign in with Google</a></p>' : "";
+    const button = (p, label) => '<p><a href="' + esc(AUTH_PREFIX + "/" + p + "?next=" + encodeURIComponent(next)) + '" class="btn">' + label + '</a></p>';
+    const social = env.AUTH_URL ? button("google", "Sign in with Google") + button("microsoft", "Sign in with Microsoft") : "";
     const email = env.RESEND_KEY ? '<form method="post" action="' + AUTH_PREFIX + '/email"><input type="hidden" name="next" value="' + esc(next) + '"><p><input type="email" name="email" required autocomplete="email" placeholder="you@example.com"></p><p><button type="submit">Email me a sign-in link</button></p></form>' : "";
-    return page(200, "Sign in to " + name, "<h1>Sign in to " + esc(name) + "</h1>" + google + (google && email ? '<p class="or">or</p>' : "") + email);
+    return page(200, "Sign in to " + name, "<h1>Sign in to " + esc(name) + "</h1>" + social + (social && email ? '<p class="or">or</p>' : "") + email);
   }
-  if (route === "/google" && get) {
-    if (!env.AUTH_URL) return msg(500, 'Sign in with Google needs "auth": {"google": true} in openpolsia.json.');
+  if ((route === "/google" || route === "/microsoft") && get) {
+    if (!env.AUTH_URL) return msg(500, 'Sign-in needs "auth": true in ' + AUTH_SETTINGS + '; deploy again after adding it.');
+    // The broker's start for this provider: AUTH_URL is Google's, Microsoft's sits next to it
+    const start = route === "/google" ? env.AUTH_URL : env.AUTH_URL.replace(/\/google$/, "/microsoft");
     const s = b64u(crypto.getRandomValues(new Uint8Array(24)));
     const sealed = await seal(env, "state", { s: s, exp: Date.now() + 600000 });
     const back = url.origin + AUTH_PREFIX + "/callback" + (next !== "/" ? "?next=" + encodeURIComponent(next) : "");
-    return go(env.AUTH_URL + "?to=" + encodeURIComponent(back) + "&state=" + (await sha256b64u(s)), 302, [cookieLine(AUTH_STATE_COOKIE, sealed, 600)]);
+    return go(start + "?to=" + encodeURIComponent(back) + "&state=" + (await sha256b64u(s)), 302, [cookieLine(AUTH_STATE_COOKIE, sealed, 600)]);
   }
   if (route === "/callback" && get) {
     const failed = url.searchParams.get("op_auth_error");
+    if (failed === "unverified") return msg(403, "Microsoft didn't confirm an email address for that account. Use Google or an email link.", again, "Sign in another way");
     if (failed) return msg(failed === "access_denied" ? 200 : 503, failed === "access_denied" ? "Sign-in was cancelled." : "Sign-in didn't work this time. Please try again.", failed === "access_denied" ? next : again, failed === "access_denied" ? "Back" : "Try again");
     // This browser started it: the sealed cookie, before the token is spent
     const st = await unseal(env, "state", readCookie(request, AUTH_STATE_COOKIE));
@@ -3768,9 +3807,10 @@ export async function handleAuth(request, env, opts) {
     const answer = await authApi("/verify", { token: token });
     if (!answer.user) return msg(400, "This sign-in expired or was already used.", again, "Sign in again");
     if (answer.state !== hash) return msg(400, "Please start the sign-in again in this browser.", again, "Sign in again");
-    if (answer.user.emailVerified !== true) return msg(403, "Google hasn't verified this account's email address, so it can't sign in here.", next);
+    const via = answer.provider === "microsoft" ? "microsoft" : "google";
+    if (answer.user.emailVerified !== true) return msg(403, (via === "microsoft" ? "Microsoft" : "Google") + " hasn't verified this account's email address, so it can't sign in here.", next);
     if (!(await mayUse(opts, String(answer.user.email).toLowerCase()))) return msg(403, answer.user.email + " has no access here.", again, "Use another account");
-    return signIn(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: "google" }, next);
+    return signIn(request, env, { id: answer.user.id, email: answer.user.email, name: answer.user.name, picture: answer.user.picture, via: via }, next);
   }
   if (route === "/email" && get) {
     const t = url.searchParams.get("t") || "";
@@ -3799,7 +3839,7 @@ export async function handleAuth(request, env, opts) {
     }
     const email = String(fields.email || "").trim().toLowerCase();
     if (!validEmail(email)) return reply(400, "Please enter a valid email address.", false);
-    if (!env.RESEND_KEY) return reply(400, 'Sending sign-in links needs "email": true in openpolsia.json.', false);
+    if (!env.RESEND_KEY) return reply(400, 'Sending sign-in links needs "auth": true in ' + AUTH_SETTINGS + ' (and no RESEND_KEY of your own in "secrets").', false);
     const done = "If " + email + " can sign in here, a sign-in link is on its way. It works once, for " + LINK_MINUTES + " minutes.";
     if (typeof fields.website_url === "string" && fields.website_url.trim()) return reply(200, done, true);
     const room = await authApi("/link", { ip: request.headers.get("cf-connecting-ip") || "" });

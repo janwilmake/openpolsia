@@ -239,7 +239,7 @@ await test("the skill serves each template's files, and their settings pass depl
 
 const CMS_HTML = `<!doctype html><html><head><title>Bakery</title></head><body><h1>{{headline}}</h1><p>{{hours}}</p><img src="{{photo}}" alt="The shop"><p>{{unknown}}</p>
 <form method="post" action="/signup"><input type="email" name="email"><button>Join</button></form></body></html>`;
-const cmsFiles = () => ({ ...LIB, ...CMS, "index.html": CMS_HTML, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true } }) });
+const cmsFiles = () => ({ ...LIB, ...CMS, "index.html": CMS_HTML, "openpolsia.json": JSON.stringify({ email: true, auth: true }) });
 
 await test("cms: the pages show the blocks (defaults, escaped, line breaks); /admin needs a login; only editors get a link, the same answer for everyone", async () => {
   const t = await setup("site", cmsFiles(), { filesBucket: true });
@@ -613,7 +613,7 @@ export class App extends DurableObject {
 
 await test("portal: the template's index.js is the two lines the skill says; customers with data get a link, others the same answer and no email", async () => {
   // The skill's index.js, as given, deploys and answers
-  const plain = await setup("account", { ...LIB, ...PORTAL, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true } }) });
+  const plain = await setup("account", { ...LIB, ...PORTAL, "openpolsia.json": JSON.stringify({ email: true, auth: true }) });
   try {
     assert.equal((await plain.req("/account")).status, 303);
     assert.match(await (await plain.req("/auth/login?next=%2Faccount")).text(), /Sign in to Acme Studio/);
@@ -628,7 +628,7 @@ await test("portal: the template's index.js is the two lines the skill says; cus
   for (const line of ["this.portal = new Portal(ctx.storage.sql, env); // portal", "const r = await this.portal.handle(request, new URL(request.url)); // portal"]) {
     assert.ok(PORTAL["index.js"].includes(line) && SHOP_INDEX.includes(line), line);
   }
-  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true } }) });
+  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: true }) });
   try {
     emails.length = 0;
     await t.req("/auth/email", form({ email: "nobody@example.com" }));
@@ -646,7 +646,7 @@ await test("portal: the template's index.js is the two lines the skill says; cus
 });
 
 await test("portal: Stripe invoices (no drafts, only Stripe's links) and the billing portal for the customer's own Stripe customer; a Stripe customer without orders may log in", async () => {
-  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: { google: true }, stripe: true }) }, { stripe: true });
+  const t = await setup("shop", { ...LIB, "portal.js": PORTAL["portal.js"], "index.js": SHOP_INDEX, "openpolsia.json": JSON.stringify({ email: true, auth: true, stripe: true }) }, { stripe: true });
   try {
     customers.push({ id: "cus_cy", email: "cy@example.com" });
     stripeCalls.length = 0;

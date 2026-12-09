@@ -1,15 +1,19 @@
-// Tests for "Sign in with Google" for apps (src/capabilities/hosting/app-auth.ts,
-// the helper in app-runtime.ts, CompanyApps and AppGateway in apps.ts):
-// openpolsia.json "auth", the app's env, the broker's start (straight to
-// Google: state, PKCE, nonce, only the /auth/callback of hosts the company
-// serves; no POST), Google's callback (our state only, the ID
-// token's checks, the daily limit), the token (audience, expiry, single
-// use), the helper's routes end to end (a sealed state cookie: a leaked
-// token is useless in another browser; cross-app CSRF on sessions; sign
-// out by POST; allowed(); signOutUsers; unverified email refused), and
-// email sign-in links (same-origin, throttled, single-use). Worker apps
-// really run (scripts/app-fakes.ts);
-// Google's token endpoint and Resend are a fake fetch.
+// Tests for sign-in for apps (src/capabilities/hosting/app-auth.ts, the
+// helper in app-runtime.ts, CompanyApps and AppGateway in apps.ts):
+// openpolsia.json "auth": true (the old {"google": true} refused at deploy,
+// still on in a deployed version), the app's env, the broker's start
+// (straight to Google or Microsoft: state, PKCE, nonce, only the
+// /auth/callback of hosts the company serves; no POST), the providers'
+// callbacks (our state only, the ID token's checks, Microsoft's verified
+// email only, the daily limit), the token (audience, expiry, single use),
+// the helper's routes end to end (a sealed state cookie: a leaked token is
+// useless in another browser; cross-app CSRF on sessions; sign out by POST;
+// allowed(email, { team }); signOutUsers; unverified email refused), email
+// sign-in links (same-origin, throttled, single-use), and getUser's team
+// (owner, admin, member, none, another company's member, an unverified
+// account; asked once per request; a removal counts on the next request).
+// Worker apps really run (scripts/app-fakes.ts); Google's and Microsoft's
+// token endpoints and Resend are a fake fetch.
 // Run: node scripts/check.mjs app-auth
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
@@ -21,7 +25,9 @@ import {
   APP_AUTH_PARAM,
   APP_AUTH_ERROR_PARAM,
   APP_AUTH_START_PATH,
+  APP_AUTH_MICROSOFT_START_PATH,
   GOOGLE_CALLBACK_PATH,
+  MICROSOFT_CALLBACK_PATH,
   appSessionSecret,
   handleAppAuthCallback,
   handleAppAuthStart,
@@ -38,6 +44,7 @@ import {
 } from "../src/capabilities/hosting/app-auth";
 import type { AppTarget } from "../src/capabilities/hosting/app-serve";
 import { b64url, sha256 } from "../src/platform/encode";
+import { MICROSOFT_CONSUMER_TENANT } from "../src/platform/auth";
 import { fakeCompany, hostControlOf } from "./app-fakes";
 import worker from "../src/worker";
 import RECIPE from "../skills/start-my-business/customer-login.md";
@@ -56,6 +63,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 }
 
 const CLIENT_ID = "client-123.apps.googleusercontent.com";
+const MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
+const WORK_TENANT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const EVIL = `"><script>alert(1)</script>`;
 
 // ---------- Google, Resend and the sandbox's fetch ----------
@@ -68,7 +77,15 @@ const google = {
   nonce: "",
   status: 200
 };
+const microsoft = {
+  calls: [] as { url: string; body: URLSearchParams }[],
+  /** What the next ID token says (merged over the defaults) */
+  id: {} as Record<string, unknown>,
+  nonce: ""
+};
 const resend: any[] = [];
+/** The helper's calls to the platform's API (paths), to count /team */
+const apiCalls: string[] = [];
 let sandboxGateway: AppGateway | null = null;
 const realFetch = globalThis.fetch;
 function jwt(payload: object): string {
@@ -96,8 +113,26 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     };
     return Response.json({ access_token: "ya29.secret-access", id_token: jwt(id), token_type: "Bearer", expires_in: 3599 });
   }
+  if (u.hostname === "login.microsoftonline.com") {
+    const body = new URLSearchParams(await req.text());
+    microsoft.calls.push({ url: u.origin + u.pathname, body });
+    const tid = (microsoft.id.tid as string) ?? MICROSOFT_CONSUMER_TENANT;
+    const id = {
+      iss: `https://login.microsoftonline.com/${tid}/v2.0`,
+      aud: MS_CLIENT_ID,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      nonce: microsoft.nonce,
+      tid,
+      oid: "00000000-0000-0000-66f3-3332eca7ea81",
+      email: "Grace@Outlook.example",
+      name: "Grace Hopper",
+      ...microsoft.id
+    };
+    return Response.json({ access_token: "eyJ.ms-access", id_token: jwt(id), token_type: "Bearer", expires_in: 3599 });
+  }
   if (u.hostname === APP_AUTH_API_HOST) {
     assert.ok(sandboxGateway, "a gateway for the sandbox");
+    apiCalls.push(u.pathname);
     return sandboxGateway!.fetch(req);
   }
   if (u.hostname === "api.resend.com") {
@@ -116,6 +151,7 @@ export default {
     if (a) return a;
     const url = new URL(request.url);
     if (url.pathname === "/me") return Response.json({ user: await getUser(request, env) });
+    if (url.pathname === "/me2") { const a = await getUser(request, env); const b = await getUser(request, env); return Response.json({ same: a === b, user: a }); }
     if (url.pathname === "/env") return Response.json({ secret: typeof env.AUTH_SECRET === "string" && env.AUTH_SECRET.length >= 40, url: env.AUTH_URL || null });
     return new Response("home");
   }
@@ -142,20 +178,30 @@ async function setup(opts: { settings?: string; brand?: string; name?: string; c
   };
   c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => door };
   c.write("apps/portal/index.js", opts.code ?? APP);
-  c.write("apps/portal/openpolsia.json", opts.settings ?? `{"auth": {"google": true}, "email": true}`);
+  c.write("apps/portal/openpolsia.json", opts.settings ?? `{"auth": true}`);
   const deployed = await c.apps.deploy({ name: "portal" }, "acme");
   assert.equal(deployed.error, undefined, String(deployed.error));
   const token = (c.sql.exec("SELECT preview_token FROM app WHERE name = 'portal'").toArray()[0] as any).preview_token as string;
   // The platform's D1 (company names, daily limits) and env for the broker
   const db = new DatabaseSync(":memory:");
-  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT, slug TEXT, brand TEXT);
-    CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));`);
-  db.prepare(`INSERT INTO company (id, name, slug, brand) VALUES ('c1', ?, 'acme', ?)`).run(opts.name ?? "Acme Bookings", opts.brand ?? null);
+  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT, slug TEXT, brand TEXT, user_id TEXT);
+    CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
+    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, emailVerified INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (company_id, user_id));`);
+  db.prepare(`INSERT INTO company (id, name, slug, brand, user_id) VALUES ('c1', ?, 'acme', ?, 'u_owner')`).run(opts.name ?? "Acme Bookings", opts.brand ?? null);
+  // The team on the platform: an owner, an admin and a member of c1; a member of
+  // another company; an account whose email isn't verified, listed as a member
+  db.exec(`INSERT INTO company (id, name, slug, user_id) VALUES ('c2', 'Other', 'other', 'u_other_owner');
+    INSERT INTO "user" (id, email, emailVerified) VALUES ('u_owner', 'Owner@Acme.example', 1), ('u_admin', 'admin@acme.example', 1), ('u_member', 'member@acme.example', 1),
+      ('u_other_owner', 'boss@other.example', 1), ('u_other', 'bob@other.example', 1), ('u_unverified', 'unverified@acme.example', 0);
+    INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u_admin', 'admin'), ('c1', 'u_member', 'member'), ('c1', 'u_unverified', 'member'), ('c2', 'u_other', 'member');`);
   const env: any = {
     DB: d1(db),
     COMPANY_DO: c.workerEnv.COMPANY_DO,
     GOOGLE_CLIENT_ID: CLIENT_ID,
     GOOGLE_CLIENT_SECRET: "google-secret",
+    MICROSOFT_CLIENT_ID: MS_CLIENT_ID,
+    MICROSOFT_CLIENT_SECRET: "microsoft-secret",
     BETTER_AUTH_SECRET: c.workerEnv.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: "https://openpolsia.com"
   };
@@ -247,31 +293,42 @@ const formPost = (fields: Record<string, string>, headers: Record<string, string
 
 // ---------- Settings ----------
 
-await test("settings: \"auth\" is read, checked, and can't clash with secrets", () => {
-  const ok = parseAppSettings(`{"auth": {"google": true}}`);
-  assert.ok(!("error" in ok) && ok.auth?.google === true);
-  const off = parseAppSettings(`{"auth": {}}`);
-  assert.ok(!("error" in off) && off.auth?.google === false, "email links only");
-  assert.match((parseAppSettings(`{"auth": true}`) as any).error, /"auth" in openpolsia\.json is an object/);
-  assert.match((parseAppSettings(`{"auth": {"github": true}}`) as any).error, /unknown keys \(github\)/);
-  assert.match((parseAppSettings(`{"auth": {"google": "yes"}}`) as any).error, /true or false/);
-  assert.match((parseAppSettings(`{"auth": {"google": true}, "secrets": ["AUTH_SECRET"]}`) as any).error, /remove AUTH_SECRET/);
+await test("settings: \"auth\" is one switch; the old {\"google\": true} is refused with its fix; it can't clash with secrets", () => {
+  const ok = parseAppSettings(`{"auth": true}`);
+  assert.ok(!("error" in ok) && ok.auth === true);
+  const off = parseAppSettings(`{"auth": false}`);
+  assert.ok(!("error" in off) && off.auth === undefined, "false is off");
+  for (const old of [`{"google": true}`, `{}`, `{"google": false}`, `"yes"`, `1`]) {
+    const e = (parseAppSettings(`{"auth": ${old}}`) as any).error;
+    assert.match(e, /write "auth": true/, old);
+    assert.ok(!e.includes("\n"), "one line");
+  }
+  assert.match((parseAppSettings(`{"auth": {"google": true}}`, "firmkit.json") as any).error, /"auth" in firmkit\.json/);
+  assert.match((parseAppSettings(`{"auth": true, "secrets": ["AUTH_SECRET"]}`) as any).error, /remove AUTH_SECRET/);
+  assert.match((parseAppSettings(`{"auth": true, "secrets": ["RESEND_KEY"]}`) as any).error, /remove RESEND_KEY/, "sign-in links go from the company address");
+  assert.ok(!("error" in parseAppSettings(`{"auth": true, "email": true}`)), "with email too");
 });
 
 await test("deploy: a static app can't ask for \"auth\"; a worker app gets the note and its env", async () => {
   const c = fakeCompany();
   try {
     c.write("apps/plain/index.html", "<h1>hi</h1>");
-    c.write("apps/plain/openpolsia.json", `{"auth": {"google": true}}`);
+    c.write("apps/plain/openpolsia.json", `{"auth": true}`);
     assert.match(String((await c.apps.deploy({ name: "plain" }, "acme")).error), /only worker apps \(index\.js\) sign people in/);
+    // A worker app with the old form: refused, with the one-line fix
+    c.write("apps/old/index.js", APP);
+    c.write("apps/old/openpolsia.json", `{"auth": {"google": true}, "email": true}`);
+    assert.match(String((await c.apps.deploy({ name: "old" }, "acme")).error), /"auth" in openpolsia\.json is now one switch: write "auth": true/);
   } finally {
     c.cleanup();
   }
   const t = await setup();
   try {
     const note = t.deployed.auth as any;
-    assert.deepEqual(note.env, ["AUTH_SECRET", "AUTH_URL"]);
     assert.match(note.how, /handleAuth/);
+    assert.match(note.team, /if \(!user\?\.team\) return 403/);
+    assert.match(note.team, /allowed: \(email, u\) => !!u\.team/);
+    assert.ok(note.routes.some((r: string) => r.includes("/auth/microsoft")));
     assert.match(note.recipe, /customer-login\.md/);
     const env = await (await serve(t, "preview", `https://${t.previewHost}/env`)).json();
     assert.deepEqual(env, { secret: true, url: "https://openpolsia.com/app-auth/google" });
@@ -353,7 +410,7 @@ await test("the start: straight to Google (no page, no POST): our state, PKCE S2
   }
 });
 
-await test("the start refuses with a page: other sites, other paths, unknown hosts, a bad state, an app without Google, a wrong preview token, a trial, not deployed", async () => {
+await test("the start refuses with a page: other sites, other paths, unknown hosts, a bad state, an app without sign-in, a wrong preview token, a trial, not deployed", async () => {
   const t = await setup();
   try {
     const refused = async (to: string, state = "s".repeat(43), re = /isn't an app that signs in here/) => {
@@ -377,10 +434,10 @@ await test("the start refuses with a page: other sites, other paths, unknown hos
     assert.equal((await start(t, CB(t.previewHost))).status, 303, "the preview with its token");
     t.c.apps.promote("portal", "acme");
     assert.equal((await start(t, CB("app.acme-own.com"))).status, 303, "an own domain");
-    // An app that only sends email links
-    t.c.write("apps/portal/openpolsia.json", `{"auth": {}}`);
+    // An app without "auth"
+    t.c.write("apps/portal/openpolsia.json", `{"email": true}`);
     await t.c.apps.deploy({ name: "portal" }, "acme");
-    await refused(CB(t.previewHost), "s".repeat(43), /hasn't turned on Sign in with Google/);
+    await refused(CB(t.previewHost), "s".repeat(43), /hasn't turned on sign-in/);
   } finally {
     t.c.cleanup();
   }
@@ -390,6 +447,8 @@ await test("callback routing: only states with our prefix are the broker's; Bett
   assert.ok(isAppAuthCallback(new URL("https://openpolsia.com/api/auth/callback/google?state=app.abc&code=x")));
   assert.ok(!isAppAuthCallback(new URL("https://openpolsia.com/api/auth/callback/google?state=Zk3pQ9aB0cD1eF2-H3iJ4kL5mN6o_7qR&code=x")));
   assert.ok(!isAppAuthCallback(new URL("https://openpolsia.com/app-auth/other?state=app.abc")));
+  assert.ok(isAppAuthCallback(new URL("https://openpolsia.com/api/auth/callback/microsoft?state=app.abc&code=x")));
+  assert.ok(!isAppAuthCallback(new URL("https://openpolsia.com/api/auth/callback/microsoft?state=Zk3pQ9aB0cD1eF2-H3iJ4kL5mN6o_7qR&code=x")));
 });
 
 await test("callback: the code exchanged with the verifier; a token for this app environment; Google's tokens dropped", async () => {
@@ -484,7 +543,7 @@ await test("gateway: the user once, for this app environment only; expired and f
     assert.equal((await api(t.gateway("portal", "preview", "c2"), "/verify", { token })).status, 400, "not another company's");
     const ok = await api(t.gateway("portal", "preview"), "/verify", { token });
     assert.equal(ok.status, 200);
-    assert.deepEqual(await ok.json(), { user: { id: "g_x", email: "ada@example.com", emailVerified: true, name: "Ada", picture: null }, state: "s".repeat(43) });
+    assert.deepEqual(await ok.json(), { user: { id: "g_x", email: "ada@example.com", emailVerified: true, name: "Ada", picture: null }, provider: "google", state: "s".repeat(43) });
     assert.deepEqual(await (await api(t.gateway("portal", "preview"), "/verify", { token })).json(), { error: "used" }, "single use");
     assert.equal((await api(t.gateway("portal", "preview"), "/verify", { token: await signAppAuthToken(secret, claims({ exp: Date.now() - 1 })) })).status, 400, "expired");
     assert.equal((await api(t.gateway("portal", "preview"), "/verify", { token: await signAppAuthToken("another-secret", claims()) })).status, 400, "signed by someone else");
@@ -775,7 +834,7 @@ await test("email links: same-origin form only; a link from the company address;
   }
 });
 
-await test("email links: the platform's throttle per visitor reaches the app; email: true is needed; the rest works without Google", async () => {
+await test("email links: the platform's throttle per visitor reaches the app; \"auth\" alone sends them; a RESEND_KEY of the app's own leaves them to it", async () => {
   const t = await setup();
   try {
     resend.length = 0;
@@ -788,17 +847,297 @@ await test("email links: the platform's throttle per visitor reaches the app; em
   } finally {
     t.c.cleanup();
   }
-  const u = await setup({ settings: `{"auth": {}}` });
+  // A version deployed before "auth": true, listing a Resend key of its own: no placeholder, so no links from the company address
+  const u = await setup();
   try {
+    u.c.sql.exec(`UPDATE app_file SET content = ? WHERE path = 'openpolsia.json'`, `{"auth": {"google": true}, "secrets": ["RESEND_KEY"]}`);
     const origin = `https://${u.previewHost}`;
     const r = await serve(u, "preview", `${origin}/auth/email`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "a@example.com" }) });
     assert.equal(r.status, 400);
-    assert.match((await r.json()).error, /"email": true/);
-    const g = await serve(u, "preview", `${origin}/auth/google`);
-    assert.equal(g.status, 500);
-    assert.match(await g.text(), /&quot;google&quot;: true/);
+    assert.match((await r.json()).error, /"auth": true in openpolsia\.json \(or firmkit\.json\)/);
   } finally {
     u.c.cleanup();
+  }
+});
+
+// ---------- Sign in with Microsoft ----------
+
+const startMs = (t: Setup, to: string, state = "s".repeat(43), site = "openpolsia.com") => {
+  const url = `https://${site}${APP_AUTH_MICROSOFT_START_PATH}?to=${encodeURIComponent(to)}&state=${encodeURIComponent(state)}`;
+  return handleAppAuthStart(new Request(url), t.env, new URL(url), t.resolve);
+};
+
+/** The broker's Microsoft start, then Microsoft's answer: the broker's redirect to the app. */
+async function throughMicrosoft(t: Setup, to: string, state = "s".repeat(43), opts: { site?: string; path?: string } = {}) {
+  const site = opts.site || "openpolsia.com";
+  const pressed = await startMs(t, to, state, site);
+  assert.equal(pressed.status, 303, await pressed.clone().text());
+  const m = new URL(pressed.headers.get("location")!);
+  microsoft.nonce = m.searchParams.get("nonce")!;
+  const cb = new URL(`https://${site}${opts.path || MICROSOFT_CALLBACK_PATH}`);
+  cb.searchParams.set("state", m.searchParams.get("state")!);
+  cb.searchParams.set("code", "M.C5_BAY.2.U.code-xyz");
+  const res = await handleAppAuthCallback(new Request(cb, { headers: { cookie: `${APP_AUTH_COOKIE}=${cookiesOf(pressed)[APP_AUTH_COOKIE]}` } }), t.env, cb, t.resolve);
+  return { pressed, m, res };
+}
+
+await test("Microsoft: the start goes straight to Microsoft (common tenant, PKCE S256, a nonce, minimal scopes, select_account, the code in the query); Better Auth's registered redirect URI per brand; off without its keys", async () => {
+  const t = await setup();
+  try {
+    const res = await startMs(t, CB(t.previewHost, "/account"));
+    assert.equal(res.status, 303, await res.clone().text());
+    const m = new URL(res.headers.get("location")!);
+    assert.equal(m.origin + m.pathname, "https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
+    assert.equal(m.searchParams.get("client_id"), MS_CLIENT_ID);
+    assert.equal(m.searchParams.get("redirect_uri"), "https://openpolsia.com/api/auth/callback/microsoft");
+    assert.equal(m.searchParams.get("scope"), "openid email profile");
+    assert.equal(m.searchParams.get("response_type"), "code");
+    assert.equal(m.searchParams.get("response_mode"), "query");
+    assert.equal(m.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(m.searchParams.get("prompt"), "select_account");
+    assert.match(m.searchParams.get("state")!, /^app\.[A-Za-z0-9_-]{32}$/);
+    assert.ok(m.searchParams.get("nonce")!.length >= 22);
+    assert.ok(![...m.searchParams.values()].some((v) => v.includes(t.previewHost)), "Microsoft doesn't see the app's address");
+    assert.match(res.headers.getSetCookie()[0], /^__Host-op_app_auth=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=600$/);
+    const fk = await startMs(t, CB(t.previewHost), "s".repeat(43), "firmkit.cc");
+    assert.equal(new URL(fk.headers.get("location")!).searchParams.get("redirect_uri"), "https://firmkit.cc/api/auth/callback/microsoft");
+    // The same return-address rules as Google's
+    const evil = await startMs(t, "https://evil.example/auth/callback");
+    assert.equal(evil.status, 400);
+    assert.equal(evil.headers.get("location"), null);
+    // Without the Entra app's keys: a page, no redirect
+    const off = await handleAppAuthStart(new Request(`https://openpolsia.com${APP_AUTH_MICROSOFT_START_PATH}?to=${encodeURIComponent(CB(t.previewHost))}&state=${"s".repeat(43)}`), { ...t.env, MICROSOFT_CLIENT_SECRET: "" }, new URL(`https://openpolsia.com${APP_AUTH_MICROSOFT_START_PATH}?to=${encodeURIComponent(CB(t.previewHost))}&state=${"s".repeat(43)}`), t.resolve);
+    assert.equal(off.status, 503);
+    assert.match(await off.text(), /Microsoft is unavailable/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("Microsoft callback: the code exchanged with the verifier at Microsoft; a token for this app environment (a per-company m_ id, the verified email); Microsoft's tokens dropped", async () => {
+  const t = await setup();
+  try {
+    microsoft.calls.length = 0;
+    microsoft.id = {};
+    const { m, res } = await throughMicrosoft(t, CB(t.previewHost, "/account"), "a".repeat(43));
+    assert.equal(res.status, 303);
+    const call = microsoft.calls[0];
+    assert.equal(call.url, "https://login.microsoftonline.com/common/oauth2/v2.0/token");
+    assert.equal(call.body.get("grant_type"), "authorization_code");
+    assert.equal(call.body.get("client_id"), MS_CLIENT_ID);
+    assert.equal(call.body.get("client_secret"), "microsoft-secret");
+    assert.equal(call.body.get("redirect_uri"), "https://openpolsia.com/api/auth/callback/microsoft");
+    assert.equal(b64url(await sha256(call.body.get("code_verifier")!)), m.searchParams.get("code_challenge"), "PKCE");
+    const token = new URL(res.headers.get("location")!).searchParams.get(APP_AUTH_PARAM)!;
+    assert.ok(!token.includes("ms-access"));
+    const claims = (await verifyAppAuthToken(t.env.BETTER_AUTH_SECRET, token))!;
+    assert.equal(claims.aud, "c1/portal/preview");
+    assert.equal(claims.email, "grace@outlook.example");
+    assert.equal(claims.ev, true);
+    assert.equal(claims.pv, "microsoft");
+    assert.equal(claims.pic, null);
+    assert.match(claims.sub, /^m_/);
+    assert.equal(claims.sub, await pseudonymousId(t.env.BETTER_AUTH_SECRET, "c1", `${MICROSOFT_CONSUMER_TENANT}:00000000-0000-0000-66f3-3332eca7ea81`, "microsoft"));
+    assert.notEqual(claims.sub, await pseudonymousId(t.env.BETTER_AUTH_SECRET, "c2", `${MICROSOFT_CONSUMER_TENANT}:00000000-0000-0000-66f3-3332eca7ea81`, "microsoft"), "another company sees another id");
+    // The gateway names the provider
+    const ok = await api(t.gateway("portal", "preview"), "/verify", { token });
+    assert.equal(((await ok.json()) as any).provider, "microsoft");
+    // A work account whose tenant verified the email's domain (xms_edov)
+    microsoft.id = { tid: WORK_TENANT, email: "Kim@Contoso.example", xms_edov: true };
+    const work = await throughMicrosoft(t, CB(t.previewHost));
+    const wc = (await verifyAppAuthToken(t.env.BETTER_AUTH_SECRET, new URL(work.res.headers.get("location")!).searchParams.get(APP_AUTH_PARAM)))!;
+    assert.equal(wc.email, "kim@contoso.example");
+  } finally {
+    microsoft.id = {};
+    t.c.cleanup();
+  }
+});
+
+await test("Microsoft refuses: an email the tenant didn't verify (no nOAuth; said to the app), a bad ID token (nonce, audience, issuer, expired, no oid), a Google sign-in's state on Microsoft's callback", async () => {
+  const t = await setup();
+  try {
+    microsoft.id = { tid: WORK_TENANT, email: "ceo@victim.example" };
+    const un = await throughMicrosoft(t, CB(t.previewHost));
+    const to = new URL(un.res.headers.get("location")!);
+    assert.equal(to.searchParams.get(APP_AUTH_ERROR_PARAM), "unverified");
+    assert.equal(to.searchParams.get(APP_AUTH_PARAM), null);
+    for (const bad of [{ nonce: "other" }, { aud: "someone-else" }, { iss: "https://login.microsoftonline.com/common/v2.0" }, { exp: 1000 }, { oid: undefined }, { email: "not-an-address" }]) {
+      microsoft.id = bad;
+      const { res } = await throughMicrosoft(t, CB(t.previewHost));
+      const back = new URL(res.headers.get("location")!);
+      assert.equal(back.searchParams.get(APP_AUTH_PARAM), null, JSON.stringify(bad));
+      assert.ok(["failed", "unverified"].includes(back.searchParams.get(APP_AUTH_ERROR_PARAM)!), JSON.stringify(bad));
+    }
+    microsoft.id = {};
+    // A sign-in started for Google, its state brought to Microsoft's callback: refused before any code is spent
+    microsoft.calls.length = 0;
+    google.calls.length = 0;
+    const pressed = await start(t, CB(t.previewHost));
+    const g = new URL(pressed.headers.get("location")!);
+    const cb = new URL(`https://openpolsia.com${MICROSOFT_CALLBACK_PATH}?state=${g.searchParams.get("state")}&code=x`);
+    const crossed = await handleAppAuthCallback(new Request(cb, { headers: { cookie: `${APP_AUTH_COOKIE}=${cookiesOf(pressed)[APP_AUTH_COOKIE]}` } }), t.env, cb, t.resolve);
+    assert.equal(crossed.status, 400);
+    assert.equal(microsoft.calls.length + google.calls.length, 0);
+  } finally {
+    microsoft.id = {};
+    t.c.cleanup();
+  }
+});
+
+await test("end to end: Sign in with Microsoft from the app's ready login page (brand kept), a session via microsoft; an unverified email is told to use Google or a link", async () => {
+  const t = await setup({ code: APP.replace("await handleAuth(request, env)", `await handleAuth(request, env, { name: "Acme", brand: { primary: "#a5523d" } })`) });
+  try {
+    microsoft.id = {};
+    const origin = `https://${t.previewHost}`;
+    const login = await (await serve(t, "preview", `${origin}/auth/login?next=%2Faccount`)).text();
+    assert.match(login, /<a href="\/auth\/google\?next=%2Faccount" class="btn">Sign in with Google<\/a>/);
+    assert.match(login, /<a href="\/auth\/microsoft\?next=%2Faccount" class="btn">Sign in with Microsoft<\/a>/);
+    assert.match(login, /Email me a sign-in link/, "\"auth\" alone sends email links");
+    assert.match(login, /#a5523d/);
+    const first = await serve(t, "preview", `${origin}/auth/microsoft?next=%2Faccount`);
+    assert.equal(first.status, 302);
+    const broker = new URL(first.headers.get("location")!);
+    assert.equal(broker.origin + broker.pathname, "https://openpolsia.com/app-auth/microsoft");
+    const cookie = "__Host-op_auth_state=" + cookiesOf(first)["__Host-op_auth_state"];
+    const { res } = await throughMicrosoft(t, broker.searchParams.get("to")!, broker.searchParams.get("state")!);
+    const back = await serve(t, "preview", res.headers.get("location")!, { headers: { cookie } });
+    assert.equal(back.status, 303, await back.clone().text());
+    assert.equal(back.headers.get("location"), "/account");
+    const me = (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie: "__Host-op_session=" + cookiesOf(back)["__Host-op_session"] } })).json()).user;
+    assert.equal(me.email, "grace@outlook.example");
+    assert.equal(me.via, "microsoft");
+    assert.match(me.id, /^m_/);
+    // An unverified work email
+    microsoft.id = { tid: WORK_TENANT, email: "ceo@victim.example" };
+    const again = await serve(t, "preview", `${origin}/auth/microsoft`);
+    const b2 = new URL(again.headers.get("location")!);
+    const r2 = await throughMicrosoft(t, b2.searchParams.get("to")!, b2.searchParams.get("state")!);
+    const page = await serve(t, "preview", r2.res.headers.get("location")!, { headers: { cookie: "__Host-op_auth_state=" + cookiesOf(again)["__Host-op_auth_state"] } });
+    assert.equal(page.status, 403);
+    assert.match(await page.text(), /Microsoft didn&#39;t confirm|Microsoft didn't confirm/);
+    assert.equal(page.headers.getSetCookie().filter((l) => l.startsWith("__Host-op_session=")).length, 0);
+  } finally {
+    microsoft.id = {};
+    t.c.cleanup();
+  }
+});
+
+await test("deployed versions keep working: an older version's {\"google\": true} or {} is on (Google, Microsoft and email links); false or no \"auth\" is off", async () => {
+  for (const [old, on] of [[`{"auth": {"google": true}}`, true], [`{"auth": {}}`, true], [`{"auth": {"google": false}}`, true], [`{"auth": false}`, false], [`{}`, false]] as const) {
+    const t = await setup();
+    try {
+      t.c.sql.exec(`UPDATE app_file SET content = ? WHERE path = 'openpolsia.json'`, old);
+      assert.deepEqual(t.c.apps.authInfo("portal", "preview", null), { on }, old);
+      const env = await (await serve(t, "preview", `https://${t.previewHost}/env`)).json();
+      assert.deepEqual(env, on ? { secret: true, url: "https://openpolsia.com/app-auth/google" } : { secret: false, url: null }, old);
+      if (on) assert.equal((await startMs(t, CB(t.previewHost))).status, 303, old);
+    } finally {
+      t.c.cleanup();
+    }
+  }
+});
+
+// ---------- getUser's team ----------
+
+/** Signed in by an email link, as that address: the session cookie. */
+async function emailSignIn(t: Setup, origin: string, email: string, ip = "198.51.100.77"): Promise<string> {
+  resend.length = 0;
+  const sent = await serve(t, "preview", `${origin}/auth/email`, formPost({ email }, { "cf-connecting-ip": ip }));
+  assert.equal(sent.status, 200);
+  assert.equal(resend.length, 1, `a link for ${email}`);
+  const tval = new URL(resend[0].body.text.match(/https:\S+/)[0]).searchParams.get("t")!;
+  const signed = await serve(t, "preview", `${origin}/auth/email`, formPost({ t: tval }));
+  assert.equal(signed.status, 303);
+  return "__Host-op_session=" + cookiesOf(signed)["__Host-op_session"];
+}
+
+await test("team: getUser's user.team is the role in the app's company (owner, admin, member); null for a non-member, another company's member and an unverified account; asked once per request", async () => {
+  const t = await setup();
+  try {
+    const origin = `https://${t.previewHost}`;
+    const cases: [string, string | null][] = [
+      ["owner@acme.example", "owner"],
+      ["admin@acme.example", "admin"],
+      ["member@acme.example", "member"],
+      ["stranger@example.com", null],
+      ["bob@other.example", null],
+      ["boss@other.example", null],
+      ["unverified@acme.example", null]
+    ];
+    for (const [email, team] of cases) {
+      const cookie = await emailSignIn(t, origin, email);
+      apiCalls.length = 0;
+      const got = await (await serve(t, "preview", `${origin}/me2`, { headers: { cookie } })).json();
+      assert.equal(got.user.email, email);
+      assert.equal(got.user.team, team, email);
+      assert.equal(got.same, true, "one answer per request");
+      assert.deepEqual(apiCalls, ["/team"], "the team asked once for two getUser calls");
+    }
+    // Signed out: no team asked
+    apiCalls.length = 0;
+    assert.equal((await (await serve(t, "preview", `${origin}/me`)).json()).user, null);
+    assert.deepEqual(apiCalls, []);
+    // The gateway answers for its own company only
+    assert.deepEqual(await (await api(t.gateway("portal", "preview"), "/team", { email: "Admin@Acme.example" })).json(), { team: "admin" });
+    assert.deepEqual(await (await api(t.gateway("portal", "preview", "c2"), "/team", { email: "admin@acme.example" })).json(), { team: null });
+    assert.deepEqual(await (await api(t.gateway("portal", "preview", "c2"), "/team", { email: "bob@other.example" })).json(), { team: "member" });
+    assert.deepEqual(await (await api(t.gateway("portal", "preview"), "/team", { email: "" })).json(), { team: null });
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("team: removing someone from the team (or changing a role) counts on their next request; the platform unreachable is null", async () => {
+  const t = await setup();
+  try {
+    const origin = `https://${t.previewHost}`;
+    const cookie = await emailSignIn(t, origin, "admin@acme.example");
+    const team = async () => (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie } })).json()).user.team;
+    assert.equal(await team(), "admin");
+    t.db.exec(`UPDATE company_member SET role = 'member' WHERE user_id = 'u_admin'`);
+    assert.equal(await team(), "member");
+    t.db.exec(`DELETE FROM company_member WHERE user_id = 'u_admin'`);
+    assert.equal(await team(), null, "removed: at once, same session");
+    // The platform's database unreachable: no team (closed), still signed in
+    t.db.exec(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u_admin', 'admin')`);
+    const realDb = t.env.DB;
+    t.env.DB = { prepare: () => { throw new Error("D1 down"); } };
+    try {
+      const me = (await (await serve(t, "preview", `${origin}/me`, { headers: { cookie } })).json()).user;
+      assert.equal(me.email, "admin@acme.example");
+      assert.equal(me.team, null);
+    } finally {
+      t.env.DB = realDb;
+    }
+    assert.equal(await team(), "admin");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("team: allowed(email, { team }) gets the role: an internal tool lets only the team in (Google and email); allowed(email) alone still works", async () => {
+  const t = await setup({ code: APP.replace("await handleAuth(request, env)", 'await handleAuth(request, env, { name: "Tool", allowed: (email, u) => !!u.team })') });
+  try {
+    const origin = `https://${t.previewHost}`;
+    resend.length = 0;
+    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "stranger@example.com" }, { "cf-connecting-ip": "198.51.100.31" }));
+    assert.equal(resend.length, 0, "no link for someone outside the team");
+    const cookie = await emailSignIn(t, origin, "member@acme.example");
+    assert.equal((await (await serve(t, "preview", `${origin}/me`, { headers: { cookie } })).json()).user.team, "member");
+    google.id = { email: "outsider@example.com" };
+    const no = await googleSignIn(t, origin);
+    assert.equal(no.back.status, 403);
+    google.id = { email: "Owner@Acme.example" };
+    assert.equal((await googleSignIn(t, origin)).back.status, 303, "the owner by Google");
+    // A link sent while on the team, used after removal: refused
+    resend.length = 0;
+    await serve(t, "preview", `${origin}/auth/email`, formPost({ email: "admin@acme.example" }, { "cf-connecting-ip": "198.51.100.32" }));
+    const tval = new URL(resend[0].body.text.match(/https:\S+/)[0]).searchParams.get("t")!;
+    t.db.exec(`DELETE FROM company_member WHERE user_id = 'u_admin'`);
+    assert.equal((await serve(t, "preview", `${origin}/auth/email`, formPost({ t: tval }))).status, 403);
+  } finally {
+    google.id = {};
+    t.c.cleanup();
   }
 });
 
@@ -808,7 +1147,7 @@ await test("recipe: customer-login.md's own files deploy and work: /account asks
   const blocks = [...RECIPE.matchAll(/```(json|js)\n([\s\S]*?)```/g)].map((m) => ({ lang: m[1], code: m[2] }));
   const json = blocks.find((b) => b.lang === "json")!.code;
   const js = blocks.find((b) => b.lang === "js")!.code;
-  assert.deepEqual(JSON.parse(json), { auth: { google: true }, email: true });
+  assert.deepEqual(JSON.parse(json), { auth: true });
   const t = await setup({ settings: json });
   try {
     t.c.write("apps/portal/index.js", js);
@@ -847,7 +1186,6 @@ await test("worker: /app-auth/google resolves return addresses as visitors' host
   const t = await setup();
   try {
     t.db.exec(`ALTER TABLE company ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
-      ALTER TABLE company ADD COLUMN user_id TEXT;
       CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT);
       CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, zone TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT);`);
     const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -864,6 +1202,12 @@ await test("worker: /app-auth/google resolves return addresses as visitors' host
       const res = await call(`https://openpolsia.com/app-auth/google?to=${encodeURIComponent(CB(host))}&state=${state}`);
       assert.equal(res.status, 400, host);
     }
+    const ms = await call(`https://openpolsia.com/app-auth/microsoft?to=${encodeURIComponent(CB(t.previewHost))}&state=${state}`);
+    assert.equal(ms.status, 303, await ms.clone().text());
+    assert.match(ms.headers.get("location")!, /^https:\/\/login\.microsoftonline\.com\/common\/oauth2\/v2\.0\/authorize\?/);
+    const msOurs = await call("https://openpolsia.com/api/auth/callback/microsoft?state=app.abc&code=x");
+    assert.equal(msOurs.status, 400);
+    assert.match(await msOurs.text(), /another browser/);
     const ours = await call("https://openpolsia.com/api/auth/callback/google?state=app.abc&code=x");
     assert.equal(ours.status, 400);
     assert.match(await ours.text(), /another browser/);

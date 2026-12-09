@@ -23,7 +23,7 @@ Ask in one message, with defaults: the room's name ("Call with <business>"), who
 
 1. Write the four files to apps/meet/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js: `business`, `title`, `hosts` (lowercase addresses).
 2. `deployApp` "meet". `testApp` "/" (the join form). `testAppWrite` POST /api/join with contentType application/json and body `{"name":"Test"}`: a 200 with a token (a guest, who would wait in the waiting room). `appLogs` when something fails.
-3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google or an email link; `appEmailLog` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop. A preview call holds 3 people.
+3. Give the founder the preview address. They sign in as host there ("Host? Sign in": Google, Microsoft or an email link; `appEmailLog` env preview shows the link), join, open the same address on their phone as a guest, let the guest in, try Record and Stop. A preview call holds 3 people.
 4. With their yes: `promoteApp` "meet". It answers with the live address: that is the room.
 
 ## /meet on the website

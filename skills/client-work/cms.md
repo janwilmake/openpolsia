@@ -1,6 +1,6 @@
 # CMS: the client edits the site without AI
 
-The website's text and photos that change often (headline, opening hours, menu, prices, a photo) become blocks in the site's own database. The client signs in at /admin (with Google, or a link by email) and edits them in a plain form; the site shows the new text at once. Everything else on the site stays the AI's work.
+The website's text and photos that change often (headline, opening hours, menu, prices, a photo) become blocks in the site's own database. The client signs in at /admin (Google, Microsoft or a link by email) and edits them in a plain form; the site shows the new text at once. Everything else on the site stays the AI's work.
 
 The site becomes a worker app (the trial or the Company plan). Sign-ups keep working.
 
@@ -11,7 +11,7 @@ With the founder: who may edit (their email addresses), and which blocks: a shor
 ## 2. Build it
 
 1. In each page, put `{{name}}` where a block goes: `<h1>{{headline}}</h1>`, `<p>{{hours}}</p>`, `<img src="{{photo}}" alt="The shop">`. Text is shown as typed (no HTML; line breaks kept).
-2. apps/site/lib.js from lib.md, apps/site/index.js below (change only the lines above `IMAGE_TYPES`), and `"email": true` and `"auth": {"google": true}` in apps/site/openpolsia.json (keep what is already there).
+2. apps/site/lib.js from lib.md, apps/site/index.js below (change only the lines above `IMAGE_TYPES`), and `"email": true` and `"auth": true` in apps/site/openpolsia.json (keep what is already there).
 3. `deployApp` "site", `testApp` "/" (the blocks show their text) and "/admin" (a 303 to /auth/login), `testAppWrite` POST /auth/email with an editor's address: the sign-in email reaches the founder (in the preview every email does; `appEmailLog` env preview).
 4. Show the founder the preview; `promoteApp` "site" after their yes. Tell them: the client edits at <site>/admin; edits in the preview stay in the preview.
 

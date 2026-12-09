@@ -11,12 +11,13 @@ The third file of the sales pipeline (pipeline.md has the steps; the pages are v
 // the event table (POST /api/events, api.js): the trigger event_in files each on its
 // lead (by ref, else by email; a new lead when there is none) and moves
 // its stage forward only. A board, a list, Due, a CSV and a weekday email
-// of what is due (views.js has the pages). Only config.team signs in.
+// of what is due (views.js has the pages). Only the company's team signs
+// in (user.team); teammate lists who did, the owners to pick.
 import { DurableObject } from "cloudflare:workers";
-import { handleAuth, getUser } from "./__openpolsia.js";
+import { handleAuth, getUser, teamOf } from "./__openpolsia.js";
 import config from "./config.js";
 import { api } from "./api.js";
-import { TEAM, STAGES, CLOSED, FIELDS, FILTERS, text, json, today, parse, page, message, boardView, listView, newView, leadView, companyView } from "./views.js";
+import { STAGES, CLOSED, FIELDS, FILTERS, text, json, today, parse, page, message, boardView, listView, newView, leadView, companyView } from "./views.js";
 
 const EMAIL = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]{2,}$/;
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS stage_order (name TEXT PRIMARY KEY, pos INTEGER NOT N
 CREATE TABLE IF NOT EXISTS event_stage (kind TEXT PRIMARY KEY, stage TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS forgotten (email TEXT PRIMARY KEY, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pipeline_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS teammate (email TEXT PRIMARY KEY, name TEXT, seen_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS lead_by_email ON lead (email);
 CREATE INDEX IF NOT EXISTS activity_by_lead ON activity (lead_id);
 CREATE TRIGGER IF NOT EXISTS event_forgotten BEFORE INSERT ON event WHEN EXISTS (SELECT 1 FROM forgotten WHERE email = lower(trim(NEW.email))) BEGIN SELECT RAISE(IGNORE); END;
@@ -88,17 +90,18 @@ export class App extends DurableObject {
   }
 
   async fetch(request) {
-    const auth = await handleAuth(request, this.env, { name: config.business, from: config.from, brand: config.brand, allowed: async (email) => TEAM.includes(email) });
+    const auth = await handleAuth(request, this.env, { name: config.business, from: config.from, brand: config.brand, allowed: (email, u) => !!u.team });
     if (auth) return auth;
     const url = new URL(request.url);
     const post = request.method === "POST";
     if (post && !sameSite(request, url)) return message("Pipeline", "Please use the forms on this site.", 403);
-    // Checked on every request: an address taken out of team is out at once
+    // Checked on every request: someone taken off the company's team is out at once
     const me = await getUser(request, this.env);
     const user = me?.email;
-    if (!user || !TEAM.includes(user)) return url.pathname.startsWith("/api/") ? Response.json({ error: "Sign in as one of config.team." }, { status: 401 }) : Response.redirect(`${url.origin}/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
+    if (!me?.team) return url.pathname.startsWith("/api/") ? Response.json({ error: "Sign in as someone on the company's team." }, { status: 401 }) : Response.redirect(`${url.origin}/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
     this.sql.exec("INSERT INTO pipeline_meta (key, value) VALUES ('origin', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", url.origin);
-    const ctx = { user, due: this.sql.exec(`SELECT COUNT(*) AS n FROM lead WHERE next_date <= ? AND ${OPEN}`, today()).toArray()[0].n };
+    this.sql.exec("INSERT INTO teammate (email, name, seen_at) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET name = COALESCE(excluded.name, name), seen_at = excluded.seen_at", user, me.name || null, now());
+    const ctx = { user, team: this.team(), due: this.sql.exec(`SELECT COUNT(*) AS n FROM lead WHERE next_date <= ? AND ${OPEN}`, today()).toArray()[0].n };
     const p = url.pathname;
     if (p.startsWith("/api/")) return api(this, request, url, me.via === "agent" ? "claude" : user);
     if (!post && p === "/") {
@@ -129,6 +132,11 @@ export class App extends DurableObject {
       return companyView(c, ctx, { leads, people: this.sql.exec("SELECT * FROM person WHERE company_id = ? ORDER BY name", c.id).toArray() });
     }
     return message("Not found", "This page doesn't exist.", 404);
+  }
+
+  // Who on the team signed in here: the owners to pick
+  team() {
+    return this.sql.exec("SELECT email FROM teammate ORDER BY email").toArray().map((r) => r.email);
   }
 
   list(url, ctx) {
@@ -180,7 +188,7 @@ export class App extends DurableObject {
       const cid = this.companyId(f.get("company"));
       if (email) this.person(email, name, cid);
       const row = this.sql.exec("INSERT INTO lead (title, company_id, email, stage, owner, source, created_at, updated_at, stage_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-        title, cid, email || null, STAGES.find((s) => !CLOSED.has(s)), TEAM.includes(owner) ? owner : null, text(f.get("source"), 100) || "added by " + user, t, t, t).toArray()[0];
+        title, cid, email || null, STAGES.find((s) => !CLOSED.has(s)), this.team().includes(owner) ? owner : null, text(f.get("source"), 100) || "added by " + user, t, t, t).toArray()[0];
       this.sql.exec("INSERT INTO activity (lead_id, at, by, kind) VALUES (?, ?, ?, 'added')", row.id, t, user);
       return row.id;
     });
@@ -233,7 +241,7 @@ export class App extends DurableObject {
         this.sql.exec("UPDATE person SET role = ?, phone = ? WHERE email = ?", text(f.get("role"), 100) || null, text(f.get("phone"), 50) || null, email);
       }
       this.sql.exec("UPDATE lead SET title = ?, company_id = ?, email = ?, owner = ?, source = ?, next_step = ?, next_date = ?, data = ?, updated_at = ? WHERE id = ?",
-        text(f.get("title"), 200) || r.title, cid, email || null, !owner ? null : TEAM.includes(owner) || owner === r.owner ? owner : r.owner, text(f.get("source"), 100) || null,
+        text(f.get("title"), 200) || r.title, cid, email || null, !owner ? null : this.team().includes(owner) || owner === r.owner ? owner : r.owner, text(f.get("source"), 100) || null,
         text(f.get("next_step"), 300) || null, /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null, JSON.stringify(data), t, r.id);
       move(String(f.get("stage") || ""));
     });
@@ -256,14 +264,21 @@ export class App extends DurableObject {
     return new Response(out, { headers: { "content-type": "text/csv;charset=utf-8", "content-disposition": 'attachment; filename="pipeline.csv"', "cache-control": "no-store" } });
   }
 
-  // The "due" cron, weekday mornings: each owner their follow-ups due today; the first of the team those without an owner
+  // The "due" cron, weekday mornings: each owner their follow-ups due today; the company's owner
+  // those of no one on the team. Each address asked now (teamOf): someone taken off the team gets nothing
   async scheduled(event) {
     if (event.name !== "due" || !config.digest) return;
-    if (!this.env.RESEND_KEY) return console.error('Email is off: add "email": true to openpolsia.json');
+    if (!this.env.RESEND_KEY) return console.error('Email is off: "auth": true in openpolsia.json');
     const due = this.sql.exec(`SELECT id, title, owner, next_step, next_date FROM lead WHERE next_date <= ? AND ${OPEN} ORDER BY next_date LIMIT 300`, today()).toArray();
     const origin = this.sql.exec("SELECT value FROM pipeline_meta WHERE key = 'origin'").toArray()[0]?.value || "";
-    for (const to of TEAM) {
-      const mine = due.filter((r) => r.owner === to || (!TEAM.includes(r.owner) && to === TEAM[0]));
+    const team = {};
+    for (const email of this.team()) {
+      const role = await teamOf(this.env, email);
+      if (role) team[email] = role;
+    }
+    const boss = Object.keys(team).find((e) => team[e] === "owner");
+    for (const to of Object.keys(team)) {
+      const mine = due.filter((r) => r.owner === to || (!team[r.owner] && to === boss));
       if (!mine.length) continue;
       const lines = mine.map((r) => `${r.next_date}  ${r.title}: ${r.next_step || "follow up"}${origin ? `  ${origin}/l/${r.id}` : ""}`);
       const res = await fetch("https://api.resend.com/emails", {

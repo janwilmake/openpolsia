@@ -9,7 +9,6 @@ The fourth file of the sales pipeline (pipeline.md has the steps; index.js is in
 // fields, columns and filters come from config.js, the look from its brand.
 import config from "./config.js";
 
-export const TEAM = config.team.map((a) => a.trim().toLowerCase());
 export const STAGES = config.stages;
 export const CLOSED = new Set(config.closed || []);
 export const FIELDS = (config.fields || []).filter((f) => /^[a-z][a-z0-9_]{0,30}$/.test(f.key));
@@ -135,7 +134,7 @@ export function boardView(rows, ctx, owner) {
     }).join("");
     return `<div class="col${CLOSED.has(s) ? " closed" : ""}" data-stage="${esc(s)}"><h2><span>${esc(s)}</span><small>${n}${sum ? " · " + esc(show(MONEY, sum)) : ""}</small></h2>${cards}</div>`;
   }).join("");
-  const owners = TEAM.map((o) => `<a href="/?owner=${enc(o)}"${o === owner ? ' class="on"' : ""}>${esc(o.split("@")[0])}</a>`).join("");
+  const owners = ctx.team.map((o) => `<a href="/?owner=${enc(o)}"${o === owner ? ' class="on"' : ""}>${esc(o.split("@")[0])}</a>`).join("");
   return shell("board", ctx, "Pipeline", `<div class="bar pills"><a href="/"${owner ? "" : ' class="on"'}>All</a>${owners}</div><div class="board">${cols}</div>
 <script>let id=null;for(const c of document.querySelectorAll(".card"))c.ondragstart=()=>{id=c.dataset.id};
 for(const col of document.querySelectorAll(".col")){col.ondragover=(e)=>{e.preventDefault();col.classList.add("over")};col.ondragleave=()=>col.classList.remove("over");
@@ -144,7 +143,7 @@ col.ondrop=async(e)=>{e.preventDefault();if(!id)return;await fetch("/l/"+id+"/st
 
 // The list (and Due): config.js columns and filters
 export function listView(rows, ctx, { q, due, chosen, sources }) {
-  const opts = { stage: STAGES, owner: [...TEAM, "none"], source: sources };
+  const opts = { stage: STAGES, owner: [...ctx.team, "none"], source: sources };
   const filters = FILTERS.map((k) => auto(select(k, opts[k] || FIELD[k].options || [], chosen[k] || "", FIELD[k]?.label || LABEL[k]))).join(" ");
   return shell(due ? "due" : "list", ctx, due ? "Due" : "Leads", `<form class="bar" method="get" action="/list">${due ? '<input type="hidden" name="due" value="1">' : ""}<input name="q" value="${esc(q)}" placeholder="Search"> ${filters} <button>Filter</button></form>
 <div class="panel scroll"><table><tr><th>Lead</th>${COLUMNS.map((c) => `<th>${esc(FIELD[c]?.label || LABEL[c])}</th>`).join("")}</tr>
@@ -155,14 +154,14 @@ export function newView(ctx) {
   return shell("new", ctx, "New lead", `<form class="panel" style="max-width:640px" method="post" action="/new"><h1>New lead</h1>
 ${row("Lead", '<input name="title" maxlength="200" placeholder="Acme: 3 offices">')}${row("Company", '<input name="company" maxlength="200">')}
 ${row("Contact", '<input name="email" type="email" placeholder="Email"> <input name="name" placeholder="Name" maxlength="200">')}
-${row("Owner", select("owner", TEAM, ctx.user))}${row("Source", '<input name="source" maxlength="100" placeholder="Where from">')}
+${row("Owner", select("owner", ctx.team, ctx.user))}${row("Source", '<input name="source" maxlength="100" placeholder="Where from">')}
 <p><button>Add</button></p></form>`);
 }
 
 // A lead: its fields, its booking link (with its ref), the timeline, Forget
 export function leadView(r, ctx, { log, person }) {
   const data = json(r.data);
-  const owners = r.owner && !TEAM.includes(r.owner) ? [...TEAM, r.owner] : TEAM;
+  const owners = r.owner && !ctx.team.includes(r.owner) ? [...ctx.team, r.owner] : ctx.team;
   const stages = STAGES.includes(r.stage) ? STAGES : [...STAGES, r.stage];
   const book = config.bookingUrl ? `${config.bookingUrl.replace(/\/$/, "")}/?ref=${enc(r.ref)}` : "";
   const path = `/l/${r.id}`;

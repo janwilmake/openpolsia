@@ -7,7 +7,7 @@ The fifth file of the sales pipeline (pipeline.md, "For Claude": how you call it
 ```js
 // JSON routes (callApp): events, a lead's changes, a note. index.js checked
 // the caller is on the team; by: the name on the timeline.
-import { TEAM, STAGES, FIELDS, text, json, parse } from "./views.js";
+import { STAGES, FIELDS, text, json, parse } from "./views.js";
 
 const COLS = ["key", "kind", "email", "ref", "name", "company", "owner", "source", "text", "next_step", "next_date"];
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -54,7 +54,7 @@ function change(app, r, b, by) {
   if ("stage" in b && !STAGES.includes(b.stage)) return answer(400, { error: "stage is one of: " + STAGES.join(", ") });
   if ("owner" in b) {
     const o = text(b.owner, 200).toLowerCase();
-    if (o && !TEAM.includes(o)) return answer(400, { error: "owner: one of config.team." });
+    if (o && !app.team().includes(o)) return answer(400, { error: "owner: someone on the team who signed in here once." });
     sets.push("owner = ?"), args.push(o || null);
   }
   if ("next_step" in b) sets.push("next_step = ?"), args.push(text(b.next_step, 300) || null);

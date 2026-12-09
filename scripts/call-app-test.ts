@@ -4,7 +4,9 @@
 // and POST (the proof is the CSRF check, no Origin); a forged, tampered or
 // other request's proof, and one with another purpose, refused; the edge
 // strips the header; another company, app, environment or session epoch;
-// expiry; allowed() refuses someone not on the app's team; getUser without
+// expiry; allowed() refuses someone not on the app's team; user.team is the
+// caller's own role (an internal tool's allowed: !!u.team, a removal at
+// once, owner or admin for /admin); getUser without
 // handleAuth stays signed out; what callAs refuses (no sign-in, an old
 // runtime, a bad or long path, a large body); the proof bound to the body;
 // the tool: the caller's verified email from their account, the answer
@@ -18,7 +20,8 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
-import { AGENT_HEADER, AGENT_PROOF_MS, AGENT_RUNTIME, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof } from "../src/capabilities/hosting/app-auth";
+import { AGENT_HEADER, AGENT_PROOF_MS, AGENT_RUNTIME, APP_AUTH_API_HOST, CALL_APP_LIMITS, appSessionSecret, emailUserId, sealForApp, signAgentProof } from "../src/capabilities/hosting/app-auth";
+import { AppGateway } from "../src/capabilities/hosting/apps";
 import { visitorRequest } from "../src/capabilities/hosting/app-serve";
 import { withSpec } from "../src/capabilities/hosting/app-host";
 import { callAppTool } from "../src/capabilities/hosting/app-call";
@@ -40,12 +43,41 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  throw new Error("no internet in tests: " + String(input));
-}) as typeof fetch;
-
 const FOUNDER = "founder@acme.example";
 const STRANGER = "stranger@else.example";
+const MEMBER = "mia@acme.example";
+
+// The platform's D1: the company (its owner, the founder) and its team (a member, an admin)
+function d1(db: DatabaseSync) {
+  const stmt = (sql: string, args: any[] = []) => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => (db.prepare(sql).get(...args) as any) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) as any[] }),
+    run: async () => (db.prepare(sql).run(...args), { meta: {} })
+  });
+  return { prepare: (sql: string) => stmt(sql) } as unknown as D1Database;
+}
+const db = new DatabaseSync(":memory:");
+db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER);
+  CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
+  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT);
+  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, trial_ends_at TEXT);
+  CREATE TABLE revenue_event (user_id TEXT, kind TEXT, amount_usd REAL);
+  CREATE TABLE wallet_ledger (user_id TEXT, kind TEXT, amount_micros INTEGER, ref TEXT, stripe_id TEXT);
+  CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (company_id, user_id));
+  INSERT INTO company VALUES ('c1', 'u1');
+  INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u4', 'member'), ('c1', 'u5', 'admin');`);
+db.prepare(`INSERT INTO "user" VALUES ('u1', ?, 'Fay', 1), ('u2', 'new@acme.example', 'New', 0), ('u3', ?, 'Stan', 1), ('u4', ?, 'Mia', 1), ('u5', 'ada@acme.example', 'Ada', 1)`).run(FOUNDER, STRANGER, MEMBER);
+
+// The apps' only way out here: the platform's sign-in API (getUser's team), at AppGateway for c1
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const req = new Request(input as any, init);
+  if (new URL(req.url).hostname === APP_AUTH_API_HOST) {
+    const gw = Object.assign(Object.create(AppGateway.prototype), { env: { DB: d1(db) }, ctx: { props: { companyId: "c1", app: "portal", tier: "paid", env: "production" }, waitUntil() {} } }) as AppGateway;
+    return gw.fetch(req);
+  }
+  throw new Error("no internet in tests: " + String(req.url));
+}) as typeof fetch;
 const ME = "https://portal--acme.openpolsia.app/me";
 
 // The app's team: the founder; /me says who getUser sees
@@ -66,6 +98,18 @@ export default {
   }
 };
 `;
+// An internal tool: only the company's team signs in; /admin for owners and admins
+const TOOL = `import { handleAuth, getUser } from "./__openpolsia.js";
+export default {
+  async fetch(request, env) {
+    const a = await handleAuth(request, env, { name: "Tool", allowed: (email, u) => !!u.team });
+    if (a) return a;
+    const user = await getUser(request, env);
+    if (new URL(request.url).pathname === "/admin" && user.team !== "owner" && user.team !== "admin") return new Response("Forbidden", { status: 403 });
+    return Response.json({ user });
+  }
+};
+`;
 // getUser without handleAuth: the agent stays signed out
 const RAW = `import { getUser } from "./__openpolsia.js";
 export default { async fetch(request, env) { return Response.json({ user: await getUser(request, env) }); } };
@@ -74,11 +118,13 @@ export default { async fetch(request, env) { return Response.json({ user: await 
 async function setup() {
   const c = fakeCompany({ paid: true });
   c.write("apps/portal/index.js", PORTAL);
-  c.write("apps/portal/openpolsia.json", `{"auth": {"google": true}, "meet": {"webhook": "/meet/events"}}`);
+  c.write("apps/portal/openpolsia.json", `{"auth": true, "meet": {"webhook": "/meet/events"}}`);
   c.write("apps/raw/index.js", RAW);
-  c.write("apps/raw/openpolsia.json", `{"auth": {"google": false}}`);
+  c.write("apps/raw/openpolsia.json", `{"auth": true}`);
+  c.write("apps/tool/index.js", TOOL);
+  c.write("apps/tool/firmkit.json", `{"auth": true}`);
   c.write("apps/plain/index.js", `export default { fetch: () => new Response("plain") };`);
-  for (const name of ["portal", "raw", "plain"]) {
+  for (const name of ["portal", "raw", "tool", "plain"]) {
     const out: any = await c.apps.deploy({ name, goLive: true }, "acme");
     assert.equal(out.error, undefined, String(out.error));
   }
@@ -102,14 +148,14 @@ const call = (method: string, path: string, o: { email?: string; body?: string; 
 // ---------- The proof ----------
 
 await test("callApp signs the founder in: getUser has their email, the company's email id, via agent; GET and POST without an Origin; preview too", async () => {
-  assert.equal(RUNTIME_VERSION, AGENT_RUNTIME, "new deploys get the runtime that takes the proof");
+  assert.ok(Number(RUNTIME_VERSION.slice(1)) >= Number(AGENT_RUNTIME.slice(1)), "new deploys get a runtime that takes the proof");
   const got = await call("GET", "/me", { email: " Founder@Acme.example " });
   assert.equal(got.status, 200, JSON.stringify(got));
-  assert.deepEqual(JSON.parse(got.body), { user: { id: await emailUserId(SECRET, "c1", FOUNDER), email: FOUNDER, name: "Fay", picture: null, via: "agent" }, method: "GET", body: null });
+  assert.deepEqual(JSON.parse(got.body), { user: { id: await emailUserId(SECRET, "c1", FOUNDER), email: FOUNDER, name: "Fay", picture: null, via: "agent", team: "owner" }, method: "GET", body: null });
   // A POST: the proof is its CSRF check (no Origin, no Sec-Fetch-Site, no cookie)
   const posted = await call("POST", "/me", { body: '{"a":1}' });
   assert.equal(posted.status, 200);
-  assert.deepEqual(JSON.parse(posted.body), { user: { id: await emailUserId(SECRET, "c1", FOUNDER), email: FOUNDER, name: "Fay", picture: null, via: "agent" }, method: "POST", body: '{"a":1}' });
+  assert.deepEqual(JSON.parse(posted.body), { user: { id: await emailUserId(SECRET, "c1", FOUNDER), email: FOUNDER, name: "Fay", picture: null, via: "agent", team: "owner" }, method: "POST", body: '{"a":1}' });
   for (const m of ["PUT", "PATCH", "DELETE"]) assert.equal(JSON.parse((await call(m, "/me", { body: "" })).body).user.via, "agent", m);
   const preview = await call("GET", "/me?x=1", { env: "preview" });
   assert.equal(JSON.parse(preview.body).user.email, FOUNDER);
@@ -209,29 +255,34 @@ await test("callAs refuses: an app without sign-in, an old runtime, a bad path, 
   // A version on a runtime from before callApp
   c.sql.exec("UPDATE app_version SET runtime = 'r22' WHERE id = (SELECT production_version FROM app WHERE name = 'portal')");
   assert.match((await call("GET", "/me")).error, /runtime r22, from before callApp: deployApp it again, then promoteApp/);
-  c.sql.exec(`UPDATE app_version SET runtime = '${AGENT_RUNTIME}' WHERE id = (SELECT production_version FROM app WHERE name = 'portal')`);
+  c.sql.exec(`UPDATE app_version SET runtime = '${RUNTIME_VERSION}' WHERE id = (SELECT production_version FROM app WHERE name = 'portal')`);
+});
+
+await test("the team: callApp's user.team is the caller's own role; an internal tool (allowed: !!u.team) lets the team in; a removal counts on the next call", async () => {
+  const tool = (email: string, path = "/") => call("GET", path, { app: "tool", email });
+  const owner = await tool(FOUNDER, "/admin");
+  assert.equal(owner.status, 200, JSON.stringify(owner));
+  assert.equal(JSON.parse(owner.body).user.team, "owner");
+  assert.equal(JSON.parse(owner.body).user.via, "agent");
+  const admin = await tool("Ada@Acme.example", "/admin");
+  assert.equal(JSON.parse(admin.body).user.team, "admin");
+  const member = await tool(MEMBER);
+  assert.equal(member.status, 200);
+  assert.equal(JSON.parse(member.body).user.team, "member");
+  assert.equal((await tool(MEMBER, "/admin")).status, 403, "a member isn't an admin");
+  const stranger = await tool(STRANGER);
+  assert.equal(stranger.status, 403);
+  assert.equal(JSON.parse(stranger.body).error, `${STRANGER} has no access here.`);
+  // Removed from the team: the next call is refused
+  db.exec(`DELETE FROM company_member WHERE user_id = 'u4'`);
+  assert.equal((await tool(MEMBER)).status, 403);
+  db.exec(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', 'u4', 'member')`);
+  // The portal (allowed by a list): a team member's role shows there too
+  assert.equal(JSON.parse((await call("GET", "/me")).body).user.team, "owner");
 });
 
 // ---------- The tool ----------
 
-function d1(db: DatabaseSync) {
-  const stmt = (sql: string, args: any[] = []) => ({
-    bind: (...a: any[]) => stmt(sql, a),
-    first: async () => (db.prepare(sql).get(...args) as any) ?? null,
-    all: async () => ({ results: db.prepare(sql).all(...args) as any[] }),
-    run: async () => (db.prepare(sql).run(...args), { meta: {} })
-  });
-  return { prepare: (sql: string) => stmt(sql) } as unknown as D1Database;
-}
-const db = new DatabaseSync(":memory:");
-db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT, emailVerified INTEGER);
-  CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
-  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT);
-  CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, trial_ends_at TEXT);
-  CREATE TABLE revenue_event (user_id TEXT, kind TEXT, amount_usd REAL);
-  CREATE TABLE wallet_ledger (user_id TEXT, kind TEXT, amount_micros INTEGER, ref TEXT, stripe_id TEXT);
-  INSERT INTO company VALUES ('c1', 'u1');`);
-db.prepare(`INSERT INTO "user" VALUES ('u1', ?, 'Fay', 1), ('u2', 'new@acme.example', 'New', 0), ('u3', ?, 'Stan', 1)`).run(FOUNDER, STRANGER);
 // The company owner's account: free, on the trial (the session's
 // paidSubscriber is true then, but it hasn't paid) or paid (a wallet top-up)
 type Plan = "free" | "trial" | "paid";
