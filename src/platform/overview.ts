@@ -73,9 +73,6 @@ export interface OverviewApp {
   home: string;
   /** A live version (else only a preview) */
   live: boolean;
-  /** Its live version only sends every request elsewhere (openpolsia.json
-   *  "redirect", app-config.ts): never an entry of its own on /dashboard */
-  redirect: boolean;
 }
 
 /** An app's preview, for the signed-in people of its company: the worker
@@ -179,21 +176,20 @@ function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCom
         return { name, url: repoPageUrl(c.slug, name, site || brand.siteDomain), app: app || null };
       })
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
-    // "<name>", "<name>?" with only a preview, "<name>!" a redirect (APPS)
+    // "<name>", "<name>?" with only a preview (APPS)
     apps: (c.apps || "")
       .split(" ")
       .filter(Boolean)
       .sort()
       .map((a) => {
-        const mark = a.endsWith("?") || a.endsWith("!") ? a.slice(-1) : "";
-        const name = mark ? a.slice(0, -1) : a;
-        if (mark === "?") return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live: false, redirect: false };
+        const name = a.endsWith("?") ? a.slice(0, -1) : a;
+        if (name !== a) return { name, url: appPreviewPath(c.id, name), home: appPreviewPath(c.id, name), live: false };
         const home = platformAppUrl(name, c.slug, "production", null, brand.appsDomain);
         // Its main address when live, else another live one
         const own = rows
           .filter((d) => d.company_id === c.id && !d.parked && d.app_name === name && d.env !== "preview" && isLive(d))
           .sort((a, b) => Number(!!b.main) - Number(!!a.main) || a.hostname.localeCompare(b.hostname))[0];
-        return { name, url: own ? `https://${own.hostname}` : home, home, live: true, redirect: mark === "!" };
+        return { name, url: own ? `https://${own.hostname}` : home, home, live: true };
       }),
     site: siteOf(c),
     people: peopleOf(c.people)
@@ -204,9 +200,9 @@ function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCom
 function siteOf(c: CompanyRow): OverviewApp | null {
   const live = c.site == null ? 1 : Number(c.site);
   if (live === SITE_NONE) return null;
-  if (live === 0) return { name: "site", url: appPreviewPath(c.id, "site"), home: appPreviewPath(c.id, "site"), live: false, redirect: false };
+  if (live === 0) return { name: "site", url: appPreviewPath(c.id, "site"), home: appPreviewPath(c.id, "site"), live: false };
   const home = `https://${siteHostOf(c.slug, brandOf(c.brand).appsDomain)}`;
-  return { name: "site", url: home, home, live: true, redirect: false };
+  return { name: "site", url: home, home, live: true };
 }
 
 /** The company's repos in one column, space-separated, each "<name>><app>"
@@ -214,10 +210,11 @@ function siteOf(c: CompanyRow): OverviewApp | null {
  *  apps.ts validAppName) */
 const REPOS = `(SELECT group_concat(r.name || '>' || COALESCE(r.app, ''), ' ') FROM company_repo r WHERE r.company_id = c.id) AS repos`;
 
-/** Its apps' names the same way, "?" after one with only a preview, "!"
- *  after a redirect (company_app.live: repo-index.ts); the website's row
- *  on its own (site: NULL not indexed yet, SITE_NONE none deployed) */
-const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' WHEN 2 THEN '!' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id AND a.name <> 'site') AS apps,
+/** Its apps' names the same way, "?" after one with only a preview
+ *  (company_app.live 0: repo-index.ts; a live redirect, 2, is live like
+ *  any other); the website's row on its own (site: NULL not indexed yet,
+ *  SITE_NONE none deployed) */
+const APPS = `(SELECT group_concat(a.name || CASE a.live WHEN 0 THEN '?' ELSE '' END, ' ') FROM company_app a WHERE a.company_id = c.id AND a.name <> 'site') AS apps,
   (SELECT s.live FROM company_app s WHERE s.company_id = c.id AND s.name = 'site') AS site`;
 
 /** The company's people in one column (JSON): its owner and its members */

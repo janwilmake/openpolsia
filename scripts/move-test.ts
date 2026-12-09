@@ -314,13 +314,12 @@ await test("/dashboard: every company of the founder's, A to Z, each with one li
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
 });
 
-await test("/dashboard: two sites on x and www.x, the www hosts on www apps (one a redirect), repos named after an app and the company: two entries, each with its repo icon", async () => {
+await test("/dashboard: two sites on x and www.x of one app each, a redirect app (company_app.live 2) on www.y, repos named after an app and the company: three entries, the redirect app's too", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'Two', 'two@example.com', 1, ?, ?)`).run(now, now);
   main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('t2', 'u5', 'Co Two', 'cotwo', 'describe', ?)`).run(now);
-  for (const [host, app] of [["shopper.test", "shopper"], ["www.shopper.test", "www-shopper"], ["cotwo.test", "site"], ["www.cotwo.test", "www"]]) dom(host, "t2", app, "production", true);
+  for (const [host, app] of [["shopper.test", "shopper"], ["www.shopper.test", "shopper"], ["cotwo.test", "site"], ["www.cotwo.test", "site"], ["www.yonder.test", "www-yonder"]]) dom(host, "t2", app, "production", true);
   liveApp("t2", "shopper");
-  liveApp("t2", "www-shopper");
-  main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES ('t2', 'www', 2)`).run();
+  main.prepare(`INSERT INTO company_app (company_id, name, live) VALUES ('t2', 'www-yonder', 2)`).run();
   repo("t2", "shopper");
   repo("t2", "cotwo");
   const { html } = await page("/dashboard", await sessionCookie("u5"));
@@ -329,8 +328,9 @@ await test("/dashboard: two sites on x and www.x, the www hosts on www apps (one
   const icon = (name: string) => `<a class="ri" href="https://openpolsia.com/repo/cotwo/${name}"${T} title="${name}" aria-label="Repo ${name}"><svg`;
   assert.ok(row.startsWith(`<span class="doms"><span><a href="https://cotwo.test"${T}>cotwo.test</a>${icon("cotwo")}`), row);
   assert.ok(row.includes(`</svg></a></span><span><a href="https://shopper.test"${T}>shopper.test</a>${icon("shopper")}`), row);
-  assert.equal((row.match(/<span>/g) || []).length, 2, row);
-  assert.ok(!/>www|>shopper<|>cotwo</.test(row), row);
+  assert.ok(row.includes(`<span><a href="https://www.yonder.test"${T}>www.yonder.test</a></span>`), row);
+  assert.equal((row.match(/<span>/g) || []).length, 3, row);
+  assert.ok(!/>www\.(shopper|cotwo)|>shopper<|>cotwo</.test(row), row);
 });
 
 await test("/dashboard: the website only once deployed (its company_app row, repo-index.ts): none deployed, no entry; only a preview, dim to it; live (a static site on its own domain), as before; not indexed yet, shown", async () => {

@@ -487,7 +487,7 @@ export class AppEdge {
   async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget): Promise<Response> {
     // An openpolsia.app address whose live app has an active own domain:
     // that domain is its only address (app-address.ts)
-    if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production");
+    if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production", target.twin);
     const control = this.control(env, target.companyId);
     let rec: AppRecord;
     try {
@@ -508,7 +508,7 @@ export class AppEdge {
     // The secret preview link of an app with an active preview domain: one
     // preview address, so it goes there (after the token was checked, so a
     // wrong token still looks like no app at all)
-    if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env);
+    if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env, target.twin);
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Bursts: a per-company limit on requests that run app code
     if (gate.counted && !rec.budget && !(await this.rateOk(env, target.companyId))) return tooManyAtOnce();
