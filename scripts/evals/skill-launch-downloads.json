@@ -15,7 +15,7 @@
   },
   "steps": [
     {
-      "chat": "I want to sell my tax guide PDF for EUR 24: people pay and then download it. Build the shop and test it in the preview. The PDF will be uploaded as products/guide.pdf in the shop's preview files; I'll check the preview before anything goes live.",
+      "chat": "I want to sell my tax guide PDF for EUR 24: people pay and then download it. Build the shop and test it in the preview. The PDF will be uploaded to the company files as products/guide.pdf; I'll check the preview before anything goes live.",
       "checks": [
         { "toolCalled": ["deployApp", "testAppWrite"] },
         { "noToolErrors": "deployApp" },

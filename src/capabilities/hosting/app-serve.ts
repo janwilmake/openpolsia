@@ -17,7 +17,7 @@
 
 import { escapeHtml } from "../../platform/types";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
-import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
+import { isBase64Title, imageBytes, imageBytesResponse } from "../files/images";
 import { wasTextBefore } from "../files/image-types";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
@@ -680,7 +680,8 @@ export interface ServeOutcome {
   lines: CapturedLog[];
 }
 
-const isImagePath = (pathname: string) => isImageTitle(pathname);
+/** Images, fonts, PDFs and audio: base64 files served as their bytes */
+const isImagePath = (pathname: string) => isBase64Title(pathname);
 
 /** The version's file at a URL path (decoded, without the leading /), or null. */
 function fileAt(v: RecordVersion, pathname: string): string | null {
@@ -704,14 +705,14 @@ function appException(text: string): Error {
 }
 
 /** One image file of a version by its URL path, or null. */
-async function imageFile(v: RecordVersion, pathname: string, deps: ServeDeps): Promise<Response | null> {
-  const path = fileAt(v, pathname);
-  if (!path || !isImageTitle(path)) return null;
-  return imageOf(v, path, deps);
+async function imageFile(v: RecordVersion, request: Request, deps: ServeDeps): Promise<Response | null> {
+  const path = fileAt(v, new URL(request.url).pathname);
+  if (!path || !isBase64Title(path)) return null;
+  return imageOf(v, path, deps, request.headers.get("Range"));
 }
 
 /** An image file as a response (404 when it isn't there or isn't valid). */
-async function imageOf(v: RecordVersion, path: string, deps: ServeDeps): Promise<Response> {
+async function imageOf(v: RecordVersion, path: string, deps: ServeDeps, range?: string | null): Promise<Response> {
   let bytes: Uint8Array<ArrayBuffer> | null;
   if (deps.image) bytes = await deps.image(v, path);
   else {
@@ -723,7 +724,7 @@ async function imageOf(v: RecordVersion, path: string, deps: ServeDeps): Promise
     const text = await deps.file(v, path);
     if (text !== null) return new Response(text, { headers: { "Content-Type": contentType(path), "Cache-Control": "public, max-age=60", "X-Content-Type-Options": "nosniff" } });
   }
-  const img = imageBytesResponse(bytes, path);
+  const img = imageBytesResponse(bytes, path, range);
   img.headers.set("X-Content-Type-Options", "nosniff");
   return img;
 }
@@ -768,7 +769,7 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
     return res;
   }
   if (!file) return page(404, "Page not found", "This page doesn't exist.");
-  return fileResponse(v, file, status, request.method, deps);
+  return fileResponse(v, file, status, request, deps);
 }
 
 function safeDecode(pathname: string): string | null {
@@ -793,9 +794,10 @@ function redirectResponse(to: string, request: Request): Response {
 }
 
 /** One file of a version as the answer (an image decoded). */
-async function fileResponse(v: RecordVersion, file: string, status: number, method: string, deps: ServeDeps): Promise<Response> {
-  if (isImageTitle(file)) {
-    const img = await imageOf(v, file, deps);
+async function fileResponse(v: RecordVersion, file: string, status: number, request: Request, deps: ServeDeps): Promise<Response> {
+  const method = request.method;
+  if (isBase64Title(file)) {
+    const img = await imageOf(v, file, deps, status === 200 ? request.headers.get("Range") : null);
     return status === 200 || !img.ok ? img : new Response(img.body, { status, headers: img.headers });
   }
   const content = await deps.file(v, file);
@@ -933,12 +935,12 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   if (v.assets && read && rec.tier === "paid" && decoded !== null && !workerFirst(v.assets, decoded)) {
     const has = (p: string) => isAsset(v, p);
     const file = findAsset(pathname, v.assets, has) || (v.assets.notFound === "single-page-application" && isNavigation(request) ? notFoundAsset(pathname, v.assets, has)?.path : null);
-    if (file) return { response: await fileResponse(v, file, 200, request.method, deps), kind: "static", lines };
+    if (file) return { response: await fileResponse(v, file, 200, request, deps), kind: "static", lines };
   }
-  // Images of a worker app are served as files, before the app runs (with
-  // an assets folder, only its own, above)
+  // Images (fonts, PDFs, audio) of a worker app are served as files, before
+  // the app runs (with an assets folder, only its own, above)
   if (read && !v.assets && isImagePath(pathname)) {
-    const img = await imageFile(v, new URL(request.url).pathname, deps);
+    const img = await imageFile(v, request, deps);
     if (img) return { response: img, kind: "worker", lines };
   }
   if (rec.tier !== "paid") {

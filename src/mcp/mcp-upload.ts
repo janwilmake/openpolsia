@@ -18,7 +18,8 @@
 // archive, a bad path) leaves the link as it was, and one refused after
 // (a daily cap) or that saves nothing gives it back. It is unpacked
 // with the document rules (doc-store.ts): text
-// and image files (image-types.ts) become documents (up to
+// and image files (image-types.ts), and an app folder's fonts, PDFs and
+// audio, become documents (up to
 // MAX_SAVED_DOC_BYTES each, decided by size before anything is decoded; an
 // app folder's limits apply); other binary or larger files become company
 // files at the same path (files.ts: its quota and MAX_FILE_BYTES), or,
@@ -39,7 +40,7 @@
 // lists saved and notSaved ({path, reason}) as justBash
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
-import { IMAGE_EXTS_LABEL } from "../capabilities/files/image-types";
+import { BINARY_EXTS_LABEL, IMAGE_EXTS_LABEL, binaryFitsPath, isBinaryPath } from "../capabilities/files/image-types";
 import { emailOf, recordAudit } from "../platform/audit";
 import { tool } from "ai";
 import { z } from "zod/v4";
@@ -103,7 +104,7 @@ export function uploadLinkTool(ctx: ToolContext) {
       "Your shell sends the bytes, never the tool call. One file: pass path (where it goes in the folder, e.g. \"video.mp4\"); the answer's command sends it (`curl -sS -T video.mp4 '<url>'`, the URL has ?path= in it). " +
       "A folder: no path; send it as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`. A file sent without ?path= that isn't a .tar.gz is refused. " +
       `The URL works for one upload, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files; a refused upload doesn't use it (fix it and send again). ` +
-      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a larger image is refused there, as no page could show it); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
+      `Text and image (${IMAGE_EXTS_LABEL}) files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply; a larger image is refused there, as no page could show it; an app's fonts, PDFs and audio (${BINARY_EXTS_LABEL}) are documents too, served live); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
       "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
@@ -374,11 +375,11 @@ const utf8Size = (s: string) => new TextEncoder().encode(s).byteLength;
 export const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < MB ? `${Math.round(n / 1024)} KB` : `${Math.round((n / MB) * 10) / 10} MB`);
 
 type Planned =
-  | { rel: string; title: string; to: "document"; content: string; kind: "text" | "image"; bytes: number }
+  | { rel: string; title: string; to: "document"; content: string; kind: "text" | "image" | "binary"; bytes: number }
   | { rel: string; title: string; to: "file"; data: Uint8Array; why: string };
 
-/** Where one file of an upload goes: a document (text, or an image as
- *  base64) or a file. Decided by its size first, so a file too large to be
+/** Where one file of an upload goes: a document (text, or an image, or an
+ *  app's font, PDF or audio, as base64) or a file. Decided by its size first, so a file too large to be
  *  a document is never decoded; null: refused (notSaved with `reason`). */
 export function planEntry(rel: string, title: string, bytes: Uint8Array): Planned | { reason: string } {
   const kb = Math.round(MAX_SAVED_DOC_BYTES / 1024);
@@ -396,6 +397,15 @@ export function planEntry(rel: string, title: string, bytes: Uint8Array): Planne
       return { rel, title, to: "file", data: bytes, why: `over the ${kb} KB a document holds (as base64)` };
     }
     return { rel, title, to: "document", content: toBase64(bytes), kind: "image", bytes: bytes.byteLength };
+  }
+  // An app's font, PDF or audio: a base64 document, served live too; a
+  // larger one a preview file, as before
+  if (isBinaryPath(title) && /^apps\/[^/]+\/./.test(title)) {
+    const ext = title.slice(title.lastIndexOf(".") + 1);
+    if (!binaryFitsPath(title, bytes)) return { reason: `not a valid .${ext} file${strictUtf8(bytes.subarray(0, 300)) !== null ? " (it is text, probably an error message from the server)" : ""}` };
+    const max = Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4);
+    if (bytes.byteLength > max) return { rel, title, to: "file", data: bytes, why: `over the ${Math.round(max / 1024)} KB an app serves from its folder` };
+    return { rel, title, to: "document", content: toBase64(bytes), kind: "binary", bytes: bytes.byteLength };
   }
   if (bytes.byteLength > MAX_SAVED_DOC_BYTES) return { rel, title, to: "file", data: bytes, why: `over the ${kb} KB a document holds` };
   const text = strictUtf8(bytes);
@@ -481,6 +491,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
 
   // 2. Where each file goes
   const planned = new Map<string, Planned>();
+  const binaries = new Map<string, Uint8Array>();
   let gitSkipped = false;
   for (const e of entries) {
     const rel = relPath(e.path);
@@ -507,8 +518,17 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     const p = planEntry(rel, title, e.bytes);
     if ("reason" in p) notSaved.push({ path: rel, reason: p.reason });
     else planned.set(title, p);
+    if (!("reason" in p) && p.to === "document" && p.kind === "binary") binaries.set(title, e.bytes);
   }
   if (gitSkipped) notSaved.push({ path: ".git/", reason: "Git metadata isn't uploaded" });
+  // A font, PDF or audio file that is a preview file already (a product
+  // the app sells, say) stays one: as a document it would be public
+  for (const [title, data] of binaries) {
+    const m = d.env?.FILES ? title.match(/^apps\/([^/]+)\/(.+)$/) : null;
+    if (!m || planned.get(title)?.to !== "document") continue;
+    const files = new ScopedFiles({ bucket: d.env!.FILES!, db: d.db, companyId: d.companyId, tier: d.paid ? "paid" : "free", scope: { kind: "app", app: m[1], env: "preview" } });
+    if (await files.head(m[2]).catch(() => null)) planned.set(title, { rel: planned.get(title)!.rel, title, to: "file", data, why: "a preview file already, kept private" });
+  }
   const plan = [...planned.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
   if (!plan.length) return { status: 400, body: { error: "No file in the upload could be saved.", saved: [], notSaved } };
 

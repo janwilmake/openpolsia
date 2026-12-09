@@ -5,7 +5,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE, MEET_DOC_SOURCE } from "../../platform/doc-store";
 import { wrapUntrusted } from "../../platform/cards";
-import { imageSummary, isImageTitle } from "../../capabilities/files/images";
+import { imageBytes, imageSummary, isBase64Title, isImageTitle } from "../../capabilities/files/images";
 import { keepEditVersion } from "../mcp-upload";
 import { newDeleteBudget, trashDocuments, type Trashed } from "../../platform/trash";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
@@ -24,8 +24,9 @@ export function documentTools(ctx: ToolContext) {
         const doc = ([...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] ??
           [...sql.exec("SELECT * FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", id)][0]) as any;
         if (!doc) return { error: `No document with id or path "${oneLine(id, 120)}". listFiles lists them.` };
-        // Images: only where to find them, not the base64 content
-        if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
+        // Images, fonts, PDFs, audio: only where to find them, not the
+        // base64 content (a font saved as text before: its text)
+        if (isImageTitle(doc.title) || (isBase64Title(doc.title) && imageBytes(String(doc.content)))) return imageSummary(doc, ctx.companySlug, own(), sitesDomainOf(ctx));
         // Saved by the company AI's bash from a download, or written by an
         // outside agent (MCP): its text is from outside
         const from = documentSource(sql, doc.id);
@@ -53,8 +54,8 @@ export function documentTools(ctx: ToolContext) {
         content: z.string().describe("Document content")
       }),
       execute: async ({ id, title, content }) => {
-        if (isImageTitle(title)) {
-          return { error: "Images can't be written as text. Upload one with uploadFiles or uploadLink." };
+        if (isBase64Title(title)) {
+          return { error: `${isImageTitle(title) ? "Images" : "Fonts, PDFs and audio"} can't be written as text. Upload one with uploadFiles or uploadLink.` };
         }
         // A title is one line (it is listed in every run's prompt); an
         // outside agent's is also a valid path, as for uploads
@@ -89,8 +90,8 @@ export function documentTools(ctx: ToolContext) {
         if (id) {
           const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
           if (!existing) return { error: "Document not found" };
-          if (isImageTitle(existing.title)) {
-            return { error: "This document is an image. Upload a new one with uploadFiles or uploadLink." };
+          if (isBase64Title(existing.title)) {
+            return { error: "This document is binary (an image, font, PDF or audio). Upload a new one with uploadFiles or uploadLink." };
           }
           // An outside agent (MCP): the earlier version goes to the trash
           // first (restoreFromTrash undoes the edit; see keepEditVersion)

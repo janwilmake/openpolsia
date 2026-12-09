@@ -6,7 +6,7 @@
 // as bytes at /images/<name>.jpg.
 
 import { appAddress, type OwnDomains } from "../hosting/app-address";
-import { IMAGE_EXTS, IMAGE_EXT_RE, imageTypeOf } from "./image-types";
+import { IMAGE_EXTS, IMAGE_EXT_RE, base64TypeOf, isBase64Path } from "./image-types";
 
 /** SQL condition that is true for image documents (same rule as isImageTitle). */
 export const IMAGE_TITLE_SQL = "(" + IMAGE_EXTS.map((e) => `lower(title) LIKE '%.${e}'`).join(" OR ") + ")";
@@ -15,8 +15,12 @@ export function isImageTitle(title: string): boolean {
   return IMAGE_EXT_RE.test(title);
 }
 
+/** A document kept as base64: an image, a font, a PDF or audio (image-types.ts) */
+export const isBase64Title = (title: string) => isBase64Path(title);
+
+/** The content type of a base64 document */
 export function imageContentType(path: string): string {
-  return imageTypeOf(path);
+  return base64TypeOf(path);
 }
 
 /** Size in bytes of the image a base64 string holds. */
@@ -60,13 +64,22 @@ export function imageBytes(content: string): Uint8Array<ArrayBuffer> | null {
 
 /** The response for an image document on the company website, from bytes
  *  decoded before (a copy is sent, so they can be kept and sent again). */
-export function imageBytesResponse(bytes: Uint8Array<ArrayBuffer> | null, path: string): Response {
+export function imageBytesResponse(bytes: Uint8Array<ArrayBuffer> | null, path: string, range?: string | null): Response {
   if (!bytes) return new Response("Image not found", { status: 404 });
-  return new Response(bytes.slice(), {
-    headers: {
-      "Content-Type": imageContentType(path),
-      // Short, so a replaced image (same name) shows up quickly
-      "Cache-Control": "public, max-age=60"
-    }
-  });
+  const headers = {
+    "Content-Type": imageContentType(path),
+    // Short, so a replaced image (same name) shows up quickly
+    "Cache-Control": "public, max-age=60",
+    "Accept-Ranges": "bytes"
+  };
+  // One byte range (Safari plays audio only with them)
+  const m = range?.match(/^bytes=(\d*)-(\d*)$/);
+  if (m && (m[1] || m[2])) {
+    const n = bytes.byteLength;
+    const start = m[1] ? Number(m[1]) : Math.max(0, n - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(Number(m[2]), n - 1) : n - 1;
+    if (start >= n || start > end) return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${n}` } });
+    return new Response(bytes.slice(start, end + 1), { status: 206, headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${n}` } });
+  }
+  return new Response(bytes.slice(), { headers });
 }

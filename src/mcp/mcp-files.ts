@@ -39,7 +39,7 @@ import { fileQuotaBytes, FilesError, ScopedFiles, download, handleFilesApi, pars
 import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../platform/trash";
 import { companyWithRole } from "../platform/members";
 import { markMcpDocuments, newTitleError } from "../platform/doc-store";
-import { base64Bytes, imageContentType, isImageTitle } from "../capabilities/files/images";
+import { base64Bytes, imageContentType, isBase64Title, isImageTitle } from "../capabilities/files/images";
 import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
@@ -114,7 +114,7 @@ export interface FolderDocument {
   path: string;
   id: string;
   /** image: an image kept as a document (payload.media takes it); text: readFile reads it */
-  kind: "image" | "text";
+  kind: "image" | "binary" | "text";
   /** Bytes (an image's decoded size) */
   size: number;
 }
@@ -138,8 +138,8 @@ export function folderDocuments(sql: any, folder: string): { documents: FolderDo
       folders.add(folder + rest.slice(0, rest.indexOf("/") + 1));
       continue;
     }
-    const image = isImageTitle(title);
-    documents.push({ path: title, id: String(r.id), kind: image ? "image" : "text", size: image ? Math.floor((Number(r.n) * 3) / 4) : Number(r.n) });
+    const b64 = isBase64Title(title);
+    documents.push({ path: title, id: String(r.id), kind: isImageTitle(title) ? "image" : b64 ? "binary" : "text", size: b64 ? Math.floor((Number(r.n) * 3) / 4) : Number(r.n) });
   }
   return { documents: documents.slice(0, MAX_LISTED_DOCUMENTS), folders: [...folders], truncated: documents.length > MAX_LISTED_DOCUMENTS || rows.length > 5000 };
 }
@@ -148,12 +148,12 @@ export function folderDocuments(sql: any, folder: string): { documents: FolderDo
 const documentsAt = (sql: any, path: string) =>
   [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? ORDER BY created_at, rowid", path)] as { id: string; title: string; content: string; created_at: string }[];
 
-/** A document's bytes: an image's decoded, a text's UTF-8 */
+/** A document's bytes: an image's (font's, PDF's, audio's) decoded, a text's UTF-8 */
 function documentBytes(d: { title: string; content: string }): Uint8Array<ArrayBuffer> {
-  if (isImageTitle(d.title)) return Uint8Array.from(atob(String(d.content).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  if (isBase64Title(d.title)) return Uint8Array.from(atob(String(d.content).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
   return new TextEncoder().encode(String(d.content));
 }
-const extType = (path: string) => (isImageTitle(path) ? imageContentType(path) : "text");
+const extType = (path: string) => (isBase64Title(path) ? imageContentType(path) : "text");
 
 /** The error of a files API answer that isn't ok. */
 async function apiError(res: Response, fallback: string): Promise<string> {
@@ -334,7 +334,7 @@ export function mcpFileTools(ctx: ToolContext) {
         if (!del.ok) return { error: `${to} is there already and couldn't go to the trash: ${String(o.error || "try again")}` };
         trashed = o.trashed;
       }
-      const type = isImageTitle(doc.title) ? imageContentType(doc.title) : "text/plain; charset=utf-8";
+      const type = isBase64Title(doc.title) ? imageContentType(doc.title) : "text/plain; charset=utf-8";
       const res = await filesApi(ctx, "PUT", apiPath(to), { "content-type": type }, bytes);
       const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };
       if (!res.ok || !out.saved) return { error: String(out.error || "Not copied.") };
@@ -349,7 +349,7 @@ export function mcpFileTools(ctx: ToolContext) {
     const bad = newTitleError(to);
     if (bad || to.endsWith("/")) return { error: `to: ${bad || "give a file name, not a folder"}.` };
     if (extType(from) !== extType(to)) {
-      return { error: isImageTitle(from) ? `to: ${from} is an image (${imageContentType(from)}): keep its kind of extension.` : "to: a text document can't become an image." };
+      return { error: isBase64Title(from) ? `to: ${from} is ${isImageTitle(from) ? "an image" : "binary"} (${imageContentType(from)}): keep its kind of extension.` : "to: a text document can't become an image, font, PDF or audio." };
     }
     const existing = documentsAt(ctx.sql, to);
     const at = existing[existing.length - 1];
@@ -372,7 +372,7 @@ export function mcpFileTools(ctx: ToolContext) {
     if (ctx.mcp) markMcpDocuments(ctx.sql, [id]);
     ctx.onDataChange?.("document");
     return {
-      copied: { from, to, bytes: isImageTitle(to) ? base64Bytes(String(doc.content)) : bytes.byteLength, kind: "document", id },
+      copied: { from, to, bytes: isBase64Title(to) ? base64Bytes(String(doc.content)) : bytes.byteLength, kind: "document", id },
       ...(trashed ? { trashed } : {}),
       note: `A document: ${isImageTitle(to) ? "payload.media takes its path" : "readFile reads it by id"}. ${from} stays (deleteFile removes it).`
     };
