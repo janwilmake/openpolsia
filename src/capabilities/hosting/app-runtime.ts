@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r24";
+export const RUNTIME_VERSION = "r25";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1485,6 +1485,9 @@ function __wrapObject(Base, cls) {
       __ctorBlocks(ctx, self);
       __ws.self = self;
       super(ctx, __envForObject(env));
+      // A class written before \`extends DurableObject\` (constructor(state))
+      // never sets this.ctx, which the wrapper reads on every request
+      if (this.ctx === undefined) this.ctx = ctx;
       self.built = true;
       if (!self.ctorWait) self.ctor = false;
       this.__openpolsia = self;
