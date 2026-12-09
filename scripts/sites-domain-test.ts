@@ -132,6 +132,10 @@ await test("own domains, outbound fetches and the AI's curl: openpolsia.app is O
   assert.match(String((normalizeHostname("acme.openpolsia.app") as any).error), /already runs on openpolsia\.app/);
   assert.match(String((normalizeHostname("www.openpolsia.com") as any).error), /OpenPolsia's own domain/);
   assert.deepEqual(normalizeHostname("www.mybusiness.nl"), { hostname: "www.mybusiness.nl" });
+  // "_": only for routing a visitor's host (edge-forward.ts); never on our own domains, in the TLD or as an IP
+  assert.ok("error" in normalizeHostname("a_b.mybusiness.nl"), "a name a founder registers stays strict");
+  assert.deepEqual(normalizeHostname("A_B.mybusiness.nl", { underscore: true }), { hostname: "a_b.mybusiness.nl" });
+  for (const h of ["a_b.openpolsia.app", "a_b.openpolsia.com", "a.b_c", "bad host.com", "a..b.com", "-x.com", "a_b.com:80", "1.2.3.4"]) assert.ok("error" in normalizeHostname(h, { underscore: true }), h);
 });
 
 await test("openpolsia.app and openpolsia.com can never be a founder's own domain, \"*\" zone or AI-assigned subdomain", async () => {

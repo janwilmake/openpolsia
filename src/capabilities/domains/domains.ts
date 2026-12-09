@@ -152,8 +152,11 @@ export function isPlatformHost(hostname: string, env: Env): boolean {
 
 /** Normalize what a founder typed ("https://www.MyBusiness.com/") into a
  *  hostname and check that it looks like a real domain. Returns the
- *  hostname, or an error message. */
-export function normalizeHostname(input: unknown): { hostname: string } | { error: string } {
+ *  hostname, or an error message.
+ *  underscore: also "_" in a label (never the TLD), for routing a host a
+ *  visitor reached (edge-forward.ts): browsers and Cloudflare serve
+ *  owner_repo.example.com, while a name a founder registers stays strict. */
+export function normalizeHostname(input: unknown, opts: { underscore?: boolean } = {}): { hostname: string } | { error: string } {
   if (typeof input !== "string") return { error: "Enter a domain, for example www.mybusiness.com." };
   let h = input.trim().toLowerCase();
   h = h.replace(/^[a-z][a-z0-9+.-]*:\/\//, ""); // scheme
@@ -166,7 +169,8 @@ export function normalizeHostname(input: unknown): { hostname: string } | { erro
   const labels = h.split(".");
   if (labels.length < 2) return { error: "Enter a full domain, for example www.mybusiness.com." };
   for (const l of labels) {
-    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) {
+    const ok = opts.underscore ? /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/ : /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+    if (!ok.test(l)) {
       return { error: "That doesn't look like a valid domain. Use letters, numbers, dots and hyphens." };
     }
   }
