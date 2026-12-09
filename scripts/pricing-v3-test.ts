@@ -1,11 +1,11 @@
 // Tests for pricing v3 (research/pricing-v3.md; src/platform/pricing.ts and
-// what reads it): the flag (inert unset), the card gate, the shared free
+// what reads it): the billing part's flag (inert unset), the card gate, the shared free
 // allowance, the auto-charge limits (an agent can't raise them; the
 // founder's link or page can), purchase reservations against both limits,
 // a failed recharge's grace and overdraft, the lifecycle's state, the
 // builder share, domain prices at Cloudflare + 10%, the paywall's answer,
-// the handover without slots, and the subscribers' route (dry run, apply,
-// refused without the flag).
+// and the subscribers' route (dry run, apply, refused without the billing
+// part's flag).
 // Stripe and Resend are faked; Node's SQLite stands in for D1 (a batch is
 // one transaction, as on D1).
 // Run: node scripts/check.mjs pricing
@@ -13,9 +13,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { pricingV3BillingOn, pricingV3On, pricingV3Start, autoChargeOf, ownerGate, FREE_ALLOWANCE_USD, LIFECYCLE } from "../src/platform/pricing";
+import { pricingV3BillingOn, pricingV3BillingStart, PRICING_V3_START, autoChargeOf, ownerGate, FREE_ALLOWANCE_USD, LIFECYCLE } from "../src/platform/pricing";
 import { usageMarkupStart } from "../src/platform/usage";
-const DAY_MS = 86_400_000;
 import { CompanyWallet, allowanceOf, companyWalletState, drawAllowance, drawHold, walletNumbers } from "../src/capabilities/payments/wallet";
 import { AGENT_SPEND, reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../src/capabilities/payments/agent-spend";
 import { billingState, billingNotices } from "../src/capabilities/payments/billing-cycle";
@@ -23,12 +22,8 @@ import { creditBuilderShares, shareWindow } from "../src/capabilities/payments/b
 import { TOPUP_KIND, rechargeFailed, rechargeNow, settlePayment } from "../src/capabilities/payments/wallet-stripe";
 import { handleWalletLink, runWalletTool, type WalletCaller } from "../src/capabilities/payments/wallet-tools";
 import { PAYWALL_KEY, expandPaywall, paywall } from "../src/platform/paywall";
-import { transferPlan } from "../src/platform/members";
 import { v3Subscribers, v3SubscribersStripe } from "../src/capabilities/payments/v3-subscribers";
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
-import { createCompanyRecord } from "../src/platform/companies";
-import { companyActiveSql } from "../src/platform/plan";
-import { companyInactive } from "../src/capabilities/hosting/app-seo";
 
 let passed = 0;
 let failed = 0;
@@ -46,7 +41,7 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const ROOT = process.env.OP_ROOT || process.cwd();
 const M = 1_000_000;
 const V3 = "2027-02-01T00:00:00Z";
-const ON = { PRICING_V3_FROM: "2020-01-01T00:00:00Z", PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" };
+const ON = { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" };
 
 function fakeD1(db: DatabaseSync) {
   const exec = (sql: string, args: any[]) => {
@@ -122,19 +117,15 @@ const envOf = (d1: D1Database, extra: Record<string, unknown> = {}) =>
 
 // ---------- The flag ----------
 
-await test("the flag: unset, empty or not a time is off (everything as before); a time is on from then", () => {
-  assert.equal(pricingV3Start({}), Infinity);
-  assert.equal(pricingV3On({ PRICING_V3_FROM: "" }), false);
-  assert.equal(pricingV3On({ PRICING_V3_FROM: "soon" }), false);
-  assert.equal(pricingV3On(undefined), false);
-  assert.equal(pricingV3On({ PRICING_V3_FROM: V3 }, Date.parse(V3) - 1), false);
-  assert.equal(pricingV3On({ PRICING_V3_FROM: V3 }, Date.parse(V3)), true);
-  // The billing part: its own time, never before v3 itself
-  assert.equal(pricingV3BillingOn({ PRICING_V3_FROM: V3 }, Date.parse(V3) + DAY_MS), false, "v3 alone: no billing part");
-  assert.equal(pricingV3BillingOn({ PRICING_V3_BILLING_FROM: V3 }, Date.parse(V3) + DAY_MS), false, "never without v3");
-  assert.equal(pricingV3BillingOn({ PRICING_V3_FROM: V3, PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" }, Date.parse(V3) - 1), false, "never before v3");
-  assert.equal(pricingV3BillingOn({ PRICING_V3_FROM: V3, PRICING_V3_BILLING_FROM: V3 }, Date.parse(V3)), true);
-  assert.equal(usageMarkupStart({ PRICING_V3_FROM: "2020-01-01T00:00:00Z" }), Infinity, "no mark-up from v3 alone");
+await test("the billing part's flag: unset, empty or not a time is off; a time is on from then", () => {
+  assert.equal(pricingV3BillingStart({}), Infinity);
+  assert.equal(pricingV3BillingOn({ PRICING_V3_BILLING_FROM: "" }), false);
+  assert.equal(pricingV3BillingOn({ PRICING_V3_BILLING_FROM: "soon" }), false);
+  assert.equal(pricingV3BillingOn(undefined), false);
+  assert.equal(pricingV3BillingOn({ PRICING_V3_BILLING_FROM: V3 }, Date.parse(V3) - 1), false);
+  assert.equal(pricingV3BillingOn({ PRICING_V3_BILLING_FROM: V3 }, Date.parse(V3)), true);
+  assert.equal(usageMarkupStart({}), Infinity, "no mark-up without the billing part or USAGE_MARKUP_FROM");
+  assert.equal(usageMarkupStart({ PRICING_V3_BILLING_FROM: V3 }), Date.parse(V3), "the billing part starts the mark-up");
   const wrangler = JSON.parse(readFileSync(join(ROOT, "wrangler.json"), "utf8"));
   const prod = wrangler.env?.prod?.vars ?? {};
   assert.equal(prod.PRICING_V3_BILLING_FROM ?? "", "", "the notice's date: Jan sets it");
@@ -234,7 +225,7 @@ await test("limits: defaults $50 a purchase and $100 a month; an agent's call lo
   assert.equal(q(db, "SELECT auto_month_max_cents AS n FROM wallet WHERE user_id = 'u1'")[0].n, 25000);
 });
 
-await test("auto-recharge: an agent's call never raises its monthly maximum through the monthly limit; turning it on under v3 is the founder's click (before v3: at once)", async () => {
+await test("auto-recharge: an agent's call never raises its monthly maximum through the monthly limit; turning it on is the founder's click", async () => {
   const { db, d1 } = freshDb();
   const env = envOf(d1, ON);
   const c = caller(d1);
@@ -248,7 +239,7 @@ await test("auto-recharge: an agent's call never raises its monthly maximum thro
   assert.equal(q(db, "SELECT auto_month_max_cents AS n FROM wallet WHERE user_id = 'u1'")[0].n, 2000);
   await call(env, c, { monthlyLimit: 15 });
   assert.equal(q(db, "SELECT auto_month_max_cents AS n FROM wallet WHERE user_id = 'u1'")[0].n, 1500, "lowered with it");
-  // Turning auto-recharge on: a link under v3
+  // Turning auto-recharge on: a link
   const out = (await runWalletTool(env, c, "autoRecharge", { on: true, amount: 10 })) as any;
   const j = JSON.parse(out.content[0].text);
   assert.ok(!out.isError, out.content[0].text);
@@ -260,11 +251,11 @@ await test("auto-recharge: an agent's call never raises its monthly maximum thro
   const res = await handleWalletLink(new Request(url, { method: "POST", headers: { "x-user": "u1", "content-type": "application/x-www-form-urlencoded" }, body: "decision=confirm" }), env, url, auth);
   assert.equal(res.status, 200);
   assert.equal((await autoChargeOf(d1, "u1")).ready, true, "the founder's click");
-  // Before v3: on at once, as always
+  // Without the billing part too: still a link
   const { db: db2, d1: d1b } = freshDb();
   cardOn(db2, "u1", 0);
   await runWalletTool(envOf(d1b), caller(d1b), "autoRecharge", { on: true });
-  assert.equal((await autoChargeOf(d1b, "u1")).ready, true);
+  assert.equal((await autoChargeOf(d1b, "u1")).ready, false);
 });
 
 await test("the grace keeps apps running: in it, a wallet below zero isn't frozen; after it, it is; a paused account draws no hold", async () => {
@@ -278,7 +269,7 @@ await test("the grace keeps apps running: in it, a wallet below zero isn't froze
   const d = await drawHold(d1, "c1", month, 20 * M, now, true);
   assert.ok(!("error" in d) && d.drew === 20 * M);
   assert.ok((await companyWalletState(d1, "c1", month, { v3: true, now })).available >= 0, "in the grace: not frozen");
-  assert.ok((await companyWalletState(d1, "c1", month)).available < 0, "before v3 the same numbers would freeze");
+  assert.ok((await companyWalletState(d1, "c1", month)).available < 0, "before the billing part the same numbers would freeze");
   assert.ok((await companyWalletState(d1, "c1", month, { v3: true, now: now + 8 * 86400_000 })).available < 0, "after the grace: frozen");
   // A paused account: draw() takes nothing
   const vals = new Map<string, string>();
@@ -359,7 +350,7 @@ await test("a failed recharge under v3: auto-recharge stays on, one email, no re
   s = (await billingState(env, "u1", now + 8 * 86400_000))!;
   assert.equal(s.paused, true, "after the grace");
   assert.match(s.why!, /grace ended/);
-  // Before v3 nothing of it: the same draw finds nothing
+  // Before the billing part nothing of it: the same draw finds nothing
   const { db: db2, d1: d1b } = freshDb();
   db2.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'spend', ?, 's0', ?)`).run(-80 * M, last);
   const before = await drawHold(d1b, "c1", month, 10 * M, now, false);
@@ -371,8 +362,8 @@ await test("a failed recharge under v3: auto-recharge stays on, one email, no re
   s = (await billingState(env, "u1", now + 8 * 86400_000))!;
   assert.equal(s.paused, false);
   assert.equal(s.failedAt, null);
-  assert.equal(await billingState(envOf(d1, {}), "u1", now), null, "before v3: no state at all");
-  // Before v3 a failed recharge turns auto-recharge off, as it always did
+  assert.equal(await billingState(envOf(d1, {}), "u1", now), null, "before the billing part: no state at all");
+  // Before the billing part a failed recharge turns auto-recharge off, as it always did
   const { db: db3, d1: d1c } = freshDb();
   cardOn(db3);
   await rechargeFailed(envOf(d1c), "u1", "rc_9", "card_declined");
@@ -403,12 +394,12 @@ await test("the monthly limit: 80% warns once, at the limit ads stop, at +10% th
   s = (await billingState(env, "u1", now))!;
   assert.equal(s.paused, true, "$111: past +10%");
   assert.match(s.why!, /monthly spending limit/);
-  assert.equal(await billingNotices(envOf(d1, {}), now).then((r) => r.sent), 0, "before v3: nothing");
+  assert.equal(await billingNotices(envOf(d1, {}), now).then((r) => r.sent), 0, "before the billing part: nothing");
 });
 
 // ---------- Builder share ----------
 
-await test("builder share: the first handover records the builder (not an agent trial's claim); 50% of fee + markup + margins for 12 months, from v3 on, credited once, never while the builder owns it again", async () => {
+await test("builder share: the first handover records the builder (not an agent trial's claim); 50% of fee + markup + margins for 12 months, never before v3's start, credited once, never while the builder owns it again", async () => {
   const { db, d1 } = freshDb();
   setRatesForTests?.({ EUR: 1, USD: 1.1 } as any);
   db.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
@@ -419,8 +410,9 @@ await test("builder share: the first handover records the builder (not an agent 
   assert.equal(b.length, 1, "the trial's claim isn't a handover");
   assert.equal(b[0].builder_user_id, "u1", "the first handover only");
   db.prepare(`UPDATE company_builder SET handed_over_at = '2027-01-15T00:00:00.000Z'`).run();
-  const env = { DB: d1, PRICING_V3_FROM: V3 } as any;
-  assert.equal(shareWindow(env, "2027-01-15T00:00:00.000Z")![0], Date.parse(V3), "never before v3");
+  const env = { DB: d1 } as any;
+  assert.equal(shareWindow("2027-01-15T00:00:00.000Z")![0], Date.parse("2027-01-15T00:00:00.000Z"));
+  assert.equal(shareWindow("2026-11-01T00:00:00.000Z")![0], PRICING_V3_START, "a handover before 8 Dec: never before v3");
   // March 2027: a $100 sale with a $10 fee (USD), $4 markup, an ad fee of $6, a domain margin of $2
   db.prepare(`INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, fee, fee_refunded, created_at, updated_at) VALUES ('ch1', 'c1', 'live', 'usd', 10000, 1000, 0, '2027-03-03T00:00:00Z', 'x'), ('ch2', 'c1', 'test', 'usd', 10000, 1000, 0, '2027-03-03T00:00:00Z', 'x')`).run();
   db.prepare(`INSERT INTO stripe_fee_rebate (company_id, mode, month, currency, rebated) VALUES ('c1', 'live', '2027-03', 'usd', 80)`).run();
@@ -440,16 +432,14 @@ await test("builder share: the first handover records the builder (not an agent 
   db.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`).run();
   db.prepare(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c1', '2027-05', '', 'markup_usd', 4)`).run();
   assert.equal((await creditBuilderShares(env, { month: "2027-05", now: Date.parse("2027-06-06T00:00:00Z") })).credited, 0);
-  // Without the flag: nothing at all
-  assert.equal((await creditBuilderShares({ DB: d1 } as any, { month: "2027-03" })).credited, 0);
 });
 
 // ---------- The paywall and the handover ----------
 
-await test("the paywall under v3: the card gate, no trial and no price; before v3 the same answer as ever", async () => {
+await test("the paywall: the card gate, no trial and no price", async () => {
   const out = { error: "x", ...paywall("server_code") };
   const answer = { content: [{ type: "text", text: JSON.stringify(out) }], isError: true } as any;
-  const v3 = await expandPaywall(answer, { db: {} as any, userId: "u1", companyId: "c1", origin: "https://openpolsia.com", v3: true });
+  const v3 = await expandPaywall(answer, { origin: "https://openpolsia.com" });
   const j = JSON.parse(v3.answer.content[0].text);
   assert.equal(v3.feature, "server_code");
   assert.match(j[PAYWALL_KEY].why, /saved card with a monthly top-up or auto-recharge/);
@@ -457,31 +447,9 @@ await test("the paywall under v3: the card gate, no trial and no price; before v
   assert.doesNotMatch(JSON.stringify(j), /trial|Company plan|\$20/);
 });
 
-await test("company.active under v3: a new company of a subscriber with every slot taken is active; an old inactive one counts as active (IndexNow, the crons' SQL); before v3 as ever", async () => {
-  const { db, d1 } = freshDb();
-  // u2: subscribed, its one slot taken
-  db.exec(`ALTER TABLE "company" ADD COLUMN description TEXT; ALTER TABLE "company" ADD COLUMN method TEXT; ALTER TABLE "company" ADD COLUMN source_input TEXT`);
-  db.exec(`UPDATE user_billing SET subscribed_company_count = 1 WHERE user_id = 'u2'`);
-  db.exec(`INSERT INTO "company" (id, user_id, name, slug, active, created_at) VALUES ('s1', 'u2', 'Slot', 'slot', 1, '2026-01-01'), ('s2', 'u2', 'Old', 'old', 0, '2026-01-02')`);
-  const dos = { idFromName: (n: string) => n, get: () => ({ fetch: async () => new Response("{}") }) } as any;
-  const user = { id: "u2", email: "bob@client.example", name: "Bob" };
-  const before = await createCompanyRecord({ DB: d1, COMPANY_DO: dos } as any, user, "idea", "a bakery");
-  assert.equal(before.active, 0, "before v3: no free slot, inactive");
-  const after = await createCompanyRecord({ DB: d1, COMPANY_DO: dos, ...ON } as any, user, "idea", "a bakery");
-  assert.equal(after.active, 1, "v3: active (no slots)");
-  assert.equal(await companyInactive({ DB: d1 }, "s2"), true, "before v3: the old inactive company is inactive (no IndexNow)");
-  assert.equal(await companyInactive({ DB: d1, ...ON }, "s2"), false, "v3: not inactive");
-  const active = (env: any) => q(db, `SELECT id FROM "company" c WHERE user_id = 'u2' AND ${companyActiveSql(env)} ORDER BY id`).map((r) => r.id);
-  assert.ok(!active({}).includes("s2") && active(ON).includes("s2"), "companyActiveSql: s2 only under v3");
-});
-
-await test("the handover under v3: no plan to move, nothing holds it back", async () => {
-  assert.deepEqual(await transferPlan({} as any, "c1", "u2", true), { paidNow: false, slot: true, subscribed: false, free: true });
-});
-
 // ---------- The public pages ----------
 
-await test("pages under v3: every marker and block resolved, no plan, trial or plan price on /pricing; the allowance and + 10% shown; Stripe never asked for the plan's price", async () => {
+await test("pages: every marker and block resolved, no plan, trial or plan price on /pricing; the allowance and + 10% shown; Stripe never asked for the plan's price", async () => {
   const { renderPricePage } = await import("../src/platform/pages/price-pages");
   let asked = 0;
   const env = { ...ON, STRIPE_SECRET_KEY: "", STRIPE_PRICE_COMPANY: "", FEE_FLAT_FROM: "2020-01-01T00:00:00Z" } as any;
@@ -524,10 +492,8 @@ await test("subscribers: refused without the flag; a dry run changes nothing; ap
   v3SubscribersStripe.lastPaidCents = async (_e, s) => (s === "sub_a" ? 10000 : 0);
   const base = { DB: d1, STRIPE_SECRET_KEY: "sk", STRIPE_PRICE_COMPANY: "price_50" } as any;
   const off = await v3Subscribers(base, { apply: true });
-  assert.ok(off.error && cancelled.length === 0, "refused without PRICING_V3_FROM");
-  const early = await v3Subscribers({ ...base, PRICING_V3_FROM: V3 }, { apply: true });
-  assert.ok(early.error && cancelled.length === 0, "refused before the notice's date (PRICING_V3_BILLING_FROM)");
-  const env = { ...base, PRICING_V3_FROM: V3, PRICING_V3_BILLING_FROM: V3 };
+  assert.ok(off.error && cancelled.length === 0, "refused without the notice's date (PRICING_V3_BILLING_FROM)");
+  const env = { ...base, PRICING_V3_BILLING_FROM: V3 };
   const dry = await v3Subscribers(env);
   assert.equal(dry.apply, false);
   assert.equal(cancelled.length, 0);

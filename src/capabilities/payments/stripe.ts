@@ -1,14 +1,13 @@
 import Stripe from "stripe";
-import { autoChargeOf, pricingV3On } from "../../platform/pricing";
+import { autoChargeOf } from "../../platform/pricing";
 import type { Env } from "../../platform/types";
 import { recordRevenue } from "../../platform/metrics";
-import { releaseUserDomains } from "../domains/domains";
 import { releaseUserMailDomains } from "../email/mail-domain";
-import { planActive, wakeCompany } from "../../platform/plan";
+import { planActive } from "../../platform/plan";
 import { LEGACY_PLAN_CENTS } from "../../platform/usage";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
 import { handleDomainSaleEvent } from "../domains/domain-sales";
-import { PLAN_PRICE, recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
+import { PLAN_PRICE, recordFunnel } from "../../platform/paywall";
 import { alertOwner } from "../../platform/owner-alert";
 import type { StripeSubscriptionLite } from "../../platform/trial-funnel";
 
@@ -178,50 +177,8 @@ export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
   };
 }
 
-/** The Company plan's Checkout Session (without the customer's URLs). */
-export function planCheckoutParams(env: Pick<Env, "STRIPE_PRICE_COMPANY" | "STRIPE_TAX">, customerId: string, quantity: number, returnUrl: string, opts: { trial?: boolean; priceTaxExclusive?: boolean } = {}) {
-  return {
-    customer: customerId,
-    mode: "subscription" as const,
-    line_items: [{ price: env.STRIPE_PRICE_COMPANY, quantity }],
-    ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
-    // VAT only on a price that says it is exclusive of tax (Checkout refuses automatic tax otherwise)
-    ...(opts.priceTaxExclusive === false ? {} : checkoutTaxParams(env)),
-    success_url: `${returnUrl}?billing=success`,
-    cancel_url: `${returnUrl}?billing=cancelled`
-  };
-}
-
-/** Checkout for the Company plan. trial: the 3-day trial (TRIAL_DAYS),
- *  only for a founder who never had a subscription or a trial
- *  (mcp-account.ts checkoutFor decides). With STRIPE_TAX on, VAT is added
- *  (checkoutTaxParams) and the subscription keeps automatic tax on its
- *  invoices. */
-export async function createCheckoutSession(
-  env: Env,
-  customerId: string,
-  quantity: number,
-  returnUrl: string,
-  opts: { trial?: boolean } = {}
-): Promise<string> {
-  const stripe = getStripe(env);
-  const check = stripeTaxOn(env) ? await planPriceCheck(env) : null;
-  const session = await stripe.checkout.sessions.create(planCheckoutParams(env, customerId, quantity, returnUrl, { ...opts, priceTaxExclusive: !stripeTaxOn(env) || check?.taxBehavior === "exclusive" }));
-  return session.url!;
-}
-
-/** Subscription states that still hold the founder's plan (or will):
- *  a new Checkout next to one of these would make a second subscription. */
+/** Subscription states that still hold the founder's plan (or will). */
 export const LIVE_SUBSCRIPTION_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
-
-/** A Stripe customer's subscriptions, ended ones included: did they ever
- *  have one (no second trial), and is one still live (no second checkout:
- *  the billing portal instead)? */
-export async function customerSubscriptions(env: Env, customerId: string): Promise<{ any: boolean; live: boolean }> {
-  const stripe = getStripe(env);
-  const subs = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 }).autoPagingToArray({ limit: 1000 });
-  return { any: subs.length > 0, live: subs.some((s) => LIVE_SUBSCRIPTION_STATES.includes(s.status)) };
-}
 
 export async function createPortalSession(
   env: Env,
@@ -232,24 +189,6 @@ export async function createPortalSession(
   const session = await stripe.billingPortal.sessions.create({
     customer: customerId,
     return_url: returnUrl,
-  });
-  return session.url;
-}
-
-/** The billing portal straight at changing the subscription (the number of
- *  companies): the founder picks it and confirms on Stripe's page, and the
- *  webhook (customer.subscription.updated) syncs the plan. */
-export async function createSubscriptionUpdateSession(
-  env: Env,
-  customerId: string,
-  subscriptionId: string,
-  returnUrl: string
-): Promise<string> {
-  const stripe = getStripe(env);
-  const session = await stripe.billingPortal.sessions.create({
-    customer: customerId,
-    return_url: returnUrl,
-    flow_data: { type: "subscription_update", subscription_update: { subscription: subscriptionId } },
   });
   return session.url;
 }
@@ -379,10 +318,9 @@ export async function handleWebhook(
             )
               .bind(subId, quantity, billing.user_id)
               .run();
-            // The plan's companies become active (oldest first), and every
-            // active company hears that the plan is on (paused app crons)
+            // Every company of the owner hears that the plan is on (paused app crons)
             await setPlanPrice(env, { userId: billing.user_id }, subscription);
-            await planActive(env, billing.user_id, quantity);
+            await planActive(env, billing.user_id);
             // The funnel (paywall.ts): a trial started (or, without a
             // trial, a subscription that pays from the start)
             await setTrialEnd(env, { userId: billing.user_id }, subscription as any);
@@ -450,22 +388,21 @@ export async function handleWebhook(
         .run();
       await setTrialEnd(env, { subscriptionId: sub.id }, sub as any);
       await setPlanPrice(env, { subscriptionId: sub.id }, sub);
-      // Fewer companies on the plan: the newest active ones become inactive.
-      // More: inactive ones fill the new slots (oldest first). Every active
-      // company is woken (e.g. back from past_due: paused app crons resume)
+      // Every company is woken (e.g. back from past_due: paused app crons resume)
       if (status === "active") {
         const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
           .bind(sub.id)
           .first<{ user_id: string }>();
-        if (owner?.user_id) await planActive(env, owner.user_id, quantity);
+        if (owner?.user_id) await planActive(env, owner.user_id);
       }
       break;
     }
 
     case "customer.subscription.deleted": {
       const sub = event.data.object as Stripe.Subscription;
-      // Custom domains and email on own domains are Company plan features:
-      // release them (the AI goes back to <slug>@openpolsia.app)
+      // Email on an own domain stays only while the owner's card gate holds
+      // (pricing.ts; else the AI goes back to <slug>@openpolsia.app); an own
+      // domain needs no plan
       const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(sub.id)
         .first<{ user_id: string }>();
@@ -473,15 +410,7 @@ export async function handleWebhook(
         // The funnel: the subscription ended (before a paid invoice: a cancelled trial)
         await recordFunnel(env.DB, owner.user_id, "cancelled", { at: new Date(event.created * 1000).toISOString() });
         await setTrialEnd(env, { userId: owner.user_id }, {});
-        // Pricing v3 (pricing.ts): an own domain needs no plan, and email on
-        // it stays while the owner's card gate holds
-        const v3 = pricingV3On(env);
-        if (!v3) {
-          await releaseUserDomains(env, owner.user_id).catch((e) =>
-            console.log("custom domain release on cancel failed", String(e).slice(0, 120))
-          );
-        }
-        if (!v3 || !(await autoChargeOf(env.DB, owner.user_id)).ready) {
+        if (!(await autoChargeOf(env.DB, owner.user_id)).ready) {
           await releaseUserMailDomains(env, owner.user_id).catch((e) =>
             console.log("mail domain release on cancel failed", String(e).slice(0, 120))
           );
@@ -492,15 +421,6 @@ export async function handleWebhook(
       )
         .bind(sub.id)
         .run();
-      // Back on the free plan, every company can use its credits again
-      // (the active flags stay, ignored without a subscription): start
-      // what waited in the inactive ones
-      if (owner?.user_id) {
-        const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND (active IS NULL OR active != 1)`)
-          .bind(owner.user_id)
-          .all<{ id: string }>();
-        for (const c of results) await wakeCompany(env, c.id);
-      }
       break;
     }
   }

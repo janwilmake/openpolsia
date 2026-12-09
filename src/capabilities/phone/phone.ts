@@ -3,7 +3,7 @@
 // company); everything bills to our main account, and we charge the
 // company's usage wallet (wallet.ts chargeWallet).
 //
-// - Turning phone on (paid companies, PHONE flag, enough in the wallet):
+// - Turning phone on (the owner passes the gate, enough in the wallet):
 //   the subaccount (our Main API key), then with the subaccount's own
 //   credentials: voice dialing permissions (inheritance off; our low-risk
 //   countries on, everything else and every high-risk range off), the
@@ -29,8 +29,8 @@
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
 import type { Env } from "../../platform/types";
-import { getPlan, isInactive, passesGate } from "../../platform/plan";
-import { CARD_GATE, pricingV3On } from "../../platform/pricing";
+import { getPlan, passesGate } from "../../platform/plan";
+import { CARD_GATE } from "../../platform/pricing";
 import { seal, open } from "../../platform/secrets";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
 import { companyBrand, brandOf, ALL_BRANDS } from "../../platform/brand";
@@ -147,7 +147,7 @@ export const withMarkup = (usd: number): number => (usd * (10_000 + PHONE_MARKUP
 
 export type PhoneEnv = Pick<
   Env,
-  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "TWILIO_AUTH_TOKEN" | "PHONE" | "TWILIO_PRIMARY_PROFILE_SID"
+  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "TWILIO_AUTH_TOKEN" | "TWILIO_PRIMARY_PROFILE_SID"
 > &
   Partial<Env>;
 
@@ -192,16 +192,6 @@ export function phoneConfigured(env: PhoneEnv): boolean {
   return !!mainCreds(env);
 }
 
-/** May this company turn phone on (the PHONE flag: "1", or a list of ids or slugs)? */
-export function phoneOnFor(env: PhoneEnv, company: { id: string; slug?: string | null }): boolean {
-  if (!phoneConfigured(env)) return false;
-  const v = String(env.PHONE || "").trim();
-  if (v === "1" || v === "true") return true;
-  if (!v) return false;
-  const list = new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
-  return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
-}
-
 /** phone_account's columns, with user_id the company's owner now: after an
  *  ownership transfer (members.ts) the new owner's wallet pays, never the
  *  one who turned phone on. */
@@ -230,16 +220,13 @@ export async function subAuthToken(env: PhoneEnv, row: PhoneAccountRow): Promise
 
 const acct = (sid: string) => `${TWILIO_HOSTS.api}/Accounts/${sid}`;
 
-/** The company on the Company plan and covered by it. */
-async function eligible(env: PhoneEnv, companyId: string): Promise<{ ok: true; company: { id: string; slug: string; user_id: string; name: string; active: number | null } } | { ok: false; error: string }> {
-  const company = await env.DB.prepare(`SELECT id, slug, user_id, name, active FROM "company" WHERE id = ?`)
+/** The company's owner passes the gate (pricing.ts). */
+async function eligible(env: PhoneEnv, companyId: string): Promise<{ ok: true; company: { id: string; user_id: string; name: string } } | { ok: false; error: string }> {
+  const company = await env.DB.prepare(`SELECT id, user_id, name FROM "company" WHERE id = ?`)
     .bind(companyId)
-    .first<{ id: string; slug: string; user_id: string; name: string; active: number | null }>();
+    .first<{ id: string; user_id: string; name: string }>();
   if (!company) return { ok: false, error: "No such company." };
-  const plan = await getPlan(env as Env, company.user_id);
-  if (plan.free && !passesGate(plan, company)) return { ok: false, error: `Phone needs ${CARD_GATE}.` };
-  if (!plan.subscribed && !plan.free) return { ok: false, error: "Phone comes with the Company plan (billing gives the founder the link)." };
-  if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)." };
+  if (!passesGate(await getPlan(env as Env, company.user_id))) return { ok: false, error: `Phone needs ${CARD_GATE}.` };
   return { ok: true, company };
 }
 
@@ -281,7 +268,6 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
-  if ((!row || row.status === "closed") && !phoneOnFor(env, el.company)) return { ok: false, error: "Phone isn't open for this company yet." };
   if (!row || row.status === "setup" || row.status === "closed") {
     const have = await availableUsd(env.DB, el.company.user_id);
     if (have < PHONE.minWalletUsd) return { ok: false, error: walletShort(have, PHONE.minWalletUsd) };
@@ -592,8 +578,8 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
           ]
         : reason === "plan"
           ? [
-              "Calls and texts of your company's phone stopped: the company isn't covered by the Company plan anymore.",
-              `Make it active again and they start again within 15 minutes. Otherwise the company's phone numbers are released on ${releaseDay}.`
+              "Calls and texts of your company's phone stopped: there is no saved card with a monthly top-up or auto-recharge anymore.",
+              `Add one on the billing page and they start again within 15 minutes. Otherwise the company's phone numbers are released on ${releaseDay}.`
             ]
           : ["Calls and texts of your company's phone were stopped by OpenPolsia support. Reply to this email to ask why."];
   await emailOwner(env, row, "Your company's phone is paused", lines, `phone-stop-${companyId}-${reason}-${dayOf(now)}`);
@@ -840,19 +826,16 @@ export async function buyNumber(
   const buyId = crypto.randomUUID();
   // Pricing v3 (agent-spend.ts): the founder's limits for what their AI
   // buys, and the wallet recharged from the saved card when it is short
-  const v3 = pricingV3On(env);
   const cents = Math.ceil(price / 10_000);
   let spend: string | null = null;
-  if (v3) {
-    const r = await reservePurchase(env.DB, { userId: a.row.user_id, companyId, kind: "phone_number", ref: `phone:buy:${buyId}`, what: `phone number ${number}, first month`, cents, now });
-    // Not auto-charge ready (a subscriber still running, a card in its
-    // grace): the wallet pays as before, without a recharge
-    if (!r.ok && r.reason !== "not_ready") {
-      const raise = r.reason === "purchase_limit" ? " To buy it, the founder raises purchaseLimit (setWalletCap gives a confirm link they click)." : r.reason === "month_limit" ? " To buy it, the founder raises monthlyLimit (setWalletCap gives a confirm link they click)." : "";
-      return { ok: false, error: r.text.replace(/: the founder confirms it on the page instead\.$/, ".") + raise };
-    }
-    if (r.ok) spend = r.id;
+  const r = await reservePurchase(env.DB, { userId: a.row.user_id, companyId, kind: "phone_number", ref: `phone:buy:${buyId}`, what: `phone number ${number}, first month`, cents, now });
+  // Not auto-charge ready (a subscriber still running, a card in its
+  // grace): the wallet pays as before, without a recharge
+  if (!r.ok && r.reason !== "not_ready") {
+    const raise = r.reason === "purchase_limit" ? " To buy it, the founder raises purchaseLimit (setWalletCap gives a confirm link they click)." : r.reason === "month_limit" ? " To buy it, the founder raises monthlyLimit (setWalletCap gives a confirm link they click)." : "";
+    return { ok: false, error: r.text.replace(/: the founder confirms it on the page instead\.$/, ".") + raise };
   }
+  if (r.ok) spend = r.id;
   const charge = () =>
     chargeWallet(env.DB, {
       userId: a.row.user_id,
@@ -1229,11 +1212,10 @@ export async function capReached(env: PhoneEnv, companyId: string, now = Date.no
 
 export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now()) {
   const row = await phoneAccount(env.DB, companyId);
-  const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ id: string; slug: string; user_id: string }>();
   if (!row) {
     return {
       on: false,
-      available: !!company && phoneOnFor(env, company),
+      available: phoneConfigured(env),
       how: `action "on" turns phone on: a phone account for the company, billed to the usage wallet (Twilio's price + ${PHONE_MARKUP_BPS / 100}%). Then search and buy a number, and an app with "phone": true in openpolsia.json takes its calls and texts (skill add-phone).`
     };
   }

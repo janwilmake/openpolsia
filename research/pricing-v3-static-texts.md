@@ -1,6 +1,6 @@
 # Pricing v3: static texts for the switch day
 
-The texts the flag can't switch ([pricing-v3.md](pricing-v3.md), "Texts"). Change them in one PR, merged with the deploy that sets `PRICING_V3_FROM`; not before. Per file: the sentence now, and the new one. Only the quoted part changes; the rest of the line stays.
+The texts the flag can't switch ([pricing-v3.md](pricing-v3.md), "Texts"). Changed with the 8 Dec switch (the `PRICING_V3_FROM` flag itself was removed on 9 Dec). Per file: the sentence now, and the new one. Only the quoted part changes; the rest of the line stays.
 
 The general rule for skills: "the trial or the Company plan" becomes "a saved card with auto-recharge (whoami autoCharge; the tool's paywall answer says how)". Domains bought here: Cloudflare's price + 10%.
 

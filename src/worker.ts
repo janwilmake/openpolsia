@@ -220,7 +220,7 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   if (label && label !== "www") {
     const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
       .bind(label)
-      .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
+      .first<{ id: string; slug: string; brand?: string | null }>();
     if (!company) return new Response("Company not found", { status: 404 });
     // An agent trial nobody claimed has no live website (mcp-trial.ts)
     if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Company not found", { status: 404 });
@@ -255,7 +255,7 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       if (c) {
         const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
           .bind(c.companyId)
-          .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
+          .first<{ id: string; slug: string; brand?: string | null }>();
         if (!company || (await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
         return { companyId: company.id, slug: company.slug, app: c.app, env: c.env, via: "custom-domain", ...seoTarget(company, hostname, "", c.env, hostname) };
       }
@@ -263,13 +263,13 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
     const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
       .bind(domain.company_id)
-      .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
+      .first<{ id: string; slug: string; brand?: string | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
     // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
     if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
     // The own domain is the app's canonical address itself; a preview
-    // domain or an inactive company's: noindex
+    // domain: noindex
     return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
   }
   return null;
@@ -380,7 +380,7 @@ const worker = {
       ctx.waitUntil(reportMonth(env as any).then((n) => n && console.log("ads reports", n)).catch((e) => console.log("ads reports failed", String(e).slice(0, 120))));
       // Phone (phone.ts): the last days' calls and texts charged to the wallets
       if (phoneConfigured(env)) ctx.waitUntil(meterPhoneUsage(env).then((r) => { if (r.micros) console.log("phone usage charged", r.companies, r.micros); }).catch((e) => console.log("phone metering failed", String(e).slice(0, 120))));
-      // Pricing v3 (inert without PRICING_V3_FROM): builder shares credited from the 5th, then the billing notices (billing-cycle.ts)
+      // Pricing v3: builder shares credited from the 5th, then the billing notices (billing-cycle.ts; inert without PRICING_V3_BILLING_FROM)
       ctx.waitUntil(
         creditBuilderShares(env)
           .then((r) => r.credited && console.log("builder shares credited", r.credited, r.micros))
@@ -553,8 +553,8 @@ const worker = {
     // browser (mcpPageWanted) signed in gets its connected agents, signed
     // out the landing page (a first visit: signup-source.ts) ---
     if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await mcpBrowserPage(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
-    // ... an agent's trial without a sign-in (AGENT_TRIAL; JSON POSTs only,
-    // no cookies: mcp-trial.ts)
+    // ... an agent's trial without a sign-in (JSON POSTs only, no cookies:
+    // mcp-trial.ts)
     if (url.pathname === TRIAL_PATH) return handleTrialStart(request, env, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
@@ -598,7 +598,7 @@ const worker = {
     if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
     if (url.pathname.startsWith(TOKEN_LINK_PATH)) return handleTokenLink(request, env, url, auth);
     // ... and an agent trial's claim link (the signed-in founder keeps the
-    // company; works while the switch is off too: mcp-trial.ts)
+    // company: mcp-trial.ts)
     if (url.pathname.startsWith(CLAIM_PATH)) return handleClaim(request, env, url, auth);
     // ... and the team's links: an invite (the invited person joins,
     // signed in) and an ownership transfer (the new owner accepts;

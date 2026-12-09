@@ -30,8 +30,8 @@ Jan, 8 Dec: what only gives more is live for everyone at once; what charges exis
 
 | Var | What it starts |
 |---|---|
-| `PRICING_V3_FROM` | Live since 8 Dec. No plan slots, no trial or subscribe offers, own domain and mail domain without a plan, the card gate instead of the subscription for worker apps and crons (every company whose owner's subscription or trial ran at go-live is grandfathered: `v3_grandfather`, migration 0094), up to 500 apps a company (`MAX_APPS_V3`, as Cloudflare's Workers per account, an abuse cap; was 10 on the plan), the shared allowance for accounts with a card and auto-recharge (and grandfathered companies after their subscription ends), auto-charge purchases within the limits, the builder share, renewals from the wallet for domains without a usable card of the owner's, the v3 texts (/pricing, MCP). |
-| `PRICING_V3_BILLING_FROM` | The notice's date (never before `PRICING_V3_FROM`). Usage at cost + 10% (from its first full month), the shared allowance for every account without a subscription (instead of the free plan's included amount per company), the lifecycle (grace with overdraft, pauses at the monthly limit + 10%, notices and statements), renewals from the wallet for every domain (a card per domain until then), the subscribers' route (refused before it), the new /terms. |
+| (v3 itself) | Live since 8 Dec, always on (the `PRICING_V3_FROM` flag was removed on 9 Dec). No plan slots, no trial or subscribe offers, own domain and mail domain without a plan, the card gate instead of the subscription for worker apps and crons (every company whose owner's subscription or trial ran at go-live is grandfathered: `v3_grandfather`, migration 0094), up to 500 apps a company (`MAX_APPS_PAID`, as Cloudflare's Workers per account, an abuse cap; was 10 on the plan), the shared allowance for accounts with a card and auto-recharge (and grandfathered companies after their subscription ends), auto-charge purchases within the limits, the builder share, renewals from the wallet for domains without a usable card of the owner's, the v3 texts (/pricing, MCP). |
+| `PRICING_V3_BILLING_FROM` | The notice's date (never before 8 Dec). Usage at cost + 10% (from its first full month), the shared allowance for every account without a subscription (instead of the free plan's included amount per company), the lifecycle (grace with overdraft, pauses at the monthly limit + 10%, notices and statements), renewals from the wallet for every domain (a card per domain until then), the subscribers' route (refused before it), the new /terms. |
 | `USAGE_MARKUP_FROM` | (#221) cost + 10% above the included amount. Starts with the earlier of it and `PRICING_V3_BILLING_FROM`'s first full month. |
 | `FEE_FLAT_FROM` | (#221) the flat 10% fee. Unchanged; set it on the notice's date. |
 
@@ -39,7 +39,7 @@ Existing subscribers keep everything they pay for until their subscription ends:
 
 ## Every code path, and what it becomes (v3 on)
 
-Central helpers in `src/platform/pricing.ts`: `pricingV3On(env)`, `autoChargeReady(db, userId)`, `ownerGate(env, ownerId)` (subscribed or ready), `FREE_ALLOWANCE_USD`, `BUILDER_SHARE_BPS`, `BUILDER_SHARE_MONTHS`.
+Central helpers in `src/platform/pricing.ts`: `autoChargeReady(db, userId)`, `ownerGate(env, ownerId)` (subscribed or ready), `FREE_ALLOWANCE_USD`, `BUILDER_SHARE_BPS`, `BUILDER_SHARE_MONTHS`.
 
 | Path | Today | v3 |
 |---|---|---|
@@ -62,7 +62,7 @@ Central helpers in `src/platform/pricing.ts`: `pricingV3On(env)`, `autoChargeRea
 | `wallet.ts` `walletView` | included per paid company | the allowance, used and left. |
 | `wallet-tools.ts` `setWalletCap` | a company's monthly wallet cap | also `purchaseLimit` and `monthlyLimit` (agent purchases): lower at once, raise by confirm link. |
 | Builder share | – | trigger on `company.user_id` change stores the builder (`company_builder`); a monthly cron credits 50% of our revenue from the company in the window. |
-| `/admin/api/billing/v3-subscribers` | – | dry run lists each subscription, its period end and the credit; `apply` cancels at period end and credits (refused while `PRICING_V3_FROM` is unset). Not run. |
+| `/admin/api/billing/v3-subscribers` | – | dry run lists each subscription, its period end and the credit; `apply` cancels at period end and credits (refused while `PRICING_V3_BILLING_FROM` is unset). Not run. |
 | `plan-move.ts` (#221 move to $20) | – | not needed any more; left in place, never run. |
 | `domain-sales.ts` `runDomainRenewals`, `startRenewal`, `regView`, `domain-manage.ts` auto-renew on, the handover email | the domain's own saved card, "Add a card for renewals" | the owner's wallet (`walletRenewal`), no card prompt; auto-renew on needs no card. |
 | `checkDomain` with `buy: true` (v3 only in the schema) | – | `agentBuyDomain`: the owner's saved card off-session within the limits; above them or refused: Stripe's page with the reason. Receipt on charge (also when Stripe confirms later). |
@@ -87,7 +87,7 @@ Changed in the switch's deploy commit (static files the flag can't switch; a sta
 ## Builder share in detail
 
 - Who: the owner before the first change of `company.user_id` (a D1 trigger, so every handover path counts, the transfer link and the one-step owner invite alike). Not an agent-trial claim (placeholder users on `trial.invalid`). Only when the builder isn't the owner now.
-- Window: `[handover, handover + 12 months)`, and never before `PRICING_V3_FROM`.
+- Window: `[handover, handover + 12 months)`, and never before 8 Dec 2026, 11:00 UTC (`PRICING_V3_START`).
 - Our revenue from the company in the window: application fees on its live charges less fee refunds, less Stripe's processing fee we pay out of them (not stored per payment: estimated at Stripe's standard card price, 2.9% + 30, `STRIPE_COST`, an upper bound for most cards) and less the month's bracket refunds (converted to USD at the ECB rate of the day of crediting, `ads-fx.ts`); the usage markup (cost + 10% part, per month, pro rata for a month only partly in the window); the phone markup (10/110 of phone charges); ad fees (`ad_invoice.fee_micros`); domain margin (price − Cloudflare's cost) of registrations paid in the window and not refunded. Never pass-through cost.
 - 50% (`BUILDER_SHARE_BPS`) credited to the builder's wallet on the 5th of each month for the month before (after the monthly fee check), ledger kind `builder_share`, ref `builder:<company>:<month>`: once per company and month.
 

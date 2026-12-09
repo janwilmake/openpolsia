@@ -126,7 +126,7 @@ for (const [id, email, name] of USERS) main.prepare(`INSERT INTO "user" (id, nam
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Acme', 'acme', 'describe', ?, 1)`).run(nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c2', 'u1', 'Beta', 'beta', 'describe', ?)`).run(nowIso);
 main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c3', 'u4', 'Dave Co', 'dave-co', 'describe', ?)`).run(nowIso);
-// The owner's Company plan: two companies, Acme active
+// The owner's old Company plan subscription: two companies
 main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u1', 'active', 2)`).run();
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
@@ -170,7 +170,7 @@ const COMPANY_DO = {
     mcpCall: async (caller: any, name: string, args: any) => {
       if (!(await mcpToolListWithoutCompany()).some((t) => t.name === name)) return { unknownTool: true };
       doCalls.push({ company: id, name, args, caller });
-      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need the Company plan.", paywall: "server_code" }, null, 1) }], isError: true };
+      if (name === "deployApp" && args?.name === "worker") return { content: [{ type: "text", text: JSON.stringify({ error: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.", paywall: "server_code" }, null, 1) }], isError: true };
       return { content: [{ type: "text", text: JSON.stringify({ ok: true, tool: name }) }], isError: false };
     },
     mcpAccountNote: async (what: string, actor?: string) => void notes.push({ company: id, text: `MCP${actor ? ` of ${actor}` : ""} ${what}` }),
@@ -288,7 +288,7 @@ await test("every tool has a role; an unknown one needs the owner; live money ne
 
 await test("before migration 0072: the owner works as before; members says teams aren't on; nobody else gets in", async () => {
   const list = await tool(owner.token, "listCompanies");
-  assert.deepEqual(list.data.companies.map((c: any) => [c.slug, c.active, c.paid, c.role]).sort(), [["acme", true, true, undefined], ["beta", false, false, undefined]]);
+  assert.deepEqual(list.data.companies.map((c: any) => [c.slug, c.active, c.role]).sort(), [["acme", true, undefined], ["beta", true, undefined]]);
   const w = await tool(owner.token, "whoami", { company: "acme" });
   assert.equal(w.isError, false);
   assert.equal(doCalls.at(-1)!.caller.role, "owner");
@@ -465,9 +465,9 @@ await test("invite page: an account whose email Google didn't verify can't join"
 
 // ---------- A member's own connection ----------
 
-await test("a member's agent: Acme in listCompanies (with the role, on the owner's plan) and switchCompany; their own default stays theirs", async () => {
+await test("a member's agent: Acme in listCompanies (with the role) and switchCompany; their own default stays theirs", async () => {
   const list = await tool(bob.token, "listCompanies");
-  assert.deepEqual(list.data.companies.map((c: any) => [c.slug, c.role, c.paid, c.active]), [["acme", "member", true, true]]);
+  assert.deepEqual(list.data.companies.map((c: any) => [c.slug, c.role, c.active]), [["acme", "member", true]]);
   const sw = await tool(bob.token, "switchCompany", { company: "acme" });
   assert.equal(sw.data.role, "member");
   assert.match(sw.data.roleNote, /^A member: the work/);
@@ -519,12 +519,11 @@ await test("a member: the owner's account tools refuse Acme (plan, deleting, wal
   assert.equal(list.data.seats.price, "free");
 });
 
-await test("a member hitting the plan's paywall is told to ask the owner, with no trial or checkout for themselves", async () => {
+await test("a member hitting the card gate is told to ask the owner, with no card steps for themselves", async () => {
   const r = await tool(bob.token, "deployApp", { name: "worker", company: "acme" });
   assert.equal(r.isError, true);
-  assert.match(r.data.paywall.askOwner, /the company's owner holds/);
-  assert.equal(r.data.paywall.trial, undefined);
-  assert.equal(r.data.paywall.subscribe, undefined);
+  assert.match(r.data.paywall.askOwner, /The company's owner pays for it: tell the founder to ask the owner/);
+  assert.equal(r.data.paywall.how, undefined);
   assert.equal(q(`SELECT COUNT(*) AS n FROM daily_cap WHERE kind LIKE 'billing%'`)[0].n, 0);
 });
 
@@ -938,7 +937,7 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   assert.equal(r.isError, false, JSON.stringify(r.data));
   assert.match(r.data.url, new RegExp(`^${ORIGIN}${TRANSFER_PATH}opxf_`));
   transferUrl = r.data.url;
-  assert.match(r.data.moves.plan, /needs a free slot on their own plan first/);
+  assert.match(r.data.moves.plan, /^Companies are free: nothing to move\./);
   assert.match(r.data.moves.you, /You stay in the team as an admin/);
   assert.equal(mails[0].to, "bob@example.com");
   assert.equal(mails[0].subject, "Take over Acme?");
@@ -947,29 +946,22 @@ await test("transfer: proposed; the new owner gets the link by email; the answer
   assert.equal(list.data.transfer.to, "bob@example.com");
 });
 
-await test("transfer page: only the proposed person; a paid company waits for a free slot of theirs (no button, nothing moves)", async () => {
+await test("transfer page: only the proposed person; another site's post moves nothing", async () => {
   const path = new URL(transferUrl).pathname;
   assert.equal((await call(ORIGIN + path)).status, 302, "signed out: Google");
   assert.equal((await call(ORIGIN + path, { headers: { cookie: await sessionCookie("u3") } })).status, 404, "someone else");
   const cookie = await sessionCookie("u2");
-  const page = await call(ORIGIN + path, { headers: { cookie } });
-  const html = await page.text();
-  assert.match(html, /on owner@example\.com&#39;s Company plan|on owner@example\.com's Company plan/);
-  assert.match(html, /Subscribe at https:\/\/openpolsia\.com\/billing/);
-  assert.doesNotMatch(html, /<form/);
-  const post = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
-  assert.doesNotMatch(await post.text(), /is yours/);
-  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id, "u1", "nothing moved");
   assert.equal((await call(ORIGIN + path, { method: "POST", headers: { cookie, "sec-fetch-site": "cross-site" } })).status, 403);
+  assert.equal(q(`SELECT user_id FROM "company" WHERE id = 'c1'`)[0].user_id, "u1", "nothing moved");
 });
 
-await test("transfer: with a free slot, the click moves it: owner, plan slot, roles, wallet, Stripe onboarding, the DO, the emails", async () => {
+await test("transfer: the click moves it: owner, roles, wallet, Stripe onboarding, the DO, the emails", async () => {
   main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`).run();
   const path = new URL(transferUrl).pathname;
   const cookie = await sessionCookie("u2");
   const page = await (await call(ORIGIN + path, { headers: { cookie } })).text();
   assert.match(page, /Take over Acme\?/);
-  assert.match(page, /It takes a slot of your Company plan; theirs frees\./);
+  assert.match(page, /Companies are free\. From now on you pay for what it uses/);
   assert.match(page, /<button type="submit" class="primary">Take over Acme<\/button>/);
   mails.length = 0;
   walletFinals.length = 0;
@@ -1034,13 +1026,13 @@ await test("an app the owner allowed to move live money: only the owner changes 
 });
 
 await test("transfer of an unpaid company moves at once; cancelTransfer withdraws one; an expired link is refused", async () => {
-  // Beta (inactive on u1's plan) to Carol, a member of it
+  // Beta to Carol, a member of it
   const inv = await tool(owner.token, "members", { action: "invite", email: "carol@example.com", company: "beta" });
   const cc = await sessionCookie("u3");
   await call(ORIGIN + new URL(inv.data.url).pathname, { method: "POST", headers: sameSite(cc) });
   const t1 = await tool(owner.token, "members", { action: "transfer", email: "carol@example.com", company: "beta" });
   assert.ok(t1.data.moves, JSON.stringify(t1.data));
-  assert.match(t1.data.moves.plan, /takes the new owner's plan \(free plan: its limits\)/);
+  assert.match(t1.data.moves.plan, /^Companies are free: nothing to move\./);
   const c = await tool(owner.token, "members", { action: "cancelTransfer", company: "beta" });
   assert.equal(c.isError, false, JSON.stringify([t1.data, c.data]));
   assert.equal((await call(ORIGIN + new URL(t1.data.url).pathname, { headers: { cookie: cc } })).status, 404, "withdrawn");
@@ -1065,7 +1057,7 @@ await test("transfer of an unpaid company moves at once; cancelTransfer withdraw
   assert.match((await transferBlockers(broken, "c2"))[0], /couldn't check/);
   const done = await call(ORIGIN + new URL(t2.data.url).pathname, { method: "POST", headers: sameSite(cc) });
   assert.match(await done.text(), /Beta is yours/);
-  assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c2'`)[0], { user_id: "u3", active: null });
+  assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c2'`)[0], { user_id: "u3", active: 1 });
 });
 
 await test("after a transfer, a failing step is tried twice, then the ops alert names it; the wallet cap stays until the month is closed", async () => {
@@ -1141,7 +1133,7 @@ await test("in the client's name: the transfer to the client keeps live payments
   const r = await tool(owner.token, "members", { action: "transfer", email: "gina@example.com", company: "gamma" });
   assert.equal(r.isError, false, JSON.stringify(r.data));
   assert.match(r.data.moves.payments, /in their name already .*nothing changes at Stripe/);
-  assert.match(r.data.moves.domains, /^gamma\.com: registered in their name.*Your card is no longer charged/);
+  assert.match(r.data.moves.domains, /^gamma\.com: registered in their name.*usage wallet.*yours is no longer charged/);
   // The move checks again: live payments now in the maker's name stop it
   const hash = q(`SELECT token_hash FROM company_transfer WHERE company_id = 'c4'`)[0].token_hash;
   main.prepare(`UPDATE stripe_account SET onboarded_by_email = NULL WHERE company_id = 'c4'`).run();
@@ -1167,12 +1159,12 @@ await test("in the client's name: the transfer to the client keeps live payments
   assert.deepEqual(q(`SELECT user_id, payment_method_id FROM domain_registration WHERE id = 'dr_g3'`)[0], { user_id: "u1", payment_method_id: "pm_maker" }, "a domain no longer here stays as it was");
   const ask = mails.find((m) => m.to === "gina@example.com");
   assert.ok(ask, JSON.stringify(mails.map((m) => m.to)));
-  assert.equal(ask!.subject, "Gamma: add a card for your domain renewals");
+  assert.equal(ask!.subject, "Gamma: your domain renewals");
   // Bought before 8 Dec (no margin of its own): + $3 if charged before 1 Feb 2027, + 10% from then (domain-sales.ts nextRenewalPriceCents)
-  assert.match(ask!.text, /- gamma\.com: ends \d{4}-\d{2}-\d{2}; \$1[13]\.00 charged on \d{4}-\d{2}-\d{2}/);
-  assert.match(ask!.text, /Add yours on the domains page before \d{4}-\d{2}-\d{2}: https:\/\/openpolsia\.com\/dashboard\/c4\/domains/);
+  assert.match(ask!.text, /- gamma\.com: ends \d{4}-\d{2}-\d{2}; \$1[13]\.00 from your wallet on \d{4}-\d{2}-\d{2}/);
+  assert.match(ask!.text, /Keep a card with auto-recharge on your billing page before \d{4}-\d{2}-\d{2}, so the wallet has it: https:\/\/openpolsia\.com\/billing/);
   const old = mails.find((m) => m.to === "owner@example.com");
-  assert.match(old!.text, /gamma\.com renews on their card from now on: yours is no longer charged for it\./);
+  assert.match(old!.text, /gamma\.com renews from their wallet from now on: yours is no longer charged for it\./);
 });
 
 await test("in the client's name: an unfinished onboarding sent to the new owner stays theirs; one sent to someone else goes with its link", async () => {
@@ -1192,8 +1184,8 @@ await test("in the client's name: an unfinished onboarding sent to the new owner
 });
 
 // ---------- The handover in one step: invite with role owner ----------
-// Hank and Ivy have no part in any company yet. Delta is on Olive's paid
-// plan (active), Echo isn't (inactive), Foxtrot for withdrawing. Bob is an
+// Hank and Ivy have no part in any company yet. Delta and Echo are handed
+// over, Foxtrot for withdrawing. Bob is an
 // admin of Delta, Carol a member of Delta and Foxtrot.
 
 for (const [id, email, name] of [["u7", "hank@example.com", "Hank"], ["u8", "ivy@example.com", "Ivy"]]) {
@@ -1226,7 +1218,7 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.equal(r.data.role, "invited as owner (handover)");
   assert.match(r.data.url, new RegExp(`^${ORIGIN}${INVITE_PATH}opiv_[A-Za-z0-9_-]{43}$`));
   hankInvite = r.data.url;
-  assert.match(r.data.moves.plan, /needs a free slot on their own plan first.*nothing stops/);
+  assert.match(r.data.moves.plan, /^Companies are free: nothing to move\./);
   assert.match(r.data.moves.wallet, /the new owner's wallet pays its phone and app usage/);
   assert.match(r.data.moves.payments, /^Test mode stays\. Live payments are set up by the new owner/);
   assert.match(r.data.moves.you, /You stay in the team as an admin/);
@@ -1236,7 +1228,7 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.equal(mails[0].subject, "Take over Delta?");
   assert.ok(mails[0].text.includes(hankInvite), "the email has the link");
   assert.match(mails[0].text, /What moves to you:\n- Its apps, documents, email, domains, files and repos stay as they are\./);
-  assert.match(mails[0].text, /\n- It is on Olive Owner's Company plan and moves only into a free company slot of yours: subscribe at https:\/\/openpolsia\.com\/billing first\. Until then nothing moves; it keeps running on their plan\./);
+  assert.match(mails[0].text, /\n- Companies are free\. From now on you pay for what it uses \(above the free allowance\); worker apps, phone, ads and email on its own domain need your card with auto-recharge \(https:\/\/openpolsia\.com\/billing\)\./);
   assert.match(mails[0].text, /\n- Usage so far is paid from Olive Owner's wallet; the rest of this month runs on the included amount only\. From next month your wallet pays its phone and app usage above what's included\./);
   assert.match(mails[0].text, /\n- Live payments: you set them up in your own name/);
   assert.match(mails[0].text, /\n- Olive Owner stays as an admin/);
@@ -1316,7 +1308,7 @@ await test("owner invite: live payments or a domain in someone else's name block
   const ok = await tool(owner.token, "members", { action: "invite", email: "ivy@example.com", role: "owner", company: "echo" });
   assert.equal(ok.isError, false, JSON.stringify(ok.data));
   assert.match(ok.data.moves.payments, /Live payments are in their name already/);
-  assert.match(ok.data.moves.plan, /takes the new owner's plan \(free plan: its limits\)\. On the free plan apps with code, their databases, scheduled jobs and the phone stop until they subscribe/);
+  assert.match(ok.data.moves.plan, /^Companies are free: nothing to move\./);
   assert.match(mails.at(-1)!.text, /- Live payments are in your name already/);
   ivyInvite = ok.data.url;
   // A domain bought in the maker's name after the invite: the page and the move stop
@@ -1332,7 +1324,7 @@ await test("owner invite: live payments or a domain in someone else's name block
   main.prepare(`UPDATE domain_registration SET state = 'transferred_out' WHERE id = 'dr_e'`).run();
 });
 
-await test("owner invite accepted: a company not on a paid plan moves at once; she owns it, the inviter is an admin, the invite is used", async () => {
+await test("owner invite accepted: the company moves at once; she owns it, the inviter is an admin, the invite is used", async () => {
   const path = new URL(ivyInvite).pathname;
   const cookie = await sessionCookie("u8");
   const page = await call(ORIGIN + path, { headers: { cookie } });
@@ -1340,7 +1332,7 @@ await test("owner invite accepted: a company not on a paid plan moves at once; s
   const html = await page.text();
   assert.match(html, /Take over Echo\?/);
   assert.match(html, /owner@example\.com hands it over to you, ivy@example\.com\./);
-  assert.match(html, /It moves to your account on the free plan: apps with code, their databases, scheduled jobs and the phone need the Company plan/);
+  assert.match(html, /Companies are free\. From now on you pay for what it uses/);
   assert.match(html, /Live payments are in your name already/);
   assert.match(html, /<button type="submit" class="primary">Take over Echo<\/button>/);
   mails.length = 0;
@@ -1349,7 +1341,7 @@ await test("owner invite accepted: a company not on a paid plan moves at once; s
   const done = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
   assert.equal(done.status, 200);
   assert.match(await done.text(), /Echo is yours/);
-  assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c8'`)[0], { user_id: "u8", active: null });
+  assert.deepEqual(q(`SELECT user_id, active FROM "company" WHERE id = 'c8'`)[0], { user_id: "u8", active: 1 });
   assert.deepEqual(q(`SELECT user_id, role, invited_by FROM company_member WHERE company_id = 'c8'`), [{ user_id: "u1", role: "admin", invited_by: "u8" }]);
   const inv = q(`SELECT accepted_by, accepted_at, revoked_at FROM company_invite WHERE company_id = 'c8' AND role = 'owner'`);
   assert.equal(inv.length, 1);
@@ -1373,20 +1365,11 @@ await test("owner invite accepted: a company not on a paid plan moves at once; s
   assert.equal((await tool(owner.token, "members", { action: "list", company: "echo" })).data.you, "admin");
 });
 
-await test("owner invite of a paid company: billing first, nothing moves; one failing step moves nothing; with a free slot the click moves it all at once", async () => {
+await test("owner invite: one failing step moves nothing; the click moves it all at once", async () => {
   const path = new URL(hankInvite).pathname;
   const cookie = await sessionCookie("u7");
   const hash = ownerHash("c7");
-  const html = await (await call(ORIGIN + path, { headers: { cookie } })).text();
-  assert.match(html, /on owner@example\.com(&#39;|')s Company plan/);
-  assert.match(html, /Until then nothing moves; it keeps running on their plan\./);
-  assert.match(html, /Subscribe at https:\/\/openpolsia\.com\/billing/);
-  assert.doesNotMatch(html, /<form/);
-  await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
-  assert.equal(await completeOwnerInvite(DB, hash, "u7"), null, "the batch holds the plan's rule too");
-  assert.equal(ownerOf("c7"), "u1");
-  main.prepare(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u7', 'active', 1)`).run();
-  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /It takes a slot of your Company plan; theirs frees\./);
+  assert.match(await (await call(ORIGIN + path, { headers: { cookie } })).text(), /<button type="submit" class="primary">Take over Delta<\/button>/);
   // An old transfer of Olive's (expired) goes with the handover
   main.prepare(`INSERT INTO company_transfer (company_id, token_hash, from_user, to_user, created_at, expires_at) VALUES ('c7', 'h_old', 'u1', 'u2', ?, ?)`).run(nowIso, Date.now() - 1);
   // One statement of the batch fails: nothing at all moved

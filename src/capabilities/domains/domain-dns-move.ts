@@ -23,7 +23,7 @@
 // on (a DS record: the domain would stop resolving), and records that are
 // Cloudflare's own addresses (the old DNS is proxied by another Cloudflare
 // account: the origin behind it can't be seen, so it can't be copied). Same
-// plan rule as an own domain (eligibleSql); 3 moves per company a day (paid: 10x).
+// plan rule as an own domain (ELIGIBLE_SQL); 3 moves per company a day (paid: 10x).
 // DNS answers are untrusted text from the internet: checked by shape, only
 // ever written as records of the zone being made.
 import type { Env } from "../../platform/types";
@@ -32,7 +32,7 @@ import { alertAdmins } from "../../platform/owner-alert";
 import { brandOf } from "../../platform/brand";
 import { sendPlatformEmail } from "../email/mail";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { eligibleSql } from "./domains";
+import { ELIGIBLE_SQL } from "./domains";
 import { cleanZone } from "./domain-catchall";
 import { CNAME_TARGET, isCloudflareIp } from "./domain-guide";
 import { addRecords, keyOf, type CopyRecord } from "./domain-admin";
@@ -275,8 +275,8 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   // Zones made in our Cloudflare account (shared): paid companies 10x (paid-limits.ts)
   const paid = await isPaidCompany(env.DB, companyId);
   const perDay = paidCeiling(DNS_MOVES_PER_DAY, paid);
-  const eligible = await env.DB.prepare(`SELECT 1 AS ok WHERE ${eligibleSql(env)}`).bind(null, companyId).first();
-  if (!eligible) return { ok: false, error: "Your own domain is available for active companies on the Company plan.", status: 403 };
+  const eligible = await env.DB.prepare(`SELECT 1 AS ok WHERE ${ELIGIBLE_SQL}`).bind(null, companyId).first();
+  if (!eligible) return { ok: false, error: "No such company.", status: 403 };
 
   if (existing) {
     // Another company's: only pending, only with the TXT proof
@@ -326,7 +326,7 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   try {
     const r = await env.DB.prepare(
       `INSERT INTO dns_move (zone, company_id, zone_id, name_servers, state, created_by, created_at)
-       SELECT ?1, ?2, ?3, ?4, 'pending', ?5, ?6 WHERE ${eligibleSql(env)}`
+       SELECT ?1, ?2, ?3, ?4, 'pending', ?5, ?6 WHERE ${ELIGIBLE_SQL}`
     )
       .bind(zone, companyId, zoneId, JSON.stringify(nameServers), opts.actor || null, now)
       .run();
@@ -334,7 +334,7 @@ export async function startDnsMove(env: Env, companyId: string, input: unknown, 
   } catch (e) {
     await deleteZone(env, zoneId).catch(() => null);
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
-    if (String(e).includes("not eligible")) return { ok: false, error: "Your own domain is available for active companies on the Company plan.", status: 403 };
+    if (String(e).includes("not eligible")) return { ok: false, error: "No such company.", status: 403 };
     throw e;
   }
 

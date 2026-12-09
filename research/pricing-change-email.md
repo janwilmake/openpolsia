@@ -17,6 +17,6 @@
 
 - [fee date]: `FEE_FLAT_FROM`, the minute Stripe's platform pricing changed (on or after the notice's day).
 - [cap month]: the calendar month that holds [fee date] + 30 days. /terms shows the same month by itself.
-- The switch: `PRICING_V3_FROM` = the notice's effective date (1 February 2027). The usage markup starts with it (the first full month); `USAGE_MARKUP_FROM` can stay empty.
+- The switch: `PRICING_V3_BILLING_FROM` = the notice's effective date (1 February 2027). The usage markup starts with it (the first full month); `USAGE_MARKUP_FROM` can stay empty.
 
 Selling more than $10,000 a month: the pricing page and terms say "talk to us for a lower rate".

@@ -30,7 +30,7 @@
 //   wallet-stripe.ts handleWalletEvent): subscriptions and invoices are read
 //   back from Stripe, so the webhook endpoint's old API version doesn't
 //   matter.
-import { MONTHLY, pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
+import { MONTHLY, pricingV3BillingOn } from "../../platform/pricing";
 import { reserveDailyLimit } from "../../platform/caps";
 import { getStripe, checkoutTaxParams, stripeTaxOn, SAAS_TAX_CODE } from "./stripe";
 import { ensureWalletStatement, money } from "./wallet";
@@ -52,7 +52,7 @@ export const MONTHLY_LINK_CHECKOUTS_PER_DAY = 10;
 export const LIVE_STATUSES = ["trialing", "active", "paused", "past_due"] as const;
 export const LIVE_SQL = `('trialing', 'active', 'paused', 'past_due')`;
 
-type MonthlyEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY">>;
+type MonthlyEnv = Pick<Env, "DB" | "STRIPE_SECRET_KEY" | "COMPANY_DO" | "STRIPE_TAX"> & Partial<Pick<Env, "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY">>;
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const CENT = 10_000;
@@ -167,10 +167,10 @@ export const monthlyStripe = {
 
 /**
  * The card-save bonus, once per account and once per card: true when it
- * was credited now. Only under pricing v3; no fingerprint, no bonus.
+ * was credited now. No fingerprint, no bonus.
  */
 export async function grantCardBonus(env: MonthlyEnv, userId: string, fingerprint: string | null, now = Date.now()): Promise<boolean> {
-  if (!pricingV3On(env, now) || !fingerprint) return false;
+  if (!fingerprint) return false;
   const cents = MONTHLY.bonusUsd * 100;
   const db = env.DB;
   const [, , ins] = await db.batch([

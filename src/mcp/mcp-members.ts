@@ -56,7 +56,7 @@
 // - Routine triggers and connections: a person's own; the old owner's keep
 //   working as long as they are an admin.
 // - The company's own emails (weekly review, alerts) go to the new owner.
-import { PAID_THINGS, autoChargeOf, pricingV3On, usesPaidThings } from "../platform/pricing";
+import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
 import { ACTIVITY_MAX, readActivity, recordAudit } from "../platform/audit";
 import { EMAIL_LINK_MINUTES, EMAIL_LINK_TOKEN, authBaseURL, emailLinkAddress, emailLinkAuth, googleSignInRedirect, microsoftOn, microsoftSignInRedirect, providerWords, signOutThen, signsInWithGoogle, switchGoogleAccount, type Auth } from "../platform/auth";
 import { signInRedirect } from "../platform/sign-in";
@@ -98,7 +98,6 @@ import {
   roleOf,
   transferBlockers,
   transferCarries,
-  transferPlan,
   withMembers,
   insertInvite,
   type MemberRow,
@@ -164,32 +163,14 @@ const HANDOVER_INVITE = "invited as owner (handover)";
 
 // ---------- What a handover moves, in words (the tool's answer, the email, the page) ----------
 
-type HandoverPlan = Awaited<ReturnType<typeof transferPlan>>;
 type HandoverCarries = Awaited<ReturnType<typeof transferCarries>>;
-/** What needs the Company plan (paywall.ts), for "what stops" */
-const PLAN_ONLY = "apps with code, their databases, scheduled jobs and the phone";
 
-/** The plan, for the old owner (from) or the new one (you). The plan's rules
- *  themselves: members.ts transferPlan and the SQL next to it. */
-function planLine(p: HandoverPlan, to: "owner" | "new", from: string, origin: string): string {
-  // Pricing v3 (pricing.ts): companies are free; the owner pays its use
-  if (p.free) {
-    return to === "owner"
-      ? "Companies are free: nothing to move. Once they accept, they pay for what it uses (their card with auto-recharge, if it uses paid things); until then you do."
-      : `Companies are free. From now on you pay for what it uses (above the free allowance); worker apps, phone, ads and email on its own domain need your card with auto-recharge (${billingUrl(origin)}).`;
-  }
-  if (to === "owner") {
-    if (p.paidNow && p.slot) return "It leaves the founder's plan (a slot frees) and takes a free slot of the new owner's.";
-    if (p.paidNow) return `It is on the founder's paid plan: the new owner needs a free slot on their own plan first (the link says how). Until they accept it keeps running here; nothing stops.`;
-    if (p.slot) return "It leaves the founder's account and takes a free slot of the new owner's Company plan.";
-    if (p.subscribed) return `It leaves the founder's account for the new owner's Company plan, paused until they add a company slot (${PLAN_ONLY} wait until then).`;
-    return `It leaves the founder's account and takes the new owner's plan (free plan: its limits). On the free plan ${PLAN_ONLY} stop until they subscribe.`;
-  }
-  if (p.paidNow && p.slot) return "It takes a slot of your Company plan; theirs frees.";
-  if (p.paidNow) return `It is on ${from}'s Company plan and moves only into a free company slot of yours: ${p.subscribed ? "add one" : "subscribe"} at ${billingUrl(origin)} first. Until then nothing moves; it keeps running on their plan.`;
-  if (p.slot) return "It moves to your Company plan.";
-  if (p.subscribed) return `It moves to your plan, paused until you add a company slot (${PLAN_ONLY} wait until then).`;
-  return `It moves to your account on the free plan: ${PLAN_ONLY} need the Company plan (${billingUrl(origin)}).`;
+/** The plan, for the old owner or the new one (pricing v3, pricing.ts:
+ *  companies are free; the owner pays its use). */
+function planLine(to: "owner" | "new", origin: string): string {
+  return to === "owner"
+    ? "Companies are free: nothing to move. Once they accept, they pay for what it uses (their card with auto-recharge, if it uses paid things); until then you do."
+    : `Companies are free. From now on you pay for what it uses (above the free allowance); worker apps, phone, ads and email on its own domain need your card with auto-recharge (${billingUrl(origin)}).`;
 }
 
 /** Live payments: whether they come along (blockers were checked before). */
@@ -208,26 +189,26 @@ function paymentsLine(c: HandoverCarries, to: "owner" | "new"): string {
 }
 
 /** What moves, for the old owner (the tool's answer). */
-function movesForOwner(p: HandoverPlan, c: HandoverCarries, origin: string) {
+function movesForOwner(c: HandoverCarries, origin: string) {
   return {
-    plan: planLine(p, "owner", "", origin),
+    plan: planLine("owner", origin),
     wallet: "Usage so far is booked to the founder's wallet. The rest of this month: the included amount only. From next month: the new owner's wallet pays its phone and app usage.",
     payments: paymentsLine(c, "owner"),
     ...(c.domains.length
-      ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Your card is no longer charged for renewals: we ask them to add theirs before the renewal date (else auto-renew turns off then, with notice).` }
+      ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
       : {}),
     you: "You stay in the team as an admin; the new owner can change that."
   };
 }
 
 /** What moves, for the new owner (the email and the page), one line each. */
-function movesForNew(p: HandoverPlan, c: HandoverCarries, from: string, origin: string): string[] {
+function movesForNew(c: HandoverCarries, from: string, origin: string): string[] {
   return [
     "Its apps, documents, email, domains, files and repos stay as they are.",
-    planLine(p, "new", from, origin),
+    planLine("new", origin),
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
-    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals go on your card from now on: add one on the domains page before the renewal date.`] : []),
+    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : []),
     `${from === "the owner" ? "The owner" : from} stays as an admin to keep helping; to remove them, ask your AI (members remove with their email).`
   ];
 }
@@ -334,7 +315,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const days = INVITE_TTL_MS / 86400_000;
 
   /** The handover email: what moves, the link, who may use it. */
-  const handoverMail = (to: string, url: string, plan: HandoverPlan, carries: HandoverCarries, invite = false) => ({
+  const handoverMail = (to: string, url: string, carries: HandoverCarries, invite = false) => ({
     to,
     subject: `Take over ${c.name}?`,
     text: [
@@ -343,7 +324,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       `${meLabel} wants to hand ${c.name} over to you on OpenPolsia: you would own it.`,
       "",
       "What moves to you:",
-      ...movesForNew(plan, carries, me.name || me.email, state.origin).map((l) => `- ${l}`),
+      ...movesForNew(carries, me.name || me.email, state.origin).map((l) => `- ${l}`),
       "",
       `Review and accept: ${url}`,
       "",
@@ -379,8 +360,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || "Another handover opened just now: list shows it.");
     }
     const url = state.origin + TRANSFER_PATH + token;
-    const plan = await transferPlan(db, c.id, p.user_id, pricingV3On(env));
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, plan, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} proposed ${p.email} as the new owner.`));
     return answer({
       proposed: p.email,
@@ -388,7 +368,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       url,
       expiresAt: new Date(now + TRANSFER_TTL_MS).toISOString(),
       emailed,
-      moves: movesForOwner(plan, carries, state.origin),
+      moves: movesForOwner(carries, state.origin),
       note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Nothing changes until they accept, signed in. cancelTransfer withdraws it.`
     });
   };
@@ -412,8 +392,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || full());
     }
     const url = state.origin + INVITE_PATH + token;
-    const plan = await transferPlan(db, c.id, known?.id ?? null, pricingV3On(env));
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, plan, carries, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, carries, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
     return answer({
       invited: email,
@@ -421,7 +400,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       url,
       expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
       emailed,
-      moves: movesForOwner(plan, carries, state.origin),
+      moves: movesForOwner(carries, state.origin),
       note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can accept it (signed in with Google or a sign-in link we email them); then they own "${c.name}" and you are an admin, at once. Nothing changes until then. revoke (their email) withdraws it.`
     });
   };
@@ -709,7 +688,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
         name: r.name,
         from: r.inviter || "the owner",
         user,
-        complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now(), pricingV3On(env)),
+        complete: () => completeOwnerInvite(env.DB, hash, user.id, Date.now()),
         detail: { invite: true }
       });
     }
@@ -816,14 +795,14 @@ export async function handleTransferLink(request: Request, env: Env, ctx: Pick<E
     name: t.name,
     from: t.from_email || "the owner",
     user,
-    complete: () => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now(), pricingV3On(env)),
+    complete: () => completeTransfer(env.DB, t.company_id, hash, user.id, Date.now()),
     detail: {}
   });
 }
 
 /** The handover's page, both ways (a transfer, an owner invite), once the
- *  link is theirs and open: what blocks it, the plan's slot (else billing
- *  first), what moves (GET), the move (POST: members.ts handOver, then
+ *  link is theirs and open: what blocks it, the new owner's card (when it
+ *  uses paid things), what moves (GET), the move (POST: members.ts handOver, then
  *  afterTransfer). */
 async function handoverPage(
   request: Request,
@@ -835,24 +814,18 @@ async function handoverPage(
   const { companyId, name, from, user } = v;
   const blockers = await transferBlockers(env.DB, companyId, user.id);
   if (blockers.length) return pageOf("Not yet", "Something here is in someone else's name. They sort it out first:", 409, { points: blockers });
-  const plan = await transferPlan(env.DB, companyId, user.id, pricingV3On(env));
   const carries = await transferCarries(env.DB, companyId, user.id);
-  // Pricing v3: a company that uses paid things asks the new owner for a
-  // card with auto-recharge first (they pay from then on); until they
-  // accept, the old owner pays
-  if (plan.free && (await usesPaidThings(env.DB, companyId)) && !(await autoChargeOf(env.DB, user.id)).ready) {
+  // A company that uses paid things asks the new owner for a card with
+  // auto-recharge first (they pay from then on); until they accept, the
+  // old owner pays
+  if ((await usesPaidThings(env.DB, companyId)) && !(await autoChargeOf(env.DB, user.id)).ready) {
     return pageOf(`Take over ${name}?`, `It uses paid things (${PAID_THINGS}). Once it's yours, you pay for them: add a card with auto-recharge first. Until you accept, ${from === "the owner" ? "the owner" : from} pays.`, 200, {
       box: `Add a card with auto-recharge at ${billingUrl(url.origin)}, then open this link again.`
     });
   }
-  if (plan.paidNow && !plan.slot) {
-    return pageOf(`Take over ${name}?`, `It is on ${from}'s Company plan. To take it over without a pause, your plan needs a free company slot. Until then nothing moves; it keeps running on their plan.`, 200, {
-      box: `${plan.subscribed ? "Add a company to your plan" : "Subscribe"} at ${billingUrl(url.origin)}, then open this link again.`
-    });
-  }
   if (request.method === "GET") {
     return pageOf(`Take over ${name}?`, `${from === "the owner" ? "The owner" : from} hands it over to you, ${user.email}.`, 200, {
-      points: movesForNew(plan, carries, from, url.origin),
+      points: movesForNew(carries, from, url.origin),
       button: { label: `Take over ${name}`, action: url.pathname }
     });
   }
@@ -938,7 +911,7 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
               "Hi,",
               "",
               `The handover is done: ${to.email} owns ${name} now, with its plan and billing. You're an admin of it; they can change that.`,
-              ...(domains.length ? ["", `${domains.join(", ")} renew${domains.length === 1 ? "s" : ""} on their card from now on: yours is no longer charged for ${domains.length === 1 ? "it" : "them"}.`] : []),
+              ...(domains.length ? ["", `${domains.join(", ")} renew${domains.length === 1 ? "s" : ""} from their wallet from now on: yours is no longer charged for ${domains.length === 1 ? "it" : "them"}.`] : []),
               "",
               "OpenPolsia"
             ].join("\n"),

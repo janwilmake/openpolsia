@@ -75,8 +75,8 @@ export const CAPABILITIES: Capability[] = [
       ["Deploy and test", "Every change goes to a preview first. Your AI tests the pages and the forms, reads the logs, and fixes what fails.", ["deployApp", "testApp", "testAppWrite", "appLogs"]],
       ["See it like a visitor", "Screenshots on a desktop or a phone, so your AI checks the layout too.", ["screenshotPage"]],
       ["Live and back", "Putting it live is a separate step; a rollback is one step.", ["promoteApp", "rollbackApp"]],
-      ["Sign-ups", "A form on your website saves each sign-up, <!--if:plan-->also on the Free plan<!--/if:plan--><!--if:v3-->also without a card<!--/if:v3-->.", ["testAppWrite", "queryAppDb"]],
-      ["Apps with data", "A database per app with restore, scheduled jobs and scripts (<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->with a saved card<!--/if:v3-->).",["queryAppDb", "restoreAppDb", "runAppCron", "runAppScript"]],
+      ["Sign-ups", "A form on your website saves each sign-up, also without a card.", ["testAppWrite", "queryAppDb"]],
+      ["Apps with data", "A database per app with restore, scheduled jobs and scripts (with a saved card).",["queryAppDb", "restoreAppDb", "runAppCron", "runAppScript"]],
       ["AI inside your apps", "Apps can use AI models (text and search) and make PDFs and screenshots, without an API key.", ["appUsage"]],
       ["Found by search engines", "Live apps get a robots.txt and sitemap.xml, one canonical address, and Bing hears about changed pages. Previews are never indexed.", ["promoteApp"]]
     ],
@@ -87,14 +87,14 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       [
-        "<!--if:plan-->Free plan<!--/if:plan--><!--if:v3-->Without a card<!--/if:v3-->",
-        "The website at name.openpolsia.app with a sign-up form (up to 500 sign-ups), and one static app; <!--if:plan-->apps' use up to $1 a month<!--/if:plan--><!--if:v3-->{{FREE_ALLOWANCE_USD}} of usage a month, shared by your companies<!--/if:v3-->"
+        "Without a card",
+        "The website at name.openpolsia.app with a sign-up form (up to 500 sign-ups), and one static app; {{FREE_ALLOWANCE_USD}} of usage a month, shared by your companies"
       ],
       [
-        "<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->With a card<!--/if:v3-->",
-        "Up to 10 apps besides the website, with code, a database and scheduled jobs; <!--if:plan-->{{INCLUDED_USD}} of apps' use a month included<!--/if:plan--><!--if:v3-->usage above the free amount at cost + 10%, no monthly fee<!--/if:v3-->"
+        "With a card",
+        "Apps besides the website, with code, a database and scheduled jobs; usage above the free amount at cost + 10%, no monthly fee"
       ],
-      ["Files", "<!--if:plan-->100 MB on Free; on the Company plan no fixed limit, storage billed per MB per day<!--/if:plan--><!--if:v3-->100 MB without a card; with one no fixed limit, storage billed per MB per day at cost + 10%<!--/if:v3-->"],
+      ["Files", "100 MB without a card; with one no fixed limit, storage billed per MB per day at cost + 10%"],
       ["Analytics", "Cookie-free visitor stats on every website"]
     ],
     faq: [
@@ -127,7 +127,7 @@ export const CAPABILITIES: Capability[] = [
       ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "pendingApprovals"]],
       ["Send", "From the company's address, up to 20 emails a day per company.", ["sendMail"]],
       ["Cold outreach", "One personal email at a time to business prospects, at most 20 a day. We add the opt-out line and stop after a no.", ["sendMail"]],
-      ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->with a saved card<!--/if:v3-->).", ["setupMailDomain", "mailDomainStatus"]],
+      ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupMailDomain", "mailDomainStatus"]],
       ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appEmailLog"]]
     ],
     asks: [
@@ -137,8 +137,8 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Address", "name@openpolsia.app for every company, from day one"],
-      ["Own domain", "Send and receive on your domain (<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->with a saved card<!--/if:v3-->)"],
-      ["Limit", "20 emails a day per company<!--if:v3--> without a card<!--/if:v3-->"],
+      ["Own domain", "Send and receive on your domain (with a saved card)"],
+      ["Limit", "20 emails a day per company without a card"],
       ["Skill", "Answer email: lists what waits, drafts each reply in the company's voice"]
     ],
     faq: [
@@ -179,7 +179,7 @@ export const CAPABILITIES: Capability[] = [
     facts: [
       ["Who gets it", "Only people who ticked the box and confirmed by email; no imported lists"],
       ["First send", "At most 500 subscribers; every send starts with 10%"],
-      ["Per day", "<!--if:plan-->100 emails on the Free plan, 5,000 on the Company plan<!--/if:plan--><!--if:v3-->100 emails without a card, 5,000 with one<!--/if:v3--> (half in a company's first 7 days)"],
+      ["Per day", "100 emails without a card, 5,000 with one (half in a company's first 7 days)"],
       ["Needs", "The company's postal address: it's in every email's footer"]
     ],
     faq: [
@@ -219,7 +219,7 @@ export const CAPABILITIES: Capability[] = [
       { id: "landing", prompt: "Put the shop app on shop.mybakery.nl." }
     ],
     facts: [
-      ["Plan", "<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->Free for the website; other apps and email on it need a saved card<!--/if:v3-->"],
+      ["Plan", "Free for the website; other apps and email on it need a saved card"],
       ["SSL", "Free, for www and the bare domain"],
       ["Your domain", "A domain you own, at any provider; Cloudflare connects in one click"],
       ["Changes", "You make the DNS change (or Cloudflare does); your AI can't"]
@@ -261,7 +261,7 @@ export const CAPABILITIES: Capability[] = [
       { id: "booking", prompt: "Let people book and pay for a 30-minute call." }
     ],
     facts: [
-      ["Plan", "<!--if:plan-->Company plan (payments in your apps)<!--/if:plan--><!--if:v3-->A saved card with auto-recharge (payments in your apps)<!--/if:v3-->"],
+      ["Plan", "A saved card with auto-recharge (payments in your apps)"],
       ["Account", "Each company has its own Stripe account in your name; Stripe pays out to your bank"],
       ["Safety", "Every live Stripe write waits for your click on a confirmation link; live refunds are capped per day"],
       ["Fee on sales", "<!--if:brackets-->By monthly revenue: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe's fees included<!--/if:brackets--><!--if:flat-->10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? Talk to us for a lower rate<!--/if:flat-->"]
@@ -345,8 +345,8 @@ export const CAPABILITIES: Capability[] = [
       { id: "inbox", prompt: "Did anyone cancel this week?" }
     ],
     facts: [
-      ["Plan", "<!--if:plan-->Company plan<!--/if:plan--><!--if:v3-->A saved card with auto-recharge<!--/if:v3--> (the booking page is an app with a database)"],
-      ["<!--if:plan-->Free plan<!--/if:plan--><!--if:v3-->Without a card<!--/if:v3-->", "A mailto: link to the company address works as the booking button for now"],
+      ["Plan", "A saved card with auto-recharge (the booking page is an app with a database)"],
+      ["Without a card", "A mailto: link to the company address works as the booking button for now"],
       ["Each time", "Booked once: checked and saved in one database transaction"],
       ["Payments", "Real money once Stripe's live payments are ready; test mode before that"]
     ],

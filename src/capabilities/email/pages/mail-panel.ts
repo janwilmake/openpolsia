@@ -15,9 +15,8 @@ export interface MailPanelInput {
   /** The company's address on its brand's mail domain (<slug>@openpolsia.app,
    *  <slug>@firmkit.cloud); <slug>@openpolsia.app when not given */
   address?: string;
-  /** Company plan and an active company */
+  /** The owner passes the gate (pricing.ts: a card with auto-recharge) */
   eligible: boolean;
-  inactive: boolean;
   /** Connect with Cloudflare may be shown (cloudflareConnectAvailable) */
   cloudflare: boolean;
   /** Prefilled domain: the one of the website's own address */
@@ -105,9 +104,7 @@ function panelBody(i: MailPanelInput): string {
 
   if (!v) {
     if (!i.eligible) {
-      return html + (i.inactive
-        ? '<div class="dp-muted">Email on your own domain works once this company is active.</div>'
-        : '<div class="dp-muted">Email on your own domain comes with the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>');
+      return html + '<div class="dp-muted">Email on your own domain needs a card with auto-recharge. <a href="/billing" style="color:inherit">Billing</a></div>';
     }
     return html
       + `<div class="dp-form"><input class="dp-input" data-mp-local type="text" value="hello" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="The part before the @" style="flex:0 1 120px">`

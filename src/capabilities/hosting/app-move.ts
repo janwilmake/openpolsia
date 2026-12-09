@@ -517,7 +517,7 @@ export class MoveIn {
     const docs = there ? 0 : Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM document WHERE substr(title, 1, ?) = ?", prefix.length, prefix)][0] as any).n) || 0;
     if (docs) return err(`The target company already has ${docs} document${docs === 1 ? "" : "s"} in ${plan.folder}/. Moves never mix folders: move or delete those there first.`);
     const tier = await this.p.tier();
-    if (plan.worker && tier !== "paid") return err(`${name} runs worker code, which needs the plan in the target company (it is on the free plan). Activate it there first (activateCompany), then move.`);
+    if (plan.worker && tier !== "paid") return err(`${name} runs worker code, which needs the founder's saved card with a monthly top-up or auto-recharge in the target company (its owner has none). Add one first (whoami autoCharge says how), then move.`);
     const count = Number(([...this.p.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", this.p.mainApp)][0] as any).n) || 0;
     const max = this.p.maxApps(tier);
     if (count >= max) return err(`The target company has ${count} apps, its plan's most (${max}). Delete one there first.`);

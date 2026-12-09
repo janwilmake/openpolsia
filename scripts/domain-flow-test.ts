@@ -277,7 +277,7 @@ async function main() {
   console.log("company columns:", cols.join(","));
   sqlite.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c1', 'u1', 'Secret Bakery Co', 'secretbakery', 'idea', '${now()}', 1)`);
   sqlite.exec(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u1', 'active', 1)`);
-  // Company B (another founder) and an inactive company of the first founder
+  // Company B (another founder) and another company of the first founder (active = 0: an old slot flag, no effect)
   sqlite.exec(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c2', 'u2', 'Other Co', 'otherco', 'idea', '${now()}', 1), ('c3', 'u1', 'Paused Co', 'pausedco', 'idea', '${now()}', 0)`);
   sqlite.exec(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
   const liveNs = (await findZone("example.com")).nameservers;
@@ -473,21 +473,6 @@ async function main() {
   ok(!(await getAppDomain(DB, "c1", "site")), "released after the grace period, even though that email failed");
   ok(log.filter((l) => l.method === "DELETE" && l.url.includes("custom_hostnames")).length - deletesBefore === 2, "both custom hostnames (www and bare) deleted");
 
-  console.log("\n# inactive company: warning, then release");
-  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at)
-    VALUES ('www.paused.example', 'c3', 'site', 'production', 'tok3', '${ago(9 * DAY)}', 'ch_paused', 'pending', 'pending_validation', '${ago(9 * DAY)}', '${ago(DAY)}')`);
-  hostnames.set("ch_paused", { hostname: "www.paused.example", status: "pending", ssl: "pending_validation" });
-  const before3 = emails().length;
-  const getsBefore = log.filter((l) => l.url.endsWith("/custom_hostnames/ch_paused") && l.method === "GET").length;
-  await checkPendingDomains(env);
-  const w3 = emails().slice(before3);
-  ok(w3.length === 1 && w3[0].subject.includes("www.paused.example") && w3[0].text.includes("isn't active on your plan"), "inactive company gets the warning (no stuck email)");
-  ok(log.filter((l) => l.url.endsWith("/custom_hostnames/ch_paused") && l.method === "GET").length === getsBefore, "inactive company's domain isn't moved forward at Cloudflare");
-  sqlite.exec(`UPDATE custom_domain SET expiry_warned_at = '${ago(8 * DAY)}' WHERE hostname = 'www.paused.example'`);
-  await checkPendingDomains(env);
-  ok(!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'www.paused.example'`).get(), "inactive company's domain released after the grace period");
-  ok(!sqlite.prepare(`SELECT 1 FROM domain_alias`).get(), "bare domain row gone");
-
   console.log("\n# live email");
   r = await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "www.example.com" });
   const id = [...hostnames.entries()].find(([, h]) => h.hostname === "www.example.com")![0];
@@ -496,11 +481,11 @@ async function main() {
   r = await call("GET", "/api/company/c1/domains/site/production/status");
   ok(r.data.domain?.live === true && r.data.domain?.stage === "live", "status: live");
   sent = emails();
-  ok(sent.length === 5 && sent[4].subject === "www.example.com is live" && sent[4].to[0] === "founder@example.org", "live email to the founder");
+  ok(sent.length === 3 && sent[2].subject === "www.example.com is live" && sent[2].to[0] === "founder@example.org", "live email to the founder");
   sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(DAY)}'`);
   await call("GET", "/api/company/c1/domains/site/production/status");
   await checkPendingDomains(env);
-  ok(emails().length === 5, "live email only once");
+  ok(emails().length === 3, "live email only once");
   r = await call("DELETE", "/api/company/c1/domains/site/production");
   ok(r.status === 200 && !(await getAppDomain(DB, "c1", "site")), "remove");
 
@@ -793,7 +778,7 @@ async function main() {
   tokenExpired = false;
   ok(r.data.result === "expired" && !r.data.state, "Cloudflare says 401: expired (the page starts a new sign-in), not zone_not_found");
 
-  console.log("\n# Try again only while still allowed (as start)");
+  console.log("\n# Try again only while the company is still there (as start)");
   await reconnect();
   cfRecords = [];
   failCreateWith.set("www.example.com", "temporary");
@@ -801,10 +786,10 @@ async function main() {
   failCreateWith.clear();
   const revokes = () => log.filter((l) => l.url === "https://dash.cloudflare.com/oauth2/revoke").length;
   let rev = revokes();
-  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
+  sqlite.exec(`UPDATE "company" SET id = 'c1-gone' WHERE id = 'c1'`);
   r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
-  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
-  ok(r.data.result === "expired" && revokes() === rev + 1 && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "inactive company: refused, token revoked, state gone");
+  sqlite.exec(`UPDATE "company" SET id = 'c1' WHERE id = 'c1-gone'`);
+  ok(r.data.result === "expired" && revokes() === rev + 1 && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "company gone: refused, token revoked, state gone");
 
   console.log("\n# An expired question isn't taken: the cron revokes its token");
   cfRecords = [];
@@ -825,12 +810,6 @@ async function main() {
   const beforeCron = (sqlite.prepare(`SELECT updated_at FROM domain_alias`).get() as any).updated_at;
   await checkPendingDomains(env);
   ok((sqlite.prepare(`SELECT updated_at FROM domain_alias`).get() as any)?.updated_at > beforeCron, "the cron's check moves it back in the queue");
-  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
-  const parked = ago(DAY);
-  sqlite.exec(`UPDATE domain_alias SET updated_at = '${parked}'`);
-  await checkPendingDomains(env);
-  ok((sqlite.prepare(`SELECT updated_at FROM domain_alias`).get() as any)?.updated_at === parked, "an inactive company's bare domain isn't checked by the cron");
-  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
   sqlite.exec(`UPDATE domain_alias SET created_at = '${ago(8 * DAY)}'`);
   await checkPendingDomains(env);
   ok(!sqlite.prepare(`SELECT 1 FROM domain_alias`).get(), "not live 7 days after it was added: released (the page offers Use it too)");
@@ -1505,10 +1484,10 @@ async function formerOwner() {
   const capN = () => (sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'assign_domain:c1'`).get() as any)?.n;
   ok(results.filter((x) => x.ok).length === 1 && capN() === 10, "three at once with one left: exactly one made (" + results.map((x) => (x.ok ? "ok" : "refused")).join(", ") + "), the cap at 10");
   sqlite.exec(`UPDATE daily_cap SET n = 5 WHERE kind = 'assign_domain:c1'`);
-  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
+  sqlite.exec(`UPDATE "company" SET id = 'c1-gone' WHERE id = 'c1'`);
   const failed = await assignSubdomain(env, "c1", "blog", "production", "blog.example.com");
-  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
-  ok(!failed.ok && capN() === 5, "an address that isn't made (company inactive) is given back to the cap");
+  sqlite.exec(`UPDATE "company" SET id = 'c1' WHERE id = 'c1-gone'`);
+  ok(!failed.ok && capN() === 5, "an address that isn't made (company gone meanwhile) is given back to the cap");
   fresh();
   as("c1");
 }
@@ -1940,12 +1919,10 @@ async function moveWithoutDowntime() {
 
 /** Pricing v3: company.active is an old slot flag (every company is
  *  active), so the cron reads Cloudflare for every company's pending
- *  domain, with or without a plan. Before, a domain of a company with
- *  active = 0 that went live at Cloudflare stayed "pending" in D1 (grey on
- *  the dashboard) until someone opened its domain page. */
+ *  domain, with or without a plan. */
 async function staleUnderV3() {
   for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap", "domain_history"]) sqlite.exec(`DELETE FROM ${t}`);
-  const v3Env = { ...env, PRICING_V3_FROM: "2020-01-01T00:00:00Z" };
+  const v3Env = env;
   // c3: the founder's company with active = 0; c5: a founder without a plan
   sqlite.exec(`INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'Free Founder', 'free@example.org', 1, '${now()}', '${now()}')`);
   sqlite.exec(`INSERT OR IGNORE INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c5', 'u5', 'Free Co', 'freeco', 'idea', '${now()}', 0)`);
@@ -1965,8 +1942,6 @@ async function staleUnderV3() {
   pending("www.moved.example", "c3", "site", true); // repaired by hand: already marked as told
   pending("www.plain.example", "c3", "shop");
   pending("www.free.example", "c5", "site");
-  await checkPendingDomains(env);
-  ok(rowOf("www.moved.example").status === "pending", "before v3: the inactive company's domain stays as it was (as before)");
   await checkPendingDomains(v3Env);
   const moved = rowOf("www.moved.example");
   ok(moved.status === "active" && moved.ssl_status === "active" && !!moved.active_at, "v3: company.active = 0 no longer stops the cron reading Cloudflare: live in D1");
@@ -1982,8 +1957,6 @@ async function staleUnderV3() {
   sqlite.exec(`INSERT INTO domain_alias (hostname, primary_hostname, company_id, created_at, updated_at) VALUES ('bare.example', 'www.bare.example', 'c3', '${now()}', '${ago(DAY)}')`);
   const aliasAt = () => (sqlite.prepare(`SELECT updated_at FROM domain_alias WHERE hostname = 'bare.example'`).get() as any)?.updated_at;
   const parked = aliasAt();
-  await checkPendingDomains(env);
-  ok(aliasAt() === parked, "before v3: the inactive company's bare domain waits (as before)");
   await checkPendingDomains(v3Env);
   ok(aliasAt() > parked, "v3: checked by the cron");
   sqlite.exec(
@@ -1993,8 +1966,6 @@ async function staleUnderV3() {
   const wild = (z: string) => !!sqlite.prepare(`SELECT 1 FROM domain_wildcard WHERE zone = ?`).get(z);
   ok(wild("free.example") && !wild("gone.example"), "v3 sweep: a company without a plan keeps its *, a deleted company's goes");
   ok(!!rowOf("www.free.example"), "v3 sweep: its domain stays too");
-  await sweepDomains(env);
-  ok(!wild("free.example"), "before v3: * of a company without a plan goes (as before)");
 
   console.log("\n# pricing v3: a founder nothing reaches (an eval account) uses no slot of the daily cap");
   sqlite.exec(`INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u6', 'Eval', 'eval@evals.example.invalid', 1, '${now()}', '${now()}')`);

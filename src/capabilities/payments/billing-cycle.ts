@@ -50,7 +50,7 @@ export interface BillingState {
 }
 
 /** Where the account stands (v3 only: else nothing stops). */
-export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, now = Date.now()): Promise<BillingState | null> {
+export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, now = Date.now()): Promise<BillingState | null> {
   if (!pricingV3BillingOn(env, now)) return null;
   const b = monthBounds(now);
   const r = await env.DB.prepare(`SELECT ${MONTH_LIMIT("?1")} AS lim, ${SPENT("?1", "?2")} AS spent, (SELECT recharge_failed_at FROM wallet WHERE user_id = ?1) AS failed`)
@@ -85,7 +85,7 @@ export async function billingState(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PR
 
 /** A refusal for what pauses (AI, outgoing calls and texts, bulk sending),
  *  or null when it may run. */
-export async function pausedRefusal(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, origin?: string): Promise<string | null> {
+export async function pausedRefusal(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, origin?: string): Promise<string | null> {
   const s = await billingState(env, userId);
   if (!s?.paused) return null;
   return `Paused: ${s.why}${origin ? ` (${origin}/billing)` : ""}. The website, sign-ups, incoming email and calls and customers' payments keep running; nothing is deleted. It resumes by itself once paid or raised.`;
@@ -112,7 +112,7 @@ async function claim(db: D1Database, userId: string, kind: string, period: strin
   return !!r.meta?.changes;
 }
 
-type NoticeEnv = Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY" | "BETTER_AUTH_URL">;
+type NoticeEnv = Pick<Env, "DB" | "PRICING_V3_BILLING_FROM" | "RESEND_API_KEY" | "BETTER_AUTH_URL">;
 
 async function mail(env: NoticeEnv, userId: string, subject: string, lines: string[], key: string): Promise<boolean> {
   const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(userId).first<{ email: string | null; brand: string | null }>();
@@ -283,7 +283,7 @@ export async function walletSpendCents(db: D1Database, userId: string, now = Dat
 /** whoami's account lines under pricing v3: auto-charge (card,
  *  auto-recharge, both limits, this month's spend), the free allowance,
  *  and the lifecycle's notes. For the owner only. */
-export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_FROM" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
+export async function accountView(env: Pick<Env, "DB" | "PRICING_V3_BILLING_FROM">, userId: string, billingUrl: string): Promise<Record<string, unknown>> {
   const origin = billingUrl.replace(/\/billing.*$/, "");
   const [auto, limits, allowance, state, monthly, expiring] = await Promise.all([
     autoChargeOf(env.DB, userId),

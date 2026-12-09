@@ -27,7 +27,6 @@
 import { DNS_CHANGES_PER_DAY, reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import type { Env } from "../../platform/types";
-import { pricingV3On } from "../../platform/pricing";
 import { MAIN_APP, type AppEnv } from "../hosting/apps";
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 import { pointsToUs } from "./domain-dns";
@@ -534,38 +533,15 @@ export async function removeCompanyDomains(env: Env, companyId: string, force = 
   return { ok: true };
 }
 
-/** Release every custom domain of a user's companies (subscription ended). */
-export async function releaseUserDomains(env: Env, userId: string): Promise<number> {
-  const { results } = await env.DB.prepare(
-    `SELECT d.* FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?`
-  )
-    .bind(userId)
-    .all<CustomDomainRow>();
-  for (const row of results) await releaseDomain(env, row, true);
-  await env.DB.prepare(`DELETE FROM domain_wildcard WHERE company_id IN (SELECT id FROM "company" WHERE user_id = ?)`).bind(userId).run();
-  // The catch-all is an own domain's too (before pricing v3: the plan)
-  if (!pricingV3On(env)) {
-    const { results: own } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ?`).bind(userId).all<{ id: string }>();
-    for (const c of own || []) await removeCompanyCatchalls(env, c.id).catch((e) => console.log("catch-all release failed", String(e).slice(0, 120)));
-  }
-  return results.length;
-}
-
-/** SQL: company ?2 is active and its owner subscribed (trial or paid): the
- *  rule for custom domains, checked again inside the INSERT. */
 /** connectDomain per company and UTC day (a set-up connects up to two
  *  addresses: www and preview) */
 export const DOMAIN_CONNECTS_PER_DAY = 20;
 
-export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
-  WHERE c.id = ?2 AND c.active = 1 AND b.subscription_status = 'active')`;
+/** SQL: company ?2 may have an own domain (pricing v3, pricing.ts: every
+ *  company), checked again inside the INSERT. */
+export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)`;
 
-/** Pricing v3 (pricing.ts): an own domain for every company. */
-const ELIGIBLE_V3_SQL = `EXISTS (SELECT 1 FROM "company" c WHERE c.id = ?2)`;
-/** The rule in force (company ?2). */
-export const eligibleSql = (env: { PRICING_V3_FROM?: string }) => (pricingV3On(env) ? ELIGIBLE_V3_SQL : ELIGIBLE_SQL);
-
-const NOT_ELIGIBLE = "Your own domain is available for active companies on the Company plan.";
+const NOT_ELIGIBLE = "No such company.";
 
 /**
  * Connect a hostname to one app environment of the company (replacing the
@@ -648,7 +624,7 @@ export async function connectDomain(
     const inserted = await env.DB.prepare(
       `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at, move)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8
-       WHERE ${eligibleSql(env)}`
+       WHERE ${ELIGIBLE_SQL}`
     )
       .bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now, opts.move ? MOVE_WAITING : null)
       .run();
@@ -663,28 +639,20 @@ export async function connectDomain(
   return { ok: true, row: await refreshDomain(env, row, true) };
 }
 
-/** Daily: release domains of deleted companies and (before pricing v3) of
- *  companies no longer covered by an active subscription. A subscriber's
- *  inactive company (see plan.ts) keeps its domain: its website stays
- *  online, and it can't connect a new one. Pricing v3: an own domain needs
- *  no plan, so only deleted companies' domains and "*" go. */
+/** Daily: release domains of deleted companies (an own domain needs no
+ *  plan: pricing.ts), and their "*". */
 export async function sweepDomains(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT d.*, c.user_id AS owner_id, b.subscription_status AS sub_status
+    `SELECT d.*, c.user_id AS owner_id
      FROM custom_domain d
-     LEFT JOIN "company" c ON c.id = d.company_id
-     LEFT JOIN user_billing b ON b.user_id = c.user_id`
-  ).all<CustomDomainRow & { owner_id: string | null; sub_status: string | null }>();
+     LEFT JOIN "company" c ON c.id = d.company_id`
+  ).all<CustomDomainRow & { owner_id: string | null }>();
 
   let released = 0;
   for (const row of results) {
     let target: CustomDomainRow = row;
     let reason = "";
     if (!row.owner_id) reason = "company deleted";
-    // past_due: Stripe is still retrying the payment, keep the domain until
-    // the subscription is really deleted (that webhook releases it)
-    // (pricing v3: an own domain needs no plan, nothing to release for it)
-    else if (!pricingV3On(env) && row.sub_status !== "active" && row.sub_status !== "past_due") reason = "not subscribed";
     // Domains that never went live are not released here: the domain check
     // (domain-setup.ts, checkPendingDomains) emails a warning first and
     // releases only after a further grace period, with a second email.
@@ -695,12 +663,6 @@ export async function sweepDomains(env: Env): Promise<void> {
     }
   }
   if (released) console.log("custom domain sweep released", released);
-  // "*" of deleted companies and (before pricing v3) of companies no longer
-  // subscribed (nothing at Cloudflare to delete)
-  await env.DB.prepare(
-    pricingV3On(env)
-      ? `DELETE FROM domain_wildcard WHERE company_id NOT IN (SELECT id FROM "company")`
-      : `DELETE FROM domain_wildcard WHERE company_id NOT IN (
-       SELECT c.id FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE b.subscription_status IN ('active', 'past_due'))`
-  ).run();
+  // "*" of deleted companies (nothing at Cloudflare to delete)
+  await env.DB.prepare(`DELETE FROM domain_wildcard WHERE company_id NOT IN (SELECT id FROM "company")`).run();
 }

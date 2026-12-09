@@ -4,9 +4,8 @@
 //
 // Sessions. A grant is the user's (mcp-oauth.ts). The answer to initialize
 // carries Mcp-Session-Id (mcp_session, migration 0042; only its hash is
-// stored), and the session starts on the founder's latest used company that
-// is paid and active (subscribed and company.active = 1, plan.ts), else the
-// latest usable one, else none. "Used": company.last_used_at, set by the
+// stored), and the session starts on the founder's latest used company
+// (their own first), else none. "Used": company.last_used_at, set by the
 // dashboard and by MCP calls (markCompanyUsed). (Grants made before
 // sessions were revoked by migration 0042: their consent named one company.)
 // switchCompany and createCompany change only the calling session's company
@@ -23,15 +22,14 @@
 // request the user must still be in the company (its owner, an admin or a
 // member: members.ts); if not (deleted, removed), the session falls back to
 // the default choice. Their companies as a member count everywhere here;
-// the owner-only account tools (activateCompany, deleteCompany, the wallet)
+// the owner-only account tools (deleteCompany, the wallet)
 // take only companies they own. members: the team (mcp-members.ts).
 //
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's
-// own agent does that work), activateCompany (plan.ts rules), billing
-// (links only: Stripe Checkout, the billing portal, and the portal's page
-// to change the number of companies; the founder confirms on Stripe's own
-// page, the webhook syncs the plan), the usage wallet (wallet,
+// own agent does that work), activateCompany (kept for older chats: no
+// slots, plan.ts NO_SLOTS), billing (a link to Stripe's billing portal:
+// invoices, an old subscription still running), the usage wallet (wallet,
 // topUpLink, setWalletCap, autoRecharge: wallet-tools.ts), listConnections and revokeConnection
 // (the user's grants), and deleteCompany, which only makes a one-use
 // confirm link (15 minutes) for the founder: GET /mcp/delete/<token> shows
@@ -59,17 +57,16 @@ import { SESSION_IDLE_MS, STATIC_TOKEN_TTL_MS, createConnectionToken, isEvalGran
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { argsHelp, type ArgsSchema } from "./arg-help";
 import { nextSkill } from "./mcp-stage";
-import { NO_SLOTS, activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
-import { CARD_HOW, autoChargeOf, pricingV3On } from "../platform/pricing";
+import { NO_SLOTS, getPlan } from "../platform/plan";
+import { CARD_HOW, autoChargeOf } from "../platform/pricing";
 import { WALLET, allowanceOf, expiringView, setAutoRecharge, walletNumbers, walletSettings } from "../capabilities/payments/wallet";
 import { changeMonthly, monthlyLinkCheckout, monthlyOf, setMonthlyByFounder } from "../capabilities/payments/monthly-topup";
 import { MONTHLY } from "../platform/pricing";
-import { setWalletCapV3 } from "../capabilities/payments/wallet-tools";
-import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession, customerSubscriptions, planPriceText } from "../capabilities/payments/stripe";
+import { createOrGetCustomer, createPortalSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML, tokenConfirmPageHTML, tokenShownPageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
-import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
-import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingPageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
+import { BILLING_PATH, billingUrl } from "./mcp-chatgpt";
+import { BILLING_PAGE_HEADERS, billingCompanyHTML, billingMessageHTML, billingV3HTML } from "../capabilities/payments/pages/billing";
 import { financesCsv, financesOf, ownedCompanies, ownedCompany, type FinCompany } from "../capabilities/payments/finances";
 import { paymentsSummary } from "../capabilities/payments/stripe-connect";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "../capabilities/payments/agent-spend";
@@ -84,7 +81,7 @@ import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
 import type { Company, Env } from "../platform/types";
-import { PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, isPaywallFeature, planOffer, planState, recordFunnel, subscribeLink, trialLink, trialUsedOf } from "../platform/paywall";
+import { planState } from "../platform/paywall";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 export const DELETE_LINK_PATH = "/mcp/delete/";
@@ -95,8 +92,6 @@ const SESSIONS_PER_DAY = 500;
 export const NEW_COMPANIES_PER_DAY = 10;
 /** deleteCompany links per grant and day */
 const DELETE_LINKS_PER_DAY = 20;
-/** Checkout sessions the trial link (/billing?start=trial) makes per founder and day */
-export const TRIAL_LINK_CHECKOUTS_PER_DAY = 20;
 const SESSION_ID = /^mcps_[A-Za-z0-9_-]{43}$/;
 const DELETE_TOKEN = /^opdl_[A-Za-z0-9_-]{43}$/;
 /** connectionToken: the one-use link to make a connection token */
@@ -161,20 +156,16 @@ export async function actingAs(db: D1Database, userId: string, c: McpCompany): P
   return { role: c.role, ownerId: c.owner_id, ...(u?.email ? { actor: u.email, who: u.email } : {}) };
 }
 
-/** The user's company a new session starts on: the latest used one that is
- *  paid and active, else the latest usable one (free plan: all; on a plan:
- *  the inactive ones last), their own before others' on a tie, else null.
- *  Companies they are in as a member count too (paid: on the owner's plan).
- *  Pricing v3 (`v3`): no plan tiers, every company is active
- *  (company.active is an old slot flag): their own, latest used first. */
-export async function defaultCompany(db: D1Database, userId: string, v3 = false): Promise<McpCompany | null> {
-  const tier = v3 ? "" : `CASE WHEN b.subscription_status = 'active' THEN (CASE WHEN c.active = 1 THEN 0 ELSE 2 END) ELSE 1 END, `;
-  const order = `ORDER BY ${tier}(c.user_id = ?1) DESC,
+/** The user's company a new session starts on: their own before others'
+ *  (companies they are in as a member count too), latest used first, else
+ *  null. Every company is active (pricing v3: no slots, plan.ts). */
+export async function defaultCompany(db: D1Database, userId: string): Promise<McpCompany | null> {
+  const order = `ORDER BY (c.user_id = ?1) DESC,
                  COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC, c.id
         LIMIT 1`;
   return withMembers(
-    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c LEFT JOIN user_billing b ON b.user_id = c.user_id WHERE ${accessSql("?1")} ${order}`).bind(userId).first<McpCompany>(),
-    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c LEFT JOIN user_billing b ON b.user_id = c.user_id WHERE c.user_id = ?1 ${order}`).bind(userId).first<McpCompany>()
+    () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).first<McpCompany>(),
+    () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).first<McpCompany>()
   );
 }
 
@@ -193,10 +184,10 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
  *  and the company it starts on. The connection's company (requests
  *  without a session) stays as it is: other chats may work on it, and it is
  *  what a client without a session (over the day's limit) works on. */
-export async function startSession(db: D1Database, grant: Grant, v3 = false): Promise<{ id: string | null; company: McpCompany | null }> {
-  if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null, v3)).company };
+export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
+  if (!(await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY))) return { id: null, company: (await requestCompany(db, grant, null)).company };
   // An eval run's grant stays on its eval company (isEvalGrant)
-  const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id, v3);
+  const company = isEvalGrant(grant) ? await companyAccess(db, grant.user_id, grant.company_id) : await defaultCompany(db, grant.user_id);
   const now = new Date().toISOString();
   const id = randomToken("mcps_");
   await db
@@ -229,15 +220,14 @@ export async function findSession(db: D1Database, id: string, grantId: string): 
 export async function requestCompany(
   db: D1Database,
   grant: Grant,
-  session: { hash: string; companyId: string | null } | null,
-  v3 = false
+  session: { hash: string; companyId: string | null } | null
 ): Promise<{ company: McpCompany | null; lost: boolean }> {
   // An eval run's grant: only its eval company, no fallback (isEvalGrant)
   if (isEvalGrant(grant)) return { company: await companyAccess(db, grant.user_id, grant.company_id), lost: false };
   const want = session ? session.companyId : grant.company_id;
   const owned = await companyAccess(db, grant.user_id, want);
   if (owned) return { company: owned, lost: false };
-  const company = await defaultCompany(db, grant.user_id, v3);
+  const company = await defaultCompany(db, grant.user_id);
   if (want) return { company, lost: true };
   if (company) {
     if (session) await setSessionCompany(db, session.hash, company.id);
@@ -276,7 +266,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "listCompanies",
     description:
-      "The founder's companies: id, slug, name, whether each is active and paid, which one this session works on (current) and under (the slug of the company the founder put it under: updateCompany parent). Also the plan: subscribed or free, how many companies it covers, when the next swap of active companies is possible.",
+      "The founder's companies: id, slug, name, which one this session works on (current) and under (the slug of the company the founder put it under: updateCompany parent). Also the plan: companies are free; the card gate (autoCharge) and the allowance.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -296,7 +286,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "createCompany",
     description:
-      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): parent (the founder\'s agency company) shows it under that one on their own dashboard; when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
+      'Create a new company for the founder; this MCP session works on it from then on (other chats keep theirs; a chat without a session passes its id as company to each call). method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. Building it for someone else (a client, a friend): parent (the founder\'s agency company) shows it under that one on their own dashboard; when it is ready, members invite with role owner and their email hands it over in one step (they accept, signed in; the founder stays an admin). Companies are free and unlimited.',
     inputSchema: {
       type: "object",
       properties: {
@@ -312,7 +302,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "activateCompany",
     description:
-      "Make one of the founder's companies active under their paid plan (it covers a number of companies; the others are inactive: their sites and apps stay online, but app crons pause and the Company plan's tools refuse). With a free slot it just becomes active. With none, replace names an active company to pause in its place: possible once a day. On the free plan every company is usable already.",
+      "Companies are free and every company is active: there are no plan slots. Kept for older chats; it changes nothing.",
     inputSchema: {
       type: "object",
       properties: { company: { type: "string", description: "Slug or id" }, replace: { type: "string", description: "Slug or id of an active company to pause" } },
@@ -323,7 +313,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "billing",
     description:
-      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here. Every answer has settings: the founder\'s billing page at /billing on this site (a stable link to bookmark: the plan and Subscribe, or Stripe\'s portal). When the founder asks about billing, payment, invoices, their card or the plan, give them that link (or the action\'s).',
+      'The founder\'s OpenPolsia billing (not the company\'s own Stripe). Companies are free: there is no plan to subscribe to. action "portal": a link to Stripe\'s billing portal (invoices, the card, an old subscription still running). The card and money limits: topUpLink (saveCard), autoRecharge, setWalletCap, wallet. Every answer has settings: the founder\'s billing page at /billing on this site (card, auto-recharge, limits).',
     inputSchema: {
       type: "object",
       properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
@@ -376,52 +366,16 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
 /** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
-export const accountTools = (chatgpt = false, v3 = false): McpToolDef[] =>
-  ACCOUNT_TOOLS.map((t) => (v3 && t.name === "setWalletCap" ? setWalletCapV3() : v3 && ACCOUNT_TOOLS_V3[t.name] ? { ...t, ...ACCOUNT_TOOLS_V3[t.name] } : t)).map((t) =>
-    chatgpt && t.name === "createCompany"
-      ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") }
-      : chatgpt && t.name === MEMBERS_TOOL.name
-        ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) }
-        : { ...t }
+export const accountTools = (chatgpt = false): McpToolDef[] =>
+  ACCOUNT_TOOLS.map((t) =>
+    chatgpt && t.name === MEMBERS_TOOL.name ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) } : { ...t }
   );
-
-/** Pricing v3 (pricing.ts): the account tools whose words change (no plan,
- *  no slots, no trial). */
-const ACCOUNT_TOOLS_V3: Record<string, Partial<McpToolDef>> = {
-  createCompany: {
-    description:
-      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. For a client: parent (the founder\'s agency company) shows it under that one on their own dashboard. Companies are free and unlimited.'
-  },
-  activateCompany: {
-    description: "Companies are free and every company is active: there are no plan slots. Kept for older chats; it changes nothing."
-  },
-  billing: {
-    description:
-      'The founder\'s OpenPolsia billing (not the company\'s own Stripe). Companies are free: there is no plan to subscribe to. action "portal": a link to Stripe\'s billing portal (invoices, the card, an old subscription still running). The card and money limits: topUpLink (saveCard), autoRecharge, setWalletCap, wallet. Every answer has settings: the founder\'s billing page at /billing on this site (card, auto-recharge, limits).'
-  }
-};
 
 /** Stripe for billing, replaced in the checks (no network there). */
 export const billingApi = {
   customer: createOrGetCustomer,
-  checkout: createCheckoutSession,
-  portal: createPortalSession,
-  subscriptionUpdate: createSubscriptionUpdateSession,
-  subscriptions: customerSubscriptions
+  portal: createPortalSession
 };
-
-/** Where a founder without a plan (on our side) goes to subscribe: Stripe's
- *  billing portal when Stripe still has a live subscription of theirs (no
- *  second subscription), else Checkout, with the 3-day trial only for a
- *  founder who never had a subscription or a trial (ours and Stripe's,
- *  ended ones included: one trial per founder). */
-export async function checkoutFor(env: Env, userId: string, email: string, count: number, returnUrl: string): Promise<{ url: string; portal: boolean; trial: boolean }> {
-  const customer = await billingApi.customer(env, userId, email);
-  const subs = await billingApi.subscriptions(env, customer);
-  if (subs.live) return { url: await billingApi.portal(env, customer, returnUrl), portal: true, trial: false };
-  const trial = !subs.any && !(await trialUsedOf(env.DB, userId));
-  return { url: await billingApi.checkout(env, customer, count, returnUrl, { trial }), portal: false, trial };
-}
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
 const fail = (error: string, extra: Record<string, unknown> = {}) => answer({ error, ...extra }, true);
@@ -485,31 +439,7 @@ async function founder(env: Env, userId: string): Promise<{ id: string; email: s
   return u && u.email ? u : null;
 }
 
-/** createCompany's plan line for a usable company: on the free plan what
- *  that means and where to upgrade (ChatGPT: the pricing page, no billing
- *  link), said to the founder once the website is live; on a paid plan
- *  with a free slot: covered. */
-function newCompanyPlan(subscribed: boolean, state: McpState, trialUsed = false, price = PLAN_PRICE): Record<string, unknown> {
-  if (subscribed) return { name: "covered", means: "The founder's Company plan covers it." };
-  const means = "Free plan: a static website (its sign-up form saves sign-ups) and one static app, apps' use up to $1 a month, 20 emails a day.";
-  if (state.chatgpt) return { name: "free", means, plans: pricingUrl(state.origin) };
-  // One trial per founder: after one, the plan itself
-  return trialUsed
-    ? {
-        name: "free",
-        means,
-        subscribe: { ...planOffer(state.origin, true, undefined, price), unlocks: TRIAL_UNLOCKS },
-        next: "First the website live on the free plan. Then, in the same session, propose the next step the business needs (payments, its own domain, an app with data) and offer the Company plan for it with subscribe.link (their free trial was used)."
-      }
-    : {
-        name: "free",
-        means,
-        trial: { ...planOffer(state.origin, false, undefined, price), unlocks: TRIAL_UNLOCKS },
-        next: "First the website live on the free plan. Then, in the same session, propose the next step the business needs (payments, its own domain, an app with data) and offer the trial for it with trial.link."
-      };
-}
-
-/** Pricing v3's plan line (listCompanies, createCompany): companies are
+/** The plan line (listCompanies, createCompany; pricing.ts): companies are
  *  free; the card gate, the allowance, and a subscription still running. */
 async function v3Plan(env: Env, userId: string, subscribed: boolean): Promise<Record<string, unknown>> {
   const [auto, allowance] = await Promise.all([autoChargeOf(env.DB, userId), allowanceOf(env.DB, userId)]);
@@ -527,8 +457,6 @@ async function v3Plan(env: Env, userId: string, subscribed: boolean): Promise<Re
 export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   const db = env.DB;
   const userId = state.grant.user_id;
-  // A plan answer: ChatGPT's points to the pricing page, never to billing
-  const planHint = (others: string, chatgpt: string) => (state.chatgpt ? chatgpt.replace("<pricing>", pricingUrl(state.origin)) : others.replace("<billing>", billingUrl(state.origin)));
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const argSchema = ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as ArgsSchema;
@@ -569,14 +497,11 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   switch (name) {
     case "listCompanies": {
       const plan = await getPlan(env, userId);
-      // Each with the caller's role, on its owner's plan (a member's company
-      // is on its owner's plan, not the member's); their own first
+      // Each with the caller's role; their own first
       const order = `ORDER BY (c.user_id = ?1) DESC, COALESCE(c.last_used_at, c.created_at) DESC, c.created_at DESC`;
-      const ownerPlan = `(SELECT subscription_status FROM user_billing WHERE user_id = c.user_id) = 'active' AS owner_subscribed`;
-      type Row = McpCompany & { owner_subscribed: number | null };
       const { results } = await withMembers(
-        () => db.prepare(`SELECT ${COMPANY_COLUMNS}, ${ownerPlan} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<Row>(),
-        () => db.prepare(`SELECT ${OWNER_COLUMNS}, ${ownerPlan} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<Row>()
+        () => db.prepare(`SELECT ${COMPANY_COLUMNS} FROM "company" c WHERE ${accessSql("?1")} ${order}`).bind(userId).all<McpCompany>(),
+        () => db.prepare(`SELECT ${OWNER_COLUMNS} FROM "company" c WHERE c.user_id = ?1 ${order}`).bind(userId).all<McpCompany>()
       );
       // Where the founder put each one (company-tree.ts): the parent's slug
       const all = results ?? [];
@@ -587,17 +512,12 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         companies: all.filter((c) => !isEvalGrant(state.grant) || c.id === state.grant.company_id).map((c) => ({
           ...companyView(c),
           ...(parents.has(c.id) ? { under: slugOf.get(parents.get(c.id)!) } : {}),
-          active: plan.free || !(c.owner_subscribed && c.active !== 1),
-          ...(plan.free ? {} : { paid: !!c.owner_subscribed && c.active === 1 }),
+          active: true,
           current: c.id === state.company?.id,
           // Someone else's company: the caller's role there (members)
           ...(c.role !== "owner" ? { role: c.role } : {})
         })),
-        plan: plan.free
-          ? await v3Plan(env, userId, plan.subscribed)
-          : plan.subscribed
-          ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan), ...(state.chatgpt ? {} : { settings: billingUrl(state.origin) }) }
-          : { subscribed: false, note: planHint("Free plan: every company is usable, within the free plan's limits. The founder's billing page: <billing> (billing subscribe gives a Checkout link).", "Free plan: every company is usable, within the free plan's limits. The plans: <pricing>.") },
+        plan: await v3Plan(env, userId, plan.subscribed),
         workingOn: state.company ? state.company.slug : null
       });
     }
@@ -616,7 +536,6 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       // company stay where they were (on a lost company: refused for changes)
       const stays = !state.sessionHash && !forConnection && state.company && (state.lost || state.company.id !== c.id) ? state.company : null;
       if (!stays) state.company = c;
-      const plan = await getPlan(env, c.owner_id || userId);
       return answer({
         company: companyView(c),
         ...(c.role !== "owner" ? { role: c.role, roleNote: ROLE_NOTE[c.role] } : {}),
@@ -627,15 +546,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
             : `Calls without company from every chat on this connection without a session work on "${c.name}" now.`,
         companyArgument: state.sessionHash
           ? "A company tool's company argument (slug or id) still picks another company for that call only."
-          : `To be sure, pass company "${c.id}" (its id, which stays when the slug changes) to each company tool call.`,
-        ...(isInactive(plan, c)
-          ? {
-              inactive:
-                c.role !== "owner"
-                  ? "Not covered by its owner's plan right now: only the owner can change that."
-                  : planHint("Not covered by the founder's plan right now: activateCompany, or billing companies.", "Not covered by the founder's plan right now: activateCompany (the plans: <pricing>).")
-            }
-          : {})
+          : `To be sure, pass company "${c.id}" (its id, which stays when the slug changes) to each company tool call.`
       });
     }
 
@@ -681,11 +592,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
             ? sessionlessNote(c, stays, state.lost)
             : "Calls without company from this connection work on it now (it had no company).",
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
-        ...(plan.free
-          ? { plan: await v3Plan(env, userId, plan.subscribed) }
-          : isInactive(plan, c)
-          ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
-          : { plan: newCompanyPlan(plan.subscribed, state, !plan.subscribed && (await trialUsedOf(db, userId)), plan.subscribed ? PLAN_PRICE : await planPriceText(env)) })
+        plan: await v3Plan(env, userId, plan.subscribed)
       });
     }
 
@@ -706,29 +613,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     }
 
     case "activateCompany": {
-      const c = await ownedOrRefusal(db, userId, a.company, "make it active (it is on the owner's plan)");
+      const c = await ownedOrRefusal(db, userId, a.company, "make it active");
       if (isAnswer(c)) return c;
-      // Pricing v3: no slots, every company is active
-      if (pricingV3On(env)) return answer({ company: companyView(c), active: true, note: NO_SLOTS });
-      let replaceId: string | undefined;
-      if (a.replace !== undefined) {
-        const r = await ownedOrRefusal(db, userId, a.replace, "pause it");
-        if (isAnswer(r)) return r;
-        replaceId = r.id;
-      }
-      const r = await activateCompany(env, userId, c.id, replaceId);
-      if (!r.ok) {
-        if (r.needsReplace) {
-          const { results } = await db.prepare(`SELECT slug FROM "company" WHERE user_id = ? AND active = 1`).bind(userId).all<{ slug: string }>();
-          return fail(planHint("The plan's companies are all active. Name one to pause with replace, or billing companies gives the founder a link to add one.", "The plan's companies are all active. Name one to pause with replace (the plans: <pricing>)."), { active: (results ?? []).map((x) => x.slug) });
-        }
-        return fail(r.error, r.nextSwitchAt ? { nextSwitchAt: r.nextSwitchAt } : {});
-      }
-      if (r.swapped && r.pausedCompanyId) {
-        await note(env, r.pausedCompanyId, `paused this company to make ${noteValue(c.name)} active`);
-      }
-      if (r.swapped || c.active !== 1) await note(env, c.id, "made this company active");
-      return answer({ company: companyView(c), active: true, ...(r.pausedCompanyId ? { paused: r.pausedCompanyId } : {}) });
+      // No slots (pricing v3): every company is active
+      return answer({ company: companyView(c), active: true, note: NO_SLOTS });
     }
 
     case "billing": {
@@ -744,46 +632,14 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const user = await founder(env, userId);
       if (!user) return no("The founder's account couldn't be read. Try again in a minute.");
       const returnUrl = state.origin + "/dashboard";
-      const plan = await getPlan(env, userId);
-      // Pricing v3: no plan to subscribe to or resize; the portal stays (invoices, a subscription still running)
-      if (plan.free && action !== "portal") {
+      // No plan to subscribe to or resize (pricing v3); the portal stays
+      // (invoices, a subscription still running)
+      if (action !== "portal") {
         return no(`There is no plan any more: companies are free. ${CARD_HOW} The portal (billing portal) has invoices and a subscription that is still running.`);
       }
-      if (action === "subscribe") {
-        if (plan.subscribed) return no("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
-        // A failed payment: fix the card, never a second subscription
-        const status = (await planState(db, userId, null).catch(() => null))?.status;
-        if (status === "past_due" || status === "unpaid") return no("The founder's last payment failed: billing portal gives them the link to update their card.");
-        const c = await checkoutFor(env, userId, user.email, count ?? 1, returnUrl);
-        if (c.portal) return ok({ url: c.url, note: "Stripe still has a subscription of the founder's (a payment may be due): give them this link to Stripe's billing portal. No second subscription." });
-        waitUntil(recordFunnel(db, userId, "checkout"));
-        return ok({
-          url: c.url,
-          trial: c.trial,
-          note: c.trial
-            ? `Give the founder this link: Stripe's own checkout page, with a ${TRIAL_DAYS}-day free trial (card at checkout; nothing is charged if they cancel within ${TRIAL_DAYS} days).`
-            : `Give the founder this link: Stripe's own checkout page for the Company plan, ${await planPriceText(env)}, charged at checkout (their free trial was used).`
-        });
-      }
-      if (action === "portal") {
-        const customer = await billingApi.customer(env, userId, user.email);
-        const url = await billingApi.portal(env, customer, returnUrl);
-        return ok({ url, note: "Give the founder this link: Stripe's billing portal." });
-      }
-      // companies: a link only. The founder picks the number and confirms on
-      // Stripe's page; the webhook syncs the plan (stripe.ts)
-      if (!plan.subscribed) return no("No subscription yet: billing subscribe gives the founder a link (count sets the number of companies).");
-      const sub = await db.prepare(`SELECT stripe_subscription_id FROM user_billing WHERE user_id = ?`).bind(userId).first<{ stripe_subscription_id: string | null }>();
-      if (!sub?.stripe_subscription_id) return no("No subscription found. billing portal shows the founder's billing.");
-      // A slot they add goes to this session's company when it is inactive
-      await setPreferredActivation(env, userId, state.company?.id ?? null);
       const customer = await billingApi.customer(env, userId, user.email);
-      const url = await billingApi.subscriptionUpdate(env, customer, sub.stripe_subscription_id, returnUrl);
-      return ok({
-        url,
-        companiesCovered: plan.count,
-        note: `Give the founder this link: Stripe's own page to change the number of companies${count ? ` (they asked for ${count})` : ""}. They pick it and confirm there; Stripe charges or credits the difference. Nothing changes until they do.`
-      });
+      const url = await billingApi.portal(env, customer, returnUrl);
+      return ok({ url, note: "Give the founder this link: Stripe's billing portal." });
     }
 
     case "connectionToken": {
@@ -963,11 +819,6 @@ const toStripe = (url: string) => new Response(null, { status: 303, headers: { L
  *  portal for a founder who subscribed meanwhile. */
 export async function handleBillingPage(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return billingPage("Not here", "Open the page in your browser.", 405);
-  // The paywalls' link (paywall.ts): /billing?start=trial or
-  // ?start=subscribe (a founder whose trial was used), &from=<feature>
-  const from = url.searchParams.get("from");
-  const start = url.searchParams.get("start");
-  const startTrial = start === "trial" || start === "subscribe";
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return billingPage("Signed out", "Sign in, then open billing again.", 401);
@@ -978,43 +829,13 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     if (Number.isFinite(monthly) && monthly > 0) keep.set("monthly", String(Math.round(monthly)));
     const co = url.searchParams.get("company");
     if (co && /^[a-z0-9-]{1,100}$/i.test(co)) keep.set("company", co);
-    const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH + (keep.toString() ? `?${keep}` : "");
-    return signInRedirect(request, back);
+    return signInRedirect(request, BILLING_PATH + (keep.toString() ? `?${keep}` : ""));
   }
-  const userId = session.user.id;
-  // Pricing v3: the card, auto-recharge and limits instead of the plan
-  if (pricingV3On(env)) return billingV3(request, env, url, { id: userId, email: session.user.email });
-  const plan = await getPlan(env, userId);
-  // A subscription whose payment failed (past_due, unpaid) has the portal
-  // to fix the card, never a second checkout
-  const status = plan.subscribed ? "active" : (await planState(env.DB, userId, null).catch(() => null))?.status || "none";
-  const hasSubscription = plan.subscribed || status === "past_due" || status === "unpaid";
-  // The trial link opened, signed in, on the free plan: straight on to
-  // Checkout (a fresh session; a few a day, then the page with its button)
-  const straight = request.method === "GET" && startTrial && !hasSubscription && (await reserveDailyLimit(env.DB, `billing_trial_link:${userId}`, TRIAL_LINK_CHECKOUTS_PER_DAY));
-  if (request.method === "GET" && startTrial && !hasSubscription) {
-    await recordFunnel(env.DB, userId, "checkout", { feature: isPaywallFeature(from) ? from : "" });
-  }
-  if (request.method === "GET" && !hasSubscription && !straight) {
-    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname), await trialUsedOf(env.DB, userId), await planPriceText(env)), { headers: BILLING_PAGE_HEADERS });
-  }
-  if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
-  const returnUrl = url.origin + "/dashboard";
-  try {
-    if (hasSubscription) {
-      const customer = await billingApi.customer(env, userId, session.user.email);
-      return toStripe(await billingApi.portal(env, customer, returnUrl));
-    }
-    // Checkout (the trial once per founder), or the portal when Stripe
-    // still has a live subscription of theirs
-    return toStripe((await checkoutFor(env, userId, session.user.email, 1, returnUrl)).url);
-  } catch (e) {
-    console.error("billing page: stripe failed", String((e as Error)?.message || e).slice(0, 200));
-    return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
-  }
+  // The card, auto-recharge and limits (pricing v3: no plan)
+  return billingV3(request, env, url, { id: session.user.id, email: session.user.email });
 }
 
-/** /billing under pricing v3 (billing.ts billingV3HTML). GET: the page.
+/** /billing (billing.ts billingV3HTML). GET: the page.
  *  POST (same-origin only, worker.ts; the founder's own click, signed in):
  *  op topup (Stripe's page; the card saved; auto: auto-recharge on with
  *  its defaults), auto (on/off), limits (both limits, up or down: this is

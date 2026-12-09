@@ -33,7 +33,7 @@
 // or the zone itself. Another company (of another account) can't connect
 // an address in a zone with a catch-all (connectDomain, catchallBlocks).
 // Owners and admins only (assignDomain, the domain page's admin routes);
-// an own domain's plan rule (eligibleSql); catch-all traffic is metered
+// an own domain's plan rule (ELIGIBLE_SQL); catch-all traffic is metered
 // like any app request (app-edge.ts).
 //
 // Token permissions per account: Zone Read, DNS Edit, Workers Routes Edit
@@ -44,7 +44,7 @@ import { getDomain } from "tldts";
 import type { Env } from "../../platform/types";
 import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { eligibleSql, normalizeHostname, wildcardOwner } from "./domains";
+import { ELIGIBLE_SQL, normalizeHostname, wildcardOwner } from "./domains";
 import { CNAME_TARGET } from "./domain-guide";
 import { EDGE_SCRIPT, EDGE_WORKER_SOURCE } from "./edge-forward";
 
@@ -355,11 +355,11 @@ export async function setCatchall(env: Env, companyId: string, input: unknown, a
   try {
     const r = await env.DB.prepare(
       `INSERT INTO domain_catchall (zone, company_id, app_name, env, account, zone_id, state, created_by, created_at, updated_at)
-       SELECT ?1, ?2, ?3, 'production', ?4, ?5, 'pending', ?6, ?7, ?7 WHERE ${eligibleSql(env)}`
+       SELECT ?1, ?2, ?3, 'production', ?4, ?5, 'pending', ?6, ?7, ?7 WHERE ${ELIGIBLE_SQL}`
     )
       .bind(zone, companyId, app, owner.account, zoneId, opts.actor || null, now)
       .run();
-    if (!r.meta.changes) return { ok: false, error: "Your own domain is available for active companies on the Company plan.", status: 403 };
+    if (!r.meta.changes) return { ok: false, error: "No such company.", status: 403 };
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
     throw e;

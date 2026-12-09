@@ -1,12 +1,12 @@
 // Checks for the free -> trial -> paid work (no Cloudflare): node scripts/check.mjs funnel
 // - the paywall helper (src/platform/paywall.ts): the refusal and its
-//   marker, the hint per plan state (free, cancelled, failed payment, a
-//   subscriber's uncovered company, ChatGPT), the expansion of a tool
-//   answer, the trial link, "trial ends in N hours", the funnel events
+//   marker, the card hint (owner, not the owner, ChatGPT, an agent trial),
+//   the expansion of a tool answer, "trial ends in N hours", the funnel
+//   events
 // - the marker on each paywalled company tool (the company DO's side; the
 //   endpoint's expansion of it: mcp-test.ts, setupDomain and
 //   setupMailDomain): deployApp (code, database, payments, crons), more apps,
-//   queryAppDb, runAppScript, runAppCron, createRepo; whoami's trial offer
+//   queryAppDb, runAppScript, runAppCron, createRepo
 // - the funnel queries (src/platform/trial-funnel.ts): steps per ?ref and
 //   client, rates, median times, paywalls per feature, trial outcomes, and
 //   the backfill from revenue_event, Stripe's subscriptions and the DOs
@@ -18,22 +18,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  PAYWALL_FEATURES,
-  PLAN_PRICE,
-  PAYWALL_WHY,
-  expandPaywall,
-  paywall,
-  paywallError,
-  paywallHint,
-  paywallOf,
-  planState,
-  recordFunnel,
-  trialEndsIn,
-  trialLink,
-  trialUsedOf,
-  type PlanState
-} from "../src/platform/paywall";
+import { PAYWALL_FEATURES, PAYWALL_WHY, cardHint, expandPaywall, paywall, paywallError, paywallOf, planState, recordFunnel, trialEndsIn, trialUsedOf } from "../src/platform/paywall";
+import { CARD_HOW } from "../src/platform/pricing";
 import { backfillTrialFunnel, median, trialFunnel } from "../src/platform/trial-funnel";
 import { trialFunnelSection } from "../src/platform/pages/admin-metrics";
 import { STATIC_SIGNUP_LIMITS, handleStaticSignup, readStaticSignups, storeStaticSignup, visitorNet, type StaticSignup } from "../src/capabilities/hosting/static-signups";
@@ -91,48 +77,34 @@ const H = 3600_000;
 
 // ---------- The helper ----------
 
+const CARD = "a saved card with a monthly top-up or auto-recharge";
+
 await test("paywallError: the plain sentence, what still works, and the marker; every feature has one sentence", () => {
-  assert.deepEqual(paywallError("payments"), { error: "Taking payments in an app needs the Company plan.", paywall: "payments" });
-  assert.deepEqual(paywallError("crons", "Run it by hand."), { error: "Scheduled jobs need the Company plan. Run it by hand.", paywall: "crons" });
+  assert.deepEqual(paywallError("payments"), { error: `Taking payments in an app needs ${CARD}.`, paywall: "payments" });
+  assert.deepEqual(paywallError("crons", "Run it by hand."), { error: `Scheduled jobs need ${CARD}. Run it by hand.`, paywall: "crons" });
   assert.deepEqual(paywall("own_domain"), { paywall: "own_domain" });
   for (const f of PAYWALL_FEATURES) {
-    assert.match(PAYWALL_WHY[f], /^[A-Z].* needs? the Company plan\.$/, f);
-    assert.doesNotMatch(PAYWALL_WHY[f], /OpenPolsia|Firmkit/, "the same text on both brands");
+    assert.match(PAYWALL_WHY[f], /^[A-Z].* needs? a saved card with a monthly top-up or auto-recharge\.$/, f);
+    assert.doesNotMatch(PAYWALL_WHY[f], /OpenPolsia|Firmkit|Company plan/, "the same text on both brands, no plan");
   }
   assert.equal(paywallOf({ error: "x", paywall: "database" }), "database");
   assert.equal(paywallOf({ paywall: "nope" }), null, "an unknown feature is no marker");
   assert.equal(paywallOf([{ paywall: "database" }]), null);
 });
 
-await test("paywallHint: the trial offer without a subscription; the card for a failed payment; activateCompany for an uncovered company; ChatGPT gets why and pricing only", () => {
-  const free: PlanState = { status: "none", trialEndsAt: null, covered: false };
-  const hint = paywallHint("payments", free, { origin: ORIGIN });
-  assert.deepEqual(hint, {
-    feature: "payments",
-    why: "Taking payments in an app needs the Company plan.",
-    trial: { link: `${ORIGIN}/billing?start=trial&from=payments`, days: 3, price: PLAN_PRICE },
-    offer: hint.offer
-  });
-  assert.match(String(hint.offer), /^Offer the founder the 3-day free trial now, in two lines: what it unlocks for this step and the link \(card at checkout, nothing charged if they cancel within 3 days, then the plan's monthly price per company \(shown at checkout\)\)\. If they say no, go on with what works on the free plan\.$/);
-  assert.deepEqual(paywallHint("payments", { ...free, status: "cancelled" }, { origin: ORIGIN }), hint, "a cancelled plan: the trial again");
-  for (const status of ["past_due", "unpaid"]) {
-    const h = paywallHint("database", { ...free, status }, { origin: ORIGIN }) as any;
-    assert.equal(h.trial, undefined, status);
-    assert.equal(h.fix.link, `${ORIGIN}/billing`);
-  }
-  const inactive = paywallHint("crons", { status: "active", trialEndsAt: null, covered: false }, { origin: ORIGIN }) as any;
-  assert.equal(inactive.trial, undefined);
-  assert.match(inactive.inactive, /activateCompany \(with replace\), or billing companies/);
-  assert.deepEqual(paywallHint("payments", free, { origin: ORIGIN, chatgpt: true }), { feature: "payments", why: PAYWALL_WHY.payments, plans: `${ORIGIN}/pricing` });
+await test("cardHint: how to add the card and the offer for the owner; ask the owner for someone else; ChatGPT gets why and pricing only; an agent trial its claim link", () => {
+  const hint = cardHint("payments", { origin: ORIGIN }) as any;
+  assert.equal(hint.feature, "payments");
+  assert.equal(hint.why, PAYWALL_WHY.payments);
+  assert.equal(hint.card.how, CARD_HOW);
+  assert.match(hint.offer, /^Ask the founder once, in two lines/);
+  assert.doesNotMatch(JSON.stringify(hint), /trial|subscribe|Company plan/);
+  assert.match((cardHint("payments", { origin: ORIGIN, notOwner: true }) as any).askOwner, /ask the owner/);
+  assert.deepEqual(cardHint("payments", { origin: ORIGIN, chatgpt: true }), { feature: "payments", why: PAYWALL_WHY.payments, pricing: `${ORIGIN}/pricing` });
+  assert.equal((cardHint("payments", { origin: ORIGIN, claimUrl: `${ORIGIN}/claim/x` }) as any).claim.link, `${ORIGIN}/claim/x`);
 });
 
-await test("one trial per founder: after a subscription or a trial, the hint offers the plan (subscribe at the plan's price); trialUsedOf reads our records", async () => {
-  const used: PlanState = { status: "cancelled", trialEndsAt: null, covered: false, trialUsed: true };
-  const h = paywallHint("own_domain", used, { origin: ORIGIN }) as any;
-  assert.equal(h.trial, undefined);
-  assert.deepEqual(h.subscribe, { link: `${ORIGIN}/billing?start=subscribe&from=own_domain`, price: PLAN_PRICE });
-  assert.match(h.offer, /^Offer the founder the Company plan now, in two lines: .*subscribe: the plan's monthly price per company \(shown at checkout\); their free trial was used/);
-  assert.doesNotMatch(h.offer, /3-day/);
+await test("trialUsedOf reads our records (the funnel's backfill)", async () => {
   const main = mainDb();
   const db = d1(main);
   main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', 'none'), ('u2', 'cancelled'), ('u3', 'none')`).run();
@@ -142,10 +114,7 @@ await test("one trial per founder: after a subscription or a trial, the hint off
   assert.equal((await planState(db, "u2", null)).trialUsed, true);
 });
 
-await test("trialLink and trialEndsIn", () => {
-  assert.equal(trialLink(ORIGIN), `${ORIGIN}/billing?start=trial`);
-  assert.equal(trialLink(ORIGIN, "own_domain"), `${ORIGIN}/billing?start=trial&from=own_domain`);
-  assert.equal(trialLink(ORIGIN, "<script>"), `${ORIGIN}/billing?start=trial`, "only known features");
+await test("trialEndsIn", () => {
   const now = Date.parse("2026-12-06T10:00:00Z");
   assert.equal(trialEndsIn(new Date(now + 31 * H).toISOString(), now), "trial ends in 31 hours");
   assert.equal(trialEndsIn(new Date(now + 10 * 60_000).toISOString(), now), "trial ends in 1 hour");
@@ -153,28 +122,27 @@ await test("trialLink and trialEndsIn", () => {
   assert.equal(trialEndsIn(null, now), null);
 });
 
-await test("expandPaywall: a marked answer gets the hint for this founder; others come back as they are", async () => {
+await test("expandPaywall: a marked answer gets the card hint for this connection; others come back as they are", async () => {
   const main = mainDb();
   const db = d1(main);
   main.prepare(`INSERT INTO "company" (id, user_id, name, active) VALUES ('c1', 'u1', 'Acme', NULL), ('c2', 'u2', 'Beta', 0)`).run();
   main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u2', 'active')`).run();
   const answer = (v: unknown, isError = true) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 1) }], isError });
   const marked = answer(paywallError("database"));
-  const x = await expandPaywall(marked, { db, userId: "u1", companyId: "c1", origin: ORIGIN });
+  const x = await expandPaywall(marked, { origin: ORIGIN });
   assert.equal(x.feature, "database");
   const out = textOf(x.answer);
   assert.equal(out.error, PAYWALL_WHY.database);
-  assert.equal(out.paywall.trial.link, `${ORIGIN}/billing?start=trial&from=database`);
+  assert.deepEqual(out.paywall, cardHint("database", { origin: ORIGIN }));
   assert.equal(x.answer.isError, true);
-  // A subscriber's company the plan doesn't cover
-  assert.match(textOf((await expandPaywall(marked, { db, userId: "u2", companyId: "c2", origin: ORIGIN })).answer).paywall.inactive, /activateCompany/);
+  assert.ok(textOf((await expandPaywall(marked, { origin: ORIGIN, notOwner: true })).answer).paywall.askOwner);
   // Not marked: the same object; a marker inside a value (a document's text) is data
   for (const a of [answer({ ok: true }, false), answer({ content: '{"paywall": "database"}' }, false), { content: [{ type: "text" as const, text: 'not json "paywall": "x"' }], isError: false }]) {
-    const y = await expandPaywall(a, { db, userId: "u1", companyId: "c1", origin: ORIGIN });
+    const y = await expandPaywall(a, { origin: ORIGIN });
     assert.equal(y.answer, a);
     assert.equal(y.feature, null);
   }
-  assert.equal((await expandPaywall({ unknownTool: true }, { db, userId: "u1", companyId: null, origin: ORIGIN })).feature, null);
+  assert.equal((await expandPaywall({ unknownTool: true }, { origin: ORIGIN })).feature, null);
   // planState: the trial's end only while active
   main.prepare(`UPDATE user_billing SET trial_ends_at = '2026-12-09T10:00:00.000Z' WHERE user_id = 'u2'`).run();
   assert.deepEqual(await planState(db, "u2", "c2"), { status: "active", trialEndsAt: "2026-12-09T10:00:00.000Z", covered: false, trialUsed: true });
@@ -243,47 +211,19 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
         // A settings file this check got wrong is refused before the plan: say so
         assert.fail(`${name}: ${JSON.stringify(out)}`);
       }
-      assert.match(out.error, /needs? the Company plan\. On the free plan, make it a static app \(index\.html, without index\.js\): a form that posts to \/signup still saves sign-ups/);
+      assert.match(out.error, /needs? a saved card with a monthly top-up or auto-recharge\. Without a card, make it a static app \(index\.html, without index\.js\): a form that posts to \/signup still saves sign-ups/);
     }
     // More apps than the free plan's one (db counts already)
     co.write("apps/second/index.html", "<h1>2</h1>");
     const more = await call("deployApp", { name: "second" });
     assert.equal(more.paywall, "more_apps");
-    assert.match(more.error, /This plan allows 1 app besides the website .* or start the trial \(up to 10 apps\)\./);
+    assert.match(more.error, /This plan allows 1 app besides the website .* or add a card with auto-recharge \(up to 500 apps\)\./);
     // Repos: 2 on the free plan
     for (const n of ["r1", "r2"]) co.sql.exec("INSERT INTO repo (name, artifact_name, created_at) VALUES (?, ?, ?)", n, n, new Date().toISOString());
     const repo = await call("createRepo", { name: "r3" });
     assert.equal(repo.paywall, "more_repos");
-    assert.match(repo.error, /This company has 2 of 2 repos\. The Company plan allows 25\./);
+    assert.match(repo.error, /This company has 2 of 2 repos\. With a saved card \(a monthly top-up or auto-recharge\): 25\./);
     assert.equal((await call("createRepo", { name: "r3" }, true)).paywall, undefined, "a paid plan's limit is no paywall");
-  } finally {
-    co.cleanup?.();
-  }
-});
-
-await test("whoami on the free plan: the trial offer (link, days, price, what it unlocks, when to offer); none on ChatGPT", async () => {
-  const co = fakeCompany({ paid: false, companyId: "c6" });
-  const main = mainDb();
-  const ctx = (chatgpt = false) =>
-    mcpContext({ sql: co.sql, db: d1(main), apps: co.apps, companyId: "c6", companySlug: "free", companyName: "Free", paid: false }, { userId: "u6", grantId: "g6", client: "x", origin: ORIGIN, chatgpt });
-  try {
-    const who = textOf(await mcpRunTool(ctx(), "whoami", {}));
-    assert.equal(who.plan, "free");
-    assert.deepEqual(Object.keys(who.trial), ["available", "days", "price", "link", "unlocks", "when"]);
-    assert.equal(who.trial.link, `${ORIGIN}/billing?start=trial`);
-    assert.match(who.trial.when, /^Once the website is live, propose the next step the business needs/);
-    assert.equal(textOf(await mcpRunTool(ctx(true), "whoami", {})).trial, undefined);
-    // An agent trial: no plan offer (mcp.ts adds the trial's claim link as whoami's trial)
-    const trialCtx = mcpContext({ sql: co.sql, db: d1(main), apps: co.apps, companyId: "c6", companySlug: "free", companyName: "Free", paid: false }, { userId: "u6", grantId: "g6", client: "x", origin: ORIGIN, trial: true });
-    assert.equal(textOf(await mcpRunTool(trialCtx, "whoami", {})).trial, undefined);
-    // One trial per founder: a cancelled plan gets the plan itself
-    main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u6', 'cancelled')`).run();
-    const again = textOf(await mcpRunTool(ctx(), "whoami", {})).trial;
-    assert.equal(again.available, false);
-    assert.deepEqual(again.subscribe, { link: `${ORIGIN}/billing?start=subscribe`, price: PLAN_PRICE });
-    assert.match(again.when, /^Their free trial was used\./);
-    main.prepare(`UPDATE user_billing SET subscription_status = 'past_due' WHERE user_id = 'u6'`).run();
-    assert.deepEqual(textOf(await mcpRunTool(ctx(), "whoami", {})).trial, { paymentFailed: true, link: `${ORIGIN}/billing`, note: "The plan's last payment failed: give the founder this link to update their card." });
   } finally {
     co.cleanup?.();
   }

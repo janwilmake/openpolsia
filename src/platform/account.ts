@@ -744,7 +744,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
 export async function walletRefundPlan(
   db: D1Database,
   userId: string,
-  env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string },
+  env?: { PRICING_V3_BILLING_FROM?: string },
   now = Date.now()
 ): Promise<{ micros: number; payments: { stripe_id: string; credit: number; micros: number }[] }> {
   const payments = refundableOf(await lotsOf(db, userId, expiryRule(env, now)), now).filter((p) => p.micros >= CENT);

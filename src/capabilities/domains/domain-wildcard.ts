@@ -44,7 +44,7 @@ import type { Env } from "../../platform/types";
 import { getDomain } from "tldts";
 import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
-  eligibleSql,
+  ELIGIBLE_SQL,
   cfConfigured,
   connectDomain,
   getDomainByHostname,
@@ -179,7 +179,7 @@ async function demoteNewClaims(db: D1Database, zone: string, exceptCompanyId: st
 /** A company may have at most this many "*" claims that aren't live. */
 export const MAX_OPEN_CLAIMS = 5;
 
-const NOT_ELIGIBLE = "Your own domain is available for active companies on the Company plan.";
+const NOT_ELIGIBLE = "No such company.";
 
 /** Tick "*" for a zone: the row (proven at once only when nobody else had
  *  or claims the zone; `proven`: Connect with Cloudflare's zone check), then
@@ -212,7 +212,7 @@ export async function addWildcard(
   try {
     const r = await env.DB.prepare(
       `INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${eligibleSql(env)}`
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${ELIGIBLE_SQL}`
     )
       .bind(zone, companyId, newToken(), proof ? now : null, proof, now)
       .run();

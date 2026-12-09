@@ -1,9 +1,8 @@
 // Tests for waking companies when a plan becomes active (src/plan.ts
 // planActive, used by the Stripe webhook in src/stripe.ts): after a
-// checkout or a subscription updated to active or trialing, every active
-// company of the user gets one /wake (paused app crons resume, see
-// app-crons.ts), companies activated just now are woken once, other users'
-// and inactive companies aren't. The webhook runs with a real Stripe
+// checkout or a subscription updated to active or trialing, every company
+// of the user gets one /wake (paused app crons resume, see app-crons.ts;
+// no slots under pricing v3), other users' companies don't. The webhook runs with a real Stripe
 // signature (stripe's test header helper) on Node's SQLite standing in for
 // D1 and a fake Durable Object namespace that records /wake.
 // Run: npm run check:plan-wake (scripts/check.mjs bundles it).
@@ -89,25 +88,23 @@ async function webhook(env: any, type: string, object: Record<string, unknown>) 
 }
 const sub = (status: string, quantity: number) => ({ id: "sub_1", object: "subscription", status, items: { data: [{ quantity }] } });
 
-await test("planActive: every active company is woken once; newly activated ones once; others not", async () => {
+await test("planActive: every company of the owner is woken once; others not", async () => {
   const { db, env, woken } = setup();
-  db.prepare("UPDATE user_billing SET subscription_status = 'active', subscribed_company_count = 3 WHERE user_id = 'u1'").run();
-  await planActive(env, "u1", 3);
+  db.prepare("UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'").run();
+  await planActive(env, "u1");
   assert.deepEqual([...woken].sort(), ["a", "b", "c"]);
-  assert.equal((db.prepare("SELECT active FROM company WHERE id = 'b'").get() as any).active, 1, "the free slot was filled");
-  // Again (a repeated webhook): the same wakes, nothing else changes
+  // Again (a repeated webhook): the same wakes
   woken.length = 0;
-  await planActive(env, "u1", 3);
-  assert.deepEqual([...woken].sort(), ["a", "c", "b"].sort());
+  await planActive(env, "u1");
+  assert.deepEqual([...woken].sort(), ["a", "b", "c"]);
 });
 
-await test("webhook: a subscription back to active (from past_due) wakes the active companies", async () => {
+await test("webhook: a subscription back to active (from past_due) wakes the owner's companies", async () => {
   const { db, env, woken } = setup();
   const res = await webhook(env, "customer.subscription.updated", sub("active", 2));
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal((db.prepare("SELECT subscription_status FROM user_billing WHERE user_id = 'u1'").get() as any).subscription_status, "active");
-  assert.deepEqual([...woken].sort(), ["a", "c"]);
-  assert.ok(!woken.includes("b"), "the plan covers 2: b stays inactive and asleep");
+  assert.deepEqual([...woken].sort(), ["a", "b", "c"]);
   assert.ok(!woken.includes("other"), "another user's company");
 });
 

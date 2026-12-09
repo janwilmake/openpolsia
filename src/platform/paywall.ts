@@ -1,38 +1,21 @@
-// The paywalls and the trial offer (one place, so every tool says the same).
+// The paywalls (one place, so every tool says the same).
 //
-// A tool that refuses or degrades for the plan adds paywall(feature) to its
+// A tool that refuses or degrades for the gate adds paywall(feature) to its
 // answer: { error, paywall: "payments" }. The MCP endpoint (mcp.ts) turns
-// that marker into the hint the agent relays (expandPaywall), for this
-// founder and connection, and records the hit for the funnel
-// (funnel_event, trial-funnel.ts):
-//
-//   paywall: {
-//     feature: "payments",
-//     why: "Taking payments in an app needs the Company plan.",
-//     trial: { link: "<origin>/billing?start=trial&from=payments", days: 3, price: "$50 a month per company" },
-//     offer: "Offer the founder the 3-day free trial now: ..."
-//   }
-//
-// The link is the founder's stable billing page (no Stripe call per hit):
-// opened signed in, ?start=trial (or ?start=subscribe) goes straight to a
-// fresh Stripe Checkout session (mcp-account.ts handleBillingPage). One
-// 3-day trial per founder (Jan, 6 December 2026): a founder who had a
-// subscription or a trial before (trialUsedOf here; Checkout also asks
-// Stripe) gets the plan without a trial. Who sees what:
-// - no subscription, never had one: the trial offer;
-// - no subscription now, had one or a trial before: subscribe at the plan's price;
-// - a subscription whose last payment failed (past_due, unpaid): the
-//   billing page to fix the card, no new checkout;
-// - a subscriber whose plan doesn't cover this company: activateCompany or
-//   billing companies;
+// that marker into the hint the agent relays (expandPaywall: cardHint), for
+// this founder and connection, and records the hit for the funnel
+// (funnel_event, trial-funnel.ts). Pricing v3 (pricing.ts): no plan and no
+// trial; what a free account without a card can't do waits for a saved
+// card with a monthly top-up or auto-recharge (the abuse gate). Who sees what:
+// - the owner: how to add the card (CARD_HOW) and an offer to ask once;
+// - someone in the team who isn't the owner: ask the owner;
 // - ChatGPT (mcp-chatgpt.ts): the why and the pricing page only, no link
 //   to pay and no sales instruction (OpenAI's review rules);
-// - an unclaimed agent trial (mcp-trial.ts): its claim link first; billing
-//   is locked until the founder keeps the company.
+// - an unclaimed agent trial (mcp-trial.ts): its claim link first.
 // The text is the same on both brands (no brand name in it; links on the
 // connection's own host).
 import type { McpCallAnswer } from "../mcp/mcp-tools";
-import { billingUrl, pricingUrl } from "../mcp/mcp-chatgpt";
+import { pricingUrl } from "../mcp/mcp-chatgpt";
 import { CARD_HOW, CARD_WHY } from "./pricing";
 
 export const TRIAL_DAYS = 3;
@@ -43,22 +26,6 @@ export const PLAN_PRICE = "the plan's monthly price per company (shown at checko
 
 /** Each paywall: one plain sentence the agent can say as it is. */
 export const PAYWALL_WHY = {
-  server_code: "Apps with code (index.js) need the Company plan.",
-  database: "An app with its own database needs the Company plan.",
-  payments: "Taking payments in an app needs the Company plan.",
-  own_domain: "Your own domain needs the Company plan.",
-  mail_domain: "Email on your own domain needs the Company plan.",
-  more_apps: "More than one app besides the website needs the Company plan.",
-  crons: "Scheduled jobs need the Company plan.",
-  more_repos: "More than 2 Git repos need the Company plan.",
-  storage: "More than 100 MB of files needs the Company plan."
-} as const;
-export type PaywallFeature = keyof typeof PAYWALL_WHY;
-
-/** Pricing v3 (pricing.ts): no plan; what a free account without a card
- *  can't do waits for a saved card with auto-recharge (the abuse gate).
- *  expandPaywall puts these in place of PAYWALL_WHY. */
-export const PAYWALL_WHY_V3: Record<PaywallFeature, string> = {
   server_code: "Apps with code (index.js) need a saved card with a monthly top-up or auto-recharge.",
   database: "An app with its own database needs a saved card with a monthly top-up or auto-recharge.",
   payments: "Taking payments in an app needs a saved card with a monthly top-up or auto-recharge.",
@@ -68,26 +35,16 @@ export const PAYWALL_WHY_V3: Record<PaywallFeature, string> = {
   crons: "Scheduled jobs need a saved card with a monthly top-up or auto-recharge.",
   more_repos: "More than 2 Git repos need a saved card with a monthly top-up or auto-recharge.",
   storage: "More than 100 MB of files needs a saved card with a monthly top-up or auto-recharge."
-};
+} as const;
+export type PaywallFeature = keyof typeof PAYWALL_WHY;
 export const PAYWALL_FEATURES = Object.keys(PAYWALL_WHY) as PaywallFeature[];
 export const isPaywallFeature = (v: unknown): v is PaywallFeature => typeof v === "string" && Object.prototype.hasOwnProperty.call(PAYWALL_WHY, v);
-
-/** What the trial unlocks, in one line (whoami, the offer). */
-export const TRIAL_UNLOCKS = "apps with code and a database, payments in apps, your own domain and email on it, up to 10 apps, scheduled jobs";
-/** What stops when a trial ends unpaid (whoami, overview). */
-export const TRIAL_END_STOPS =
-  "If the founder cancels or the payment fails, the company goes back to the free plan: apps with code, their databases and scheduled jobs pause (the website stays online as static files, sign-ups keep saving), and the own domain and email on it are removed.";
 
 /** The marker a tool adds to its answer: mcp.ts expands it. */
 export const PAYWALL_KEY = "paywall";
 export const paywall = (feature: PaywallFeature) => ({ [PAYWALL_KEY]: feature }) as { paywall: PaywallFeature };
-/** A refusal for the plan: the why, what still works (optional), and the marker. */
+/** A refusal for the gate: the why, what still works (optional), and the marker. */
 export const paywallError = (feature: PaywallFeature, instead = "") => ({ error: instead ? `${PAYWALL_WHY[feature]} ${instead}` : PAYWALL_WHY[feature], ...paywall(feature) });
-
-/** The founder's trial link (their billing page, which makes the Checkout session on click). */
-export const trialLink = (origin: string, from?: string) => `${origin}/billing?start=trial${from && isPaywallFeature(from) ? `&from=${from}` : ""}`;
-/** The same for a founder whose trial is used: Checkout without a trial. */
-export const subscribeLink = (origin: string, from?: string) => `${origin}/billing?start=subscribe${from && isPaywallFeature(from) ? `&from=${from}` : ""}`;
 
 /** Had the founder a subscription or a trial before (our side: a status
  *  other than none, a subscription id, or a trial or payment in the
@@ -106,12 +63,6 @@ export async function trialUsedOf(db: D1Database, userId: string): Promise<boole
   } catch {
     return false;
   }
-}
-
-/** The Company plan's offer for a founder on the free plan: the trial
- *  (never had one) or the plan itself (whoami, createCompany). */
-export function planOffer(origin: string, trialUsed: boolean, from?: string, price = PLAN_PRICE): Record<string, unknown> {
-  return trialUsed ? { link: subscribeLink(origin, from), price } : { link: trialLink(origin, from), days: TRIAL_DAYS, price };
 }
 
 export interface PlanState {
@@ -153,41 +104,9 @@ export async function planState(db: D1Database, userId: string, companyId: strin
   return { status, trialEndsAt: status === "active" ? await trialEndsAtOf(db, userId) : null, covered: r?.active === 1, trialUsed: await trialUsedOf(db, userId) };
 }
 
-/** The hint for one paywall, for this founder and connection. */
-export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origin: string; chatgpt?: boolean; claimUrl?: string; price?: string }): Record<string, unknown> {
-  const price = o.price || PLAN_PRICE;
-  const why = PAYWALL_WHY[feature];
-  // An agent trial nobody claimed yet: keeping the company comes first
-  if (o.claimUrl) {
-    return { feature, why, claim: { link: o.claimUrl, note: "An agent trial: the founder keeps the company first with this link (sign in with Google, one click). After that, the Company plan can be started. Give them the link now." } };
-  }
-  if (o.chatgpt) return { feature, why, plans: pricingUrl(o.origin) };
-  if (plan.status === "active") {
-    return { feature, why, inactive: "The founder's plan doesn't cover this company now: activateCompany (with replace), or billing companies to add it." };
-  }
-  if (plan.status === "past_due" || plan.status === "unpaid") {
-    return { feature, why, fix: { link: billingUrl(o.origin), note: "The plan's last payment failed: give the founder this link to update their card; then it works again." } };
-  }
-  // One trial per founder: after one, the plan itself
-  if (plan.trialUsed) {
-    return {
-      feature,
-      why,
-      subscribe: { link: subscribeLink(o.origin, feature), price },
-      offer: `Offer the founder the Company plan now, in two lines: what it unlocks for this step and the link (subscribe: ${price}; their free trial was used). If they say no, go on with what works on the free plan.`
-    };
-  }
-  return {
-    feature,
-    why,
-    trial: { link: trialLink(o.origin, feature), days: TRIAL_DAYS, price },
-    offer: `Offer the founder the ${TRIAL_DAYS}-day free trial now, in two lines: what it unlocks for this step and the link (card at checkout, nothing charged if they cancel within ${TRIAL_DAYS} days, then ${price}). If they say no, go on with what works on the free plan.`
-  };
-}
-
-/** Pricing v3's hint for a refusal: the card gate, for this founder and connection. */
+/** The hint for a refusal: the card gate, for this founder and connection. */
 export function cardHint(feature: PaywallFeature, o: { origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }): Record<string, unknown> {
-  const why = PAYWALL_WHY_V3[feature];
+  const why = PAYWALL_WHY[feature];
   if (o.claimUrl) {
     return { feature, why, claim: { link: o.claimUrl, note: "An agent trial: the founder keeps the company first with this link (sign in with Google, one click). Give them the link now." } };
   }
@@ -215,10 +134,9 @@ export function paywallOf(out: unknown): PaywallFeature | null {
  *  back as they are. */
 export async function expandPaywall(
   answer: McpCallAnswer,
-  /** userId: the company's owner (the plan is theirs); notOwner: the
-   *  caller is in the team but isn't the owner (members.ts): no offer for
-   *  them, only who to ask */
-  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean; price?: () => Promise<string>; v3?: boolean }
+  /** notOwner: the caller is in the team but isn't the owner (members.ts):
+   *  no offer for them, only who to ask */
+  o: { origin: string; chatgpt?: boolean; claimUrl?: string; notOwner?: boolean }
 ): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
   if ("unknownTool" in answer) return { answer, feature: null };
   const first = answer.content[0];
@@ -231,23 +149,8 @@ export async function expandPaywall(
   }
   const feature = paywallOf(out);
   if (!feature) return { answer, feature: null };
-  // Pricing v3: the card gate instead of the plan (no trial, no price)
-  if (o.v3) {
-    const rec = { ...(out as Record<string, unknown>) };
-    if (typeof rec.error === "string") rec.error = rec.error.replace(PAYWALL_WHY[feature], PAYWALL_WHY_V3[feature]);
-    rec[PAYWALL_KEY] = cardHint(feature, o);
-    return { answer: { ...answer, content: [{ type: "text", text: JSON.stringify(rec, null, 1) }, ...answer.content.slice(1)] }, feature };
-  }
-  const hint = o.notOwner
-    ? { feature, why: PAYWALL_WHY[feature], askOwner: "This needs the Company plan, which the company's owner holds: tell the founder to ask the owner (members lists who)." }
-    : await (async () => {
-        const plan = await planState(o.db, o.userId, o.companyId).catch((): PlanState => ({ status: "none", trialEndsAt: null, covered: false }));
-        // The price Stripe charges, read only for a paywall
-        const price = o.price ? await o.price().catch(() => undefined) : undefined;
-        return paywallHint(feature, plan, { ...o, price });
-      })();
-  const text = JSON.stringify({ ...(out as Record<string, unknown>), [PAYWALL_KEY]: hint }, null, 1);
-  return { answer: { ...answer, content: [{ type: "text", text }, ...answer.content.slice(1)] }, feature };
+  const rec = { ...(out as Record<string, unknown>), [PAYWALL_KEY]: cardHint(feature, o) };
+  return { answer: { ...answer, content: [{ type: "text", text: JSON.stringify(rec, null, 1) }, ...answer.content.slice(1)] }, feature };
 }
 
 // ---------- The funnel's events ----------
@@ -292,13 +195,4 @@ export function trialEndsIn(trialEndsAt: string | null, now = Date.now()): strin
   if (ms <= 0) return "trial ends now";
   const hours = Math.max(1, Math.round(ms / 3_600_000));
   return `trial ends in ${hours} hour${hours === 1 ? "" : "s"}`;
-}
-
-/** The three steps that make a trial stick, for day 1 of it. */
-export function trialFirstDay(done: { ownDomain: boolean; testPayment: boolean; signup: boolean }) {
-  return [
-    { step: "Connect the founder's own domain to the website (setupDomain, then domainSteps).", done: done.ownDomain },
-    { step: "A Stripe test payment on the website (the launch skill, test mode).", done: done.testPayment },
-    { step: "A first real sign-up (share the live link: the grow skill).", done: done.signup }
-  ];
 }

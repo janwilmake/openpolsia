@@ -72,7 +72,7 @@ import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueL
 import { planPriceText } from "../capabilities/payments/stripe";
 import { moneyText } from "../capabilities/payments/money";
 import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
-import { getPlan, isInactive } from "../platform/plan";
+import { getPlan } from "../platform/plan";
 import { PLAN_PRICE, trialEndsAtOf, trialEndsIn } from "../platform/paywall";
 import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_OWNER_ACTIONS, monthText } from "../capabilities/payments/stripe-tools";
 import { SECRET_REQUEST_ACTION } from "../platform/secrets";
@@ -238,7 +238,7 @@ const APPROVALS_OUTPUT = obj({ company: obj({ name: STR }), cards: { type: "arra
 const REVENUE_LINE = obj({ currency: STR, payments: NUM, gross: NUM, refunds: NUM, fee: NUM, net: NUM });
 const OVERVIEW_OUTPUT = obj({
   company: obj({ name: STR, slug: STR }),
-  plan: obj({ subscribed: BOOL, companiesCovered: orNull("number"), active: BOOL, tier: { type: ["string", "null"], enum: ["paid", "free", null] }, trialEndsAt: orNull("string") }),
+  plan: obj({ subscribed: BOOL, tier: { type: ["string", "null"], enum: ["paid", "free", null] }, trialEndsAt: orNull("string") }),
   apps: {
     type: "array",
     description: "The website first; numbers of the last 7 days, live version (null: no numbers)",
@@ -1159,8 +1159,6 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     company: { name: company.name, slug: company.slug },
     plan: {
       subscribed: plan.subscribed,
-      companiesCovered: plan.subscribed ? plan.count : null,
-      active: !isInactive(plan, x.company),
       tier: inDo.tier,
       trialEndsAt
     },
@@ -1201,7 +1199,9 @@ const usd = (n: number) => (n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 function overviewText(d: any, price = PLAN_PRICE): string {
   const ends = trialEndsIn(d.plan.trialEndsAt);
   const plan = d.plan.subscribed
-    ? `${ends ? `on the trial (${ends}; then ${price}, or back to the free plan: apps with code pause, the own domain goes)` : "subscribed"} (covers ${d.plan.companiesCovered} compan${d.plan.companiesCovered === 1 ? "y" : "ies"}), this one ${d.plan.active ? "active" : "inactive: activateCompany"}`
+    ? ends
+      ? `on the trial (${ends}; then ${price}, or without a card with auto-recharge apps with code pause)`
+      : "subscribed"
     : `free plan${d.plan.tier === "paid" ? " (trial)" : ""}`;
   const lines = [`${d.company.name} (${d.company.slug}) · ${plan}`, "", "Apps (last 7 days):"];
   for (const a of d.apps as AppLine[]) {

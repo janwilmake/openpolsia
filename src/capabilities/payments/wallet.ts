@@ -475,7 +475,7 @@ export async function adjustWallet(db: D1Database, o: { userId: string; usd: num
  * with something to expire. Per lot (credit-lots.ts): a refund takes
  * from its own payment's lot, bonus credit is spent like the rest.
  */
-export async function expireCredits(db: D1Database, now = Date.now(), env?: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }): Promise<number> {
+export async function expireCredits(db: D1Database, now = Date.now(), env?: { PRICING_V3_BILLING_FROM?: string }): Promise<number> {
   const rule = expiryRule(env, now);
   // Lots added (or counted from) before this may have expired
   const d = new Date(now);
@@ -502,7 +502,7 @@ export async function expireCredits(db: D1Database, now = Date.now(), env?: { PR
 
 /** Credit that expires in the next 30 days (the rule in effect), for the
  *  wallet tool and whoami; null when none. */
-export async function expiringView(db: D1Database, userId: string, env: { PRICING_V3_FROM?: string; PRICING_V3_BILLING_FROM?: string }, now = Date.now()): Promise<{ usd: number; firstOn: string; validMonths: number } | null> {
+export async function expiringView(db: D1Database, userId: string, env: { PRICING_V3_BILLING_FROM?: string }, now = Date.now()): Promise<{ usd: number; firstOn: string; validMonths: number } | null> {
   const rule = expiryRule(env, now);
   // Nothing old enough to expire within 30 days: no ledger walk
   const d = new Date(now);

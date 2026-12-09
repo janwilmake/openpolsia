@@ -536,7 +536,7 @@ await test("usage mark-up in the budget: unset or before the date, identical pri
   assert.equal(stop.status("paid", jan, true, false, { ...w, held: 5 }).reached, true, "$10 + $5.06 of $15");
 });
 
-await test("usage mark-up in the texts: /pricing and /terms say + 10% only once the month USAGE_MARKUP_FROM starts has come; appUsage says it and shows the mark-up", async () => {
+await test("usage mark-up in the texts: /terms says + 10% only once the month USAGE_MARKUP_FROM starts has come; appUsage says it and shows the mark-up", async () => {
   const { renderPricePage } = await import("../src/platform/pages/price-pages");
   const page = (f: string) => readFileSync(join(process.cwd(), "public", f), "utf8");
   const text = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -549,8 +549,8 @@ await test("usage mark-up in the texts: /pricing and /terms say + 10% only once 
     const pricing = text(await renderPricePage("/pricing", page("pricing.html"), env as any));
     const terms = text(await renderPricePage("/terms", page("terms.html"), env as any));
     const what = JSON.stringify(env);
-    assert.equal(pricing.includes("with nothing added"), !on, what);
-    assert.equal(pricing.includes("use costs those prices plus 10% (calls already include theirs)"), on, what);
+    // /pricing (pricing v3) says + 10% always
+    assert.ok(pricing.includes("+ 10%"), what);
     assert.equal(terms.includes("charged at those prices plus 10%"), on, what);
     assert.ok(terms.includes("paid from prepaid credit you add to your account's wallet, up to the monthly cap you set per company"), what);
     for (const h of [pricing, terms]) assert.ok(!/if:(markup|atcost)/.test(h), what + ": no markers left");

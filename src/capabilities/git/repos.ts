@@ -388,7 +388,7 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
   const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
   const limit = repoLimit(ctx.paidSubscriber);
   if (count >= limit) {
-    const error = `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` The Company plan allows ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`;
+    const error = `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` With a saved card (a monthly top-up or auto-recharge): ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`;
     return ctx.paidSubscriber ? fail(error) : { error, ...paywall("more_repos") };
   }
   // Take the place before the network call (no await between the count and

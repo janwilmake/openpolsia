@@ -103,10 +103,6 @@ export interface Env {
    *  the first month that starts then or later); unset or empty: its size
    *  is shown, not billed */
   STORAGE_BILLING_FROM?: string;
-  /** From when (ISO time, UTC) pricing v3 holds (pricing.ts): free
-   *  companies, the card gate, the shared allowance, auto-charge, the
-   *  builder share; unset or empty: the plan as before */
-  PRICING_V3_FROM?: string;
   /** Pricing v3's billing part (pricing.ts): the combined notice's date */
   PRICING_V3_BILLING_FROM?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
@@ -155,10 +151,6 @@ export interface Env {
    *  resource (twilio.ts accountsCreds): Twilio returns a subaccount's auth
    *  token to it, never to an API key. */
   TWILIO_AUTH_TOKEN?: string;
-  /** "1": companies may turn phone on; a comma-separated list of company
-   *  ids or slugs: only those (a test in prod); unset: no new phone
-   *  accounts (existing ones keep being metered and charged). */
-  PHONE?: string;
   /** Trust Hub: our ISV primary customer profile (BU...), set once in
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */
@@ -279,10 +271,6 @@ export interface Env {
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
   OPENAI_APPS_CHALLENGE?: string;
-  /** "1": agents may start a trial company without a sign-in (POST /trial,
-   *  mcp-trial.ts). Anything else (the default) is the kill switch: no new
-   *  trials, trial tokens refused; claim links and expiry keep working */
-  AGENT_TRIAL?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;

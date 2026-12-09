@@ -31,10 +31,9 @@
 // AUTO_RENEW_OFF_DAYS (33) left: auto-renew off at once (we never pay for a
 // renewal the founder didn't), an email with a link to pay by hand, and an
 // alert to the owner; the 15-minute tick retries turning it off.
-// Pricing v3 (pricing.ts; Jan, 8 Dec 2026): no card per domain. From
-// PRICING_V3_FROM for a domain without a usable card (handed over,
-// imported), from PRICING_V3_BILLING_FROM (the notice's date) for every
-// domain: the renewal is a debit of the company owner's usage wallet at RENEW_DAYS
+// Pricing v3 (pricing.ts; Jan, 8 Dec 2026): no card per domain. For a
+// domain without a usable card (handed over, imported) now, from
+// PRICING_V3_BILLING_FROM (the notice's date) for every domain: the renewal is a debit of the company owner's usage wallet at RENEW_DAYS
 // (walletRenewal), recharged from their saved card when short (auto-
 // recharge), within their per-purchase and monthly limits (agent-spend.ts;
 // above one, the founder pays on the domain page: their own click). Short or
@@ -58,7 +57,7 @@
 // A row remembers which registrar it is on (sandbox): the crons only take
 // rows of the mode the worker is in, and never call the other registrar.
 import { resyncCatchallZone } from "./domain-catchall";
-import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
+import { pricingV3BillingOn } from "../../platform/pricing";
 import { reservePurchase, sendReceipt, settleAgentPurchase, spendLimits } from "../payments/agent-spend";
 import { chargeWallet } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
@@ -67,7 +66,6 @@ import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/c
 import { alertOwner } from "../../platform/owner-alert";
 import { brandOf, type Brand } from "../../platform/brand";
 import { escapeHtml, type Company, type Env } from "../../platform/types";
-import { getPlan, isInactive } from "../../platform/plan";
 import { sendPlatformEmail } from "../email/mail";
 import { createOrGetCustomer, getStripe } from "../payments/stripe";
 import { CNAME_TARGET } from "./domain-guide";
@@ -374,16 +372,15 @@ const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : null);
 const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days * DAY).toISOString();
 
 /** A bought domain as the page and the AI show it. */
-export function regView(r: RegRow, now = Date.now(), v3 = false, billing = false) {
+export function regView(r: RegRow, now = Date.now(), billing = false) {
   const lockUntil = r.registered_at ? plusDays(r.registered_at, DOMAIN_SALES.transferLockDays) : null;
   const renewalPaid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
   const renewalFailed = !!r.expires_at && r.renewal_failed_for === r.expires_at;
-  // No card for the renewal charge (handed over: the old owner's went);
-  // pricing v3: no card per domain, the owner's wallet pays it then (every
-  // domain from v3's billing part on)
-  const noCardRaw = r.state === "registered" && !r.sandbox && (!r.payment_method_id || !!r.card_gone_at);
-  const fromWallet = v3 && (billing || noCardRaw);
-  const noCard = !v3 && noCardRaw;
+  // No card per domain (pricing v3): without one of its own (handed over,
+  // imported, the card gone) the owner's wallet pays the renewal; every
+  // domain from v3's billing part on
+  const noCard = r.state === "registered" && !r.sandbox && (!r.payment_method_id || !!r.card_gone_at);
+  const fromWallet = billing || noCard;
   return {
     domain: r.domain,
     state: r.state,
@@ -406,13 +403,8 @@ export function regView(r: RegRow, now = Date.now(), v3 = false, billing = false
           : renewalFailed
             ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
             : r.auto_renew === 1
-              ? noCard
-                ? `no card saved: add one on the domains page before ${renewalChargeDay(r.expires_at)}, when ${usd(nextRenewalPriceCents(r))} is charged; without one auto-renew turns off then`
-                : `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
+              ? `${usd(nextRenewalPriceCents(r))} ${fromWallet ? "paid from the owner's wallet" : "charged"} on ${renewalChargeDay(r.expires_at)}`
               : "off",
-    ...(noCard && r.auto_renew === 1 && !renewalPaid && !renewalFailed ? { needsCard: true } : {}),
-    // Auto-renew off and no card: one first, then auto-renew can go on
-    ...(!v3 && r.state === "registered" && !r.sandbox && (!r.payment_method_id || r.card_gone_at) && r.auto_renew !== 1 && !renewalPaid && !r.transfer_state && !!r.expires_at && Date.parse(r.expires_at) > now ? { cardFirst: true } : {}),
     transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
     transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
     connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
@@ -424,15 +416,10 @@ export function regView(r: RegRow, now = Date.now(), v3 = false, billing = false
 
 // ---------- The founder's plan ----------
 
-/** The Company plan, this company active (as own domains need). */
+/** The company (every company may buy one: the purchase is paid on its own). */
 export async function eligibility(env: Env, companyId: string): Promise<{ ok: true; company: Company } | { ok: false; error: string }> {
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(companyId).first<Company>();
   if (!company) return { ok: false, error: "No such company." };
-  const plan = await getPlan(env, company.user_id);
-  // Pricing v3: every company may buy one (the purchase is paid on its own)
-  if (plan.free) return { ok: true, company };
-  if (!plan.subscribed) return { ok: false, error: "Buying a domain comes with the Company plan (billing gives the founder the link)." };
-  if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)." };
   return { ok: true, company };
 }
 
@@ -445,11 +432,11 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
   const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
   if (mine) {
-    const v = regView(mine, Date.now(), pricingV3On(env), pricingV3BillingOn(env));
+    const v = regView(mine, Date.now(), pricingV3BillingOn(env));
     return {
       boughtHere: v,
       page,
-      note: `The founder sees the same on the page: dates, renewal, DNS records, transfer out.${v.needsCard && mine.expires_at ? ` No card is saved for its renewal (it came with the company): the owner adds one on the page ("Add a card for renewals") before ${day(plusDays(mine.expires_at, -DOMAIN_SALES.renewDays))}, or auto-renew turns off then.` : ""}`
+      note: "The founder sees the same on the page: dates, renewal, DNS records, transfer out."
     };
   }
   if (!registrarConfigured(env)) return { error: "Buying domains isn't available yet." };
@@ -924,7 +911,6 @@ export async function agentBuyDomain(
   env: Env,
   o: { userId: string; userEmail: string; companyId: string; domain: string; years: number; origin: string; brand: Brand; price?: number }
 ): Promise<Record<string, unknown>> {
-  if (!pricingV3On(env)) return { error: "Buying on its own isn't on: give the founder buyUrl (checkDomain with name)." };
   if (!(await completeIdentity(env.DB, o.companyId))) return { error: "The company's details (registrant: name, address, phone, email) are incomplete: updateCompany identity first, or give the founder buyUrl." };
   const r = await startPurchase(env, {
     userId: o.userId,
@@ -1659,34 +1645,18 @@ export async function emailDomainHandover(env: Env, regs: RegRow[], companyName:
     .filter((r) => r.expires_at && r.renewal_paid_for !== r.expires_at)
     .map((r) => day(plusDays(r.expires_at!, -DOMAIN_SALES.renewDays))!)
     .sort()[0];
-  if (pricingV3On(env)) {
-    // Pricing v3: no card per domain, the renewals come from the new owner's wallet
-    const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
-    await emailFounder(
-      env,
-      regs[0],
-      `${companyName}: your domain renewals`,
-      [
-        `You own ${companyName} now. ${regs.length === 1 ? "This domain is" : "These domains are"} registered in your name and renew every year from your usage wallet:`,
-        ...lines.map((l) => l.replace(" charged on ", " from your wallet on ")),
-        "",
-        `Keep a card with auto-recharge on your billing page${first ? ` before ${first}` : ""}, so the wallet has it: ${base}/billing`,
-        "If the wallet can't pay in time, we turn auto-renew off and email you: the domain ends on its date unless you renew it by hand."
-      ],
-      `domain-handover-${regs[0].company_id}-${regs[0].user_id}-${regs[0].handed_over_at || ""}`
-    );
-    return;
-  }
+  // No card per domain (pricing v3): the renewals come from the new owner's wallet
+  const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
   await emailFounder(
     env,
     regs[0],
-    `${companyName}: add a card for your domain renewals`,
+    `${companyName}: your domain renewals`,
     [
-      `You own ${companyName} now. ${regs.length === 1 ? "This domain is" : "These domains are"} registered in your name and renew every year:`,
-      ...lines,
+      `You own ${companyName} now. ${regs.length === 1 ? "This domain is" : "These domains are"} registered in your name and renew every year from your usage wallet:`,
+      ...lines.map((l) => l.replace(" charged on ", " from your wallet on ")),
       "",
-      `The card that paid ${regs.length === 1 ? "it" : "them"} so far isn't used anymore. Add yours on the domains page${first ? ` before ${first}` : ""}: ${pageUrl(env, regs[0])}`,
-      `Without a card, we turn auto-renew off then and email you: the domain ends on its date unless you renew it by hand.`
+      `Keep a card with auto-recharge on your billing page${first ? ` before ${first}` : ""}, so the wallet has it: ${base}/billing`,
+      "If the wallet can't pay in time, we turn auto-renew off and email you: the domain ends on its date unless you renew it by hand."
     ],
     `domain-handover-${regs[0].company_id}-${regs[0].user_id}-${regs[0].handed_over_at || ""}`
   );
@@ -1894,7 +1864,6 @@ export type WalletRenewal = { ok: true } | { ok: false; why: "short" | "limit" |
  *  without a usable card of the owner's own (handed over, imported, the
  *  card gone): a domain with its card keeps being charged on it until then. */
 export function walletRenews(env: Env, row: Pick<RegRow, "payment_method_id" | "stripe_customer_id" | "card_gone_at" | "user_id">, ownerId: string | null | undefined): boolean {
-  if (!pricingV3On(env)) return false;
   if (pricingV3BillingOn(env)) return true;
   return !row.payment_method_id || !row.stripe_customer_id || !!row.card_gone_at || (!!ownerId && ownerId !== row.user_id);
 }

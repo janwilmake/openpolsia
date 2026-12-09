@@ -5,8 +5,9 @@
 //   ledger.
 // - topUpLink: a Stripe Checkout link for the founder (wallet-stripe.ts);
 //   credit arrives with the webhook, never from here.
-// - setWalletCap: a company's monthly wallet cap. Lowering (or the same)
-//   is at once; raising is a confirm link the founder opens signed in.
+// - setWalletCap: a company's monthly wallet cap, and the auto-charge
+//   limits (agent-spend.ts). Lowering (or the same) is at once; raising is
+//   a confirm link the founder opens signed in.
 // - autoRecharge: on or off, threshold, amount at once; raising the monthly
 //   maximum of recharges is a confirm link.
 // The link: /mcp/wallet/<token>, one use, WALLET_LINK_TTL_MS, only its
@@ -28,7 +29,6 @@ import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from ".
 import { WALLET, companyCap, expiringView, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
 import { AGENT_SPEND, setSpendLimit, spendLimits } from "./agent-spend";
-import { pricingV3On } from "../../platform/pricing";
 import { changeMonthly, firstChargeAt, monthlyOf, monthlyView } from "./monthly-topup";
 import { MONTHLY } from "../../platform/pricing";
 import { expiryRule } from "./credit-lots";
@@ -68,14 +68,22 @@ export const WALLET_TOOLS: McpToolDef[] = [
   },
   {
     name: "setWalletCap",
-    description: `The most the wallet pays for one company's apps in a month (USD, 0 to ${WALLET.capMax}; default ${WALLET.capDefault}). Lowering is at once; raising gives a confirm link for the founder.`,
-    inputSchema: {
-      type: "object",
-      properties: { company: { type: "string", description: "Slug or id" }, amount: { type: "number", minimum: 0, maximum: WALLET.capMax, description: "USD a month" } },
-      required: ["company", "amount"],
-      additionalProperties: false
+    // Getters: AGENT_SPEND is read on use (an import cycle through mail.ts
+    // leaves it undefined while this module loads)
+    get description() { return `The founder's money limits. company + amount: the most the wallet pays for one company's apps in a month (USD, 0 to ${WALLET.capMax}; default ${WALLET.capDefault}). purchaseLimit: the most one purchase you make on your own may cost (domain, phone number; USD, default ${AGENT_SPEND.purchaseCents / 100}). monthlyLimit: the monthly spending limit, everything the founder's account spends in a month (USD, default ${AGENT_SPEND.monthCents / 100}). Lowering is at once; raising gives a confirm link the founder opens signed in and clicks: you can never raise a limit yourself.`; },
+    get inputSchema() {
+      return {
+        type: "object",
+        properties: {
+          company: { type: "string", description: "Slug or id (with amount)" },
+          amount: { type: "number", minimum: 0, maximum: WALLET.capMax, description: "USD a month for this company's apps" },
+          purchaseLimit: { type: "number", minimum: 0, maximum: AGENT_SPEND.maxCents / 100, description: "USD per purchase" },
+          monthlyLimit: { type: "number", minimum: 0, maximum: AGENT_SPEND.maxCents / 100, description: "USD a month" }
+        },
+        additionalProperties: false
+      };
     }
-  },
+  } as McpToolDef,
   {
     name: "autoRecharge",
     description: `Auto-recharge with the card a top-up saved (topUpLink saveCard): when the available credit falls below \`below\` (default $${WALLET.autoBelow}), charge \`amount\` (default $${WALLET.autoAmount}), at most \`monthMax\` a month (default $${WALLET.autoMonthMax}, up to $${WALLET.autoMonthMaxLimit}). Off by default. Raising monthMax gives a confirm link for the founder.`,
@@ -93,23 +101,6 @@ export const WALLET_TOOLS: McpToolDef[] = [
   }
 ];
 export const WALLET_TOOL_NAMES = WALLET_TOOLS.map((t) => t.name);
-
-/** Pricing v3 (pricing.ts): setWalletCap also proposes the auto-charge
- *  limits (agent-spend.ts). mcp-account.ts lists this one instead. */
-export const setWalletCapV3 = (): McpToolDef => ({
-  name: "setWalletCap",
-  description: `The founder's money limits. company + amount: the most the wallet pays for one company's apps in a month (USD, 0 to ${WALLET.capMax}; default ${WALLET.capDefault}). purchaseLimit: the most one purchase you make on your own may cost (domain, phone number; USD, default ${AGENT_SPEND.purchaseCents / 100}). monthlyLimit: the monthly spending limit, everything the founder's account spends in a month (USD, default ${AGENT_SPEND.monthCents / 100}). Lowering is at once; raising gives a confirm link the founder opens signed in and clicks: you can never raise a limit yourself.`,
-  inputSchema: {
-    type: "object",
-    properties: {
-      company: { type: "string", description: "Slug or id (with amount)" },
-      amount: { type: "number", minimum: 0, maximum: WALLET.capMax, description: "USD a month for this company's apps" },
-      purchaseLimit: { type: "number", minimum: 0, maximum: AGENT_SPEND.maxCents / 100, description: "USD per purchase" },
-      monthlyLimit: { type: "number", minimum: 0, maximum: AGENT_SPEND.maxCents / 100, description: "USD a month" }
-    },
-    additionalProperties: false
-  }
-});
 
 /** Who calls (mcp-account.ts McpState, in short). */
 export interface WalletCaller {
@@ -241,10 +232,10 @@ export async function runWalletTool(env: Env, c: WalletCaller, name: string, a: 
       if ((amount ?? s.amountCents) > maxAfter) {
         return fail(raise ? `amount can't be more than the monthly maximum that holds now (${money(maxAfter / 100)}): raise monthMax first (the founder confirms by a link), then set amount.` : "amount can't be more than monthMax.");
       }
-      // Pricing v3: auto-recharge on makes the account auto-charge ready
-      // (the agent may then buy on the card): turning it on is the
-      // founder's click, as raising a limit is
-      const turnOn = pricingV3On(env) && a.on === true && !s.autoOn;
+      // Auto-recharge on makes the account auto-charge ready (pricing.ts:
+      // the agent may then buy on the card): turning it on is the founder's
+      // click, as raising a limit is
+      const turnOn = a.on === true && !s.autoOn;
       await setAutoRecharge(db, c.userId, { on: turnOn ? undefined : a.on, belowCents: below, amountCents: amount, monthMaxCents: raise ? undefined : monthMax });
       const link = raise ? await makeLink(db, c, { kind: "recharge_max", companyId: null, cents: monthMax! }) : null;
       if (link && "error" in link) return fail(link.error);

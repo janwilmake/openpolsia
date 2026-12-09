@@ -24,7 +24,7 @@ Team and handover has no table of its own: "Hand it to a client" (invite as owne
 
 - **Ads**: built and tested with paused campaigns on Google, Meta, Microsoft and Snapchat, but `ADS` in wrangler.json opens them for Firmkit's own company only and `ADS_LIVE` is off. The section is tagged "Opening soon" with a "Pending" status row. Change it when ads open to every paid company (TODO: by 31 Dec).
 - **Social**: Instagram, Facebook Pages, TikTok (private posts), YouTube, Pinterest and LinkedIn company pages are "Pending" (the networks' review), as on /social.
-- **Phone**: open (`PHONE` = 1) and verified on Firmkit up to the purchase; no real call through a bought number yet (TODO 12).
+- **Phone**: open for every company with a saved card (no `PHONE` switch since 9 Dec) and verified on Firmkit up to the purchase; no real call through a bought number yet (TODO 12).
 - **Domains**: sales live since 8 Dec at Cloudflare's price + 10%; no real purchase yet (TODO 5).
 - **Apps**: up to 500 a company under pricing v3 (`MAX_APPS_V3`). public/pricing.html still says 10 (another agent is changing /pricing).
 - **Payments fee**: the page uses `{{FEE_SALES}}`, so it shows the brackets until `FEE_FLAT_FROM` and the flat 10% after.

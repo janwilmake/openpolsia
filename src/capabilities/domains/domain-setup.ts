@@ -61,7 +61,6 @@ import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns
 import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "../../platform/caps";
-import { pricingV3On } from "../../platform/pricing";
 import { sendPlatformEmail, undeliverable } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { isActiveDomain } from "../hosting/app-address";
@@ -965,7 +964,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       app: appName,
       env: domainEnv,
       subdomains,
-      note: "No own domain is connected for this app. setupDomain connects one (Company plan); the founder then adds the records it gives at their domain provider.",
+      note: "No own domain is connected for this app. setupDomain connects one; the founder then adds the records it gives at their domain provider.",
     };
   }
   const alias = await getAlias(db, row.hostname);
@@ -1294,21 +1293,6 @@ async function shareUrl(env: Env, row: DomainRow): Promise<string> {
 
 // --- The check every 15 minutes ---
 
-/** SQL (company c): whose domains the cron moves forward, and whether the
- *  company counts as active. Pricing v3: every company (an own domain needs
- *  no plan, and every company is active: plan.ts canOwnDomain, isInactive;
- *  company.active is an old slot flag then, so reading it would leave a
- *  domain that went live at Cloudflare pending here). Before: subscribers'
- *  companies (the rest is sweepDomains'), company.active as it is. */
-export function pendingScope(env: Env): { join: string; where: string; active: string } {
-  if (pricingV3On(env)) return { join: "", where: "", active: "1" };
-  return {
-    join: "JOIN user_billing b ON b.user_id = c.user_id",
-    where: "AND b.subscription_status IN ('active', 'past_due')",
-    active: "COALESCE(c.active, 1)",
-  };
-}
-
 /** Pending domains: refresh, diagnose, email (live / stuck / warning) and,
  *  only after a sent warning and a grace period, release. Also cleans up
  *  bare domains whose www domain is gone. (Expired Cloudflare sign-ins:
@@ -1338,20 +1322,16 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
   if (!cfConfigured(env)) return emailTheLive();
 
-  // Never live yet. An inactive company's domain can't be finished, so it
-  // only gets the warning and, later, the release.
-  const scope = pendingScope(env);
+  // Never live yet (every company's: an own domain needs no plan)
   const { results } = await env.DB.prepare(
-    `SELECT d.*, ${scope.active} AS company_active FROM custom_domain d
+    `SELECT d.* FROM custom_domain d
      JOIN "company" c ON c.id = d.company_id
-     ${scope.join}
-     WHERE d.active_at IS NULL ${scope.where}
+     WHERE d.active_at IS NULL
      ORDER BY COALESCE(d.dns_checked_at, '') ASC LIMIT 20`
-  ).all<DomainRow & { company_active: number }>();
+  ).all<DomainRow>();
   for (const row of results) {
     try {
-      const { company_active, ...domain } = row;
-      const went = await checkOne(env, domain, now, company_active === 1);
+      const went = await checkOne(env, row, now);
       if (went) live.push(went);
     } catch (e) {
       console.log("domain check failed", String(e).slice(0, 120));
@@ -1373,14 +1353,13 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     .all<AliasRow>();
   for (const a of stale) await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
 
-  // Bare domains that aren't live yet, of active companies (as for www
-  // above). Each check moves updated_at: the queue turns.
+  // Bare domains that aren't live yet (as for www above). Each check
+  // moves updated_at: the queue turns.
   const { results: aliases } = await env.DB.prepare(
     `SELECT a.* FROM domain_alias a
      JOIN custom_domain d ON d.hostname = a.primary_hostname
      JOIN "company" c ON c.id = a.company_id
-     ${scope.join}
-     WHERE a.active_at IS NULL AND ${scope.active} = 1 ${scope.where}
+     WHERE a.active_at IS NULL
      ORDER BY a.updated_at ASC LIMIT 10`
   ).all<AliasRow>();
   for (const a of aliases) {
@@ -1500,16 +1479,15 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
 
 /** One pending domain moved forward; the row when it went live (its email:
  *  the pass's emailLive). */
-async function checkOne(env: Env, row: DomainRow, now: number, companyActive: boolean): Promise<DomainRow | undefined> {
-  // An inactive company's domain isn't moved forward at Cloudflare (as on the dashboard)
-  const fresh = companyActive ? ((await refreshDomain(env, row, true)) as DomainRow | null) : row;
+async function checkOne(env: Env, row: DomainRow, now: number): Promise<DomainRow | undefined> {
+  const fresh = (await refreshDomain(env, row, true)) as DomainRow | null;
   if (!fresh) return;
   if (isLive(fresh)) return fresh;
   const alias = await getAlias(env.DB, fresh.hostname);
   const { row: r0, diagnosis } = await diagnoseRow(env.DB, fresh, alias, true);
   let r = r0;
   // A move: switched (its record reaches us), or step 1's records seen
-  if (companyActive && (r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
+  if ((r.move === MOVE_WAITING || (r.move === MOVE_DONE && !r.active_at && r.status === "pending"))) {
     const moved = await advanceMove(env, r, { reaches: r.move === MOVE_WAITING ? diagnosis.recordOk : undefined, seen: diagnosis.moveSeen });
     r = { ...r, ...moved, diagnosis: r.diagnosis, dns_checked_at: r.dns_checked_at } as DomainRow;
     if (isLive(r)) return r;
@@ -1561,9 +1539,8 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
         "",
         `${r.hostname} still doesn't reach ${company}'s website. If it isn't connected by ${releaseDate}, we'll remove it from your company (you can add it again later).`,
         "",
-        ...(companyActive
-          ? ["What we see right now:", why]
-          : [`${company} isn't active on your plan right now, so the domain can't be finished. Make the company active on your dashboard first.`]),
+        "What we see right now:",
+        why,
         "",
         `Your domain page: ${dash}`,
         `Steps to send to whoever manages your domain: ${share}`,
@@ -1579,8 +1556,8 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
     return;
   }
 
-  // 48 hours: what's wrong, once (not for an inactive company: it can't act on it)
-  if (companyActive && age > STUCK_AFTER_MS && !r.stuck_emailed_at) {
+  // 48 hours: what's wrong, once
+  if (age > STUCK_AFTER_MS && !r.stuck_emailed_at) {
     const share = await shareUrl(env, r);
     await emailOnce(env, r, "stuck_emailed_at", `${r.hostname}: one step left`, (name, company) =>
       [

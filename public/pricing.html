@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pricing — Open Polsia</title>
-  <meta name="description" content="Open Polsia pricing: <!--if:plan-->start free, or {{PLAN_PRICE_META}} with a 3-day free trial.<!--/if:plan--><!--if:v3-->companies are free; a monthly top-up of usage credit ($50 recommended, or any amount), or pay as you go at cost + 10%.<!--/if:v3--><!--if:flat--> 10% of sales (at least €0.30 a payment), Stripe's fees included.<!--/if:flat-->" />
+  <meta name="description" content="Open Polsia pricing: companies are free; a monthly top-up of usage credit ($50 recommended, or any amount), or pay as you go at cost + 10%.<!--if:flat--> 10% of sales (at least €0.30 a payment), Stripe's fees included.<!--/if:flat-->" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
@@ -175,10 +175,9 @@
 
   <main class="wrap">
     <h1>Pricing</h1>
-    <!--if:plan--><p class="sub">Open Polsia works inside your own Claude. Start free; subscribe when your company needs apps with code and a database, its own domain or payments.</p><!--/if:plan-->
 
-    <div class="plans<!--if:v3--> three<!--/if:v3-->">
-      <!--if:v3--><div class="plan">
+    <div class="plans three">
+      <div class="plan">
         <h4>Free</h4>
         <div class="price">$0</div>
         <div class="note">No card needed</div>
@@ -225,48 +224,12 @@
           <li>Ads run from their own ad balance</li>
         </ul>
         <a class="cta" href="/billing">Add a card</a>
-      </div><!--/if:v3--><!--if:plan--><div class="plan">
-        <h4>Free</h4>
-        <div class="price">$0</div>
-        <div class="note">No card needed</div>
-        <ul>
-          <li>Your website at <em>name</em>.openpolsia.app, with a sign-up form that saves sign-ups (up to 500, 50 a day)</li>
-          <li>One app besides the website, static (pages and files, no code on the server)</li>
-          <li>A company email address, up to 20 emails a day</li>
-          <li>Documents, and 2 Git repos</li>
-          <li>Apps' use up to $1 a month; 100 MB of files</li>
-        </ul>
-        <a class="cta" href="/">Add to Claude</a>
       </div>
-      <div class="plan featured">
-        <h4>Company</h4>
-        <div class="price">{{PLAN_PRICE_BIG}}</div>
-        <div class="note">3-day free trial &middot; card required at checkout</div>
-        <ul>
-          <li>Up to 10 apps besides the website, with code, a database and scheduled jobs; up to 5,000 sign-ups</li>
-          <li>Payments with Stripe in your apps<!--if:flat-->: 10% of each sale (at least €0.30), Stripe's fees included<!--/if:flat--></li>
-          <li>Your own domain, like www.yourbusiness.com, with free SSL, and email from it</li>
-          <li>25 Git repos</li>
-          <li>Apps' use: {{INCLUDED_USD}} a month included per company, then from your prepaid wallet up to a cap you set; files and data billed per MB per day, no fixed limit</li>
-          <li>Cancel anytime</li>
-        </ul>
-        <a class="cta" href="/">Add to Claude, then ask it to start the trial</a>
-      </div><!--/if:plan-->
     </div>
 
-    <!--if:v3--><p class="also">Also: a fee on sales ({{FEE_SALES}}) &middot; domains at Cloudflare's price + 10% &middot; Claude itself is a separate plan from Anthropic.</p><!--/if:v3--><!--if:plan-->
-    <h3>Every company gets</h3>
-    <ul>
-      <li>A website at <em>name</em>.openpolsia.app with cookie-free visitor stats and a sign-up form that saves sign-ups, also on the Free plan</li>
-      <li>A company email address, <em>name</em>@openpolsia.app (up to 20 emails a day per company)</li>
-      <li>Documents, apps, email and payments, all through Claude</li>
-    </ul>
+    <p class="also">Also: a fee on sales ({{FEE_SALES}}) &middot; domains at Cloudflare's price + 10% &middot; Claude itself is a separate plan from Anthropic.</p>
 
-    <h3>What it runs on</h3>
-    <p>Your own Claude does the work: in the Claude app's Code tab, or in Claude Code. Claude itself is a separate plan from Anthropic. When apps use their monthly amount, they pause until the next month; your website's pages and files stay online.</p>
-
-    <h3>Usage wallet</h3>
-    <!--/if:plan--><!--if:v3--><h3>How it works</h3>
+    <h3>How it works</h3>
     <ul class="facts">
       <li>One wallet for all your companies. Usage is counted at our providers' prices + 10%; {{FREE_ALLOWANCE_USD}} a month is free.</li>
       <li>Apps with code, a phone number, ads and more email need a saved card, once: with a monthly top-up or auto-recharge.</li>
@@ -275,11 +238,11 @@
       <li>The oldest credit is used first; credit stays valid {{CREDIT_MONTHS}} months (added before 1 February 2027: until 1 February 2028). Unused bought credit is refunded when you close your account; bonus credit isn't paid out.</li>
       <li>A declined card: 7 days of grace, then AI, outgoing calls and bulk email pause. Your website, sign-ups and customers' payments keep running.</li>
       <li>Built a company for someone? You get 50% of what we earn from it for 12 months after the handover.</li>
-    </ul><!--/if:v3--><!--if:plan--><p><!--if:atcost-->What your apps use is charged at Cloudflare's list prices, with nothing added. Each company on the Company plan includes {{INCLUDED_USD}} of it a month. Above that, a prepaid wallet pays:<!--/if:atcost--><!--if:markup-->What your apps use is counted at Cloudflare's list prices. Each company on the Company plan includes {{INCLUDED_USD}} of it a month. Above that, use costs those prices plus 10% (calls already include theirs), and a prepaid wallet pays:<!--/if:markup--> one balance for all your companies, topped up with your card ($10 to $1,000 at a time{{VAT_TOPUP}}, or automatically when it runs low, off by default). You set the most it pays per company per month (default $50). When the cap is reached or the wallet is empty, that company's apps pause until the next month or a top-up. Wallet money is for our own services only, can't be transferred or cashed out, is refunded when you close your account and stays valid for 24 months.</p><!--/if:plan-->
+    </ul>
 
     <h3>Questions</h3>
     <dl class="faq">
-      <!--if:v3--><dt>Do I need a card?</dt>
+      <dt>Do I need a card?</dt>
       <dd>Not for the website, its sign-up form and one static app. For apps with code, a phone number, ads and more email: yes, once.</dd>
 
       <dt>Is the $50 a fee?</dt>
@@ -293,18 +256,6 @@
 
       <dt>Where are my card and invoices?</dt>
       <dd>Ask Claude for billing, or open <a href="/billing">billing</a>: your card, auto-recharge, limits and invoices.</dd>
-
-      <!--/if:v3--><!--if:plan--><dt>How does the free trial work?</dt>
-      <dd>Ask Claude to start the trial. It gives you a link to Stripe's checkout, where you choose how many companies and enter your card. You get the full Company plan for 3 days. There is one free trial per person: after a first subscription or trial, checkout starts the plan at once. You can cancel anytime during the trial and you won't be charged.</dd>
-
-      <dt>What happens after the trial?</dt>
-      <dd>Stripe charges {{PLAN_PRICE_TEXT}}{{VAT_PLUS}} to your card, starting when the trial ends. If you cancel, or a payment fails, your company goes back to the Free plan: your website, documents and email address stay.</dd>
-
-      <dt>How do I cancel?</dt>
-      <dd>Ask Claude for the billing portal. It gives you a link to Stripe's customer portal, where you can cancel, change your card or see invoices. Or open <a href="/billing">billing</a> here, which opens the same portal.</dd>
-
-      <dt>I have more than one company.</dt>
-      <dd>Each company is {{PLAN_PRICE_EACH}}. Pick the number of companies at checkout; Claude gives you a link to change it later.</dd><!--/if:plan-->
 
       <dt>What does Open Polsia take of my sales?</dt>
       <dd><!--if:brackets-->A fee by your company's revenue in a calendar month: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000 and 5% above. €150 in a month costs €25. Stripe takes 20% of each payment; the difference comes back early the next month. Stripe's own fees are included. See the <a href="/terms">terms</a>.<!--/if:brackets--><!--if:flat-->10% of each payment, at least €0.30 (never more than the payment), Stripe's own fees included: nothing else comes off. Stripe takes it when the customer pays. When you refund a payment, or lose a dispute, the fee on that part comes back to you. See the <a href="/terms">terms</a>.<!--/if:flat--></dd>

@@ -475,7 +475,7 @@ export class MeetProxy {
   }
 
   private rtk(): RtkCall {
-    if (this.c.tier !== "paid") throw new MeetError(402, "Calls need the Company plan (or its trial).");
+    if (this.c.tier !== "paid") throw new MeetError(402, "Calls need a saved card with a monthly top-up or auto-recharge.");
     if (!this.d.rtk) throw new MeetError(503, "Calls aren't available right now.");
     return this.d.rtk;
   }

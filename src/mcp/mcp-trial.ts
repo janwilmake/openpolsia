@@ -1,6 +1,6 @@
 // The agent-first trial (research/agent-first-trial.md): an agent starts a
 // trial company without a human sign-in, and the founder keeps it later
-// with one click. Off unless AGENT_TRIAL is "1" (the kill switch).
+// with one click.
 //
 // - POST /trial (no auth, JSON only, so a browser on another site can't
 //   send it without a preflight that fails): the agent_trial row first,
@@ -16,8 +16,7 @@
 //   instructions, whoami with the trial, and fewer calls a day. The company
 //   DO checks the same rules again (caller.trial) and refuses to put an
 //   unclaimed trial's app live whoever asks (apps.ts liveLocked). Its apps
-//   are previews only: their live hosts are 404 (apps.ts trialHostState),
-//   and with the switch off, its previews and upload links stop too.
+//   are previews only: their live hosts are 404 (apps.ts trialHostState).
 //   Everything that touches shared reputation or money stays locked until
 //   the founder claims it: live apps, domains, email, newsletter, social,
 //   Stripe, secrets, repos, routine triggers, cards, other companies.
@@ -38,7 +37,6 @@ import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { createCompanyRecord, deleteCompanyEverything } from "../platform/companies";
 import { b64url, timingSafeEqual } from "../platform/encode";
-import { newCompanyActiveSql } from "../platform/plan";
 import { alertOwner } from "../platform/owner-alert";
 import { DEFAULT_BRAND, linkSite } from "../platform/brand";
 import { ipLimitKey } from "../capabilities/git/repos-host";
@@ -72,8 +70,6 @@ const CLIENT_KEEP_MS = 30 * 86400_000;
 const CLIENT_MAX = 40;
 const BODY_MAX = 4000;
 
-/** The kill switch: trials start and work only while AGENT_TRIAL is "1". */
-export const trialOn = (env: Pick<Env, "AGENT_TRIAL">): boolean => env.AGENT_TRIAL === "1";
 /** A grant made by POST /trial */
 export const isTrialGrant = (grant: { client_id: string }): boolean => grant.client_id === TRIAL_CLIENT_ID;
 
@@ -111,11 +107,11 @@ export async function trialOfGrant(db: D1Database, grantId: string): Promise<Tri
 export const trialOpen = (t: TrialRow | null, now = Date.now()): t is TrialRow => !!t && !t.claimed_at && !t.ended_at && Date.parse(t.expires_at) > now;
 
 /** A grant may be used now as far as trials go: any founder's grant; a
- *  trial's only while the switch is on and the trial is open (the upload
- *  links, mcp-upload.ts; /mcp checks the same in mcp.ts). */
-export async function trialGrantUsable(env: Pick<Env, "DB" | "AGENT_TRIAL">, grant: { id: string; client_id: string }): Promise<boolean> {
+ *  trial's only while the trial is open (the upload links, mcp-upload.ts;
+ *  /mcp checks the same in mcp.ts). */
+export async function trialGrantUsable(env: Pick<Env, "DB">, grant: { id: string; client_id: string }): Promise<boolean> {
   if (!isTrialGrant(grant)) return true;
-  return trialOn(env) && trialOpen(await trialOfGrant(env.DB, grant.id));
+  return trialOpen(await trialOfGrant(env.DB, grant.id));
 }
 
 // ---------- The claim link ----------
@@ -194,9 +190,8 @@ export function trialHint(issuer: string): string {
   return `No browser to sign in? POST ${issuer}${TRIAL_PATH} with Content-Type: application/json (body optional: {"idea": "...", "client": "<your name>"}) starts a trial company with a bearer token; the founder claims it later with one click.`;
 }
 
-/** /trial: POST starts a trial, GET says how. 404 while the switch is off. */
+/** /trial: POST starts a trial, GET says how. */
 export async function handleTrialStart(request: Request, env: Env, url: URL): Promise<Response> {
-  if (!trialOn(env)) return json({ error: "not_found" }, 404);
   const issuer = issuerOf(env, url);
   if (request.method === "GET") return json({ start: trialHint(issuer), days: TRIAL_DAYS, locked: TRIAL_LOCKED });
   if (request.method !== "POST") return json({ error: "Use POST" }, 405, { Allow: "GET, POST" });
@@ -233,11 +228,11 @@ export async function handleTrialStart(request: Request, env: Env, url: URL): Pr
   }
   const asn = Number((request as { cf?: { asn?: unknown } }).cf?.asn);
   if (Number.isInteger(asn) && asn > 0 && !(await reserveDailyLimit(db, `trial_asn:${asn}`, TRIALS_PER_ASN))) {
-    await alertOwner(env, `agent_trial_asn:${asn}`, "Agent trials: one network reached its daily limit", `<p>Network AS${asn} started ${TRIALS_PER_ASN} agent trials today; more from it get 429 until tomorrow (UTC). If that is abuse, set AGENT_TRIAL to 0. If it is a real client's network, raise TRIALS_PER_ASN (src/mcp/mcp-trial.ts).</p>`).catch(() => false);
+    await alertOwner(env, `agent_trial_asn:${asn}`, "Agent trials: one network reached its daily limit", `<p>Network AS${asn} started ${TRIALS_PER_ASN} agent trials today; more from it get 429 until tomorrow (UTC). If it is a real client's network, raise TRIALS_PER_ASN (src/mcp/mcp-trial.ts); if it is abuse, lower it.</p>`).catch(() => false);
     return json({ error: "Too many trials from this network today. Ask the founder to sign in instead." }, 429, { "Retry-After": "3600" });
   }
   if (!(await reserveDailyCap(db, "agent_trial"))) {
-    await alertOwner(env, "agent_trial_cap", "Agent trials: the daily cap is reached", `<p>All ${DAILY_CAPS.agent_trial} agent trials for today are started; more get 429 until tomorrow (UTC). Raise DAILY_CAPS.agent_trial (src/platform/caps.ts), or set AGENT_TRIAL to 0 if it is abuse.</p>`).catch(() => false);
+    await alertOwner(env, "agent_trial_cap", "Agent trials: the daily cap is reached", `<p>All ${DAILY_CAPS.agent_trial} agent trials for today are started; more get 429 until tomorrow (UTC). Raise DAILY_CAPS.agent_trial (src/platform/caps.ts), or lower it if it is abuse.</p>`).catch(() => false);
     return json({ error: "No more trials today. Ask the founder to sign in instead." }, 429, { "Retry-After": "3600" });
   }
 
@@ -382,7 +377,7 @@ export async function claimTrial(env: Env, t: TrialRow, founder: { id: string; e
     // Active as a new company of the founder's would be (plan.ts); its
     // last use stays the trial's
     db
-      .prepare(`UPDATE "company" SET user_id = ?1, active = ${newCompanyActiveSql(env)}, activated_at = CASE WHEN ${newCompanyActiveSql(env)} = 1 THEN ?3 END WHERE id = ?2 AND user_id = ?4 AND ${ours}`)
+      .prepare(`UPDATE "company" SET user_id = ?1, active = 1, activated_at = ?3 WHERE id = ?2 AND user_id = ?4 AND ${ours}`)
       .bind(founder.id, t.company_id, now, t.user_id, t.id),
     db.prepare(`UPDATE mcp_grant SET revoked_at = ?3 WHERE id = ?2 AND revoked_at IS NULL AND ${ours}`).bind(founder.id, t.grant_id, now, null, t.id),
     db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?2 AND ${ours}`).bind(founder.id, t.grant_id, now, null, t.id),

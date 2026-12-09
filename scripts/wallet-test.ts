@@ -662,20 +662,11 @@ await test("auto-recharge: below the threshold one recharge (two checks at once 
 // ---------- VAT on our own sales (STRIPE_TAX, Stripe mocked) ----------
 
 await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters, no calculation)", async () => {
-  const { checkoutTaxParams, planCheckoutParams } = await import("../src/capabilities/payments/stripe");
+  const { checkoutTaxParams } = await import("../src/capabilities/payments/stripe");
   const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
   const brand = { name: "Firmkit" } as any;
   assert.deepEqual(checkoutTaxParams({ STRIPE_TAX: undefined }), {});
   assert.deepEqual(checkoutTaxParams({ STRIPE_TAX: "0" }), {});
-  const plan = planCheckoutParams({ STRIPE_PRICE_COMPANY: "price_company", STRIPE_TAX: "" }, "cus_ada", 2, "https://firmkit.cc/billing", { trial: true });
-  assert.deepEqual(plan, {
-    customer: "cus_ada",
-    mode: "subscription",
-    line_items: [{ price: "price_company", quantity: 2 }],
-    subscription_data: { trial_period_days: 3 },
-    success_url: "https://firmkit.cc/billing?billing=success",
-    cancel_url: "https://firmkit.cc/billing?billing=cancelled"
-  });
   const top = topUpSessionParams({}, { customer: "cus_ada", cents: 2500, userId: "u1", saveCard: false, returnUrl: "https://firmkit.cc/dashboard", brand });
   assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit" } });
   assert.equal((top as any).automatic_tax, undefined);
@@ -695,8 +686,8 @@ await test("STRIPE_TAX off: checkouts and recharges as before (no tax parameters
   assert.equal(await balance(d1), 23);
 });
 
-await test("STRIPE_TAX on: the plan's and top-ups' Checkout add VAT (billing address, tax ids, reverse charge), exclusive prices with the SaaS tax code; a recharge links a calculation and is charged credit + VAT; the credit and refunds never count the VAT", async () => {
-  const { checkoutTaxParams, planCheckoutParams, SAAS_TAX_CODE } = await import("../src/capabilities/payments/stripe");
+await test("STRIPE_TAX on: top-ups' Checkout adds VAT (billing address, tax ids, reverse charge), exclusive prices with the SaaS tax code; a recharge links a calculation and is charged credit + VAT; the credit and refunds never count the VAT", async () => {
+  const { checkoutTaxParams, SAAS_TAX_CODE } = await import("../src/capabilities/payments/stripe");
   const { topUpSessionParams, rechargeParams } = await import("../src/capabilities/payments/wallet-stripe");
   const { debitRefund } = await import("../src/capabilities/payments/wallet");
   const brand = { name: "Firmkit" } as any;
@@ -704,10 +695,6 @@ await test("STRIPE_TAX on: the plan's and top-ups' Checkout add VAT (billing add
   assert.equal(SAAS_TAX_CODE, "txcd_10103001");
   const taxParams = { automatic_tax: { enabled: true }, billing_address_collection: "required", tax_id_collection: { enabled: true }, customer_update: { address: "auto", name: "auto" } };
   assert.deepEqual(checkoutTaxParams(on), taxParams);
-  const plan = planCheckoutParams({ ...on, STRIPE_PRICE_COMPANY: "price_company20" }, "cus_ada", 1, "https://firmkit.cc/billing");
-  const notExclusive = planCheckoutParams({ ...on, STRIPE_PRICE_COMPANY: "price_company50" }, "cus_ada", 1, "https://firmkit.cc/billing", { priceTaxExclusive: false });
-  assert.equal((notExclusive as any).automatic_tax, undefined, "a price without tax behavior exclusive: no automatic tax (Checkout would refuse it)");
-  assert.deepEqual({ ...plan, success_url: undefined, cancel_url: undefined }, { customer: "cus_ada", mode: "subscription", line_items: [{ price: "price_company20", quantity: 1 }], ...taxParams, success_url: undefined, cancel_url: undefined });
   const top = topUpSessionParams(on, { customer: "cus_ada", cents: 2500, userId: "u1", saveCard: true, returnUrl: "https://firmkit.cc/dashboard", brand });
   assert.deepEqual(top.line_items[0].price_data, { currency: "usd", unit_amount: 2500, product_data: { name: "Firmkit usage credit", tax_code: "txcd_10103001" }, tax_behavior: "exclusive" });
   for (const [k, v] of Object.entries(taxParams)) assert.deepEqual((top as any)[k], v, k);
@@ -920,13 +907,18 @@ await test("setWalletCap: lower at once (the company told, noted); a raise is a 
   assert.equal((await handleWalletLink(new Request(url2, { headers: { "x-user": "u1" } }), env, url2, auth)).status, 410);
 });
 
-await test("autoRecharge: settings at once, needs a saved card, a higher monthly maximum only by confirm link; amount within it", async () => {
+await test("autoRecharge: settings at once, turning it on by confirm link, needs a saved card, a higher monthly maximum only by confirm link; amount within it", async () => {
   const { db, d1 } = freshDb();
   const { env } = envOf(d1);
   const c = caller(d1);
   let r = await call(env, c, "autoRecharge", { on: true, below: 8, amount: 25 });
   assert.equal(r.isError, false, JSON.stringify(r.json));
-  assert.deepEqual({ on: r.json.on, below: r.json.belowUsd, amount: r.json.amountUsd, max: r.json.monthMaxUsd }, { on: true, below: 8, amount: 25, max: 100 });
+  assert.deepEqual({ on: r.json.on, below: r.json.belowUsd, amount: r.json.amountUsd, max: r.json.monthMaxUsd }, { on: false, below: 8, amount: 25, max: 100 });
+  assert.ok(r.json.turnOn?.url, "on: the founder's click");
+  // The founder clicked: on
+  db.prepare("UPDATE wallet SET auto_on = 1 WHERE user_id = 'u1'").run();
+  r = await call(env, c, "autoRecharge", { on: true, below: 8, amount: 25 });
+  assert.equal(r.json.on, true);
   assert.match(r.json.needsCard, /saveCard: true/);
   assert.equal((await call(env, c, "autoRecharge", { on: true, amount: 150 })).isError, true, "above the $100 maximum");
   // A raise asked in the same call doesn't count yet: amount within the maximum that holds now
