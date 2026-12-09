@@ -76,6 +76,7 @@ import {
   INVITES_PER_USER_DAY,
   INVITE_TTL_MS,
   MEMBERS_MAX,
+  MEMBERS_MAX_PAID,
   TRANSFERS_PER_DAY,
   TRANSFER_TTL_MS,
   acceptInvite,
@@ -84,10 +85,12 @@ import {
   companyPeople,
   completeOwnerInvite,
   completeTransfer,
+  companyMembersMax,
   deleteMember,
   insertTransfer,
   isInviteRole,
   isMemberRole,
+  membersMax,
   openHandover,
   openInvites,
   openTransfer,
@@ -102,6 +105,7 @@ import {
 } from "../platform/members";
 import { escapeHtml, type Env } from "../platform/types";
 import { alertOwner } from "../platform/owner-alert";
+import { isPaidCompany, payLifts } from "../platform/paid-limits";
 import { STRIPE_OWNER_ACTIONS } from "../capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { stopForTransfer } from "../capabilities/ads/ads";
@@ -116,10 +120,20 @@ const EMAIL = /^[^\s@<>(),;:"\[\]]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
 const hashOf = (kind: string, s: string) => sha256Hex(`team-${kind}:` + s);
 const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
 
+/** The seats in the members tool's description, and a ChatGPT
+ *  connection's (no paying named: mcp-chatgpt.ts, mcp-account.ts accountTools) */
+export const MEMBERS_SEATS_TEXT = `Seats are free: up to ${MEMBERS_MAX} people besides the owner, ${MEMBERS_MAX_PAID} once the owner has paid (a wallet top-up or the plan); list's seats.max is the company's now. `;
+export const MEMBERS_SEATS_TEXT_CHATGPT = `Seats are free; list's seats.max is how many people besides the owner the company can have. `;
+
+/** A full company's refusal: its limit now, and (free) that paying raises it */
+const fullText = (name: string, max: number, paid: boolean, origin: string, chatgpt: boolean) =>
+  `"${name}" is full: ${max} people besides the owner (open invites count) is the most${paid ? "" : " on a free account"}. Remove someone or revoke an invite first.${paid ? "" : payLifts(origin, chatgpt, true)}`;
+
 export const MEMBERS_TOOL: McpToolDef = {
   name: "members",
   description:
-    `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). Seats are free, up to ${MEMBERS_MAX} people besides the owner. ` +
+    `The company's team: who is in it, invitations and handing it over. Roles: member (the work: documents, apps and the live site with its checkout links, email, test payments, new secrets, proposing cards; apps' use counts against the company's wallet cap), admin (also settings, domains, social accounts, deciding cards, members), owner (one: also money, i.e. live payments, the plan and the wallet; deleting and handing over). ` +
+    MEMBERS_SEATS_TEXT +
     `action "list": people, open invites, a transfer waiting. "activity": who changed what, newest first (each change through an agent, a link or a page, a year; the owner and admins see everyone's, a member their own; email: one person's; did: one tool or event; done: only what went through; before: the next page's cursor). "invite" (email, role: member, admin or owner; admins invite members, the owner admins too): we email them a link, the answer has it too; only that email can join with it, signed in with Google or a sign-in link we email to it (${INVITE_TTL_MS / 86400_000} days). Their agent then finds the company with listCompanies. ` +
     `role "owner" (the owner only): the handover in one step, e.g. a company built for a client: they accept on the link and own it, the founder stays as an admin. Someone in the team already: the same as transfer. One handover open at a time. "revoke" (email): withdraws an open invite (also an owner invite, or a transfer to them). "remove" (email): takes someone out (your own email: leave); their social accounts are disconnected. "role" (email, role: member or admin): the owner makes someone admin or member. ` +
     `"transfer" (email of someone in the team): the owner proposes them as the new owner; they accept on a link, signed in (${TRANSFER_TTL_MS / 86400_000} days), and the old owner stays as an admin. The plan, wallet and live payments are each owner's own: the answer (of an owner invite too) says what moves. Building it for a client? Live payments (setupPayments for) and domains (registrant: the client) set up in their name come along to them; in yours they block. "cancelTransfer": withdraws the open handover. Only on the founder's word: invites email people and a handover gives the company away. company: slug or id (default: this session's).`,
@@ -252,6 +266,9 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!me) return fail("The founder's account couldn't be read. Try again in a minute.");
   const people = await companyPeople(db, c.id);
   const view = { slug: c.slug, name: c.name };
+  // The seat limit: higher once the owner has paid (members.ts membersMax)
+  const paid = await isPaidCompany(db, c.id);
+  const full = () => fullText(c.name, membersMax(paid), paid, state.origin, !!state.chatgpt);
 
   if (action === "list") {
     const invites = await openInvites(db, c.id);
@@ -263,7 +280,13 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       people: people.map((p) => ({ email: p.email, name: p.name, role: p.role, since: p.since.slice(0, 10) })),
       ...(invites.length ? { invites: invites.map((i) => ({ email: i.email, role: i.role === "owner" ? HANDOVER_INVITE : i.role, expiresAt: new Date(i.expires_at).toISOString() })) } : {}),
       ...(transfer ? { transfer: { to: people.find((p) => p.user_id === transfer.to_user)?.email ?? null, expiresAt: new Date(transfer.expires_at).toISOString() } } : {}),
-      seats: { used: people.length - 1 + invites.length, max: MEMBERS_MAX, price: "free" },
+      seats: {
+        used: people.length - 1 + invites.length,
+        max: membersMax(paid),
+        price: "free",
+        // A free company: how many once its owner pays (not to ChatGPT)
+        ...(paid || state.chatgpt ? {} : { maxWhenPaid: MEMBERS_MAX_PAID, more: `Paying (a wallet top-up, topUpLink, or the billing page: ${billingUrl(state.origin)}) raises it to ${MEMBERS_MAX_PAID}; only the owner pays.` })
+      },
       ...(on ? {} : { note: NOT_ON })
     });
   }
@@ -385,7 +408,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
     const now = Date.now();
     if (!(await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: "owner", invitedBy: userId }, now))) {
-      return fail((await otherHandover()) || `"${c.name}" has ${MEMBERS_MAX} people besides the owner (with open invites), the most for now: remove someone or revoke an invite first.`);
+      return fail((await otherHandover()) || full());
     }
     const url = state.origin + INVITE_PATH + token;
     const plan = await transferPlan(db, c.id, known?.id ?? null, pricingV3On(env));
@@ -419,7 +442,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const token = randomToken("opiv_");
       const id = "inv_" + b64url(crypto.getRandomValues(new Uint8Array(9)));
       const made = await insertInvite(db, { id, tokenHash: await hashOf("invite", token), companyId: c.id, email, role: r, invitedBy: userId });
-      if (!made) return fail(`"${c.name}" has ${MEMBERS_MAX} people besides the owner (with open invites), the most for now: remove someone or revoke an invite first.`);
+      if (!made) return fail(full());
       const url = state.origin + INVITE_PATH + token;
       const brand = await companyBrand(db, c.id);
       const emailed = await sendPlatformEmail(
@@ -697,7 +720,7 @@ export async function handleInviteLink(request: Request, env: Env, ctx: Pick<Exe
     if (!(await acceptInvite(env.DB, hash, user))) {
       const again = await read();
       if (again?.accepted_by === user.id) return pageOf(`You're in ${r.name}`, connect);
-      return pageOf("Can't join", `${r.name} is full (${MEMBERS_MAX} people besides the owner), or the invite changed. Ask for a new one.`, 409);
+      return pageOf("Can't join", `${r.name} is full (${await companyMembersMax(env.DB, r.company_id)} people besides the owner), or the invite changed. Ask whoever invited you.`, 409);
     }
     ctx.waitUntil(teamNote(env, r.company_id, `${user.email} joined as ${article(role)} (invited by ${r.inviter || "the owner"}).`));
     ctx.waitUntil(

@@ -3794,8 +3794,14 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(HIDDEN.every((n) => ct.some((t) => t.name === n)), "Claude still has them");
     assert.equal(gt.length, ct.length - HIDDEN.length);
     for (const t of gt) assert.doesNotMatch(JSON.stringify(t), TOOL_MENTIONS, t.name);
-    for (const t of gt) if (t.name !== "createCompany") assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
+    for (const t of gt) if (t.name !== "createCompany" && t.name !== "members") assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
     assert.match(gt.find((t) => t.name === "createCompany").description, /inactive: see activateCompany\.$/);
+    // members: the seats without paying (mcp-members.ts MEMBERS_SEATS_TEXT_CHATGPT), the rest the same
+    const gm = gt.find((t) => t.name === "members");
+    const cm = ct.find((t) => t.name === "members");
+    assert.match(cm.description, /once the owner has paid/);
+    assert.doesNotMatch(gm.description, /paid|wallet top-up/);
+    assert.deepEqual({ ...gm, description: "" }, { ...cm, description: "" }, "members: identical but for the seats");
     // The other signals: a client registered as "ChatGPT"; ChatGPT's User-Agent;
     // clientInfo on a 2026-07-28 request
     for (const [token, headers, body] of [

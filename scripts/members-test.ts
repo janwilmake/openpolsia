@@ -32,8 +32,10 @@ import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { ACCOUNT_TOOL_NAMES } from "../src/mcp/mcp-account";
 import { APP_TOOL_NAMES } from "../src/mcp/mcp-apps";
 import { mcpToolListWithoutCompany, mcpNote } from "../src/mcp/mcp-tools";
-import { INVITE_PATH, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
-import { MEMBERS_MAX, TOOL_ROLES, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
+import { INVITE_PATH, MEMBERS_SEATS_TEXT, MEMBERS_TOOL, TRANSFER_PATH, afterTransfer } from "../src/mcp/mcp-members";
+import { accountTools } from "../src/mcp/mcp-account";
+import { forgetPaidAccounts } from "../src/platform/paid-limits";
+import { MEMBERS_MAX, MEMBERS_MAX_PAID, TOOL_ROLES, acceptInvite, atLeast, completeOwnerInvite, completeTransfer, forgetMembers, insertInvite, insertTransfer, liveCodeApp, toolRole, transferBlockers } from "../src/platform/members";
 import { STRIPE_OWNER_ACTIONS } from "../src/capabilities/payments/stripe-tools";
 import { ADS_CAMPAIGN_ACTION } from "../src/capabilities/ads/ads-const";
 import { receiveSecret, uploadSecretLinkTool } from "../src/mcp/mcp-secret";
@@ -738,16 +740,84 @@ await test("an invite stops when its inviter is no longer an admin; revoke withd
   assert.match((await tool(bob.token, "members", { action: "revoke", email: "carol@example.com", company: "acme" })).data.error, /No open invite/);
 });
 
-await test(`seats: ${MEMBERS_MAX} people besides the owner, open invites counted; the limit holds`, async () => {
+await test(`seats: ${MEMBERS_MAX} people besides the owner on a free account, open invites counted; the limit holds and says paying raises it`, async () => {
   for (let i = 0; i < MEMBERS_MAX - 1; i++) {
     const r = await tool(owner.token, "members", { action: "invite", email: `p${i}@example.com`, company: "acme" });
     assert.equal(r.isError, false, `${i}: ${JSON.stringify(r.data)}`);
   }
   const full = await tool(owner.token, "members", { action: "invite", email: "one-more@example.com", company: "acme" });
-  assert.match(full.data.error, new RegExp(`has ${MEMBERS_MAX} people besides the owner`));
+  assert.match(full.data.error, new RegExp(`is full: ${MEMBERS_MAX} people besides the owner \\(open invites count\\) is the most on a free account`));
+  assert.match(full.data.error, /Paying raises this limit 10× \(a wallet top-up, topUpLink, or the billing page: https:\/\/openpolsia\.com\//);
   const list = await tool(owner.token, "members", { action: "list", company: "acme" });
-  assert.deepEqual(list.data.seats, { used: MEMBERS_MAX, max: MEMBERS_MAX, price: "free" });
+  const { more, ...seats } = list.data.seats;
+  assert.deepEqual(seats, { used: MEMBERS_MAX, max: MEMBERS_MAX, price: "free", maxWhenPaid: MEMBERS_MAX_PAID });
+  assert.match(more, new RegExp(`raises it to ${MEMBERS_MAX_PAID}; only the owner pays`));
   for (let i = 0; i < MEMBERS_MAX - 1; i++) await tool(owner.token, "members", { action: "revoke", email: `p${i}@example.com`, company: "acme" });
+});
+
+await test(`seats: the tool says ${MEMBERS_MAX} free and ${MEMBERS_MAX_PAID} paid; to ChatGPT without paying`, () => {
+  assert.equal(MEMBERS_MAX_PAID, MEMBERS_MAX * 10, "paidCeiling: ten times the free limit");
+  assert.ok(MEMBERS_TOOL.description.includes(`up to ${MEMBERS_MAX} people besides the owner, ${MEMBERS_MAX_PAID} once the owner has paid`));
+  const forChatGpt = accountTools(true, true).find((t) => t.name === "members")!.description;
+  assert.ok(!forChatGpt.includes(MEMBERS_SEATS_TEXT) && !/paid|paying|wallet top-up/i.test(forChatGpt.match(/Seats are free[^.]*\./)![0]), forChatGpt);
+  assert.equal(accountTools(false, true).find((t) => t.name === "members")!.description, MEMBERS_TOOL.description);
+});
+
+await test(`seats: a paid owner's company gets ${MEMBERS_MAX_PAID} (a ceiling); back on free nobody is removed, only new invites and joins wait`, async () => {
+  const seatsUsed = () => q(`SELECT (SELECT COUNT(*) FROM company_member WHERE company_id = 'c1') + (SELECT COUNT(*) FROM company_invite WHERE company_id = 'c1' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?) AS n`, Date.now())[0].n;
+  const bulk = (i: number) => ({ id: `inv_bulk${i}`, tokenHash: `bulk-hash-${i}`, companyId: "c1", email: `bulk${i}@example.com`, role: "member" as const, invitedBy: "u1" });
+  // The owner pays: a wallet top-up
+  main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 20000000, 'pi:pi_seats', 'pi_seats', ?)`).run(nowIso);
+  forgetPaidAccounts();
+  try {
+    // Past the free limit through the tool
+    const start = seatsUsed();
+    for (let i = 0; start + i < MEMBERS_MAX + 1; i++) assert.ok(await insertInvite(DB, bulk(i)), `bulk ${i}`);
+    const over = await tool(owner.token, "members", { action: "invite", email: "over-ten@example.com", company: "acme" });
+    assert.equal(over.isError, false, JSON.stringify(over.data));
+    const list = await tool(owner.token, "members", { action: "list", company: "acme" });
+    assert.deepEqual(list.data.seats, { used: MEMBERS_MAX + 2, max: MEMBERS_MAX_PAID, price: "free" });
+    // Up to the paid ceiling, and not one more
+    let i = 100;
+    while (seatsUsed() < MEMBERS_MAX_PAID) assert.ok(await insertInvite(DB, bulk(i++)), `bulk ${i}`);
+    assert.equal(await insertInvite(DB, bulk(i++)), false, "the paid ceiling holds");
+    const ceiling = await tool(owner.token, "members", { action: "invite", email: "past-ceiling@example.com", company: "acme" });
+    assert.match(ceiling.data.error, new RegExp(`is full: ${MEMBERS_MAX_PAID} people besides the owner \\(open invites count\\) is the most\\. Remove someone`));
+    assert.doesNotMatch(ceiling.data.error, /Paying|free account/);
+    // Back to under the free limit's worth of invites, and make some of them members
+    q(`UPDATE company_invite SET revoked_at = ? WHERE company_id = 'c1' AND email LIKE 'bulk%' AND id NOT IN ('inv_bulk0', 'inv_bulk1')`, Date.now());
+    for (let k = 0; k < MEMBERS_MAX; k++) main.prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('c1', ?, 'member', 'u1', ?)`).run(`seat-u${k}`, nowIso);
+    const members = q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c1'`)[0].n;
+    assert.ok(members >= MEMBERS_MAX, `${members} members`);
+    const used = seatsUsed();
+    assert.ok(used > MEMBERS_MAX + 1);
+    // The owner stops being paid (the top-up refunded)
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'refund', -20000000, 'refund:pi_seats', 'pi_seats', ?)`).run(nowIso);
+    forgetPaidAccounts();
+    // Nobody is removed: the members and the open invites stay
+    assert.equal(q(`SELECT COUNT(*) AS n FROM company_member WHERE company_id = 'c1'`)[0].n, members);
+    assert.equal(seatsUsed(), used);
+    const back = await tool(owner.token, "members", { action: "list", company: "acme" });
+    assert.equal(back.data.seats.max, MEMBERS_MAX);
+    assert.equal(back.data.seats.used, used);
+    assert.equal(back.data.seats.maxWhenPaid, MEMBERS_MAX_PAID);
+    // New invites wait, with the free account's line
+    const blocked = await tool(owner.token, "members", { action: "invite", email: "after-free@example.com", company: "acme" });
+    assert.match(blocked.data.error, new RegExp(`is full: ${MEMBERS_MAX} people besides the owner .* on a free account.*Paying raises this limit`));
+    assert.equal(await insertInvite(DB, bulk(i++)), false);
+    // An open invite made while paid can't be accepted while the company is over the free limit
+    main.prepare(`INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-bulk0', 'Bulk', 'bulk0@example.com', 1, ?, ?)`).run(nowIso, nowIso);
+    assert.equal(await acceptInvite(DB, "bulk-hash-0", { id: "u-bulk0" }), false);
+    // The owner pays again: they can join
+    main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, created_at) VALUES ('u1', 'topup', 20000000, 'pi:pi_seats2', 'pi_seats2', ?)`).run(nowIso);
+    forgetPaidAccounts();
+    assert.equal(await acceptInvite(DB, "bulk-hash-0", { id: "u-bulk0" }), true);
+  } finally {
+    q(`DELETE FROM company_member WHERE company_id = 'c1' AND (user_id LIKE 'seat-u%' OR user_id = 'u-bulk0')`);
+    q(`UPDATE company_invite SET revoked_at = ? WHERE company_id = 'c1' AND accepted_at IS NULL AND revoked_at IS NULL AND (email LIKE 'bulk%' OR email = 'over-ten@example.com')`, Date.now());
+    q(`DELETE FROM wallet_ledger WHERE user_id = 'u1' AND stripe_id IN ('pi_seats', 'pi_seats2')`);
+    forgetPaidAccounts();
+  }
 });
 
 // ---------- Removing and leaving ----------

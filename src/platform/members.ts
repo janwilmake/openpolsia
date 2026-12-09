@@ -4,7 +4,8 @@
 // A company has one owner (company.user_id: the plan's slot, billing, the
 // wallet, live payments, the Stripe account in their name) and up to
 // MEMBERS_MAX others in company_member (migration 0072), each "admin" or
-// "member". Seats are free; billing stays with the owner. A person joins by
+// "member"; MEMBERS_MAX_PAID once the owner has paid (paid-limits.ts
+// isPaidCompany). Seats are free; billing stays with the owner. A person joins by
 // an emailed invite they accept signed in as that email (Google, or a
 // sign-in link emailed to it); their own agent then sees the company in listCompanies. An owner
 // invite (the owner only) hands the company over in one step: accepting it
@@ -40,6 +41,7 @@
 // Until migration 0072 is applied, every query here falls back to the
 // owner alone (membersMissing): nothing breaks, teams just aren't on.
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
+import { isPaidCompany, paidCeiling } from "./paid-limits";
 
 export type Role = "owner" | "admin" | "member";
 /** The roles a member row can have (the owner is company.user_id) */
@@ -51,9 +53,20 @@ export const isMemberRole = (v: unknown): v is MemberRole => v === "admin" || v 
 export type InviteRole = MemberRole | "owner";
 export const isInviteRole = (v: unknown): v is InviteRole => v === "owner" || isMemberRole(v);
 
-/** People besides the owner, members and open invites together (an abuse
- *  limit: seats are free for now) */
+/** People besides the owner, members and open invites together, on a free
+ *  account (an abuse limit: seats are free) */
 export const MEMBERS_MAX = 10;
+/** The same once the company's owner has paid: an abuse ceiling, not
+ *  unlimited, like the other paid limits on something shared (paidCeiling:
+ *  ten times the free one). Each seat is a person with their own agent
+ *  calling the platform, and an invite email. A company that stops paying
+ *  keeps everyone; only new invites and joins wait until it is under the
+ *  free limit again. */
+export const MEMBERS_MAX_PAID = paidCeiling(MEMBERS_MAX, true);
+/** The most people besides the owner, for a paid company or a free one */
+export const membersMax = (paid: boolean): number => (paid ? MEMBERS_MAX_PAID : MEMBERS_MAX);
+/** The company's limit now, by whether its owner has paid */
+export const companyMembersMax = async (db: D1Database, companyId: string): Promise<number> => membersMax(await isPaidCompany(db, companyId));
 export const INVITE_TTL_MS = 7 * 86400_000;
 export const TRANSFER_TTL_MS = 7 * 86400_000;
 /** Invites (and invite emails) per company and UTC day */
@@ -385,7 +398,8 @@ const OPEN_OWNER_INVITE_SQL = (c: string, n: string) =>
   `EXISTS (SELECT 1 FROM company_invite WHERE company_id = ${c} AND role = 'owner' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ${n})`;
 
 /** A new invite, only while the company has a free seat (one statement:
- *  two at once can't pass the limit). The same email invited again replaces
+ *  two at once can't pass the limit; the limit is companyMembersMax unless
+ *  `max` is given). The same email invited again replaces
  *  its open invite, but a member's or admin's invite never replaces an
  *  owner invite (it fails). An owner invite: only by the owner, and only
  *  while no other handover is open (an owner invite to someone else, a
@@ -393,8 +407,10 @@ const OPEN_OWNER_INVITE_SQL = (c: string, n: string) =>
 export async function insertInvite(
   db: D1Database,
   v: { id: string; tokenHash: string; companyId: string; email: string; role: InviteRole; invitedBy: string },
-  now = Date.now()
+  now = Date.now(),
+  max?: number
 ): Promise<boolean> {
+  const seats = max ?? (await companyMembersMax(db, v.companyId));
   const [, ins] = await db.batch([
     db
       .prepare(`UPDATE company_invite SET revoked_at = ?1 WHERE company_id = ?2 AND email = ?3 AND accepted_at IS NULL AND revoked_at IS NULL AND (role != 'owner' OR ?4 = 'owner')`)
@@ -407,7 +423,7 @@ export async function insertInvite(
            AND (?5 != 'owner' OR (EXISTS (SELECT 1 FROM "company" WHERE id = ?3 AND user_id = ?6)
              AND NOT ${OPEN_OWNER_INVITE_SQL("?3", "?9")} AND NOT EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?3 AND expires_at > ?9)))`
       )
-      .bind(v.id, v.tokenHash, v.companyId, v.email, v.role, v.invitedBy, new Date(now).toISOString(), now + INVITE_TTL_MS, now, MEMBERS_MAX)
+      .bind(v.id, v.tokenHash, v.companyId, v.email, v.role, v.invitedBy, new Date(now).toISOString(), now + INVITE_TTL_MS, now, seats)
   ]);
   return Number(ins?.meta?.changes) > 0;
 }
@@ -454,9 +470,13 @@ export async function cancelHandover(db: D1Database, companyId: string, now = Da
  *  completeOwnerInvite), once, for this signed-in user (their email must be
  *  the invite's and verified; the inviter must still be the owner, or an
  *  admin for a member's invite; a seat is
- *  counted again without this invite). true: they are in now. */
+ *  counted again without this invite, against companyMembersMax now).
+ *  true: they are in now. */
 export async function acceptInvite(db: D1Database, tokenHash: string, user: { id: string }, now = Date.now()): Promise<boolean> {
   const at = new Date(now).toISOString();
+  const inv = await db.prepare(`SELECT company_id FROM company_invite WHERE token_hash = ?`).bind(tokenHash).first<{ company_id: string }>();
+  if (!inv) return false;
+  const seats = await companyMembersMax(db, inv.company_id);
   // This acceptance (by this user, at this time) went through
   const ours = `EXISTS (SELECT 1 FROM company_invite WHERE token_hash = ?1 AND accepted_by = ?2 AND accepted_at = ?3)`;
   const [took] = await db.batch([
@@ -471,7 +491,7 @@ export async function acceptInvite(db: D1Database, tokenHash: string, user: { id
             AND NOT EXISTS (SELECT 1 FROM company_member m WHERE m.company_id = company_invite.company_id AND m.user_id = ?2)
             AND (SELECT COUNT(*) FROM company_member m WHERE m.company_id = company_invite.company_id) < ?4`
       )
-      .bind(tokenHash, user.id, now, MEMBERS_MAX),
+      .bind(tokenHash, user.id, now, seats),
     db
       .prepare(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) SELECT company_id, ?2, role, invited_by, ?5 FROM company_invite WHERE token_hash = ?1 AND ${ours}`)
       .bind(tokenHash, user.id, now, null, at)
@@ -681,7 +701,8 @@ interface HandoverWay {
 }
 
 // Every statement's parameters: ?1 new owner, ?2 company, ?3 now (ISO),
-// ?4 old owner, ?5 the link's token hash, ?6 now (ms), ?7 MEMBERS_MAX
+// ?4 old owner, ?5 the link's token hash, ?6 now (ms), ?7 the company's
+// seat limit now (companyMembersMax: the old owner's, who pays until it moves)
 const MOVED = `EXISTS (SELECT 1 FROM "company" WHERE id = ?2 AND user_id = ?1)`;
 const TRANSFER_PENDING = `EXISTS (SELECT 1 FROM company_transfer WHERE company_id = ?2 AND token_hash = ?5 AND to_user = ?1 AND from_user = ?4 AND expires_at > ?6)`;
 const INVITE_PENDING = `EXISTS (SELECT 1 FROM company_invite WHERE company_id = ?2 AND token_hash = ?5 AND role = 'owner' AND invited_by = ?4
@@ -714,7 +735,7 @@ async function handOver(
   const cur = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(v.companyId).first<{ user_id: string }>();
   if (!cur || cur.user_id !== v.fromUser || v.fromUser === v.toUser) return null;
   const at = new Date(v.now).toISOString();
-  const params = [v.toUser, v.companyId, at, v.fromUser, v.tokenHash, v.now, MEMBERS_MAX];
+  const params = [v.toUser, v.companyId, at, v.fromUser, v.tokenHash, v.now, await companyMembersMax(db, v.companyId)];
   // Bind as many as the statement names (D1 refuses extra ones)
   const bind = (sql: string) => db.prepare(sql).bind(...params.slice(0, Math.max(...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])))));
   const here = `${MOVED} AND ${way.pending}`;
