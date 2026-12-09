@@ -105,6 +105,8 @@ When the product itself needs AI (answers from the company's documents, summarie
 
 When customers need their own page (a client portal, a course, a membership, a SaaS account, their orders), read customer-login.md (in this skill): Sign in with Google and email sign-in links in a few lines, no passwords and no setup for the founder.
 
+Apps you build give you JSON routes for what their team does, listed in the recipe's "For Claude" section: `callApp` does those actions as the founder (signed in, the app's own rules apply), `queryAppDb` reads; `runAppScript` only for bulk fixes and imports.
+
 ## Done
 
 End every session the same way, in a few lines:

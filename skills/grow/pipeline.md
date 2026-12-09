@@ -1,6 +1,6 @@
 # Sales pipeline
 
-Leads by stage, for a team that sells (B2B, services): companies, contacts, a lead per deal with its stage, owner, source, next step and date, custom fields, notes and a timeline. A board (drag a card or pick its stage), a list with filters, Due, a CSV and a weekday email of what is due to each owner. Outreach, replies and bookings move leads by themselves once you file them (below). Only the team in config.js signs in. The app "pipeline": config.js and openpolsia.json are below, index.js is in pipeline-app.md, views.js in pipeline-views.md; copy them exactly, change only config.js (and the words in views.js when the team doesn't work in English).
+Leads by stage, for a team that sells (B2B, services): companies, contacts, a lead per deal with its stage, owner, source, next step and date, custom fields, notes and a timeline. A board (drag a card or pick its stage), a list with filters, Due, a CSV and a weekday email of what is due to each owner. Outreach, replies and bookings move leads by themselves once you file them (below). Only the team in config.js signs in; you act on it with `callApp` (For Claude). The app "pipeline": config.js and openpolsia.json are below, index.js is in pipeline-app.md, views.js in pipeline-views.md, api.js in pipeline-api.md; copy them exactly, change only config.js (and the words in views.js when the team doesn't work in English).
 
 The customer list (customers.md) is for people who bought; this is for deals still being won. A small business without a team or outreach needs only the customer list.
 
@@ -14,42 +14,45 @@ Rules:
 
 ## Build and test
 
-1. Ask the founder in one message: who sells (their address from `whoami`, colleagues'), the stages if not the default, the fields they track (a deal's value, team size, anything), and the booking page's address if they have the app "book" (add-booking skill). Write the four files to apps/pipeline/ and fill in config.js; its `brand` is the "Brand" document's (write that document first when there is none: grow's Recipes).
+1. Ask the founder in one message: who sells (their address from `whoami`, colleagues'), the stages if not the default, the fields they track (a deal's value, team size, anything), and the booking page's address if they have the app "book" (add-booking skill). Write the five files to apps/pipeline/ and fill in config.js; its `brand` is the "Brand" document's (write that document first when there is none: grow's Recipes).
 2. `deployApp` "pipeline". `testApp` "/" gives a 303 to /auth/login (signed out). `testAppWrite` POST /auth/email with contentType application/x-www-form-urlencoded and body `email=<a team address>`: `appEmailLog` env preview shows the sign-in email.
-3. File one test event on the preview (below, `runAppScript` env preview) and check it: `queryAppDb` env preview `SELECT title, stage, ref FROM lead`.
+3. File one test event on the preview (For Claude: `callApp` env preview) and check it: `queryAppDb` env preview `SELECT title, stage, ref FROM lead`.
 4. Show the founder the preview (they sign in with the link). With their yes: `promoteApp` "pipeline", and give them the live address to bookmark.
 
 ## Change it
 
 Stages, fields, columns, filters and the team are config.js: edit, `deployApp`, `testApp`, `promoteApp` with the founder's yes. Leads keep their data. A new field shows on every lead, empty; a removed one keeps its values in the data. A renamed stage: after the deploy, a script `UPDATE lead SET stage = 'new name' WHERE stage = 'old name'`. A field's value from a script: `UPDATE lead SET data = json_set(data, '$.value', 250000) WHERE id = 7` (money in cents).
 
-## File what happened (events)
+## For Claude
 
-Apps can't see the company's mail or other apps, so you file it: one `INSERT INTO event` per thing that happened, in apps/pipeline/scripts/<what>-<date>.sql, `runAppScript` env preview, then env production. The app finds the lead by `ref`, else by `email` (its open lead), and makes one when there is none (with `name`, `company`, `owner`, `source`). The `kind`'s stage (config.js `events`) moves the lead forward only, never back and never out of won or lost; every event goes on its timeline. `next_step` and `next_date` replace the lead's. `key` makes it once: the same key again is skipped, so run it again freely.
+You act on the pipeline as the founder with `callApp` app "pipeline" (env "preview" to test), JSON bodies; read with `queryAppDb` (below); `runAppScript` only for bulk fixes and imports.
+
+- POST /api/events: one event or a list of up to 100 (below). Answers each key, filed (false: filed before) and its lead.
+- POST /api/leads/<id>: any of stage, owner (of the team, "" for none), next_step, next_date (YYYY-MM-DD or "") and fields as the form takes them (`{"value": "1200.50"}`: money in units, not cents). Answers the lead.
+- POST /api/leads/<id>/notes: `{"text": "..."}` on its timeline.
+
+Apps can't see the company's mail or other apps, so you file what happened as events. The app finds the lead by `ref`, else by `email` (its open lead), and makes one when there is none (with `name`, `company`, `owner`, `source`). The `kind`'s stage (config.js `events`) moves the lead forward only, never back and never out of won or lost; each goes on its timeline, by "claude". `next_step` and `next_date` replace the lead's. `key` makes it once: the same key again is skipped, so send it again freely.
 
 After outreach (`sendMail` with `outreach: true`; its answer has the email_id). Put the booking link with the lead's ref in the email: an existing lead's ref from `SELECT ref FROM lead WHERE email = '...'`, or a new one you choose (out- and letters, e.g. out-acme-ada):
 
-```sql
-INSERT OR IGNORE INTO event (key, kind, email, ref, name, company, owner, source, text, next_step, next_date, at) VALUES
-  ('mail:em_123', 'emailed', 'ada@acme.example', 'out-acme-ada', 'Ada Berg', 'Acme Offices', 'lisa@yourco.example', 'outreach', 'Office move: intro', 'Follow up', '2026-12-12', '2026-12-08T09:00:00Z')
+```json
+{"key": "mail:em_123", "kind": "emailed", "email": "ada@acme.example", "ref": "out-acme-ada", "name": "Ada Berg", "company": "Acme Offices", "owner": "lisa@yourco.example", "source": "outreach", "text": "Office move: intro", "next_step": "Follow up", "next_date": "2026-12-12", "at": "2026-12-08T09:00:00Z"}
 ```
 
 Replies: `listMail` (outreach "reply" or "said_no"), each once by its id:
 
-```sql
-INSERT OR IGNORE INTO event (key, kind, email, text, next_step, next_date, at) VALUES
-  ('mail:em_456', 'replied', 'ada@acme.example', 'Replied: wants a call next week', 'Answer', '2026-12-09', '2026-12-09T08:12:00Z'),
-  ('mail:em_457', 'lost', 'bo@shop.example', 'Said no', NULL, NULL, '2026-12-09T10:00:00Z')
+```json
+[{"key": "mail:em_456", "kind": "replied", "email": "ada@acme.example", "text": "Replied: wants a call next week", "next_step": "Answer", "next_date": "2026-12-09", "at": "2026-12-09T08:12:00Z"},
+ {"key": "mail:em_457", "kind": "lost", "email": "bo@shop.example", "text": "Said no", "at": "2026-12-09T10:00:00Z"}]
 ```
 
 Bookings (the app "book"): `queryAppDb` app "book" env production `SELECT id, email, name, ref, status, datetime(start_ms / 1000, 'unixepoch') AS start_utc FROM booking WHERE status IN ('confirmed', 'cancelled') ORDER BY start_ms DESC LIMIT 50`. Its ref came from the link in your email. Confirmed:
 
-```sql
-INSERT OR IGNORE INTO event (key, kind, email, ref, name, source, text, next_step, next_date, at) VALUES
-  ('book:k3j9x0q2m1ab', 'booked', 'ada@acme.example', 'out-acme-ada', 'Ada Berg', 'booking', 'Call booked: 2026-12-15 13:00 UTC', 'Call', '2026-12-15', '2026-12-09T11:00:00Z')
+```json
+{"key": "book:k3j9x0q2m1ab", "kind": "booked", "email": "ada@acme.example", "ref": "out-acme-ada", "name": "Ada Berg", "source": "booking", "text": "Call booked: 2026-12-15 13:00 UTC", "next_step": "Call", "next_date": "2026-12-15", "at": "2026-12-09T11:00:00Z"}
 ```
 
-A cancelled one: kind 'note', key 'book:<id>:cancelled'. "meeting held" only when it took place: the team moves it, or kind 'held' when the founder says so. A call, a meeting or a note the founder tells you about: kind 'note' (no stage change) or the kind of what happened.
+Cancelled: kind "note", key "book:<id>:cancelled". "meeting held" only when it took place: the team moves it, or kind "held" when the founder says so. A call, a meeting or a note the founder tells you about: kind "note" (no stage change) or the kind of what happened.
 
 With an email routine (setup-routines skill), its run can file outreach replies the same way; the weekly growth run files the week's replies and bookings before it reports.
 
@@ -83,7 +86,7 @@ export default {
   // In order; closed ones end a lead
   stages: ["prospect", "emailed", "replied", "meeting booked", "meeting held", "won", "lost"],
   closed: ["won", "lost"],
-  // An event's kind (runAppScript) -> the stage it moves a lead to (forward only)
+  // An event's kind (POST /api/events) -> the stage it moves a lead to (forward only)
   events: { added: "prospect", emailed: "emailed", replied: "replied", booked: "meeting booked", held: "meeting held", won: "won", lost: "lost" },
   // Fields per lead: text, number, money (in cents), date, url, email or select (with options)
   fields: [

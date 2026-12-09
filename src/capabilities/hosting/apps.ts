@@ -344,7 +344,7 @@ import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email
 import { MEET_ENV_NAMES, lenientMeetSettings, meetDeployNote, meetSignature, meetWebhookSecret, parseMeetSettings, MEET_SIGNATURE_HEADER, type MeetAppSettings } from "../meet/meet";
 import { BUILD_DIR, ENTRY_MODULE, buildApp, findEntry, importSpecifiers, isAppFileImport, moduleGraph, scriptSource, supersededBy } from "./app-build";
 import { appConfigOf, hasQueueHandler, isPublicAsset, storedConfig, type AppConfig } from "./app-config";
-import { AUTH_ENV_NAMES, appAuthEnv, consumeAppAuthJti, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting } from "./app-auth";
+import { AGENT_HEADER, AGENT_RUNTIME, AUTH_ENV_NAMES, CALL_APP_LIMITS, appAuthEnv, consumeAppAuthJti, emailUserId, handleAppAuthApi, isAppAuthApiRequest, lenientAuthSetting, parseAuthSetting, signAgentProof } from "./app-auth";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -7737,6 +7737,89 @@ export class CompanyApps {
       return out;
     } catch (e) {
       return { url, error: (await this.masker())(String((e as Error)?.message || e)), ms: Date.now() - started };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** callApp (app-call.ts): one request to an app environment as a signed-in
+   *  person, the agent's proof in AGENT_HEADER (app-auth.ts): its key is this
+   *  company's, app's and environment's AUTH_SECRET, so it works nowhere
+   *  else. In-process, as testApp; the app's own handleAuth checks the proof
+   *  and its allowed(). The answer's text as it is (masked, capped): the
+   *  caller wraps it as untrusted. */
+  async callAs(
+    input: { name: string; env: AppEnv; method: string; path: string; body?: string; contentType?: string },
+    who: { email: string; name: string | null },
+    slug: string
+  ): Promise<Record<string, unknown>> {
+    await this.ownDomains();
+    const env: AppEnv = input.env === "preview" ? "preview" : "production";
+    const a = this.app(input.name);
+    if (!a) return { error: noApp(input.name) };
+    if (a.disabled_at) return { error: `${a.name} is turned off (setAppEnabled).` };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v) return { error: env === "production" ? `${a.name} isn't live yet: callApp env "preview", or promoteApp first.` : `${a.name} has no preview: deployApp first.` };
+    if (!this.authOf(v)) return { error: `${a.name} has no sign-in ("auth" in its openpolsia.json), so it can't know who calls. testApp and testAppWrite reach its preview; queryAppDb reads its data.` };
+    const runtime = this.runtimeOf(v).id;
+    if (runtime !== AGENT_RUNTIME && runtimeOrder([runtime, AGENT_RUNTIME])[0] === runtime) {
+      return { error: `This version of ${a.name} (${env}) runs on runtime ${runtime}, from before callApp: deployApp it again${env === "production" ? ", then promoteApp" : ""}, and call again.` };
+    }
+    const path = String(input.path || "/");
+    if (!path.startsWith("/") || path.startsWith("//") || path.length > 2000 || /[\s\\\u0000-\u001f\u007f]/.test(path)) return { error: 'path starts with "/", e.g. "/api/leads/7", without spaces.' };
+    const method = String(input.method || "GET").toUpperCase();
+    const write = method !== "GET" && method !== "HEAD";
+    const body = write ? (input.body ?? "") : undefined;
+    if (body !== undefined && new TextEncoder().encode(body).byteLength > CALL_APP_LIMITS.bodyBytes) return { error: `The body is over ${CALL_APP_LIMITS.bodyBytes / 1024} KB.` };
+    const url = this.address(a.name, slug, env, a.preview_token) + path;
+    const companyId = await this.o.companyId();
+    let req: Request;
+    try {
+      const target = new URL(url);
+      const email = who.email.trim().toLowerCase();
+      const proof = await signAgentProof(
+        this.o.env.BETTER_AUTH_SECRET,
+        { companyId, app: a.name, env, epoch: this.authEpoch(a.name, env) },
+        { id: await emailUserId(this.o.env.BETTER_AUTH_SECRET, companyId, email), email, name: who.name },
+        method,
+        target.toString()
+      );
+      // No Origin and no cookie: the proof is the sign-in and the CSRF check
+      req = new Request(target, { method, headers: { [AGENT_HEADER]: proof, ...(input.contentType ? { "Content-Type": input.contentType } : {}) }, body, redirect: "manual" });
+    } catch (e) {
+      return { error: `Invalid request: ${String((e as Error)?.message || e).slice(0, 200)}` };
+    }
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async () => {
+          const { response, error } = await this.serve(a.name, env, req);
+          const type = response.headers.get("content-type") || "";
+          const textual = !type || /^(text\/|application\/([\w.+-]*json|javascript|xml|x-www-form-urlencoded)|image\/svg)/i.test(type);
+          const mask = await this.masker();
+          const read = textual ? await readPrefix(response, CALL_APP_LIMITS.answerBytes + this.maskMargin()) : { text: `(binary ${type})`, truncated: false };
+          if (!textual) response.body?.cancel().catch(() => {});
+          const masked = mask(read.text);
+          const location = response.headers.get("location");
+          return {
+            app: a.name,
+            env,
+            status: response.status,
+            contentType: type,
+            ...(location ? { location: mask(location) } : {}),
+            body: masked.slice(0, CALL_APP_LIMITS.answerBytes),
+            ...(read.truncated || masked.length > CALL_APP_LIMITS.answerBytes ? { truncated: true } : {}),
+            ...(error ? { appError: mask(error) } : {}),
+            ms: Date.now() - started
+          };
+        })(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`No complete answer within ${TEST_TIMEOUT_MS / 1000} seconds.`)), TEST_TIMEOUT_MS);
+        })
+      ]);
+    } catch (e) {
+      return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 500), ms: Date.now() - started };
     } finally {
       clearTimeout(timer);
     }

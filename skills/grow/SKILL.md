@@ -40,13 +40,13 @@ With the founder in the chat: propose them in two lines each and ask which one.
 
 ## Recipes for experiments
 
-Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan. Every app follows the company's "Brand" document (colors, font, logo): copy its `brand` line into config.js, where a recipe has one. No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand").
+Tested apps the founder's experiments can use; each file has the code to copy exactly and its tests. Ask before you build one; worker apps need the trial or the Company plan. Every app follows the company's "Brand" document (colors, font, logo): copy its `brand` line into config.js, where a recipe has one. No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand"). Apps give you JSON routes (a recipe's "For Claude"): `callApp` acts there as the founder, `queryAppDb` reads; `runAppScript` only for bulk fixes and imports.
 
 - waitlist.md: a waitlist before launch (the app "waitlist"): confirmed places in line, a share link per person that moves them up when friends confirm, and the launch invites to the first places, a few at a time.
 - short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.
 - survey.md: a form of the founder's own questions (a customer survey, a quote request, a registration; the app "survey"): answers in the app's database by question id, optionally emailed to the founder.
 - customers.md (its code: customers-app.md): one customer list for follow-up (the app "customers", only the founder signs in): Stripe's buyers by themselves, sign-ups and others you import, notes, the last contact and the next step with its date, a Due view, a CSV and a Monday email.
-- pipeline.md (its code: pipeline-app.md, pipeline-views.md): a sales pipeline for a team (the app "pipeline", the company's own CRM): companies, contacts, leads by stage with an owner, the next step and fields from config.js; a board, a list with filters, Due; outreach, replies and bookings move leads once you file them as events.
+- pipeline.md (its code: pipeline-app.md, pipeline-views.md, pipeline-api.md): a sales pipeline for a team (the app "pipeline", the company's own CRM): companies, contacts, leads by stage with an owner, the next step and fields from config.js; a board, a list with filters, Due; outreach, replies and bookings move leads once you file them as events.
 
 ## 4. Log
 

@@ -1,6 +1,6 @@
 # Sales pipeline: the server
 
-The third file of the sales pipeline (pipeline.md has the steps; the pages are views.js in pipeline-views.md). Copy it exactly; what changes goes in config.js.
+The third file of the sales pipeline (pipeline.md has the steps; the pages are views.js in pipeline-views.md, the JSON routes api.js in pipeline-api.md). Copy it exactly; what changes goes in config.js.
 
 ## apps/pipeline/index.js
 
@@ -8,13 +8,14 @@ The third file of the sales pipeline (pipeline.md has the steps; the pages are v
 // A sales pipeline: leads (a deal with a company and a contact) by stage,
 // an owner, the next step and its date, fields, notes and a timeline. What
 // happens outside (outreach sent, replies, bookings) comes in as rows of
-// the event table (runAppScript): the trigger event_in files each on its
+// the event table (POST /api/events, api.js): the trigger event_in files each on its
 // lead (by ref, else by email; a new lead when there is none) and moves
 // its stage forward only. A board, a list, Due, a CSV and a weekday email
 // of what is due (views.js has the pages). Only config.team signs in.
 import { DurableObject } from "cloudflare:workers";
 import { handleAuth, getUser } from "./__openpolsia.js";
 import config from "./config.js";
+import { api } from "./api.js";
 import { TEAM, STAGES, CLOSED, FIELDS, FILTERS, text, json, today, parse, page, message, boardView, listView, newView, leadView, companyView } from "./views.js";
 
 const EMAIL = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]{2,}$/;
@@ -93,11 +94,13 @@ export class App extends DurableObject {
     const post = request.method === "POST";
     if (post && !sameSite(request, url)) return message("Pipeline", "Please use the forms on this site.", 403);
     // Checked on every request: an address taken out of team is out at once
-    const user = (await getUser(request, this.env))?.email;
-    if (!user || !TEAM.includes(user)) return Response.redirect(`${url.origin}/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
+    const me = await getUser(request, this.env);
+    const user = me?.email;
+    if (!user || !TEAM.includes(user)) return url.pathname.startsWith("/api/") ? Response.json({ error: "Sign in as one of config.team." }, { status: 401 }) : Response.redirect(`${url.origin}/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
     this.sql.exec("INSERT INTO pipeline_meta (key, value) VALUES ('origin', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", url.origin);
     const ctx = { user, due: this.sql.exec(`SELECT COUNT(*) AS n FROM lead WHERE next_date <= ? AND ${OPEN}`, today()).toArray()[0].n };
     const p = url.pathname;
+    if (p.startsWith("/api/")) return api(this, request, url, me.via === "agent" ? "claude" : user);
     if (!post && p === "/") {
       const owner = text(url.searchParams.get("owner"), 200).toLowerCase();
       const rows = this.sql.exec(`${LEADS} WHERE (? = '' OR lead.owner = ?) ORDER BY COALESCE(lead.next_date, '9999'), lead.updated_at DESC LIMIT 2000`, owner, owner).toArray();

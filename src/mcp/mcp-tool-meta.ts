@@ -93,6 +93,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   screenshotPage: read("Screenshot Page", true),
   // Only the preview, but a form or API call may change its data
   testAppWrite: destructive("Test App Preview (Write)", false),
+  // As the founder on the app, live by default: its writes are real
+  callApp: destructive("Call App as You", false, true),
   promoteApp: destructive("Put App Live", true, true),
   rollbackApp: destructive("Roll Back App", false, true),
   deleteApp: destructive("Delete App", true, true),

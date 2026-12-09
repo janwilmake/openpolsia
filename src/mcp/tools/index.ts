@@ -10,7 +10,8 @@
 // in test and live mode (stripeRead, and stripeWrite: a live write waits
 // for the founder's click on a confirm link, stripe-approval-link.ts; the live
 // refund caps still apply). repoCloneLink for the founder only; testApp
-// (GET, HEAD) and testAppWrite (POST, PUT, PATCH, DELETE) on previews. Each tool's own plan checks apply (a free company
+// (GET, HEAD) and testAppWrite (POST, PUT, PATCH, DELETE) on previews;
+// callApp as the founder on an app (live by default; app-call.ts). Each tool's own plan checks apply (a free company
 // deploys static apps only). Never here: deciding a card (the MCP has its
 // own, mcp-apps.ts), and setting a secret's value in a call.
 import { appTools } from "../../capabilities/hosting/apps";
@@ -24,6 +25,7 @@ import { uploadSecretLinkTool } from "../mcp-secret";
 import { routineTriggerTools } from "../routine-triggers";
 import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser";
+import { callAppTool } from "../../capabilities/hosting/app-call";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
 import { teamTools } from "../../capabilities/social/social-team";
@@ -53,6 +55,7 @@ export const MCP_TOOL_NAMES = [
   "queryAppDb",
   "testApp",
   "testAppWrite",
+  "callApp",
   "screenshotPage",
   "getAnalytics",
   "shareLinks",
@@ -182,6 +185,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const out: Record<string, any> = {
     whoami: whoamiTool(ctx),
     ...Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name))),
+    // The founder, signed in, on one of the company's apps (app-call.ts)
+    callApp: callAppTool(ctx),
     // How a page looks, as an image in the chat (app-browser.ts)
     screenshotPage: screenshotPageTool(ctx),
     // ?ref= links per channel for a launch or a post (share.ts)
