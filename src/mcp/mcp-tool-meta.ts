@@ -242,8 +242,9 @@ export function withToolMeta(tool: McpToolDef): McpToolDef {
  *  stripeRule: mcp-apps.ts sets theirs) counts as a change; members only
  *  for its writes. */
 export function isAuditedCall(name: string, args: Record<string, unknown> = {}): boolean {
-  if (name === "members") return args.action !== "list" && args.action !== "activity";
-  if (name === "domains") return args.action !== "list" && args.action !== "dns";
+  // No action: list
+  if (name === "members") return args.action !== undefined && args.action !== null && args.action !== "list" && args.action !== "activity";
+  if (name === "domains") return args.action !== undefined && args.action !== null && args.action !== "list" && args.action !== "dns";
   if (name === "move") return args.dryRun !== true;
   // Only where the caller's own dashboard shows the company
   // (company-tree.ts): nobody else's business, not in the company's activity
