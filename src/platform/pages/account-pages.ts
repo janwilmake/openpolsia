@@ -13,9 +13,7 @@
 //   address, the email address), its live apps (each to its live
 //   address), its repos and its domain pages; for admins and the owner
 //   its secrets with their level and Move to… (the owner's account
-//   secrets and their switch here: the owner only); for everyone a small
-//   "Under" select (this person's own placement, a form POST to
-//   /api/company/<id>/parent, worker.ts; a refusal from a fixed list).
+//   secrets and their switch here: the owner only).
 // - /account: Export my data and Delete my account, each only emails the
 //   founder a link (the same flows as exportAccount and deleteAccount:
 //   account.ts, account-routes.ts); the menu has Log out.
@@ -195,9 +193,6 @@ footer a{color:var(--muted);text-underline-offset:2px;cursor:pointer}
 .rows.cos li.d2{margin-left:40px;grid-template-columns:minmax(80px,200px) 1fr}
 .rows.cos li.d3{margin-left:60px;grid-template-columns:minmax(60px,180px) 1fr}
 .rows.cos li.d1::before,.rows.cos li.d2::before,.rows.cos li.d3::before{content:"";position:absolute;left:-13px;top:-1px;width:8px;height:21px;border-left:1.5px solid var(--leaf-line);border-bottom:1.5px solid var(--leaf-line);border-bottom-left-radius:5px}
-.under{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;color:var(--muted);flex-wrap:wrap}
-.under select{max-width:200px}
-.under .err{color:var(--red)}
 @media (max-width:640px){
   .wrap{padding:0 18px}
   .card{padding:4px 16px}
@@ -442,41 +437,12 @@ function secretsCard(companyId: string, v: SecretsCardView): string {
   return `<div class="card" id="secrets" data-company="${escapeHtml(companyId)}"><h2>Secrets</h2><ul class="rows">${rows || `<li><span class="muted">None yet.</span></li>`}${account}</ul></div>`;
 }
 
-/** The company page's "Under" select (company-tree.ts parentChoices): this
- *  person's parent of the company and their other companies it may go
- *  under; error: a line from UNDER_ERRORS */
-export type UnderView = { parentId: string | null; options: { id: string; name: string }[]; error?: string | null };
-
-/** ?under=<code> after the form's POST (worker.ts): a fixed line per code,
- *  nothing from the URL shown */
-const UNDER_ERRORS: Record<string, string> = {
-  self: "Not under itself.",
-  loop: "That one is under this company.",
-  depth: "Too deep: at most 3 levels.",
-  parent: "Not one of your companies.",
-  company: "Not one of your companies.",
-  off: "Not available yet.",
-  error: "Try again."
-};
-export const underError = (params: URLSearchParams): string | null => {
-  const v = params.get("under");
-  return v !== null && Object.prototype.hasOwnProperty.call(UNDER_ERRORS, v) ? UNDER_ERRORS[v] : null;
-};
-
-function underForm(companyId: string, u: UnderView): string {
-  if (!u.options.length && !u.parentId) return "";
-  const opts = u.options.map((o) => `<option value="${escapeHtml(o.id)}"${o.id === u.parentId ? " selected" : ""}>${escapeHtml(o.name)}</option>`).join("");
-  return `<form class="under" method="post" action="/api/company/${encodeURIComponent(companyId)}/parent"><label>Under <select name="parent" onchange="this.form.submit()"><option value=""${u.parentId ? "" : " selected"}>—</option>${opts}</select></label><noscript><button type="submit">Save</button></noscript>${
-    u.error ? `<span class="err" role="alert">${escapeHtml(u.error)}</span>` : ""
-  }</form>`;
-}
-
 const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escapeHtml(d.app)}${d.env === "preview" ? ", preview" : ""}`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; under?: UnderView | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null}): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   const admin = c.role === "owner" || c.role === "admin";
@@ -495,7 +461,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
     c.role === "owner" ? `<a href="/billing?company=${encodeURIComponent(c.slug)}">Billing</a>` : ""
   ].filter(Boolean);
   const body = `${lines(i.notice, i.terms)}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
-<div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}${i.under ? underForm(c.id, i.under) : ""}</div>
+<div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 <div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
     .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${

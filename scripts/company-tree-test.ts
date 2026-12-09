@@ -12,8 +12,7 @@
 // the top; over MCP: updateCompany parent (any member, for themselves; not
 // in the company's activity, masked in the log), createCompany parent
 // (checked before the company is made), listCompanies under; the company
-// page's "Under" form (same origin only, the refusal as a fixed line,
-// signed out, another's company); /dashboard's markup at depths 0 to 3;
+// page without an "Under" form; /dashboard's markup at depths 0 to 3;
 // before migration 0108 nothing breaks.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -396,65 +395,19 @@ await test("MCP createCompany parent: the new company under the agency at once; 
   for (const c of [id, plain.data.company.id]) main.prepare(`DELETE FROM "company" WHERE id = ?`).run(c);
 });
 
-// ---------- The company page's "Under" form ----------
+// ---------- The company page: no "Under" form ----------
 
 const adaCookie = await sessionCookie("u1");
 const bobCookie = await sessionCookie("u2");
 const post = (path: string, body: string, headers: Record<string, string>) => call(path, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body });
 
-await test("the company page: a small Under select of the user's other companies (not itself or under it), the current one selected, escaped", async () => {
-  reset();
+await test("the company page has no Under select, and no route takes a placement from a form", async () => {
   await setCompanyParent(DB, "u1", "k1", "a1");
-  await setCompanyParent(DB, "u1", "k2", "k1");
-  const html = await (await call("/dashboard/k1", { headers: { cookie: adaCookie } })).text();
-  const form = html.slice(html.indexOf('<form class="under"'), html.indexOf("</form>", html.indexOf('<form class="under"')) + 7);
-  assert.ok(form.startsWith('<form class="under" method="post" action="/api/company/k1/parent"><label>Under <select name="parent" onchange="this.form.submit()"><option value="">—</option>'), form);
-  assert.ok(form.includes('<option value="a1" selected>Agency &lt;b&gt;</option>') && !html.includes("Agency <b>"));
-  assert.ok(!form.includes('value="k1"') && !form.includes('value="k2"'), "not itself or its child");
-  assert.ok(form.includes('value="k3"') && !form.includes('value="x1"') && !form.includes('value="b1"'));
-  assert.ok(!form.includes('class="err"'));
-  // Bob's page of k1: his own (none), Ada's companies he isn't in not offered
-  const bobs = await (await call("/dashboard/k1", { headers: { cookie: bobCookie } })).text();
-  assert.ok(bobs.includes('<option value="" selected>—</option><option value="a1">Agency &lt;b&gt;</option><option value="b1">Bob Co</option></select>'), bobs.slice(bobs.indexOf("<form class=\"under\""), bobs.indexOf("</form>", bobs.indexOf("<form class=\"under\""))));
-});
-
-await test("the Under form: a same-origin POST saves and goes back; cross-site refused; a refusal as a fixed line; signed out and another's company change nothing; not in the activity", async () => {
-  reset();
-  const same = { cookie: adaCookie, "sec-fetch-site": "same-origin" };
-  const res = await post("/api/company/k1/parent", "parent=a1", same);
-  assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), ORIGIN + "/dashboard/k1");
-  assert.equal(parentOf("u1", "k1"), "a1");
-  // Cross-site: refused before it is read (worker.ts isCrossSiteWrite)
-  for (const h of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, { origin: "https://evil.example" }]) {
-    const r = await post("/api/company/k1/parent", "parent=", { cookie: adaCookie, ...h });
-    assert.equal(r.status, 403, JSON.stringify(h));
-  }
-  assert.equal(parentOf("u1", "k1"), "a1");
-  // A refusal: back with a code; the page shows its fixed line
-  const loop = await post("/api/company/a1/parent", "parent=k1", same);
-  assert.equal(loop.headers.get("location"), ORIGIN + "/dashboard/a1?under=loop");
-  const page = await (await call("/dashboard/a1?under=loop", { headers: { cookie: adaCookie } })).text();
-  assert.ok(page.includes('<span class="err" role="alert">That one is under this company.</span></form>'));
-  await setCompanyParent(DB, "u1", "k2", "k1");
-  await setCompanyParent(DB, "u1", "k3", "k2");
-  assert.equal((await post("/api/company/k4/parent", "parent=k3", same)).headers.get("location"), ORIGIN + "/dashboard/k4?under=depth");
-  assert.ok((await (await call("/dashboard/k4?under=depth", { headers: { cookie: adaCookie } })).text()).includes(">Too deep: at most 3 levels.</span>"));
-  assert.equal((await post("/api/company/k4/parent", "parent=x1", same)).headers.get("location"), ORIGIN + "/dashboard/k4?under=parent");
-  // Nothing from the URL is shown
-  const odd = await (await call("/dashboard/k4?under=%3Cscript%3E", { headers: { cookie: adaCookie } })).text();
-  assert.ok(!odd.includes('class="err"') && !odd.includes("<script>alert"));
-  // Clear: "—"
-  assert.equal((await post("/api/company/k1/parent", "parent=", same)).headers.get("location"), ORIGIN + "/dashboard/k1");
-  assert.equal(parentOf("u1", "k1"), null);
-  // Signed out: nothing saved; another's company: to /dashboard
-  const out = await post("/api/company/k1/parent", "parent=a1", { "sec-fetch-site": "same-origin" });
-  assert.equal(out.status, 303);
-  assert.equal(parentOf("u1", "k1"), null);
-  const other = await post("/api/company/x1/parent", "parent=a1", same);
-  assert.equal(other.headers.get("location"), ORIGIN + "/dashboard");
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_parent WHERE company_id = 'x1'`)[0].n, 0);
-  assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit WHERE via = 'page'`)[0].n, 0);
+  const page = await (await call("/dashboard/k1", { headers: { cookie: adaCookie } })).text();
+  assert.ok(!page.includes('class="under"') && !page.includes("/parent"));
+  await post("/api/company/k1/parent", "parent=", { cookie: adaCookie, "sec-fetch-site": "same-origin" });
+  assert.equal((await parentChoices(DB, "u1", "k1")).parentId, "a1", "the old form route is gone");
+  await setCompanyParent(DB, "u1", "k1", "");
 });
 
 // ---------- /dashboard ----------
@@ -479,7 +432,6 @@ await test("before migration 0108: /dashboard and the company page work (no sele
     assert.equal((await call("/dashboard/k1", { headers: { cookie: adaCookie } })).status, 200);
     const r = await tool(ada, "updateCompany", { company: "k1", parent: "a1" });
     assert.ok(r.isError && /isn't on yet/.test(r.data.error), JSON.stringify(r.data));
-    assert.equal((await post("/api/company/k1/parent", "parent=a1", { cookie: adaCookie, "sec-fetch-site": "same-origin" })).headers.get("location"), ORIGIN + "/dashboard/k1?under=off");
     assert.deepEqual(effectiveParents([], new Set()), new Map());
   } finally {
     main.exec(readFileSync(join(ROOT, "migrations/0108_company_parent.sql"), "utf8"));
