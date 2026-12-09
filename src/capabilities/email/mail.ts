@@ -42,12 +42,17 @@
 // thread. A paying company's follow-ups and first contacts from its own
 // domain take no place of the daily limit here: the outreach caps count
 // them (outreach.ts). Every other follow-up does.
+//
+// A reply to a copy of someone's own mailbox (copied-mail.ts) is refused:
+// its recipient and subject answer a received copy, or its card's
+// inReplyToEmailId is a copy.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubject, outreachDailyLimit, outreachExtras, outreachGate, recordOutreach, releaseOutreach, threadHeaders, outreachRecheck, type FollowUpSource } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
+import { copyRefusal, repliedCopy } from "./copied-mail";
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */
@@ -463,7 +468,7 @@ export function withFollowUp<T extends { to?: string; subject?: string; from?: s
 export async function sendCompanyEmail(
   from: MailSender,
   mailIn: { to?: string; subject?: string; body: string; from?: string; outreach?: boolean; followUpOf?: string },
-  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean } = {}
+  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
   const filled = withFollowUp(sql, mailIn);
@@ -483,6 +488,10 @@ export async function sendCompanyEmail(
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
   if (undeliverable(to)) return { error: "Not sent: this address can't receive email." };
   if (source && addressKey(to) !== addressKey(singleAddress(source.to) || source.to)) return { error: `Not sent: a follow-up goes to the person of the earlier email (${source.to}).` };
+  // A reply to a copy of someone's own mailbox (copied-mail.ts): Firmkit
+  // can't send as that mailbox, and never answers it from the company's
+  const copy = source ? null : repliedCopy(sql, to, mail.subject, opts.inReplyToEmailId);
+  if (copy) return { error: `Not sent: ${copyRefusal(copy, companyAddress(from.companySlug))}` };
   // A first contact or a follow-up (outreach.ts): its own caps first
   const gate = await outreachGate(from, to, mail.outreach === true, { ownDomain, ...(source ? { followUp: { root: source.root, rootAt: source.rootAt } } : {}) });
   if ("error" in gate) return { error: gate.error };

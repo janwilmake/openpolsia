@@ -55,7 +55,8 @@ import {
   setDefaultMailDomain
 } from "../src/capabilities/email/mail-domain";
 import { FORWARD_CONFIRMS_PER_DAY, FORWARDS_PER_DAY, MAIL_ROUTES_PER_DOMAIN, handleForwardConfirm, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
-import { CARD_TABLE_SQL, decideCard, draftReply } from "../src/platform/cards";
+import { CARD_TABLE_SQL, createCard, decideCard, draftReply, emailForAI, emailMeta } from "../src/platform/cards";
+import { copyOf, copyRecipients, headerAddresses, repliedCopy, threadSubject } from "../src/capabilities/email/copied-mail";
 import { handleMailDomainRoutes } from "../src/capabilities/email/mail-domain-routes";
 import { applyMailRecords, handleCallback, startMailConnect } from "../src/capabilities/domains/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/capabilities/email/pages/mail-panel";
@@ -1898,6 +1899,186 @@ await test("inbound (worker email()): <slug>@openpolsia.app and <slug>@firmkit.c
     const r = await deliver("beta@firmkit.cloud", from);
     assert.equal(r.stored[0].body.needs_reply, false, from);
   }
+});
+
+// --- Copies of someone's own mailbox (copied-mail.ts) ---
+
+await test("copies: a copy only when no To/Cc is the company's (all of them checked) and From or To/Cc is a known mailbox; Bcc from outside, forwards and aliases stay ordinary mail", async () => {
+  assert.deepEqual(headerAddresses(`"Doe, Jane" <jane@theirco.com>, bob@x.example; Team: c@y.example;`), ["jane@theirco.com", "bob@x.example", "c@y.example"]);
+  assert.deepEqual(headerAddresses("undisclosed-recipients:;"), []);
+  const h = (to: string, cc = "") => new Headers({ to, ...(cc ? { cc } : {}) });
+  const ours = (a: string) => a === "acme@openpolsia.app";
+  assert.deepEqual(copyRecipients(h("You <you@theirco.com>", "boss@theirco.com"), ours), ["you@theirco.com", "boss@theirco.com"]);
+  assert.equal(copyRecipients(h("you@theirco.com", "acme@openpolsia.app"), ours), null);
+  assert.equal(copyRecipients(new Headers(), ours), null, "no To/Cc: not a copy");
+  // Every address is checked, however many (no cap before the check)
+  const many = Array.from({ length: 60 }, (_, i) => `"Person ${i} ${"x".repeat(400)}" <p${i}@x.example>`);
+  many.splice(55, 0, "acme@openpolsia.app");
+  assert.ok(many.join(", ").length > 20_000);
+  assert.equal(copyRecipients(h(many.join(", ")), ours), null, "the company as the 56th of 61, past 20k characters");
+  assert.equal(copyRecipients(h(many.filter((a) => !ours(a)).join(", ")), ours)!.length, 60);
+  // Whose mailbox: From known = sent; else the first known recipient; no known address: not a copy
+  assert.deepEqual(copyOf("you@theirco.com", ["buyer@shop.example"], ["you@theirco.com"], []), { of: "you@theirco.com", sent: true });
+  assert.deepEqual(copyOf("Buyer <buyer@shop.example>", ["other@x.example", "you@theirco.com"], [], ["theirco.com"]), { of: "you@theirco.com", sent: false });
+  assert.equal(copyOf("buyer@shop.example", ["you@theirco.com", "b@x.example"], [], []), null, "never a guess");
+  assert.equal(threadSubject("Re: RE: Fwd: Pricing  question"), "pricing question");
+
+  // Through Cloudflare's email(): the founder's mailbox copied to acme@openpolsia.app
+  reset();
+  const db = setupDb();
+  db.exec(readFileSync(join(ROOT, "migrations/0072_members.sql"), "utf8"));
+  db.prepare(`UPDATE "user" SET email = 'you@theirco.com' WHERE id = 'u1'`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 0, '2026-11-01')`).run();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'theirco.io', 'rd2', 'hi', 'pending', 0, '2026-11-01')`).run();
+  const invite = db.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at, revoked_at) VALUES (?, ?, 'c1', ?, 'member', 'u1', '2026-12-01', ?, ?)`);
+  invite.run("inv_1", "h1", "colleague@partner.example", Date.now() + 86400000, null);
+  invite.run("inv_2", "h2", "gone@partner.example", Date.now() + 86400000, Date.now());
+  const { env, doCalls } = envFor(db);
+  const deliver = async (lines: string[], envelope: string) => {
+    const m: any = cfMessage(lines, envelope);
+    m.setReject = () => {};
+    doCalls.length = 0;
+    await worker.email(m, env, undefined as any);
+    return doCalls.find((c) => c.path === "/emails")!.body;
+  };
+  let b = await deliver(["From: Buyer <buyer@shop.example>", "To: You <you@theirco.com>", "Subject: Price?"], "buyer@shop.example");
+  assert.deepEqual(b.copy, { of: "you@theirco.com", sent: false });
+  assert.equal(b.needs_reply, false);
+  assert.equal(b.origin, "external");
+  assert.equal(b.contact, undefined);
+  // Mail from the mailbox to itself (a test), the company only the envelope recipient: a copy, sent from it
+  b = await deliver(["From: You <you@theirco.com>", "To: you@theirco.com", "Subject: Copy test"], "you@theirco.com");
+  assert.deepEqual(b.copy, { of: "you@theirco.com", sent: true });
+  assert.equal(b.to_addr, "acme@openpolsia.app", "to_addr stays the envelope address");
+  assert.equal(b.needs_reply, false);
+  // A pending invite's email and an address on a company email domain (not verified) are known mailboxes
+  assert.deepEqual((await deliver(["From: buyer@shop.example", "To: colleague@partner.example", "Subject: x"], "buyer@shop.example")).copy, { of: "colleague@partner.example", sent: false });
+  assert.deepEqual((await deliver(["From: info@theirco.io", "To: buyer@shop.example", "Subject: x"], "info@theirco.io")).copy, { of: "info@theirco.io", sent: true });
+  for (const lines of [
+    ["From: buyer@shop.example", "To: you@theirco.com", "Cc: ACME@OpenPolsia.app", "Subject: x"],
+    ["From: buyer@shop.example", "To: hello@acme.com", "Subject: x"],
+    ["From: buyer@shop.example", "To: sales@acme.com", "Subject: x"],
+    ["From: buyer@shop.example", "Subject: x"],
+    // A lead's Bcc to the company: To is their own address, nobody known
+    ["From: Me <me@lead.example>", "To: me@lead.example", "Subject: Request for quotes"],
+    // A forward or alias that keeps the original To
+    ["From: buyer@shop.example", "To: sales@otherco.example", "Subject: x"],
+    // A revoked invite is no longer known
+    ["From: buyer@shop.example", "To: gone@partner.example", "Subject: x"]
+  ]) {
+    b = await deliver(lines, "buyer@shop.example");
+    assert.equal(b.copy, undefined, lines.join(" | "));
+    assert.equal(b.needs_reply, true, lines.join(" | "));
+  }
+});
+
+await test("copies: never a founder instruction, never waiting for a reply, no routine (a copy the founder sent with DMARC pass too)", async () => {
+  reset();
+  const db = setupDb();
+  db.prepare(`UPDATE "user" SET email = 'founder@gmail.com' WHERE id = 'u1'`).run();
+  const { env, doCalls } = envFor(db);
+  db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) db.exec(st);
+  db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
+  for (const event of ["email", "founder_email"]) {
+    db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
+      event,
+      `trig_01${event.toUpperCase().replace("_", "")}`,
+      await seal("test-secret", "c1", `routine:${event}`, "sk-ant-oat01-CopyRoutineToken_0123456789")
+    );
+  }
+  const company = { id: "c1", slug: "acme", user_id: "u1" };
+  const fires = () => calls.filter((c) => c.url.startsWith("https://api.anthropic.com/"));
+  const ar = "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=gmail.com";
+  const arc = "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com";
+  // Sent from the founder's own mailbox to a customer: passes isFromOwner, still a copy
+  const sentCopy = await fromCloudflare(cfMessage([ar, arc, "From: Founder <founder@gmail.com>", "To: buyer@shop.example", "Subject: Re: Price?"], "founder@gmail.com"));
+  assert.equal(isFromOwner(sentCopy, "founder@gmail.com"), true);
+  let r = await handleInboundMail(env, company, sentCopy);
+  assert.deepEqual(r, { fromFounder: false, automated: false, copy: true });
+  let b = doCalls.find((c) => c.path === "/emails")!.body;
+  assert.equal(b.origin, "external");
+  assert.equal(b.needs_reply, false);
+  // Received by it: no email routine, no reply waiting
+  doCalls.length = 0;
+  r = await handleInboundMail(env, company, await fromCloudflare(cfMessage(["From: buyer@shop.example", "To: founder@gmail.com", "Subject: Price?"], "buyer@shop.example")));
+  assert.deepEqual(r, { fromFounder: false, automated: false, copy: true });
+  assert.equal(doCalls.find((c) => c.path === "/emails")!.body.needs_reply, false);
+  assert.equal(fires().length, 0, "no routine fired");
+  assert.deepEqual((db.prepare(`SELECT event, pending FROM routine_trigger ORDER BY event`).all() as any[]).map((x) => [x.event, x.pending]), [["email", 0], ["founder_email", 0]]);
+  // The founder writing to the company itself still is the founder
+  doCalls.length = 0;
+  r = await handleInboundMail(env, company, await fromCloudflare(cfMessage([ar, arc, "From: founder@gmail.com", "To: acme@openpolsia.app", "Subject: Launch"], "founder@gmail.com")), { waitUntil: () => {} });
+  assert.equal(r.fromFounder, true);
+});
+
+await test("copies: draftReply, reply cards and sendMail never answer a copy from the company; a new email still goes; listMail/readMail show the copy", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  const c = companySql();
+  c.db.exec(CARD_TABLE_SQL);
+  c.db.exec(`ALTER TABLE email ADD COLUMN copy_of TEXT`);
+  const now = new Date().toISOString();
+  const ins = c.db.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at, copy_of) VALUES (?, ?, 'text', ?, 'acme@openpolsia.app', 'external', 0, ?, ?)`);
+  ins.run("in1", "Price?", "a@customer.example", now, "you@theirco.com");
+  ins.run("out1", "Re: Price?", "you@theirco.com", now, "you@theirco.com");
+  ins.run("plain", "Hello", "b@customer.example", now, null);
+  const site = { slug: "acme", domain: null };
+  const refusal = /^This is a copy of mail to you@theirco\.com \(their own mailbox\)\. OpenPolsia doesn't send as that address: reply as it through the company's own sender app if it has one \(listApps\), or draft the text for the founder\. Never from acme@openpolsia\.app\.$/;
+  let d: any = draftReply(c.sql, site, { emailId: "in1", body: "Thanks!" });
+  assert.match(d.error, refusal);
+  d = draftReply(c.sql, site, { emailId: "out1", body: "Thanks!" });
+  assert.match(d.error, /copy of mail you@theirco\.com sent from their own mailbox: there is nothing to answer/);
+  d = createCard(c.sql, site, { kind: "email_reply", title: "Reply", payload: { to: "a@customer.example", subject: "RE: price?", body: "Hi" } }, "operator");
+  assert.match(d.error, refusal, "a reply card without inReplyToEmailId, same thread");
+  assert.ok("card" in draftReply(c.sql, site, { emailId: "plain", body: "Thanks!" }), "not a copy: drafted");
+  assert.equal(c.db.prepare(`SELECT COUNT(*) AS n FROM card`).get()!.n, 1);
+
+  const sender = { sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: env.DB, companyId: "c1" };
+  calls = [];
+  let out: any = await sendCompanyEmail(sender, { to: "A@customer.example", subject: "Re: Price?", body: "Hello" });
+  assert.match(out.error, /^Not sent: This is a copy of mail to you@theirco\.com/);
+  out = await sendCompanyEmail(sender, { to: "a@customer.example", subject: "Our new opening hours", body: "Hello" });
+  assert.ok("sent" in out, "a new email to the same person goes");
+  out = await sendCompanyEmail(sender, { to: "b@customer.example", subject: "Re: Hello", body: "Hello" });
+  assert.ok("sent" in out, "a reply to mail sent to the company goes");
+  assert.equal(sent("/emails").length, 2);
+  assert.equal(repliedCopy(c.sql, "x@y.example", "Re: Price?"), null);
+  assert.deepEqual(repliedCopy(c.sql, "nobody@y.example", "Anything", "out1"), { of: "you@theirco.com", sent: true });
+
+  // A reply-all from the customer that names the company: ordinary mail in the copy's thread, answered (draft and approval)
+  c.db.prepare(`INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('all1', 'Re: Price?', 'text', 'a@customer.example', 'acme@openpolsia.app', 'external', 1, ?)`).run(now);
+  d = draftReply(c.sql, site, { emailId: "all1", body: "Here is our price" });
+  assert.ok("card" in d, JSON.stringify(d));
+  assert.equal(repliedCopy(c.sql, "a@customer.example", "Re: Price?", "all1"), null, "an email id that is not a copy: no subject match");
+  calls = [];
+  let r: any = await decideCard(sender, d.card.id, "approve");
+  assert.ok(!("error" in r), JSON.stringify(r));
+  assert.equal(sent("/emails").length, 1, "the reply-all's reply went");
+
+  // The copy's Reply-To counts like its From
+  c.db.prepare(`INSERT INTO email (id, subject, body, from_addr, reply_to, to_addr, origin, needs_reply, created_at, copy_of) VALUES ('form1', 'Quote', 'text', 'noreply@forms.example', 'c@customer.example', 'acme@openpolsia.app', 'external', 0, ?, 'you@theirco.com')`).run(now);
+  calls = [];
+  out = await sendCompanyEmail(sender, { to: "c@customer.example", subject: "Re: Quote", body: "Hello" });
+  assert.match(out.error, /^Not sent: This is a copy of mail to you@theirco\.com/);
+
+  // A reply card to a copy (made before copies were marked) is refused when approved, and stays pending
+  c.db.prepare(`INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('old1', 'email_reply', 'Reply', '', ?, 'pending', 'customer_email', ?)`).run(
+    JSON.stringify({ to: "a@customer.example", subject: "Re: Price?", body: "Hi", inReplyToEmailId: "in1" }),
+    now
+  );
+  r = await decideCard(sender, "old1", "approve");
+  assert.match(r.error, /^Not sent: This is a copy of mail to you@theirco\.com/);
+  assert.equal((c.db.prepare(`SELECT status FROM card WHERE id = 'old1'`).get() as any).status, "pending");
+  assert.equal(sent("/emails").length, 0, "nothing sent");
+
+  const row = (id: string) => c.db.prepare(`SELECT * FROM email WHERE id = ?`).get(id);
+  assert.equal(emailMeta(row("in1")).copy, "received");
+  assert.equal(emailMeta(row("in1")).copy_of, "you@theirco.com");
+  assert.equal(emailMeta(row("out1")).copy, "sent");
+  assert.equal(emailForAI(row("out1")).copy_of, "you@theirco.com");
+  assert.equal("copy" in emailMeta(row("plain")), false);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

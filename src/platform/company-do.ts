@@ -17,7 +17,7 @@ import {
   clearAnalytics
 } from "../capabilities/analytics/analytics";
 import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
-import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
+import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { includedForPrice, usd, usageAppLabel, type CloudAnswer, type UsageStatus } from "./usage";
@@ -1208,6 +1208,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "auth", "TEXT"],
       // An inbound email a person wrote (not automated): needs_reply as it arrived (outreach.ts)
       ["email", "person", "INTEGER"],
+      // A copy of someone's own mailbox: the mailbox (copied-mail.ts)
+      ["email", "copy_of", "TEXT"],
       ["chat_message", "source", "TEXT"],
       // The run a row belongs to (a chat turn, a task run of the old AI)
       ["chat_message", "run_id", "TEXT"],
@@ -1648,11 +1650,15 @@ export class CompanyDO extends DurableObject<Env> {
         auth?: string;
         /** The authenticated From of a person (fromAuthenticated) */
         contact?: string;
+        /** A copy of someone's own mailbox (inbound-mail.ts copiedFrom) */
+        copy?: { of?: unknown; sent?: unknown };
       }>();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
+      const copyAddr = typeof body.copy?.of === "string" ? addressIn(body.copy.of) : "";
+      const copy = copyAddr ? { of: copyAddr, sent: body.copy?.sent === true } : null;
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
         // sent | founder | member (a colleague: internal, still untrusted
         // text for the AI) | external (from outside: untrusted for the AI)
@@ -1661,9 +1667,12 @@ export class CompanyDO extends DurableObject<Env> {
         now,
         typeof body.auth === "string" ? body.auth.slice(0, 200) : null,
         // A person wrote it (not automated, not the founder): kept when needs_reply changes
-        body.needs_reply ? 1 : 0
+        body.needs_reply ? 1 : 0,
+        copy?.of || null
       );
-      if (body.origin === "external") {
+      // A copy sent from the mailbox is the team's own mail to someone: no
+      // contact, no answer to the company's outreach
+      if (body.origin === "external" && !copy?.sent) {
         try {
           // A person who wrote, as the receiving server proved: known (outreach.ts)
           if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
@@ -1675,7 +1684,7 @@ export class CompanyDO extends DurableObject<Env> {
           console.error("outreach reply check failed", String(e).slice(0, 200));
         }
       }
-      return Response.json({ id });
+      return Response.json({ id, ...(copy ? { copy } : {}) });
     }
 
     return new Response("Not found", { status: 404 });

@@ -942,6 +942,20 @@ await test("the company DO: no chat, admin chat turns, support tasks, founder em
   assert.equal(st.kv.get("founderEmailQueue"), undefined, "no queued email");
 });
 
+await test("the company DO: a copy of someone's own mailbox is stored with its mailbox (copy_of) as inbound-mail.ts decided it; nothing is learned or guessed", async () => {
+  const st = doStorage();
+  const { d } = makeDO(st);
+  await doReq(d, "/init", "POST", { method: "describe", companyId: "c1", companyName: "Acme", companySlug: "acme" });
+  const store = async (from: string, copy?: unknown) => (await (await doReq(d, "/emails", "POST", { subject: "Price?", body: "x", from_addr: from, to_addr: "acme@openpolsia.app", origin: "external", needs_reply: false, ...(copy ? { copy } : {}) })).json()) as any;
+  assert.deepEqual((await store("buyer@shop.example", { of: "You <you@theirco.com>", sent: false })).copy, { of: "you@theirco.com", sent: false });
+  assert.deepEqual((await store("you@theirco.com", { of: "you@theirco.com", sent: true })).copy, { of: "you@theirco.com", sent: true });
+  // No mailbox given, or not an address: not a copy (the old shape with recipients is ignored)
+  assert.equal((await store("other@shop.example", { recipients: ["x@y.example"], team: [], domains: [] })).copy, undefined);
+  assert.equal((await store("other@shop.example", { of: "not an address", sent: true })).copy, undefined);
+  assert.equal((await store("other@shop.example")).copy, undefined);
+  assert.deepEqual(sqlRows(st, "SELECT copy_of FROM email ORDER BY rowid").map((x) => x.copy_of), ["you@theirco.com", "you@theirco.com", null, null, null]);
+});
+
 await test("the company DO: its repos (each with the app whose folder it mirrors) and its apps (live, only a preview, or a redirect) to D1 after a request when they changed (A to Z), not again when unchanged; none after /destroy", async () => {
   const st = doStorage();
   const { d, waits } = makeDO(st);
