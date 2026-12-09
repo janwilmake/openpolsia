@@ -15,6 +15,7 @@
 import { escapeHtml } from "../../platform/types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../../platform/onboarding";
+import { MARK } from "../../platform/pages/site-kit";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }
@@ -289,22 +290,96 @@ ${
   );
 }
 
+// The sign-in page's own look: the dashboard's paper, ink and forest
+// (account-pages.ts), a centered card. Google and Microsoft in their own
+// buttons, as their branding guides draw them (Google: white, #747775
+// line, #1F1F1F text, the four-colour G; Microsoft: white, #8C8C8C line,
+// #5E5E5E text, the four squares), light in both modes. The emailed link
+// is folded away under "or" (<details>: no script).
+const SIGN_IN_STYLE = `
+:root{--paper:#f7f5ef;--ink:#14130f;--muted:#6b6a62;--forest:#2f5d46;--rule:rgba(20,19,15,.14);--card:#fffdf8;--warn:#fff6e0;--warn-line:#f0c36d;--shadow:0 1px 2px rgba(20,19,15,.05),0 12px 36px rgba(20,19,15,.08)}
+@media (prefers-color-scheme:dark){:root{--paper:#10120f;--ink:#ecebe5;--muted:#9a9a92;--forest:#8fc3a5;--rule:rgba(236,235,229,.14);--card:#171a16;--warn:#2a2414;--warn-line:#8a6d2b;--shadow:0 1px 2px rgba(0,0,0,.3),0 12px 36px rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--ink)}
+body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;min-height:100vh;display:flex}
+main{width:100%;max-width:420px;margin:auto;padding:48px 20px 32px;display:flex;flex-direction:column;align-items:center}
+a{color:inherit;text-underline-offset:3px}
+.brand{display:flex;align-items:center;gap:10px;font:700 24px Georgia,"Times New Roman",serif;letter-spacing:-.4px;text-decoration:none;margin-bottom:22px}
+.brand .mark{width:30px;height:30px;flex:none}
+.card{width:100%;background:var(--card);border:1px solid var(--rule);border-radius:18px;padding:30px 28px 22px;box-shadow:var(--shadow)}
+h1{font:700 26px/1.15 Georgia,"Times New Roman",serif;letter-spacing:-.5px;margin:0 0 20px;text-align:center}
+.who{color:var(--muted);font-size:14px;text-align:center;margin:-12px 0 18px;overflow-wrap:anywhere}
+.box{border:1px solid var(--warn-line);background:var(--warn);border-radius:10px;padding:9px 12px;margin:0 0 16px;font-size:14px}
+form{margin:0}
+.idp{display:grid;gap:10px}
+.idp button{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:46px;padding:0 48px;border-radius:999px;background:#fff;font:600 15px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;letter-spacing:.1px;cursor:pointer;transition:background-color .15s,box-shadow .15s}
+.idp button svg{position:absolute;left:16px;top:50%;transform:translateY(-50%)}
+.idp .google{border:1px solid #747775;color:#1f1f1f}
+.idp .google svg{width:20px;height:20px}
+.idp .microsoft{border:1px solid #8c8c8c;color:#5e5e5e}
+.idp .microsoft svg{width:21px;height:21px}
+.idp button:hover{background:#f6f7f8;box-shadow:0 1px 3px rgba(60,64,67,.25)}
+.idp button:active{background:#eef0f2}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid var(--forest);outline-offset:2px}
+.or{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px;margin:18px 0 6px}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--rule)}
+details summary{list-style:none;cursor:pointer;text-align:center;color:var(--muted);font-size:14px;padding:6px 0;text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:4px}
+details summary::-webkit-details-marker{display:none}
+details summary:hover{color:var(--ink)}
+details[open] summary{display:none}
+.mail{display:flex;gap:8px;margin-top:4px}
+.mail input{flex:1;min-width:0;font:inherit;font-size:14px;height:40px;padding:0 14px;border:1px solid var(--rule);border-radius:999px;background:transparent;color:inherit}
+.mail button{flex:none;font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;height:40px;padding:0 16px;border:1px solid var(--rule);border-radius:999px;background:transparent;color:var(--ink);cursor:pointer}
+.mail button:hover{border-color:var(--muted)}
+.trust{display:flex;align-items:center;justify-content:center;gap:6px;color:var(--muted);font-size:13px;margin:18px 0 0}
+.trust svg{width:14px;height:14px;flex:none}
+.foot{color:var(--muted);font-size:12.5px;margin:10px 0 0}
+.foot a{color:var(--muted)}
+@media (max-width:420px){.card{padding:26px 18px 18px}.mail{flex-direction:column}.mail input{flex:none;width:100%}.mail button{width:100%}}`;
+
+/** Google's "G" (its sign-in branding guide), as drawn there */
+const GOOGLE_G =
+  '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+
+/** Microsoft's four squares (its sign-in branding guide) */
+const MICROSOFT_LOGO =
+  '<svg viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>';
+
+const LOCK =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10" width="15" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>';
+
 /** The sign-in page (/sign-in, sign-in.ts): Google, Microsoft (when on),
  *  or an emailed link. Two same-origin forms (worker.ts isCrossSiteWrite),
- *  each carrying where to go after (next, already checked). No script. */
-export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string }): string {
+ *  each carrying where to go after (next, already checked). No script.
+ *  brand: the host's (brand.ts), for the name at the top. */
+export function signInPageHTML(v: { action: string; next: string; microsoft: boolean; error?: string; email?: string; signedInAs?: string; brand?: Brand }): string {
+  const brand = v.brand || DEFAULT_BRAND;
   const next = `<input type="hidden" name="next" value="${escapeHtml(v.next)}">`;
-  return page(
-    "Sign in",
-    `<h1>Sign in</h1>
-${v.signedInAs ? `<p class="muted">You're signed in as ${escapeHtml(v.signedInAs)}.</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
-<form method="post" action="${escapeHtml(v.action)}">${next}<div class="stack"><button type="submit" class="primary" name="via" value="google">Continue with Google</button>${
-      v.microsoft ? '<button type="submit" name="via" value="microsoft">Continue with Microsoft</button>' : ""
-    }</div></form>
-<form method="post" action="${escapeHtml(v.action)}">${next}<div class="stack"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="Email" value="${escapeHtml(
-      v.email ?? ""
-    )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>`
-  );
+  const action = escapeHtml(v.action);
+  // The email form open when it has something to say (a typed address back)
+  const open = v.email !== undefined ? " open" : "";
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>Sign in · ${escapeHtml(brand.name)}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>${SIGN_IN_STYLE}</style></head><body><main>
+<a class="brand" href="/">${MARK}<span>${escapeHtml(brand.name)}</span></a>
+<div class="card">
+<h1>Sign in</h1>
+${v.signedInAs ? `<p class="who">You're signed in as ${escapeHtml(v.signedInAs)}.</p>` : ""}${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
+<form method="post" action="${action}">${next}<div class="idp"><button type="submit" class="google" name="via" value="google">${GOOGLE_G}<span>Sign in with Google</span></button>${
+    v.microsoft ? `<button type="submit" class="microsoft" name="via" value="microsoft">${MICROSOFT_LOGO}<span>Sign in with Microsoft</span></button>` : ""
+  }</div></form>
+<div class="or">or</div>
+<details${open}><summary>Sign in with email instead</summary>
+<form method="post" action="${action}">${next}<div class="mail"><input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-label="Email" value="${escapeHtml(
+    v.email ?? ""
+  )}"><button type="submit" name="via" value="email">Email me a link</button></div></form>
+</details>
+</div>
+<p class="trust">${LOCK}<span>No password. We never see one.</span></p>
+<p class="foot"><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+</main></body></html>`;
 }
 
 /** A plain message page of the claim link (kept, used, ended, ...). */
