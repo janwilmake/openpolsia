@@ -65,16 +65,36 @@ export interface AdSpec {
   descriptions: string[];
   /** Google search: what people search for */
   keywords: string[];
-  /** A company file (JPEG or PNG) for Meta and Snap */
+  /** Legacy (one image): the first of images */
   image?: string;
-  /** Its bytes' SHA-256 when drafted: a file changed since isn't launched */
   imageSha256?: string;
+  /** Company files (JPEG or PNG), each with its bytes' SHA-256 when drafted
+   *  (a file changed since isn't launched). Meta: one ad per image (2 to 3
+   *  variations); Google Performance Max: landscape and square; Snap: the first */
+  images?: AdImageRef[];
+  /** Google Performance Max: the square logo */
+  logo?: AdImageRef;
+  /** The network's AI picks the audience and placements: Google Performance
+   *  Max, Meta Advantage+ audience. Off: Google Search on the keywords, Meta
+   *  by countries and ages only */
+  automated?: boolean;
+  /** Google Performance Max: 1 to 5 lines of up to 90 characters */
+  longHeadlines?: string[];
+  /** Google Performance Max: the business's name on the ad (25 characters) */
+  businessName?: string;
   /** The business the ads are for (DSA "on whose behalf"), from the company's identity */
   advertiser: string;
   /** Lowest age to show to (18 or more) */
   ageMin: number;
   /** A job, housing or credit ad (all adults, 18+) */
   category?: "job" | "housing" | "credit";
+}
+
+export interface AdImageRef {
+  path: string;
+  sha256: string;
+  width?: number;
+  height?: number;
 }
 
 export interface AdAccountRow {
@@ -132,7 +152,10 @@ export interface AdNetwork {
    *  (in ext) are skipped; save is called after each step, so a retry goes
    *  on where it stopped. Answers notes for the founder (e.g. "no ad: the
    *  Public Profile is pending"). */
-  create(env: AdsEnv, account: AdAccountRow, c: AdCampaignInput, ext: AdExt, save: (ext: AdExt) => Promise<void>, image: () => Promise<AdImage | null>): Promise<{ ext: AdExt; notes: string[] }>;
+  create(env: AdsEnv, account: AdAccountRow, c: AdCampaignInput, ext: AdExt, save: (ext: AdExt) => Promise<void>, image: (ref?: AdImageRef) => Promise<AdImage | null>): Promise<{ ext: AdExt; notes: string[] }>;
+  /** The network checks the campaign without making anything (Google's
+   *  validateOnly): null when it would be accepted, else its words why */
+  validate?(env: AdsEnv, account: AdAccountRow, c: AdCampaignInput, image: (ref?: AdImageRef) => Promise<AdImage | null>): Promise<string | null>;
   /** Switch it on (it runs and spends) or off */
   setStatus(env: AdsEnv, account: AdAccountRow, ext: AdExt, on: boolean): Promise<void>;
   /** Remove it at the network (a closed campaign; the numbers stay) */
@@ -189,3 +212,42 @@ export const microsOfAmount = (v: unknown): number => {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? Math.round(n * 1_000_000) : 0;
 };
+
+/** A PNG's or JPEG's size in pixels from its header, or null. */
+export function imageSize(b: Uint8Array): { width: number; height: number } | null {
+  if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    return { width: v.getUint32(16), height: v.getUint32(20) };
+  }
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const m = b[i + 1];
+      // Start of frame (not DHT 0xC4, JPG 0xC8, DAC 0xCC): height, then width
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { width: (b[i + 7] << 8) | b[i + 8], height: (b[i + 5] << 8) | b[i + 6] };
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+    }
+  }
+  return null;
+}
+
+/** An image's shape for the networks: landscape 1.91:1, square 1:1, portrait 4:5 or 9:16 (2% off allowed). */
+export function imageShape(w?: number, h?: number): "landscape" | "square" | "portrait" | "story" | null {
+  if (!w || !h) return null;
+  const r = w / h;
+  const near = (x: number) => Math.abs(r - x) / x <= 0.02;
+  return near(1.91) ? "landscape" : near(1) ? "square" : near(0.8) ? "portrait" : near(9 / 16) ? "story" : null;
+}
+
+/** Meta: one ad per variation (the most of headlines, texts and images, at most 3). A spec drafted
+ *  before variations (no automated: up to 5 headlines and texts, "the first shows") is one ad, as approved */
+export const metaVariations = (s: Pick<AdSpec, "headlines" | "descriptions" | "images" | "automated">) =>
+  s.automated === undefined ? 1 : Math.min(3, Math.max(1, s.headlines.length, s.descriptions.length, s.images?.length || 0));
