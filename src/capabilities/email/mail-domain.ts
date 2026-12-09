@@ -35,13 +35,20 @@
 //    an email, and the AI sends from the new address. Not verified within
 //    72 hours: deleted at Resend (an unverified domain uses a slot of the
 //    Resend plan too), marked failed, and the founder gets an email.
-// 4. Plan ended or company deleted: every one of its domains is deleted at
-//    Resend and here, with its routing rules (releaseUserMailDomains,
-//    sweepMailDomains, removeMailDomain); the company falls back to its
-//    brand's address (<slug>@openpolsia.app or <slug>@firmkit.cloud).
-//    After a plan ended the founder gets an email per domain, naming the MX record to remove (mail to the domain bounces
-//    while it points to Resend). Removing the default domain makes the
-//    oldest other one the default.
+// 4. The owner lost the gate (KEEPS_SQL: no running Company plan, no saved
+//    card with auto-recharge or a monthly top-up; a paused monthly top-up
+//    counts as none): the company's email domains are paused, as phone is
+//    (mailDomainGate, every 15 minutes, and the subscription.deleted
+//    webhook). The AI sends from its brand's address (<slug>@openpolsia.app
+//    or <slug>@firmkit.cloud; verifiedMailDomains in mail.ts), mail to the
+//    domain still arrives, and the founder gets one email saying until when.
+//    Back within 15 minutes once the owner passes again. Still paused after
+//    GATE_GRACE_DAYS (14, pricing.ts; phone's too): the daily sweep
+//    (sweepMailDomains) deletes every one of its domains at Resend and here,
+//    with its routing rules (removeMailDomain), and the founder gets an
+//    email per domain, naming the MX record to remove (mail to the domain
+//    bounces while it points to Resend). A deleted company's: at once.
+//    Removing the default domain makes the oldest other one the default.
 // 5. Resend's domain limit (RESEND_DOMAIN_LIMIT, the plan's: Pro 10,
 //    Scale 1000, +100 per domains add-on) is counted here before Resend is
 //    asked (resendDomainUse: every company domain at Resend, the deletes
@@ -56,12 +63,12 @@
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { escapeHtml, type Env } from "../../platform/types";
-import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_SQL } from "../../platform/pricing";
+import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS, GATE_SQL } from "../../platform/pricing";
 import { normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { checkLocalPart, isSharedMailDomain, mailIdentity, sendPlatformEmail, verifiedMailDomain } from "./mail";
+import { checkLocalPart, isSharedMailDomain, mailIdentity, mailPausedAt, sendPlatformEmail, verifiedMailDomain } from "./mail";
 import { ALL_BRANDS, brandMail, companyBrand } from "../../platform/brand";
 import { companyAddress } from "../../platform/hosts";
 import { alertOwner } from "../../platform/owner-alert";
@@ -737,34 +744,69 @@ export async function pruneForwardDests(db: D1Database, companyId: string): Prom
     .run();
 }
 
-/** Every email domain of a user's companies (subscription ended). */
-export async function releaseUserMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, userId: string): Promise<number> {
-  const { results } = await env.DB.prepare(`SELECT DISTINCT m.company_id FROM mail_domain m JOIN "company" c ON c.id = m.company_id WHERE c.user_id = ?`)
-    .bind(userId)
-    .all<{ company_id: string }>();
-  let n = 0;
-  for (const r of results) {
-    const out = await removeMailDomain(env, r.company_id, true, { planEnded: true });
-    if (out.ok) n += out.removed.length;
-  }
-  return n;
+/** SQL: user ?u keeps email on own domains: a Company plan (past_due too:
+ *  Stripe is still trying the payment) or auto-charge ready (pricing.ts). */
+const KEEPS_SQL = (u: string) =>
+  `(EXISTS (SELECT 1 FROM user_billing b WHERE b.user_id = ${u} AND b.subscription_status IN ('active', 'past_due')) OR ${AUTO_CHARGE_READY_SQL(u)})`;
+
+const DAY_MS = 86_400_000;
+
+/** When paused email on the company's own domains is removed, or null
+ *  (not paused). */
+export async function mailRemoveOn(db: D1Database, companyId: string): Promise<string | null> {
+  const at = await mailPausedAt(db, companyId);
+  return at ? new Date(Date.parse(at) + GATE_GRACE_DAYS * DAY_MS).toISOString() : null;
 }
 
-/** Daily: email domains of deleted companies, or of companies whose owner
- *  has neither a Company plan any more nor auto-charge ready (pricing.ts:
- *  the same rule as the subscription.deleted webhook). past_due keeps it
- *  (Stripe is still trying the payment). */
-export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }): Promise<number> {
+/** Email on own domains follows the owner's gate (KEEPS_SQL), as phone
+ *  does (phone.ts suspendPhone): companies whose owner passes again are
+ *  back; companies with an email domain whose owner doesn't are paused (the
+ *  AI sends from its brand's address, mail to the domain still arrives) and
+ *  the founder hears once, with the day it is removed (sweepMailDomains).
+ *  userId: that owner's companies only (the subscription.deleted webhook).
+ *  Every 15 minutes (worker.ts) and before the daily sweep. Answers how
+ *  many companies were paused now. */
+export async function mailDomainGate(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, opts: { userId?: string; now?: number } = {}): Promise<number> {
+  const now = opts.now ?? Date.now();
+  const at = new Date(now).toISOString();
+  // Back: the owner passes again (or the company's domains are gone)
+  const back = env.DB.prepare(
+    `DELETE FROM mail_domain_pause WHERE company_id IN (SELECT c.id FROM "company" c WHERE ${KEEPS_SQL("c.user_id")}${opts.userId ? " AND c.user_id = ?1" : ""})
+       OR company_id NOT IN (SELECT company_id FROM mail_domain)`
+  );
+  await (opts.userId ? back.bind(opts.userId) : back).run();
+  // Paused: once (a row already there keeps its day)
+  const { results } = await env.DB.prepare(
+    `INSERT INTO mail_domain_pause (company_id, paused_at)
+     SELECT DISTINCT m.company_id, ?1 FROM mail_domain m JOIN "company" c ON c.id = m.company_id
+     WHERE NOT ${KEEPS_SQL("c.user_id")}${opts.userId ? " AND c.user_id = ?2" : ""}
+     ON CONFLICT (company_id) DO NOTHING RETURNING company_id`
+  )
+    .bind(...(opts.userId ? [at, opts.userId] : [at]))
+    .all<{ company_id: string }>();
+  for (const r of results || []) await emailPaused(env, r.company_id, now);
+  if (results?.length) console.log("mail domains paused", results.length);
+  return results?.length || 0;
+}
+
+/** Daily: email domains of deleted companies, and of companies paused
+ *  (mailDomainGate) for GATE_GRACE_DAYS whose owner still doesn't pass:
+ *  deleted at Resend and here, the founder emailed per domain. */
+export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, now = Date.now()): Promise<number> {
+  await mailDomainGate(env, { now });
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT m.company_id, c.id IS NOT NULL AS company_exists FROM mail_domain m
      LEFT JOIN "company" c ON c.id = m.company_id
-     LEFT JOIN user_billing b ON b.user_id = c.user_id
-     WHERE c.id IS NULL OR (COALESCE(b.subscription_status, 'none') NOT IN ('active', 'past_due') AND NOT ${AUTO_CHARGE_READY_SQL("c.user_id")})`
-  ).all<{ company_id: string; company_exists: number }>();
+     LEFT JOIN mail_domain_pause p ON p.company_id = m.company_id
+     WHERE c.id IS NULL OR (p.paused_at <= ?1 AND NOT ${KEEPS_SQL("c.user_id")})`
+  )
+    .bind(new Date(now - GATE_GRACE_DAYS * DAY_MS).toISOString())
+    .all<{ company_id: string; company_exists: number }>();
   let n = 0;
   for (const r of results) {
     const out = await removeMailDomain(env, r.company_id, true, { planEnded: r.company_exists === 1 });
     if (out.ok) n += out.removed.length;
+    await env.DB.prepare(`DELETE FROM mail_domain_pause WHERE company_id = ?`).bind(r.company_id).run();
   }
   if (n) console.log("mail domains released", n);
   return n;
@@ -878,7 +920,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         ? [
             `Hi ${first},`,
             "",
-            `${company(f.company_name)}'s Company plan ended and there is no card with auto-recharge, so we removed email on ${row.domain}. The AI emails from ${brandAddress} again.`,
+            `Email on ${row.domain} stayed paused for ${GATE_GRACE_DAYS} days (no saved card with auto-recharge or a monthly top-up), so we removed it. ${company(f.company_name)}'s AI emails from ${brandAddress}.`,
             ...(mx
               ? [
                   "",
@@ -927,6 +969,42 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
 }
 
 const company = (name: string) => name || "Your company";
+
+/** The founder hears once that email on the company's own domains is
+ *  paused (mailDomainGate), and until when. */
+async function emailPaused(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, companyId: string, now: number): Promise<void> {
+  try {
+    const f = await env.DB.prepare(
+      `SELECT u.email AS email, u.name AS user_name, c.name AS company_name, c.slug AS slug FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`
+    )
+      .bind(companyId)
+      .first<{ email: string; user_name: string | null; company_name: string; slug: string }>();
+    const rows = (await listMailDomains(env.DB, companyId)).filter((r) => r.status !== "failed");
+    if (!f?.email || !rows.length || !env.RESEND_API_KEY) return;
+    if (!(await reserveDailyCap(env.DB, "domain_email"))) {
+      console.log("mail domain email skipped: daily cap");
+      return;
+    }
+    const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+    const brand = await companyBrand(env.DB, companyId);
+    const domains = rows.map((r) => r.domain).join(", ");
+    const day = new Date(now + GATE_GRACE_DAYS * DAY_MS).toISOString().slice(0, 10);
+    const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
+    const text = [
+      `Hi ${first},`,
+      "",
+      `${company(f.company_name)}'s AI stopped emailing from ${domains}: there is no saved card with auto-recharge or a monthly top-up anymore. It emails from ${companyAddress(f.slug, brand)} meanwhile.${rows.some((r) => r.receiving === 1) ? " Email to the domain still arrives." : ""}`,
+      "",
+      `Add one on the billing page and it is back within 15 minutes: ${base}/billing`,
+      `Otherwise email on ${domains} is removed on ${day}.`,
+      "",
+      "OpenPolsia"
+    ];
+    await sendPlatformEmail(env.RESEND_API_KEY, { brand, to: f.email, subject: `Email on ${rows[0].domain}${rows.length > 1 ? " and more" : ""} is paused`, text: text.join("\n") }, `mail-domain-paused-${companyId}-${new Date(now).toISOString().slice(0, 10)}`);
+  } catch (e) {
+    console.log("mail domain email failed", String(e).slice(0, 120));
+  }
+}
 
 
 // --- Inbound: which company a recipient belongs to ---
@@ -1040,14 +1118,17 @@ export interface MailDomainView {
   checkedAt: string | null;
   /** When an unverified domain is given up */
   giveUpAt: string | null;
+  /** Paused (the owner lost the gate: mailDomainGate): the day it is removed */
+  removeOn: string | null;
   provider: { key: ProviderKey; name: string; helpUrl: string | null; open?: string };
   labels: { type: string; name: string; value: string };
   /** The records as the founder types them at their provider */
   records: { purpose: string; type: string; name: string; value: string; priority?: number; ok: boolean; note?: string }[];
 }
 
-/** Everything the domain page shows (the provider from live DNS). */
-export async function mailDomainView(row: MailDomainRow, slug: string): Promise<MailDomainView> {
+/** Everything the domain page shows (the provider from live DNS).
+ *  removeOn: mailRemoveOn of the company (paused). */
+export async function mailDomainView(row: MailDomainRow, slug: string, removeOn: string | null = null): Promise<MailDomainView> {
   const z = await findZone(row.domain).catch(() => ({ zone: row.domain, found: false, nameservers: [] as string[] }));
   const p = PROVIDERS[detectProvider(z.nameservers)] || PROVIDERS.other;
   const recs = storedRecords(row);
@@ -1062,6 +1143,7 @@ export async function mailDomainView(row: MailDomainRow, slug: string): Promise<
     verifiedAt: row.verified_at,
     checkedAt: row.last_checked_at,
     giveUpAt: row.status === "pending" ? new Date(Date.parse(row.created_at) + VERIFY_WINDOW_MS).toISOString() : null,
+    removeOn: row.status === "failed" ? null : removeOn,
     provider: { key: p.key, name: p.name, helpUrl: p.helpUrl, open: p.open },
     labels: p.labels,
     records: recs.map((r) => ({

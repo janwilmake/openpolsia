@@ -177,8 +177,9 @@ export function resolveFrom(
 }
 
 /** The company's verified own domains, the default first (the default
- *  domain, then the oldest verified); [] when none, no table yet, or D1
- *  failed (then the openpolsia.app address is used). */
+ *  domain, then the oldest verified); [] when none, paused (the owner lost
+ *  the gate: mail-domain.ts mailDomainGate), no table yet, or D1 failed
+ *  (then the openpolsia.app address is used). */
 export async function verifiedMailDomains(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow[]> {
   if (!db || !companyId) return [];
   try {
@@ -189,10 +190,22 @@ export async function verifiedMailDomains(db: D1Database | undefined, companyId:
       )
       .bind(companyId)
       .all<MailDomainIdentityRow>();
+    if (results?.length && (await mailPausedAt(db, companyId))) return [];
     return results || [];
   } catch {
     return [];
   }
+}
+
+/** When email on the company's own domains was paused (mail_domain_pause),
+ *  or null: not paused, or the table isn't there yet (migration 0109). */
+export async function mailPausedAt(db: D1Database, companyId: string): Promise<string | null> {
+  const r = await db
+    .prepare(`SELECT paused_at FROM mail_domain_pause WHERE company_id = ?`)
+    .bind(companyId)
+    .first<{ paused_at: string }>()
+    .catch(() => null);
+  return r?.paused_at || null;
 }
 
 /** The company's default verified email domain row, or null (none, not
