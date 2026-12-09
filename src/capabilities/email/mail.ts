@@ -39,12 +39,12 @@
 // first contact takes a place of the outreach budget too, goes out with the
 // opt-out line, List-Unsubscribe and the outreach tags, and is remembered.
 // A follow-up (followUpOf) goes the same way, in the earlier email's
-// thread. A follow-up from an own domain, and a paying company's first
-// contact from it, take no place of the daily limit here: the outreach caps
-// count them (outreach.ts). A brand address's follow-up does, as before.
+// thread. A paying company's follow-ups and first contacts from its own
+// domain take no place of the daily limit here: the outreach caps count
+// them (outreach.ts). Every other follow-up does.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
-import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubject, outreachDailyLimit, outreachExtras, outreachGate, recordOutreach, releaseOutreach, threadHeaders, type FollowUpSource } from "./outreach";
+import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubject, outreachDailyLimit, outreachExtras, outreachGate, recordOutreach, releaseOutreach, threadHeaders, outreachRecheck, type FollowUpSource } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
@@ -290,7 +290,9 @@ export function setReplyCopy(
   const domain = r.address.slice(r.address.lastIndexOf("@") + 1);
   if (isSharedMailDomain(domain)) return { error: `${r.address} is the company's shared address: replies to it already reach the company inbox. Use an address on the company's own email domain.` };
   if (!r.replyTo) {
-    return { error: `Mail to ${r.address} already comes to the company inbox (${domain} receives here). To get a copy elsewhere, forward it: setMailRoute with forward.` };
+    return {
+      error: `Mail to ${r.address} already comes to the company inbox (${domain} receives here). To get it in another mailbox instead, forward it: setMailRoute with forward (outreach still sees the answers, so follow-ups stop and a "no" counts).`
+    };
   }
   sql.exec(REPLY_COPY_SQL);
   if (on) sql.exec("INSERT INTO mail_reply_copy (address, at) VALUES (?, ?) ON CONFLICT(address) DO NOTHING", r.address, new Date().toISOString());
@@ -435,15 +437,19 @@ export async function shortHash(text: string): Promise<string> {
   return (await sha256Hex(text)).slice(0, 24);
 }
 
-/** A follow-up's to, from and subject, filled in from the earlier outreach
- *  email when left out (followUpSource), or why not. */
+/** A follow-up's to and from, filled in from the earlier outreach email when
+ *  left out, and its subject, always "Re: <the first email's subject>"
+ *  (followUpSource); or why not. */
 export function withFollowUp<T extends { to?: string; subject?: string; from?: string; followUpOf?: string }>(
   sql: any,
   mail: T
 ): { mail: T & { to: string; subject: string }; source: FollowUpSource | null } | { error: string } {
   const source = mail.followUpOf ? followUpSource(sql, mail.followUpOf) : null;
   if (source && "error" in source) return source;
-  const filled = source ? { ...mail, to: mail.to || source.to, subject: mail.subject || followUpSubject(source.subject), from: mail.from || source.from } : mail;
+  // A follow-up's subject is always the thread's: it can't be a new email
+  const subject = source ? followUpSubject(source.subject) : "";
+  if (source && mail.subject && mail.subject.trim() !== subject) return { error: `Not sent: a follow-up keeps the thread's subject (${subject}): leave subject out.` };
+  const filled = source ? { ...mail, to: mail.to || source.to, subject, from: mail.from || source.from } : mail;
   if (!filled.to || !filled.subject) return { error: "Not sent: give to and subject (or followUpOf for a follow-up)." };
   return { mail: filled as T & { to: string; subject: string }, source };
 }
@@ -481,9 +487,8 @@ export async function sendCompanyEmail(
   const gate = await outreachGate(from, to, mail.outreach === true, { ownDomain, ...(source ? { followUp: { root: source.root, rootAt: source.rootAt } } : {}) });
   if ("error" in gate) return { error: gate.error };
   const isOutreach = gate.firstContact || gate.followUp === true;
-  // A follow-up from an own domain, and a paying company's first contact
-  // from it, count by the outreach caps only, not the company's daily
-  // email limit
+  // A paying company's follow-ups and first contacts from its own domain
+  // count by the outreach caps only, not the company's daily email limit
   const ownCap = "ownCap" in gate && gate.ownCap === true;
   if (!ownCap && !reserveMailQuota(sql)) {
     if (isOutreach) releaseOutreach(sql, from.db, gate);
@@ -541,6 +546,16 @@ export async function sendCompanyEmail(
     if (isOutreach) await recordOutreach(sql, from.mailDryRun ? undefined : from.db, gate, emailId, resendId);
     else if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db);
   };
+
+  // Right before it goes out: they may have answered or said no while it
+  // was being made (the steps above wait on D1 and Resend)
+  if (isOutreach) {
+    const again = outreachRecheck(sql, addressKey(to), source && gate.followUp ? source.rootAt : undefined);
+    if (again) {
+      giveBack();
+      return { error: again };
+    }
+  }
 
   if (from.mailDryRun) {
     const emailId = crypto.randomUUID();
