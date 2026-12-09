@@ -262,6 +262,9 @@ export interface ObjectState {
   ec?: unknown;
   vc?: unknown;
   others?: ExportSchema["others"];
+  /** How many of others are made here (each its own call: an index over
+   *  many rows takes seconds) */
+  od?: number;
   seq?: ExportSchema["seq"];
   tables?: [string, string[]][];
   expected?: Record<string, number>;
@@ -503,11 +506,27 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       save();
     }
     if (s.phase === "export") {
-      // Indexes, views, triggers, sqlite_sequence; the counts
-      const f = await local({ phase: "finish", others: s.others || [], seq: s.seq || [] });
+      // Indexes, views and triggers, one per call: one index over 850,000
+      // rows takes seconds, and three in one call ran the object out of
+      // time (the import failed at its very end). Then sqlite_sequence and
+      // the counts.
+      const others = s.others || [];
+      while ((s.od ?? 0) < others.length) {
+        if (late()) {
+          save();
+          return { kind: "paused", rows: s.rows || 0, keys: s.keys || 0 };
+        }
+        const one = others[s.od ?? 0];
+        const f = await local({ phase: "finish", others: [one], seq: [] });
+        // Made by a call whose answer got lost (this step runs again after a restart)
+        if ("error" in f && !/already exists/i.test(f.error)) return fail(f.error);
+        // The rows the index's CREATE wrote (an index over every row)
+        if (!("error" in f)) port.wrote(Math.max(0, Number(f.answer?.written) || 0));
+        s.od = (s.od ?? 0) + 1;
+        save();
+      }
+      const f = await local({ phase: "finish", others: [], seq: s.seq || [] });
       if ("error" in f) return fail(f.error);
-      // The rows the indexes' CREATEs wrote (an index over every row)
-      port.wrote(Math.max(0, Number(f.answer?.written) || 0));
       const counts: Record<string, { rows: number }> = f.answer?.tables || {};
       const differ = Object.entries(s.expected || {})
         .filter(([t, n]) => (counts[t]?.rows ?? -1) !== n)
@@ -518,6 +537,7 @@ async function importOne(ref: ObjectRef, run: string, o: { onlyChanged: boolean;
       s.vc = undefined;
       if (differ.length) s.note = `Rows changed while it was copied (${differ.slice(0, 3).join("; ")}): import again with onlyChanged during the write freeze.`;
       s.others = undefined;
+      s.od = undefined;
       s.seq = undefined;
       s.tables = undefined;
       s.expected = undefined;
