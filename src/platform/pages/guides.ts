@@ -40,6 +40,7 @@ import {
 } from "./site-kit";
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
+import { mkbPage } from "./mkb";
 import { BLOG_PATHS } from "./blog-posts";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
@@ -427,7 +428,9 @@ export const GUIDE_PAGES: Record<string, string> = {
   // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
   "/works-with": worksWithPage(FOOTER),
   // Each capability next to the product founders use otherwise (compare.ts)
-  "/capabilities": capabilitiesPage(FOOTER)
+  "/capabilities": capabilitiesPage(FOOTER),
+  // For Dutch MKB teams, in Dutch (mkb.ts); not linked from the landing page
+  "/mkb": mkbPage(FOOTER)
 };
 
 /** Every page of the brand sites for search engines: the static pages in

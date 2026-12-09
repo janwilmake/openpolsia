@@ -389,7 +389,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities"
+      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -508,6 +508,16 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
   check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && m.inSiteLook(readFileSync(join(root, "public/docs.html"), "utf8"), "/docs").includes('<a href="/works-with">Works with</a>') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
+
+  // /mkb (mkb.ts): Dutch, for teams; the workshop CTA to /call and Add to Claude with its own ref; in the footer, not on the landing page
+  const mkb = m.GUIDE_PAGES["/mkb"];
+  check("/mkb: lang nl; Plan een workshop to /call (top and bottom); Add to Claude with ref mkb", !!mkb && mkb.includes('<html lang="nl">') && (mkb.match(/<a class="btn [^"]+" href="\/call">/g) || []).length === 2 && mkb.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dmkb"));
+  check("/mkb: 4 to 6 example tools, 3 steps, 5 questions", (mkb.match(/<div class="cap">/g) || []).length >= 4 && (mkb.match(/<div class="cap">/g) || []).length <= 6 && (mkb.match(/<span class="num">/g) || []).length === 3 && (mkb.match(/<details/g) || []).length === 5);
+  check(
+    "/mkb: claims nothing the product doesn't have (SSO, Microsoft sign-in, ISO/SOC, EU-only data); links the DPA and the security page",
+    !/\bSSO\b|\bISO\b|\bSOC\b|in de EU|in Europa|inloggen met Microsoft/i.test(mkb) && mkb.includes('href="/dpa"') && mkb.includes('href="/security"')
+  );
+  check("/mkb: every page's footer links it; the other guides stay English; not on the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/mkb">Voor het mkb</a>')) && Object.entries(m.GUIDE_PAGES).every(([p, h]) => p === "/mkb" || h.includes('<html lang="en">')) && !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/mkb"'));
 
   // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
