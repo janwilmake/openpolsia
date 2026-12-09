@@ -593,7 +593,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb"
+      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with", "/capabilities", "/mkb", "/for/smb", "/for/agencies"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -722,6 +722,38 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     !/\bSSO\b|\bISO\b|\bSOC\b|in de EU|in Europa|inloggen met Microsoft/i.test(mkb) && mkb.includes('href="/dpa"') && mkb.includes('href="/security"')
   );
   check("/mkb: every page's footer links it; the other guides stay English; not on the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/mkb">Voor het mkb</a>')) && Object.entries(m.GUIDE_PAGES).every(([p, h]) => p === "/mkb" || h.includes('<html lang="en">')) && !readFileSync(join(root, "public/mcp.html"), "utf8").includes('href="/mkb"'));
+
+  // /for/smb (for-smb.ts): AI-native first, then the savings table from SAAS_PRICES with its total; /for/agencies (for-agencies.ts)
+  const smb = m.GUIDE_PAGES["/for/smb"];
+  const ag = m.GUIDE_PAGES["/for/agencies"];
+  const saasRows = [...(smb || "").matchAll(/<tr><td><label><input type="checkbox" checked data-usd="([\d.]+)">/g)].map((x) => Number(x[1]));
+  const saasTotal = Math.round(saasRows.reduce((a, b) => a + b, 0));
+  check(
+    "/for/smb: AI-native first (Ask, don't click), then the savings table (a row per tool, 8 or more) and the total line; Add to Claude with ref smb; no monthly plan",
+    !!smb &&
+      smb.indexOf("Ask, don't click") < smb.indexOf('id="savings"') &&
+      saasRows.length >= 8 &&
+      smb.includes(`Typical stack: ~$${saasTotal}/month → on OpenPolsia: usually a few dollars of usage.`) &&
+      smb.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dsmb") &&
+      !/monthly plan|a month plan/i.test(smb),
+    `${saasRows.length} rows, $${saasTotal}`
+  );
+  check(
+    "/for/agencies: parent company, handover as owner, payments and domains in the client's name, the builder share as on /pricing, links /for/smb; Add to Claude with ref agencies",
+    !!ag &&
+      ag.includes("with your agency as its parent") &&
+      ag.includes("Invite the client as owner") &&
+      ag.includes("in the client's name from day 1") &&
+      ag.includes("You get 50% of what we earn from it for 12 months after the handover.") &&
+      readFileSync(join(root, "public/pricing.html"), "utf8").includes("You get 50% of what we earn from it for 12 months after the handover.") &&
+      ag.includes('href="/for/smb#savings"') &&
+      ag.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dagencies")
+  );
+  check(
+    "/for/smb and /for/agencies: in every guide's menu and footer, and small links in the landing page's menu and footer",
+    Object.values(m.GUIDE_PAGES).every((h) => ["/for/smb", "/for/agencies"].every((p) => (h.match(new RegExp(`<a (class="hide-s" )?href="${p}">`, "g")) || []).length >= 2)) &&
+      ["/for/smb", "/for/agencies"].every((p) => readFileSync(join(root, "public/mcp.html"), "utf8").includes(`<a class="hide-s for" href="${p}">`))
+  );
 
   // /capabilities (compare.ts): a table per capability, OpenPolsia next to one other product, a price row in each; Add to Claude at the top and bottom
   const cmp = m.GUIDE_PAGES["/capabilities"];
