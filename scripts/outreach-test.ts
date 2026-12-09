@@ -13,8 +13,9 @@
 // headers; tags on all company mail; replies (only the first is read for a
 // "no", it stays waiting; markNoReply saidNo); the webhook (pair blocks,
 // the guard, the breaker's numbers); follow-ups from an own domain (the
-// thread's headers, past the caps and the 30 days; refused from the brand
-// address, after a no, a bounce, a complaint or an answer; counted by the
+// thread's headers, past the caps and the 30 days, any number; from the
+// brand address 3 a thread, 24 hours apart; refused after a no, a bounce,
+// a complaint or an answer; counted by the
 // guard); replies to both places (setReplyCopy); the paid warm-up.
 // Resend is a fake fetch; Node's SQLite stands in for D1 and the companies'
 // SQLite. Run: node scripts/check.mjs outreach (also in app-mail).
@@ -753,16 +754,73 @@ await test("follow-ups from an own domain: in the thread (Re:, In-Reply-To, Refe
   assert.match(String(r(await followUp(t, known.email_id)).error), /must be an outreach email/);
 });
 
-await test("follow-ups: refused from the brand address (its rules stay), after a no, a bounce, a complaint or an answer; the outreach off switch, the breaker and the platform list hold", async () => {
-  // The brand address: one first email, no follow-ups
+await test("follow-ups from the brand address: at most 3 a thread, 24 hours after the thread's last email, each a place of the company's daily outreach and email limits; the 30-day rule for a new first email stays", async () => {
   const b = setup();
   const brandFirst = r(await b.send("pat@prospect.example"));
   assert.equal(brandFirst.outreach?.firstContact, true);
-  assert.match(String(r(await followUp(b, brandFirst.email_id)).error), /follow-ups go only from the company's own verified email domain/);
-  assert.match(String(r(await b.send("pat@prospect.example", { subject: "Again" })).error), /hasn't answered/);
+  assert.match(brandFirst.outreach.note, /from this shared address at most 3, a day apart/);
+  assert.match(String(r(await b.send("pat@prospect.example", { subject: "Again" })).error), /hasn't answered.*followUpOf/);
+  // Under 24 hours after the first email: refused
+  assert.match(String(r(await followUp(b, brandFirst.email_id)).error), /at least 24 hours apart; the next one in this thread from /);
+  const dayLater = () => b.c.co.exec(`UPDATE outreach_sent SET at = at - ${25 * 3600_000}`);
+  const count = (kind: string) => Number((b.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = ?`).get(kind) as any)?.n) || 0;
+  dayLater();
+  const one = r(await followUp(b, brandFirst.email_id));
+  assert.equal(one.sent, true, String(one.error));
+  assert.equal(one.outreach?.followUp, true);
+  assert.equal(resend.calls.at(-1).subject, "Re: Hello");
+  assert.equal(resend.calls.at(-1).headers["In-Reply-To"], `<${brandFirst.resend_id}@mail.resend.example>`);
+  assert.match(resend.calls.at(-1).text, /Not interested\? Reply "no"/);
+  // Counted as today: the company's outreach limit and its daily email limit
+  assert.equal(count("outreach"), 2);
+  assert.equal(count("mail"), 2);
+  // 24 hours after the thread's last email (the follow-up), not the first
+  assert.match(String(r(await followUp(b, one.email_id)).error), /at least 24 hours apart/);
+  dayLater();
+  assert.equal(r(await followUp(b, one.email_id)).sent, true);
+  dayLater();
+  const three = r(await followUp(b, brandFirst.email_id));
+  assert.equal(three.sent, true, String(three.error));
+  dayLater();
+  // The 4th follow-up of the thread: refused, whichever email it follows up
+  assert.match(String(r(await followUp(b, three.email_id)).error), /at most 3 follow-ups, and this one had them.*own email domain/);
+  assert.match(String(r(await followUp(b, brandFirst.email_id)).error), /at most 3 follow-ups/);
+  // The company's daily outreach limit holds for them: refused, and nothing taken
+  const q = r(await b.send("quinn@prospect.example"));
+  dayLater();
+  b.c.co.exec(`UPDATE mail_quota SET n = 20 WHERE kind = 'outreach'`);
+  assert.match(String(r(await followUp(b, q.email_id)).error), /already sent 20 outreach emails today from its shared address/);
+  assert.equal(count("outreach"), 20);
+  // A failed send gives the place back
+  b.c.co.exec(`UPDATE mail_quota SET n = 5 WHERE kind = 'outreach'`);
+  resend.status = 500;
+  assert.equal(r(await followUp(b, q.email_id)).error, "Failed to send email");
+  resend.status = 200;
+  assert.equal(count("outreach"), 5);
+  assert.equal(b.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_sent WHERE status = 'sending'`).get()!.n, 0);
   // An own domain can't follow up a brand address's first email (same address only)
   ownDomain(b);
-  assert.match(String(r(await followUp(b, brandFirst.email_id, { from: "lisa@acme.com" })).error), /from the address of the earlier email/);
+  assert.match(String(r(await followUp(b, q.email_id, { from: "lisa@acme.com" })).error), /from the address of the earlier email/);
+});
+
+await test("follow-ups from an own domain: no limit per thread and no gap (5 and more in a row), no place of any daily limit", async () => {
+  const t = setup();
+  ownDomain(t);
+  const first = r(await t.send("pat@prospect.example", { from: "lisa@acme.com" }));
+  let last = first.email_id;
+  for (let i = 0; i < 6; i++) {
+    const out = r(await followUp(t, last, { body: `Note ${i}.` }));
+    assert.equal(out.sent, true, `${i}: ${out.error}`);
+    last = out.email_id;
+  }
+  assert.equal(t.c.co.prepare(`SELECT COUNT(*) AS n FROM outreach_sent WHERE root IS NOT NULL`).get()!.n, 6);
+  assert.equal((t.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'outreach'`).get() as any).n, 1);
+  assert.equal((t.c.co.prepare(`SELECT n FROM mail_quota WHERE kind = 'mail'`).get() as any).n, 1);
+  // References keep the last 10 Message-IDs of the thread
+  assert.equal(resend.calls.at(-1).headers.References.split(" ").length, 6);
+});
+
+await test("follow-ups: refused after a no, a bounce, a complaint or an answer; the outreach off switch, the breaker and the platform list hold", async () => {
 
   const t = setup();
   ownDomain(t);

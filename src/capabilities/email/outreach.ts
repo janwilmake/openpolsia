@@ -49,11 +49,15 @@
 //   email of this company; followUpSource): the same thread (Re: subject,
 //   In-Reply-To and References from the Message-IDs Resend gave the
 //   thread's emails, threadHeaders), from the same address, to the same
-//   person, and only from one of the company's verified own domains (from
-//   a brand address: refused, a first email is all there). Not counted by
-//   any daily cap (company, founder, platform, nor the company's daily
-//   email limit), no 30-day wait, no limit on how many (Jan, 9 Dec 2026).
-//   Still: the opt-out line, List-Unsubscribe and the outreach tags; never
+//   person; no 30-day wait. From one of the company's verified own
+//   domains: no cap at all, not counted by any daily cap (company,
+//   founder, platform, nor the company's daily email limit), no limit on
+//   how many or how often (Jan, 9 Dec 2026: the company's own
+//   responsibility). From a brand address (<slug>@firmkit.cloud,
+//   <slug>@openpolsia.app): at most OUTREACH_FOLLOW_UPS.brandPerThread (3)
+//   a thread, brandGapHours (24) after the thread's last email, each a
+//   place of the company's daily outreach limit and its daily email limit.
+//   Still, for both: the opt-out line, List-Unsubscribe and the outreach tags; never
 //   after a no, a bounce or a complaint (the blocks above); never once the
 //   person wrote anything since the first contact (inboundFrom: an answer,
 //   also unauthenticated; auto-replies don't count): then it is a
@@ -119,6 +123,16 @@ export const OUTREACH_LIMITS = {
   keepDays: 400,
   /** A hard bounce stays on the platform list this long (complaints stay) */
   platformBounceDays: 365
+} as const;
+
+/** Follow-ups (sendMail followUpOf) from a brand address (<slug>@firmkit.cloud,
+ *  <slug>@openpolsia.app); from an own verified domain there is no such
+ *  limit (Jan, 9 Dec 2026: the company's own responsibility). */
+export const OUTREACH_FOLLOW_UPS = {
+  /** Follow-ups per thread (after the first contact) */
+  brandPerThread: 3,
+  /** Hours between two emails of a thread */
+  brandGapHours: 24
 } as const;
 
 /** The warm-up of a paying company's first contacts from its own verified
@@ -479,8 +493,10 @@ export interface OutreachPlaces {
   userKey?: string;
   platform?: boolean;
   first?: { userId: string; hash: string };
-  /** A follow-up: only its row (it takes no place of a daily cap) */
+  /** A follow-up: its row, and with counted (from a brand address) its
+   *  place of the company's daily outreach limit; no other cap */
   followUp?: true;
+  counted?: true;
 }
 
 /** The outreach decision for one email (sendCompanyEmail, before it takes a
@@ -492,7 +508,7 @@ export interface OutreachPlaces {
 export type OutreachGate =
   | { firstContact: false; followUp?: undefined }
   | ({ firstContact: true; key: string; limit: number; ownCap?: true } & OutreachPlaces)
-  | ({ firstContact: false; followUp: true; key: string } & OutreachPlaces)
+  | ({ firstContact: false; followUp: true; key: string; ownCap?: true } & OutreachPlaces)
   | { error: string };
 
 /** How the email goes out, for the gate (sendCompanyEmail): ownDomain:
@@ -666,12 +682,6 @@ export async function outreachGate(s: OutreachSender, to: string, asked: boolean
   if (limit === 0) return { error: "Not sent: first emails to people who never wrote to the company (outreach) are off on OpenPolsia for now. Mail to people who wrote to the company still goes." };
   if (!s.env?.BETTER_AUTH_SECRET || !s.companyId || !s.db || !hash || !who) return { error: "Not sent: outreach (a first email to someone who never wrote to the company) isn't available here." };
   const db = s.db;
-  if (fu && !how.ownDomain) {
-    return {
-      error:
-        "Not sent: follow-ups go only from the company's own verified email domain (e.g. lisa@yourcompany.com; setupMailDomain). From the company's shared address a first email is all: one per address in 30 days, until they answer."
-    };
-  }
   const p = outreachPaused(sql);
   if (p) return { error: `Not sent: this company's outreach is paused: ${p.reason} Mail to people who wrote to the company still goes. The founder has a card about it.` };
   if (maybe(sql, "SELECT 1 AS ok FROM app_mail_suppression WHERE address = ?", key).length) {
@@ -687,15 +697,36 @@ export async function outreachGate(s: OutreachSender, to: string, asked: boolean
   };
 
   if (fu) {
-    // A follow-up from an own domain: no daily cap and no 30-day wait; the
-    // footer, the stops (no, bounce, complaint, an answer), the pause, the
-    // breaker and the lists stay
+    // A follow-up: no 30-day wait; the footer, the stops (no, bounce,
+    // complaint, an answer), the pause, the breaker and the lists stay.
+    // From an own domain no cap at all (the company's own responsibility);
+    // from a brand address at most brandPerThread a thread, brandGapHours
+    // apart, each a place of the company's daily outreach limit (and, in
+    // mail.ts, of its daily email limit)
     if (await breakerTripped(db)) return { error: "Not sent: OpenPolsia has paused outreach for all companies for now (the shared sending account's bounce or complaint rate is too high). Mail to people who wrote to the company still goes." };
     const listed = await platformListed();
     if (listed === null) return unread;
     if (listed) return { error: `Not sent: OpenPolsia doesn't send email to ${to}.` };
+    const F = OUTREACH_FOLLOW_UPS;
+    if (!how.ownDomain) {
+      // (Rows still sending count too, so two at once can't both pass)
+      const t = [...sql.exec("SELECT SUM(CASE WHEN root IS NOT NULL THEN 1 ELSE 0 END) AS n, MAX(at) AS last FROM outreach_sent WHERE email_id = ? OR root = ?", fu.root, fu.root)][0] as { n: number | null; last: number | null };
+      if (Number(t.n) >= F.brandPerThread) {
+        return { error: `Not sent: from the company's shared address a thread gets at most ${F.brandPerThread} follow-ups, and this one had them. From the company's own email domain (setupMailDomain) there is no such limit.` };
+      }
+      const next = Number(t.last) + F.brandGapHours * 3600_000;
+      if (t.last && Date.now() < next) {
+        return { error: `Not sent: from the company's shared address follow-ups go at least ${F.brandGapHours} hours apart; the next one in this thread from ${new Date(next).toISOString().slice(0, 16).replace("T", " ")} UTC.` };
+      }
+      if (!reserveDailyCount(sql, "outreach", limit)) {
+        return { error: `Not sent: this company already sent ${limit} outreach emails today from its shared address (the outreach limit; follow-ups count too). Try the rest tomorrow.` };
+      }
+    }
     const row = [...sql.exec("INSERT INTO outreach_sent (address, at, status, root) VALUES (?, ?, 'sending', ?) RETURNING id", key, Date.now(), fu.root)][0] as { id: number };
-    return { firstContact: false, followUp: true, key, rowId: Number(row.id), day: new Date().toISOString().slice(0, 10) };
+    const day = new Date().toISOString().slice(0, 10);
+    return how.ownDomain
+      ? { firstContact: false, followUp: true, ownCap: true, key, rowId: Number(row.id), day }
+      : { firstContact: false, followUp: true, counted: true, key, rowId: Number(row.id), day };
   }
 
   // A first contact. A paying company from its own verified domain: the
@@ -705,7 +736,7 @@ export async function outreachGate(s: OutreachSender, to: string, asked: boolean
   const since = Date.now() - OUTREACH_LIMITS.perRecipientDays * DAY_MS;
   const prior = [...sql.exec("SELECT MAX(at) AS at FROM outreach_sent WHERE address = ? AND at > ? AND root IS NULL", key, since)][0] as { at: number | null } | undefined;
   const once = (at: number | string) =>
-    `Not sent: ${to} got a first email on ${new Date(at).toISOString().slice(0, 10)} and hasn't answered. At most one first email per address in ${OUTREACH_LIMITS.perRecipientDays} days (for all of the founder's companies)${how.ownDomain ? "; a follow-up in its thread goes with followUpOf (its email_id)" : ""}.`;
+    `Not sent: ${to} got a first email on ${new Date(at).toISOString().slice(0, 10)} and hasn't answered. At most one first email per address in ${OUTREACH_LIMITS.perRecipientDays} days (for all of the founder's companies); a follow-up in its thread goes with followUpOf (its email_id).`;
   // They answered since (any mail from them, also one the server couldn't
   // authenticate): a conversation, so no 30-day wait; the footer and the
   // caps stay, since nothing proves who wrote
@@ -773,7 +804,10 @@ export async function outreachGate(s: OutreachSender, to: string, asked: boolean
 /** A first contact or follow-up that wasn't sent after all: its places back. */
 export function releaseOutreach(sql: any, db: D1Database | undefined, p: OutreachPlaces) {
   sql.exec("DELETE FROM outreach_sent WHERE id = ? AND status = 'sending'", p.rowId);
-  if (p.followUp) return;
+  if (p.followUp) {
+    if (p.counted) releaseDailyCount(sql, "outreach");
+    return;
+  }
   releaseDailyCount(sql, "outreach");
   if (!db) return;
   const done = Promise.all([

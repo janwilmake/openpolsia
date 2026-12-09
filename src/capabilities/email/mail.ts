@@ -39,9 +39,9 @@
 // first contact takes a place of the outreach budget too, goes out with the
 // opt-out line, List-Unsubscribe and the outreach tags, and is remembered.
 // A follow-up (followUpOf) goes the same way, in the earlier email's
-// thread. A follow-up, and a paying company's first contact from its own
-// domain, take no place of the daily limit here: the outreach caps count
-// them (outreach.ts).
+// thread. A follow-up from an own domain, and a paying company's first
+// contact from it, take no place of the daily limit here: the outreach caps
+// count them (outreach.ts). A brand address's follow-up does, as before.
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, followUpSource, followUpSubject, outreachDailyLimit, outreachExtras, outreachGate, recordOutreach, releaseOutreach, threadHeaders, type FollowUpSource } from "./outreach";
@@ -481,9 +481,10 @@ export async function sendCompanyEmail(
   const gate = await outreachGate(from, to, mail.outreach === true, { ownDomain, ...(source ? { followUp: { root: source.root, rootAt: source.rootAt } } : {}) });
   if ("error" in gate) return { error: gate.error };
   const isOutreach = gate.firstContact || gate.followUp === true;
-  // A follow-up, and a paying company's first contact from its own domain,
-  // count by the outreach caps only, not the company's daily email limit
-  const ownCap = gate.followUp === true || (gate.firstContact && gate.ownCap === true);
+  // A follow-up from an own domain, and a paying company's first contact
+  // from it, count by the outreach caps only, not the company's daily
+  // email limit
+  const ownCap = "ownCap" in gate && gate.ownCap === true;
   if (!ownCap && !reserveMailQuota(sql)) {
     if (isOutreach) releaseOutreach(sql, from.db, gate);
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
@@ -513,7 +514,7 @@ export async function sendCompanyEmail(
           firstContact: true,
           today: dailyCount(sql, "outreach"),
           limit: gate.limit,
-          note: `A first email to someone who never wrote to the company (outreach): OpenPolsia added the opt-out line; at most ${gate.limit} a day and one per address in 30 days${ownDomain ? "; follow-ups in its thread go with followUpOf (this email_id)" : ""}. Their reply lands in the inbox; a "no" stops all mail to them.`
+          note: `A first email to someone who never wrote to the company (outreach): OpenPolsia added the opt-out line; at most ${gate.limit} a day and one per address in 30 days; follow-ups in its thread go with followUpOf (this email_id)${ownDomain ? "" : ", from this shared address at most 3, a day apart"}. Their reply lands in the inbox; a "no" stops all mail to them.`
         }
       : {
           firstContact: false,
