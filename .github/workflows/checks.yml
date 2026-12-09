@@ -65,7 +65,7 @@ jobs:
           - group: mcp
             sets: mcp
           - group: apps
-            sets: app-build app-wrangler do-import-workerd d1-workerd firmkit-move app-edge app-host app-runtimes app-platform app-crons app-logs app-scripts secret-levels app-auth app-mail files repos sites trash move-company
+            sets: app-build app-wrangler do-import-workerd d1-workerd firmkit-move app-edge app-host app-gateway app-runtimes app-platform app-crons app-logs app-scripts secret-levels app-auth app-mail files repos sites trash move-company
           - group: payments
             sets: stripe wallet ads usage reconcile funnel domain-sales catchall dns-move mail-domain plan-wake phone
           - group: recipes
