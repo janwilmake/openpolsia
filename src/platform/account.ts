@@ -379,7 +379,7 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
     connections: grants.map((g) => clean(g)),
     toolCalls: await rows(
       db,
-      `SELECT at, company_id, client_name, tool, args, ok, ms FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`,
+      `SELECT at, company_id, client_name, tool, args, ok, ms, error FROM mcp_call WHERE grant_id IN (SELECT id FROM mcp_grant WHERE user_id = ?) ORDER BY id DESC LIMIT ${CALLS_MAX}`,
       userId
     ),
     companies,
