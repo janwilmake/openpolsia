@@ -1309,7 +1309,7 @@ await test("worker: /app-auth/google resolves return addresses as visitors' host
   try {
     t.db.exec(`ALTER TABLE company ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
       CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT);
-      CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, zone TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT);`);
+      CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, zone TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT, is_primary INTEGER);`);
     const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
     const call = (url: string, init: RequestInit = {}) => worker.fetch(new Request(url, { redirect: "manual", ...init }), t.env, ctx);
     const state = "w".repeat(43);

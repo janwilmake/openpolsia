@@ -30,6 +30,7 @@ const TESTS = {
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
+  "app-gateway": ["app-gateway-test", "app-gateway-workerd-test"], // an app's fetch() through AppGateway, like a Worker's subrequest: no timeout of ours, the body streamed up to 100 MiB (413 past it), the answer streamed; blocked hosts, the daily limit, metering, redirects; app-gateway-workerd: the body past the cap in workerd itself
   "app-runtimes": ["app-runtimes-test"], // app runtimes (runtimes/index.ts): the frozen files, a version pinned to its runtime, deploys, upgradeRuntime, insecure runtimes, the basic app suite on every kept runtime
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
@@ -40,7 +41,8 @@ const TESTS = {
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite)
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run
-  domains: ["domain-flow-test"], // real DNS, so it needs internet
+  domains: ["domain-flow-test", "domain-hosts-test"], // real DNS, so it needs internet; domain-hosts-test: several hostnames on one app (also alone)
+  "domain-hosts": ["domain-hosts-test"], // several hostnames on one app environment: GET and POST on each through the real worker, the main address for links, primary, removal, the move tool, another company's hostname, migration 0110 (Cloudflare faked)
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
   catchall: ["catchall-test"], // the catch-all (every subdomain to one app): the edge forward's signature, ownership, the route and * record (Cloudflare mocked), routing through the real worker, removal, the tools and the page
   "dns-move": ["dns-move-test"], // Use Firmkit DNS: the zone made, the public records copied, the nameservers, activation by the cron, takeover only with the TXT proof (Cloudflare and DNS-over-HTTPS mocked)

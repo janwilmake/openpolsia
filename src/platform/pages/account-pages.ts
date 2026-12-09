@@ -275,7 +275,7 @@ const entryHtml = (e: Entry) => `<span${e.cls ? ` class="${e.cls}"` : ""}>${e.he
 /** Domains as shown: www.x and x together (two rows, or x sent on to www.x:
  *  its alias) as x; each live (to its live address, x before www.x) or
  *  pending */
-function domainGroups(ds: OverviewDomain[]): { label: string; href: string | null }[] {
+function domainGroups(ds: OverviewDomain[]): { label: string; href: string | null; main: boolean }[] {
   const groups = new Map<string, OverviewDomain[]>();
   for (const d of ds) {
     const key = d.hostname.replace(/^www\./, "");
@@ -284,7 +284,7 @@ function domainGroups(ds: OverviewDomain[]): { label: string; href: string | nul
   return [...groups]
     .map(([key, ds]) => {
       const live = ds.filter((d) => d.live).sort((a, b) => a.hostname.length - b.hostname.length)[0];
-      return { label: ds.length > 1 || ds.some((d) => d.alias === key) ? key : ds[0].hostname, href: live ? `https://${live.hostname}` : null };
+      return { label: ds.length > 1 || ds.some((d) => d.alias === key) ? key : ds[0].hostname, href: live ? `https://${live.hostname}` : null, main: ds.some((d) => d.main) };
     })
     .sort((a, b) => byText(a.label, b.label));
 }
@@ -340,7 +340,8 @@ function companyEntries(c: OverviewCompany): Entry[] {
       e = { key: g.label, kind: "app", head: g.href ? link(g.href, g.label) : link(a.home, g.label, a.live ? ' class="dim" title="Pending"' : preview), repos: [] };
     } else if (!groups.length) e = { key: a.name, kind: "app", head: link(a.home, a.name, preview), repos: [] };
     else {
-      const first = groups.find((g) => g.href);
+      // The app's main address when live, else another live one
+      const first = groups.find((g) => g.href && g.main) || groups.find((g) => g.href);
       const list = groups.map((g) => (g.href ? link(g.href, g.label) : link(a.home, g.label, ' class="dim" title="Pending"'))).join("");
       e = {
         key: a.name,

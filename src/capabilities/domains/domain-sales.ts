@@ -20,8 +20,9 @@
 //    them) and the website (or the app chosen) gets www.<domain> and the
 //    bare domain through the usual custom hostnames (domains.ts): the same
 //    path as a founder's own domain on Cloudflare, nothing new to serve.
-//    An app that already has a domain keeps it (the founder switches with
-//    setupDomain).
+//    An app that already has a domain keeps it as its main address: the
+//    bought one is added next to it and serves the app too (setupDomain
+//    primary: true makes it the main one).
 // Price: Cloudflare's price + MARGIN a year (USD), charged before we
 // register. Renewals: auto-renew is on at Cloudflare, which charges our
 // card "up to 30 days before expiry" (the registrations API's auto_renew
@@ -69,7 +70,7 @@ import { escapeHtml, type Company, type Env } from "../../platform/types";
 import { sendPlatformEmail } from "../email/mail";
 import { createOrGetCustomer, getStripe } from "../payments/stripe";
 import { CNAME_TARGET } from "./domain-guide";
-import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
+import { connectDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
 import { storedRecords, type MailRecord } from "../email/mail-domain";
@@ -1428,9 +1429,8 @@ export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true }
     missing.push(name);
   }
   const target = { app: row.app_name, env: "production" as const };
-  const current = await getTargetDomain(env, row.company_id, target);
   const www = "www." + row.domain;
-  if (current && current.hostname !== www) return fail(`${row.app_name === MAIN_APP ? "The website" : `The app ${row.app_name}`} already uses ${current.hostname}: setupDomain switches it.`);
+  // Added next to an address the app has (that one stays its main address)
   const r = await connectDomain(env, row.company_id, www, target);
   if (!r.ok) return fail(r.error);
   const now = nowIso();

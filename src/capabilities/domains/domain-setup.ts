@@ -27,8 +27,12 @@
 // Every domain belongs to one app of a company and one of its versions:
 // (company_id, app_name, env). app_name "site" is the company's main app
 // (the website); env "production" is the live version, "preview" the latest
-// preview (e.g. preview.example.com). Only a production www
-// address has a bare domain.
+// preview (e.g. preview.example.com). An app version can have several
+// addresses (example.com and api.example.com; or example.com and
+// www.example.com, both serving it): each serves it directly, one is its
+// main address (domains.ts, is_primary). Only a production www address has a
+// bare domain that redirects to it (domain_alias); a bare domain connected as
+// an address of its own serves the app itself.
 
 import type { Env } from "../../platform/types";
 import { b64url } from "../../platform/encode";
@@ -56,6 +60,7 @@ import {
   saveFromCloudflare,
   MOVE_DONE,
   MOVE_WAITING,
+  PRIMARY_ORDER,
 } from "./domains";
 import { advanceMove, mayNudge, moveRecords, moveText, moveView, onCloudflareDns, seenRecords, servesElsewhere, startMove, storedVerification, type MoveView } from "./domain-move";
 import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
@@ -146,7 +151,7 @@ export function cleanAppName(input: unknown): string | null {
 export async function getAppDomain(db: D1Database, companyId: string, app: string, env: DomainEnv = "production"): Promise<DomainRow | null> {
   return db
     .prepare(
-      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY created_at LIMIT 1`
+      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY ${PRIMARY_ORDER} LIMIT 1`
     )
     .bind(companyId, app, env)
     .first<DomainRow>();
@@ -188,10 +193,11 @@ export async function canonicalHostname(
 }
 
 /** Connect a hostname for one app version: www by default, then the
- *  existing connect (domains.ts: ownership rule, Cloudflare hostname, one
- *  domain per app version, replacing the one it had). Remembers zone and
- *  provider. The bare domain is not a second custom_domain row (the unique
- *  index allows one per company, app and env) but a domain_alias row. */
+ *  existing connect (domains.ts: ownership rule, Cloudflare hostname, added
+ *  next to the addresses the app version has; primary: its main address;
+ *  replace: instead of its main address). Remembers zone and provider. The
+ *  bare domain of a www address is not a custom_domain row of its own but a
+ *  domain_alias row (it redirects to www). */
 export async function connectAppDomain(
   env: Env,
   companyId: string,
@@ -200,8 +206,9 @@ export async function connectAppDomain(
   input: unknown,
   /** bare: the bare domain comes along (default); exact: connect the
    *  hostname as typed (a bare domain stays bare, not www); move: move
-   *  without downtime (default: when the address serves a site elsewhere now) */
-  opts: { bare?: boolean; exact?: boolean; move?: boolean } = {}
+   *  without downtime (default: when the address serves a site elsewhere
+   *  now); primary, replace: see connectDomain */
+  opts: { bare?: boolean; exact?: boolean; move?: boolean; primary?: boolean; replace?: boolean } = {}
 ): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
   let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
@@ -216,7 +223,7 @@ export async function connectAppDomain(
   // Still serving a site elsewhere: hostname and certificate first, then
   // the record (domain-move.ts); else the usual way (point the record first)
   const move = opts.move ?? (await servesElsewhere(c.hostname));
-  const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv }, { move });
+  const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv }, { move, primary: opts.primary, replace: opts.replace });
   if (!r.ok) return r;
   await saveZone(env.DB, c.hostname, c.zone, c.provider);
   let row = await getRow(env.DB, c.hostname);
@@ -260,13 +267,16 @@ export interface Ticks {
 /** Set up the ticked parts of one domain for an app. Each part on its own:
  *  one that fails says why and the others still go ahead. `limited`: no
  *  part was set up, and a daily limit (429) is why (the first such
- *  message): the AI's tool answers it as an error, not a note. */
+ *  message): the AI's tool answers it as an error, not a note. The address
+ *  is added next to the ones the app has; `primary`: it becomes the app's
+ *  main address (the first one is main anyway). */
 export async function setupDomain(
   env: Env,
   companyId: string,
   app: string,
   input: unknown,
-  ticks: Ticks
+  ticks: Ticks,
+  opts: { primary?: boolean } = {}
 ): Promise<{ ok: true; zone: string; errors: string[]; limited?: string } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
@@ -288,10 +298,11 @@ export async function setupDomain(
   // A subdomain typed (shop.example.com): that name is the address, as
   // typed, without www or the bare domain; its preview is preview-shop.example.com
   const sub = n.hostname !== zone && n.hostname !== "www." + zone ? n.hostname : null;
+  const primary = !!opts.primary;
   if (sub) {
-    if (ticks.bare || ticks.www) note(await connectAppDomain(env, companyId, app, "production", sub));
-  } else if (ticks.www) note(await connectAppDomain(env, companyId, app, "production", "www." + zone, { bare: !!ticks.bare }));
-  else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true }));
+    if (ticks.bare || ticks.www) note(await connectAppDomain(env, companyId, app, "production", sub, { primary }));
+  } else if (ticks.www) note(await connectAppDomain(env, companyId, app, "production", "www." + zone, { bare: !!ticks.bare, primary }));
+  else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true, primary }));
   if (ticks.preview) note(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
   if (ticks.wildcard) note(await addWildcard(env, companyId, zone));
   if (ticks.email) {
@@ -971,6 +982,13 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
   const { row: r, diagnosis } = await diagnoseRow(db, row, alias, true);
   const s = statusOf(r, alias, diagnosis);
   const bought = await boughtHere(db, companyId, row);
+  // Its other addresses (each serves the app too; checkDomain shows the main one)
+  const { results: more } = await db
+    .prepare(`SELECT hostname, verified_at, cf_id, status, ssl_status, updated_at, app_name, env FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? AND hostname != ? ORDER BY created_at`)
+    .bind(companyId, appName, domainEnv, row.hostname)
+    .all<DomainRow>();
+  const otherAddresses = (more || []).length ? (more || []).map((m) => `${m.hostname} (${isActiveDomain(m) ? "live" : "not live yet: domainSteps " + m.hostname})`) : undefined;
+  const liveLine = `${s.hostname} is live. It is the app's main address: give https://${s.hostname} in every link; the openpolsia.app address redirects there${otherAddresses ? "; its other addresses serve the same app" : ""}.`;
   if (bought) {
     // Its zone is ours (connectBought wrote the records): never DNS steps for the founder
     const settling = (h: string, wasLive: boolean) => boughtSettling(h, bought.at, wasLive);
@@ -982,10 +1000,11 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       boughtHere: true,
       stage: s.stage,
       status: s.live ? "live" : s.stageLabel,
-      summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.app address redirects there.` : settling(s.hostname, !!r.active_at),
+      summary: s.live ? liveLine : settling(s.hostname, !!r.active_at),
       bareDomain: s.bare.possible
         ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, ...(s.bare.live ? {} : { note: settling(s.bare.hostname || s.hostname, !!alias?.active_at) }) }
         : undefined,
+      ...(otherAddresses ? { otherAddresses } : {}),
       subdomains,
       note: "Bought here: we manage its DNS. Never ask the founder to change DNS records for it.",
     };
@@ -998,11 +1017,12 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     provider: s.provider.name,
     stage: s.stage,
     status: s.live ? "live" : s.stageLabel,
-    summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.app address redirects there.` : diagnosis.summary,
+    summary: s.live ? liveLine : diagnosis.summary,
     diagnosis: s.live ? undefined : diagnosisText(diagnosis),
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
     steps: s.live ? undefined : guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
+    ...(otherAddresses ? { otherAddresses } : {}),
     subdomains,
     note: "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
@@ -1167,17 +1187,22 @@ function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: stri
   if (entries.length === 1) {
     const [main, ...more] = entries[0];
     const preview = envOf(main) === "preview";
+    // An extra address next to the app's main one: the openpolsia.app address
+    // keeps sending visitors to the main one.
+    const extra = !preview && !entries[0].some((r) => r.is_primary === 1);
     return {
       subject: `${main.hostname} is live`,
       body: (name, company) =>
         [
           `Hi ${name},`,
           "",
-          preview ? `Your preview address for ${company} works now:` : `Good news: ${company} is now live on your own domain:`,
+          preview ? `Your preview address for ${company} works now:` : extra ? `Good news: ${company} works on another address of yours now:` : `Good news: ${company} is now live on your own domain:`,
           ...entries[0].map((r) => `https://${r.hostname}`),
           "",
           preview
             ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.app now opens this address too."
+            : extra
+            ? `It works next to ${appLabel(main)}'s main address, which stays the one your openpolsia.app address sends visitors to.`
             : `${more.length ? "Both work. Share either one" : "Share that address"} from now on. Your openpolsia.app address now sends visitors there, so old links keep working.`,
           "",
           "OpenPolsia",

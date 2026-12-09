@@ -33,8 +33,8 @@ export const MOVE_TOOL: McpToolDef = {
   description:
     "Move one thing to another company the founder owns: a domain (or one app address on it), an app, or a repo. One at a time: an app, its repo and its domains each move on their own (the answer says what stays behind and the exact next call). " +
     'Nothing is lost: it is copied into the target and checked there, then the source\'s copy goes to the source\'s trash (7 days). A name the target already has is refused, never renamed. dryRun: true lists what would move and what would stay; without it, it moves on the founder\'s word. ' +
-    'kind "domain" (name: example.com or app.example.com): the address keeps its certificate and DNS and serves the target\'s app from the next request (no downtime), so that app must serve there already (app: which one, default the same name); a domain bought here moves with every address on it, not while the company\'s email or "*" runs on it (the answer says what to do instead). ' +
-    'kind "app" (name: the app): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, D1, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with its own domain needs withDomains: true (they move at the switch). Its users sign in again there; payments and email then run on the target company\'s setup. ' +
+    'kind "domain" (name: example.com or app.example.com): the address keeps its certificate and DNS and serves the target\'s app from the next request (no downtime), so that app must serve there already (app: which one, default the same name); it joins the addresses that app has (its main address stays main); a domain bought here moves with every address on it, not while the company\'s email or "*" runs on it (the answer says what to do instead). The same company as from and to, with app: one address to another app of the company. ' +
+    'kind "app" (name: the app): its versions (live, preview, rollback history), files, documents of its folder, data (Durable Objects, KV, D1, R2), secrets (copied, never shown), crons, sign-ups and analytics; its data is read-only for the seconds of the copy. An app with own domains needs withDomains: true (all of them move at the switch, its main address stays main). Its users sign in again there; payments and email then run on the target company\'s setup. ' +
     'kind "repo" (name: the repo): with its whole history, every branch and tag, and its public flag; its page and clone address change to the target\'s.',
   inputSchema: {
     type: "object",
@@ -79,7 +79,7 @@ async function record(c: Ctx, kind: Kind, ok: boolean, what: string) {
   const label = await emailOf(db, c.state.grant.user_id);
   const detail = `${kind} ${c.name}: ${c.from.slug} -> ${c.to.slug}${ok ? "" : " (failed)"}`;
   await Promise.all(
-    [c.from, c.to].map(async (co) => {
+    (c.from.id === c.to.id ? [c.from] : [c.from, c.to]).map(async (co) => {
       await recordAudit(db, { companyId: co.id, kind: "mcp", actorId: c.state.grant.user_id, label, via: c.state.grant.client_name, action: "move", detail, ok });
       if (!ok) return;
       const stub = c.env.COMPANY_DO.get(c.env.COMPANY_DO.idFromName(co.id)) as unknown as { mcpAccountNote(what: string, actor?: string): Promise<void> };
@@ -100,7 +100,8 @@ export async function runMoveTool(env: Env, state: McpState, a: Record<string, a
   if (!from) return notFound(a.from);
   if (!to) return notFound(a.to);
   for (const c of [from, to]) if (c.role !== "owner") return fail(`Only between companies the founder owns: they are ${c.role === "admin" ? "an admin" : "a member"} of ${c.name}.`);
-  if (from.id === to.id) return fail("from and to are the same company.");
+  // Within one company: only an address to another app
+  if (from.id === to.id && !(kind === "domain" && typeof a.app === "string" && a.app)) return fail(kind === "domain" ? "from and to are the same company: give app (the app of the company the address should serve) to move it there." : "from and to are the same company.");
   const c: Ctx = { env, state, from, to, name: a.name.trim(), dryRun: a.dryRun === true };
   let out: { ok: boolean; answer: McpCallAnswer; what: string };
   try {
@@ -124,7 +125,8 @@ async function moveDomainKind(c: Ctx, app: unknown): Promise<{ ok: boolean; answ
     to: c.to,
     name: c.name,
     app: typeof app === "string" && app ? app : null,
-    targetApps: (names) => dst("appsState", { names })
+    targetApps: (names) => dst("appsState", { names }),
+    onlyAddress: c.from.id === c.to.id
   });
   if ("error" in plan) return { ok: false, answer: fail(plan.error), what };
   const summary = domainSummary(plan, c);

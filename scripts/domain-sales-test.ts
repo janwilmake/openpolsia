@@ -2595,11 +2595,19 @@ await test("move kind domain: every address on a bought domain points at the oth
   assert.equal(back.isError, false, (back as any).content[0].text);
   assert.deepEqual({ ...www(), cf_id: undefined }, { company_id: "c1", app_name: "shop", cf_id: undefined });
   assert.equal(reg(db, "mybakery.com")!.company_id, "c3");
-  // A taken slot: acme's shop has an address already
+  // acme's shop has an address already: the moved one joins it (an app
+  // has several addresses), its main address stays main
   apps.c3.blog = LIVE;
-  db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, created_at, updated_at) VALUES ('blog.example.org', 'c3', 'blog', 'production', 'active', 't', '2026-01-01', '2026-01-01')`).run();
-  const taken = await runMoveTool(env, founder(), { kind: "domain", name: "blog.example.org", from: "side", to: "acme", app: "shop" });
-  assert.match((taken as any).content[0].text, /shop in acme already has the address www\.mybakery\.com/);
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, status, token, created_at, updated_at, is_primary) VALUES ('blog.example.org', 'c3', 'blog', 'production', 'active', 't', '2026-01-01', '2026-01-01', 1)`).run();
+  const joined = await runMoveTool(env, founder(), { kind: "domain", name: "blog.example.org", from: "side", to: "acme", app: "shop" });
+  assert.equal(joined.isError, false, (joined as any).content[0].text);
+  assert.deepEqual(
+    q(db, `SELECT hostname, is_primary FROM custom_domain WHERE company_id = 'c1' AND app_name = 'shop' ORDER BY hostname`),
+    [
+      { hostname: "blog.example.org", is_primary: null },
+      { hostname: "www.mybakery.com", is_primary: 1 }
+    ]
+  );
 });
 
 await test("move kind domain: a bought domain with nothing on it moves alone; with app it is put on that app there (as after a purchase)", async () => {

@@ -73,7 +73,7 @@ function platformDb(createdAt: string) {
     CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, created_at TEXT, brand TEXT, description TEXT);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
     CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
-    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, zone TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT);
+    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, zone TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT, is_primary INTEGER);
     CREATE TABLE domain_wildcard (zone TEXT, company_id TEXT, verified_at TEXT, dns_ok_at TEXT, created_at TEXT);
   `);
   for (const m of ["0026_mail_domain.sql", "0064_mail_domains.sql", "0053_app_mail.sql", "0059_newsletter.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
