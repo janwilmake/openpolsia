@@ -976,6 +976,31 @@ await test("move-kit R2 by runners: pages copied by several runners at once, man
   }
 });
 
+await test("move-kit R2 by runners: a job of many pages runs r2Runners runners at once (status names them), never more", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { IMPORT_JOB_LIMITS } = await import("../src/capabilities/hosting/import-jobs");
+  const r2: Record<string, { body: string }> = {};
+  const pages = IMPORT_JOB_LIMITS.r2Runners + 4;
+  for (let i = 0; i < pages * IMPORT_JOB_LIMITS.r2Page; i++) r2[`o/${String(i).padStart(5, "0")}.txt`] = { body: `object ${i}` };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const start = (await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD })) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const running = (await jobs(t))[0];
+    assert.equal(running.runners, IMPORT_JOB_LIMITS.r2Runners, JSON.stringify(running));
+    await runJobs(t.c.apps);
+    assert.equal(new Set(t.c.imports.started).size, IMPORT_JOB_LIMITS.r2Runners, "one runner per slot");
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done, job.failed], ["done", pages * IMPORT_JOB_LIMITS.r2Page, 0], JSON.stringify(job));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 await test("move-kit R2 by runners from a kit before 1.4 (no getMany): each object by itself, still several at once", async () => {
   const { saveSecret } = await import("../src/platform/secrets");
   const r2: Record<string, { body: string }> = {};
