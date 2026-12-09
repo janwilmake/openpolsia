@@ -5,7 +5,7 @@
 // can have several hostnames, as a Cloudflare Worker has several custom
 // domains: each serves it directly (same response, no redirect), e.g.
 // example.com and api.example.com. One of them is its main address
-// (is_primary, migration 0109): links, the dashboard, emails, the
+// (is_primary, migration 0110): links, the dashboard, emails, the
 // openpolsia.app redirect and the others' canonical. The first hostname
 // is the main one; connectDomain's `primary` makes another one main;
 // removing the main one makes the oldest other one main.

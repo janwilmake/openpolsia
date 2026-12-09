@@ -1,4 +1,4 @@
-// Several hostnames on one app environment (domains.ts, migration 0109), as a
+// Several hostnames on one app environment (domains.ts, migration 0110), as a
 // Cloudflare Worker has several custom domains: two hostnames serve the same
 // app through the real worker (GET and POST, no redirect; the other one
 // names the main one as canonical), the main address is the one for links
@@ -313,21 +313,21 @@ await test("the move tool: an address to another company's app that has addresse
   assert.deepEqual(main(db, "voice", "c3"), ["voice.side-co.com"], "never two main ones");
 });
 
-await test("migration 0109 on rows from before it: each one is main; the old index is gone (several per app); the new one allows one main per app environment", async () => {
-  const { db } = freshDb("0109");
+await test("migration 0110 on rows from before it: each one is main; the old index is gone (several per app); the new one allows one main per app environment", async () => {
+  const { db } = freshDb("0110");
   const now = new Date().toISOString();
   const ins = db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, created_at, updated_at) VALUES (?, 'c1', ?, ?, 't', ?, ?)`);
   ins.run("www.acme-co.com", "site", "production", now, now);
   ins.run("preview.acme-co.com", "site", "preview", now, now);
   ins.run("shop.acme-co.com", "shop", "production", now, now);
   assert.throws(() => ins.run("api.acme-co.com", "site", "production", now, now), /UNIQUE/, "before: one per app environment");
-  db.exec(readFileSync(join(ROOT, "migrations", MIGRATIONS.find((f) => f.startsWith("0109"))!), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations", MIGRATIONS.find((f) => f.startsWith("0110"))!), "utf8"));
   assert.deepEqual(q(db, `SELECT hostname, is_primary FROM custom_domain ORDER BY hostname`), [
     { hostname: "preview.acme-co.com", is_primary: 1 },
     { hostname: "shop.acme-co.com", is_primary: 1 },
     { hostname: "www.acme-co.com", is_primary: 1 }
   ]);
-  // The code from before 0109 inserts without is_primary: allowed now
+  // The code from before 0110 inserts without is_primary: allowed now
   ins.run("api.acme-co.com", "site", "production", now, now);
   assert.throws(() => db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = 'api.acme-co.com'`).run(), /UNIQUE/);
   // A hostname stays unique across companies (the table's primary key)
