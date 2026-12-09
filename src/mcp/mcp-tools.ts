@@ -281,27 +281,33 @@ export const REMOVED_TOOLS: Record<string, string> = {
  *  `name` until 10 December 2026; the other app tools take it too (agents
  *  mixed the two up). Not where `name` means something else (runAppCron). */
 const APP_NAME_ALIAS = { name: "app" };
-export const ARG_ALIASES: Record<string, Record<string, string>> = Object.fromEntries(
-  [
-    "deployApp",
-    "testApp",
-    "testAppWrite",
-    "promoteApp",
-    "rollbackApp",
-    "deleteApp",
-    "queryAppDb",
-    "appLogs",
-    "appEmailLog",
-    "appScriptRuns",
-    "restoreAppDb",
-    "runAppScript",
-    "importAppData",
-    "deleteSignups",
-    "setAppEnabled",
-    "callApp",
-    "screenshotPage"
-  ].map((t) => [t, APP_NAME_ALIAS])
-);
+export const ARG_ALIASES: Record<string, Record<string, string>> = {
+  // A document's path, a repo's name: what agents guessed
+  readFile: { path: "id" },
+  writeFile: { path: "title" },
+  repoHistory: { name: "repo" },
+  ...Object.fromEntries(
+    [
+      "deployApp",
+      "testApp",
+      "testAppWrite",
+      "promoteApp",
+      "rollbackApp",
+      "deleteApp",
+      "queryAppDb",
+      "appLogs",
+      "appEmailLog",
+      "appScriptRuns",
+      "restoreAppDb",
+      "runAppScript",
+      "importAppData",
+      "deleteSignups",
+      "setAppEnabled",
+      "callApp",
+      "screenshotPage"
+    ].map((t) => [t, APP_NAME_ALIAS])
+  )
+};
 
 /** args with ARG_ALIASES' old names as the new ones (the new one wins). */
 export function withArgAliases(name: string, args: Record<string, unknown>): Record<string, unknown> {

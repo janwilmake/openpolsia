@@ -142,7 +142,7 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import worker from "../src/worker";
 import { pruneSessions } from "../src/platform/auth";
 import { fakeCompany } from "./app-fakes";
-import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp/mcp-tools";
+import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
 import { PAYWALL_WHY, PLAN_PRICE } from "../src/platform/paywall";
 import { MCP_TOOL_NAMES, toolNames } from "../src/mcp/tools";
 import { skillUseReport } from "../src/mcp/mcp-skill-use";
@@ -826,6 +826,11 @@ await test("tools/call: whoami, readFile, listApps; results are JSON text, nothi
   // name for app (an old tool list, or a mix-up): taken as app
   const nameDb = await client.callTool({ name: "queryAppDb", arguments: { name: "site", sql: "SELECT 1" } });
   assert.doesNotMatch((nameDb.content as any)[0].text, /Invalid arguments/);
+  // path for a document's id (readFile) and title (writeFile), name for repoHistory's repo
+  assert.match(((await client.callTool({ name: "readFile", arguments: { path: doc.id } })).content as any)[0].text, /Acme sells things/);
+  assert.deepEqual(toolAlias("writeFile", { path: "a.md", content: "x" }).args, { title: "a.md", content: "x" });
+  assert.deepEqual(toolAlias("repoHistory", { name: "shop" }).args, { repo: "shop" });
+  assert.deepEqual(toolAlias("deployApp", { name: "old", app: "new" }).args, { app: "new" }, "app wins");
   // An account tool (mcp-account.ts): the same help
   const wrongAccount = await client.callTool({ name: "createCompany", arguments: { method: "idea", description: "x" } });
   assert.match(JSON.parse((wrongAccount.content as any)[0].text).error, /"description" is not one of its arguments\. createCompany takes: method \(required\): one of "idea", "existing", "surprise"; text: /);
