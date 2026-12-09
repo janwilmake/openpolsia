@@ -109,6 +109,17 @@ export default {
       cfTable: () => q("SELECT * FROM _cf_KV").all(),
       ownTable: () => q('SELECT * FROM "_openpolsia_served"').all(),
       ownDrop: () => q("DROP TABLE IF EXISTS _openpolsia_import").run(),
+      ownString: () => q("SELECT * FROM '_openpolsia_served'").all(),
+      ownStringList: () => q("SELECT * FROM users AS u, 'main'.'_openpolsia_served'").all(),
+      ownStringValue: async () => (await q("SELECT name FROM sqlite_master WHERE substr(name, 1, 12) != '_openpolsia_' AND name NOT IN ('_openpolsia_served', 'x') AND type = 'table' ORDER BY name").raw()).map((r) => r[0]),
+      ownQuoteHide: () => q("SELECT 1 AS \\"a'\\", * FROM _openpolsia_served WHERE 'y' = 'y'").all(),
+      ownCommentHide: () => q('SELECT 1 AS "--", * FROM _openpolsia_served').all(),
+      ownBracketHide: () => q("SELECT 1 AS [/*], * FROM _openpolsia_served -- */").all(),
+      ownTrigger: () => q("CREATE TRIGGER t_own AFTER INSERT ON users BEGIN DELETE FROM _openpolsia_served; END").run(),
+      trigger: () => q("CREATE TRIGGER users_ai AFTER INSERT ON users BEGIN UPDATE users SET score = -1 WHERE id = NEW.id AND score IS NULL; END").run(),
+      triggerExec: () => db.exec("CREATE TRIGGER users_au AFTER UPDATE OF email ON users BEGIN UPDATE users SET active = CASE WHEN NEW.active IS NULL THEN 0 ELSE NEW.active END WHERE id = NEW.id; END;"),
+      triggerThenBegin: () => q("CREATE TRIGGER t2 AFTER INSERT ON users BEGIN SELECT 1; END; BEGIN").run(),
+      triggerFired: () => q("INSERT INTO users (email) VALUES ('trig@x.io') RETURNING id").first("id").then((id) => q("SELECT score FROM users WHERE id = ?").bind(id).first("score")),
       stringOk: () => q("SELECT '_cf_KV' AS v, '-- not a comment' AS w").first(),
       empty: () => q("  ").run(),
       execErr: () => db.exec("INSERT INTO users (email) VALUES ('e@x.io')\\nINSERT INTO nope VALUES (1)\\nINSERT INTO users (email) VALUES ('f@x.io')"),
@@ -271,9 +282,26 @@ await test("D1: what D1 refuses is refused (transactions, ATTACH, VACUUM, PRAGMA
     assert.equal((await t.req("/cfTable")).json.error, "D1_ERROR: access to _cf_KV is prohibited: SQLITE_AUTH");
     assert.equal((await t.req("/ownTable")).json.error, "D1_ERROR: access to _openpolsia_served is prohibited: SQLITE_AUTH");
     assert.equal((await t.req("/ownDrop")).json.error, "D1_ERROR: access to _openpolsia_import is prohibited: SQLITE_AUTH");
+    // A string where a name goes is that name to SQLite; a quote or "--" inside a quoted name hides nothing
+    for (const p of ["/ownString", "/ownStringList", "/ownQuoteHide", "/ownCommentHide", "/ownBracketHide", "/ownTrigger"]) assert.equal((await t.req(p)).json.error, "D1_ERROR: access to _openpolsia_served is prohibited: SQLITE_AUTH", p);
     assert.deepEqual((await t.req("/stringOk")).json, { v: "_cf_KV", w: "-- not a comment" });
+    assert.deepEqual((await t.req("/ownStringValue")).json, ["sqlite_sequence", "users"], "a platform name as a value is a value");
     assert.deepEqual((await t.req("/pragmaOk")).json, ["id", "email", "score", "active", "avatar"]);
     assert.deepEqual((await t.req("/pragmaFnOk")).json, ["id", "email", "score", "active", "avatar"]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("D1: CREATE TRIGGER works (by prepare and by exec; its body's END isn't a transaction), a BEGIN after it is still refused", async () => {
+  const t = await deployed({ "wrangler.toml": D1_TOML, "src/index.js": D1_WORKER });
+  try {
+    await t.req("/setup");
+    const made = (await t.req("/trigger")).json;
+    assert.equal(made.success, true, JSON.stringify(made));
+    assert.equal((await t.req("/triggerExec")).json.count, 1);
+    assert.equal((await t.req("/triggerFired")).json, -1, "the trigger ran");
+    assert.match((await t.req("/triggerThenBegin")).json.error, /^D1_ERROR: To execute a transaction/);
   } finally {
     t.cleanup();
   }

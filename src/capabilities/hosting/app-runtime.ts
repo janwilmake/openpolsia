@@ -2007,37 +2007,80 @@ const __D1_PRAGMAS = ${JSON.stringify(D1_PRAGMAS)};
 /** D1's own text (the runtime's): batch([...]) is the transaction */
 const __D1_TXN = "To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.";
 /** A statement's code for the checks: comments and '...' strings blanked,
- *  quoted names kept */
+ *  quoted names ("...", \`...\`, [...]) kept as they are, skipped whole (a
+ *  quote or "--" inside one is part of the name). A string where SQLite
+ *  takes a name (FROM '_openpolsia_served': __d1NamePos) that is a platform
+ *  name is kept too, so the name check sees it. */
 function __d1Code(s) {
-  let out = "";
+  let out = "", shape = "";
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === "'") {
+    if (c === "'" || c === '"' || c === "\`" || c === "[") {
+      const close = c === "[" ? "]" : c;
       let j = i + 1;
-      for (; j < s.length; j++) { if (s[j] === "'") { if (s[j + 1] === "'") { j++; continue; } break; } }
-      out += " ";
+      for (; j < s.length; j++) { if (s[j] === close) { if (close !== "]" && s[j + 1] === close) { j++; continue; } break; } }
+      if (c !== "'") { out += s.slice(i, j + 1); shape += " N "; }
+      else {
+        const body = s.slice(i + 1, j);
+        out += /^_openpolsia_[A-Za-z0-9_$]*$/i.test(body) && __d1NamePos(shape) ? " " + body + " " : " ";
+        shape += " S ";
+      }
       i = j;
     } else if (c === "-" && s[i + 1] === "-") {
       const nl = s.indexOf("\\n", i);
       out += " ";
+      shape += " ";
       i = nl < 0 ? s.length : nl - 1;
     } else if (c === "/" && s[i + 1] === "*") {
       const e = s.indexOf("*/", i + 2);
       out += " ";
+      shape += " ";
       i = e < 0 ? s.length : e + 1;
-    } else out += c;
+    } else { out += c; shape += c; }
   }
   return out;
 }
-/** Why D1 wouldn't run this SQL (its error text without the prefix), or null */
+/** Whether a string after this code stands where SQLite reads a name
+ *  (parse.y's nm: a table after FROM, JOIN, INTO, UPDATE, TABLE, ON, ...,
+ *  after a "." or in a FROM list), not a value. shape: the code so far with
+ *  quoted names and strings as N and S. */
+function __d1NamePos(shape) {
+  const t = shape.replace(/\\s+$/, "");
+  const m = /(?:([A-Za-z_]+)|([.,]))$/.exec(t);
+  if (!m) return false;
+  if (m[2] === ".") return true;
+  if (m[1]) return /^(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS|INDEX|VIEW|TRIGGER|ON|REFERENCES|TO|BY|REPLACE|IGNORE|ABORT|FAIL|ROLLBACK|ANALYZE|REINDEX)$/i.test(m[1]);
+  // ",": a name in a FROM list (FROM a, 'b'), a value elsewhere
+  let depth = 0;
+  for (let i = t.length - 1; i >= 0; i--) {
+    const c = t[i];
+    if (c === ")") depth++;
+    else if (c === "(") { if (!depth) return false; depth--; }
+    else if (!depth && /[A-Za-z]/.test(c) && !/[A-Za-z0-9_$]/.test(t[i - 1] || "")) {
+      const w = (/^[A-Za-z]+/.exec(t.slice(i)) || [""])[0].toUpperCase();
+      if (w === "FROM" || w === "JOIN") return true;
+      if (["SELECT", "WHERE", "VALUES", "SET", "GROUP", "ORDER", "HAVING", "LIMIT", "RETURNING", "USING", "ON"].includes(w)) return false;
+    }
+  }
+  return false;
+}
+/** Why D1 wouldn't run this SQL (its error text without the prefix), or null.
+ *  A CREATE TRIGGER's body has statements of its own (split here at their
+ *  ";"): each is checked like any statement, and the END that closes the
+ *  body isn't a transaction's END. */
 function __d1Refuse(q) {
   const list = __statements(String(q === undefined || q === null ? "" : q));
-  let any = false;
+  let any = false, trigger = false;
   for (const st of list) {
     const code = __d1Code(st).trim();
     if (!code) continue;
     any = true;
     const w = (code.match(/^[A-Za-z]+/) || [""])[0].toUpperCase();
+    if (trigger && w === "END") {
+      trigger = false;
+      if (/^END$/i.test(code)) continue;
+    }
+    if (/^CREATE\\s+(?:TEMP\\s+|TEMPORARY\\s+)?TRIGGER\\b/i.test(code)) trigger = true;
     if (["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"].includes(w)) return __D1_TXN;
     if (w === "ATTACH" || w === "DETACH" || w === "VACUUM") return "not authorized: SQLITE_AUTH";
     if (w === "PRAGMA") {
