@@ -8,7 +8,8 @@ QUEUE_STORE_JS), one object per queue, spread over more objects (shards)
 under load, an AppHost each, so requests, rows, storage, limits, the budget
 and deletion are the app's like any of its objects. Tests: `npm run
 check:app-queues` (scripts/app-queues-test.ts). Load test:
-`prototypes/queue-bench` (numbers below).
+`prototypes/queue-bench`, retries and dead letters: `prototypes/queue-smoke`
+(numbers below).
 
 ## What the app sees
 
@@ -210,12 +211,82 @@ it closer to Cloudflare's price if that matters.
 
 ## Left
 
-- A live smoke test on a moved worker (TODO.md); the shard curve after
-  deploy: `prototypes/queue-bench/run.sh`.
+- Backlog from the ramp: what a shard stored before the queue widened
+  drains at that one object's rate (the p95 below). Grow straight to the
+  width the inflow needs (shard 0 sees inflow and its own rate) instead of
+  doubling every 10 s, and/or hand a behind shard's ready messages to the
+  new shards.
+- A queue object out of subrequests in its own bookkeeping (setAlarm, grow),
+  not in the handler, logs `EXCEPTION alarm: alarm: Too many subrequests` in
+  appLogs and Cloudflare retries the alarm. Harmless (the AppHost sets the
+  alarm and restarts it), but noise: catch it in the queue's alarm at the
+  next runtime.
+- A partial batch waits its full `max_batch_timeout`, also as the tail of a
+  backlog just drained (a moved worker with batch 6 / 30 s: requests up to
+  ~32 s, 1.5-9 s on Cloudflare, whose docs don't say what it does there).
 - A queue shared by two apps (needs service bindings, below).
 - A view of a queue's backlog in the dashboard. Today queryAppDb reads it
   (className "__Queue", objectName the queue: `SELECT COUNT(*) FROM msg`;
   deployApp's note says so); appLogs and appUsage show deliveries and cost.
+
+## Workers with queues (9 December 2026)
+
+Of the 14 that used them: 6 moved (their queues run here), 5 retired, 2 stay
+on Cloudflare for other reasons (minutes of CPU per alarm; Node built-ins).
+None waits on queues; one consuming another app's queue would wait for
+service bindings.
+
+## Retry and dead-letter smoke test (production, 9 December 2026)
+
+`prototypes/queue-smoke/run.sh`: one message per kind, `max_retries = 2`,
+`retry_delay = 2`, batch 10 / 1 s, `dead_letter_queue = "smoke-dlq"` with
+its own consumer. All as on Cloudflare:
+
+| kind | handler does | deliveries (attempts) | dead-letter queue |
+|---|---|---|---|
+| ok | `ack()` | 1 | - |
+| once | `retry()` on attempt 1 | 1, 2 (+3.7 s) | - |
+| delay | `retry({ delaySeconds: 4 })` on attempt 1 | 1, 2 (+5.7 s) | - |
+| fail | `retry()` always | 1, 2, 3 (~3 s apart) | once, attempts 1, first timestamp kept |
+| throw | nothing; the handler throws | 1, 2, 3 | once, attempts 1 |
+
+The acks in a batch whose handler threw stood; a "v8" Date body came back a
+Date. appLogs: one exception per throw, then `queue smoke: 2 message(s)
+failed 3 time(s) (max_retries 2) and went to the dead-letter queue
+smoke-dlq.`
+
+## Shard curve (production, 9 December 2026)
+
+`prototypes/queue-bench/run.sh`, delivered a second over the last 10 s and
+the width:
+
+| t (s) | q10s 500/s | q10 2,000/s | q100 3,000/s |
+|---|---|---|---|
+| 10 | 92 (2) | 260 (2) | 2,640 (2) |
+| 20 | 195 (4) | 716 (4) | 2,920 (4) |
+| 30 | 318 (8) | 1,176 (8) | 3,140 (4) |
+| 40 | 414 (8) | 1,850 (8) | 3,000 (4) |
+| 50-60 | 454-560 (8) | 1,918-2,061 (8) | 3,000 (4) |
+| after sends stop | ~110/s for 80 s | ~300/s for 110 s | drained |
+
+| run | sent | refused | p50 / p95 / p99 | twice | cost |
+|---|---|---|---|---|---|
+| q10s (batch 10 / 5 s, 50 ms handler), 500/s for 120 s | 60,000 | 0 | 2.0 s / 77 s / 84 s | 0 | $0.21 |
+| q10 (batch 10 / 5 s, empty), 2,000/s for 60 s | 120,000 | 0 | 14 s / 112 s / 112 s | 30 | $0.42 |
+| q100 (batch 100 / 1 s, empty), 3,000/s for 60 s | 180,000 | 0 | 0.14 s / 1.9 s / 2.5 s | 0 | $0.55 |
+
+- The width doubles every ~10 s: 1 to 8 in 30 s; then delivery keeps up
+  with the sends (8 objects: 8x one object's rate).
+- The p95 is the ramp: messages stored on shards 0-3 before the width was 8
+  stay there and drain at one object's rate each (Left, above). At batch
+  100 one object nearly keeps up, so there's no tail.
+- ~3 restarts per run for subrequests (every ~1,000 calls per object), no
+  attempts counted for them.
+- 30 delivered twice in the q10 run (3 batches of 10; cause not found), 0
+  in the others: at-least-once, as on Cloudflare.
+- (Not measured: the width shrinks at the next send or alarm after 3 idle
+  minutes, one halving per 3 minutes.)
+- About $3.5 per million messages, as before.
 
 ## Load test (production, 8 December 2026, before shards)
 
