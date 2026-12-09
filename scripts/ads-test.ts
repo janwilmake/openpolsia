@@ -763,6 +763,9 @@ await test("Google: Performance Max by default for small budgets (images landsca
   const card = Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines((ok as any).row));
   assert.match(card.Format, /Google Performance Max: Google picks who sees it and where.*may make a short video of them, on this landing page only/);
   assert.match(card.Logo, /ads\/logo.png/);
+  const themed = Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines({ ...(ok as any).row, spec: JSON.stringify({ ...spec, keywords: ["invoice app"] }) }));
+  assert.equal(themed.Keywords, undefined);
+  assert.equal(themed["Search themes"], "invoice app (a hint for Google, not a limit)");
   assert.match(card["Image 2"], /ads\/square.png \(1200x1200\)/);
   // Above $50 a day the default is Search; asked for, Performance Max at any budget
   const big = await draftCampaign(e, company, { ...googleDraft, automated: undefined, dailyBudgetUsd: 60, totalCapUsd: 600 });

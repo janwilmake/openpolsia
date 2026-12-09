@@ -537,8 +537,9 @@ export function cardLines(row: CampaignRow): [string, string][] {
     ["Headlines", s.headlines.join(" | ")]
   ];
   if (s.descriptions.length) out.push(["Text", s.descriptions.join(" | ")]);
-  if (s.keywords.length) out.push(["Keywords", s.keywords.join(", ")]);
   const fmt = formatOf(row.network, s);
+  // Performance Max: a signal for Google's AI, not where it shows
+  if (s.keywords.length) out.push(fmt === "Performance Max" ? ["Search themes", `${s.keywords.join(", ")} (a hint for Google, not a limit)`] : ["Keywords", s.keywords.join(", ")]);
   if (fmt) out.splice(1, 0, ["Format", FORMAT_TEXT[fmt]]);
   if (s.longHeadlines?.length) out.push(["Long headlines", s.longHeadlines.join(" | ")]);
   for (const [i, im] of (s.images || []).entries()) out.push([(s.images!.length > 1 ? `Image ${i + 1}` : "Image"), `${im.path}${im.width ? ` (${im.width}x${im.height})` : ""} (sha256 ${String(im.sha256 || "").slice(0, 16)})`]);
