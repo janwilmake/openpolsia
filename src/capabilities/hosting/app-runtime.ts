@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r22";
+export const RUNTIME_VERSION = "r23";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -3563,6 +3563,11 @@ export async function handleSignup(request, sql) {
  * this app's own pages (Sec-Fetch-Site same-origin, or its Origin), and
  * for a WebSocket upgrade unless its Origin is the app's own. User ids are
  * the platform's per company (g_ Google, e_ email) and survive signOutUsers.
+ * Claude for a founder (callApp, app-auth.ts AGENT_HEADER; since r23):
+ * handleAuth checks the platform's proof (sealed with AUTH_SECRET, this
+ * method, path and body, a minute) and opts.allowed, answers 401 or 403 itself,
+ * and getUser then returns { ..., via: "agent" } for that request only,
+ * also for a POST (the proof is its CSRF check); no cookie is read or set.
  */
 export const AUTH_HELPER_JS = String.raw`
 // ---------- Sign-in: handleAuth and getUser (openpolsia.json "auth") ----------
@@ -3572,6 +3577,9 @@ const AUTH_STATE_COOKIE = "__Host-op_auth_state";
 const AUTH_API = "https://auth.openpolsia.internal";
 const SESSION_DAYS = 30;
 const LINK_MINUTES = 15;
+const AGENT_HEADER = "x-openpolsia-agent";
+// The requests whose agent proof handleAuth accepted: getUser's user for them
+const agentUsers = new WeakMap();
 const authEnc = new TextEncoder();
 function b64u(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
 function unb64u(s) { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); }
@@ -3659,10 +3667,12 @@ async function mayUse(opts, email) {
   try { return (await opts.allowed(email)) === true; } catch (e) { console.error("auth: allowed() failed", String(e && e.message || e)); return false; }
 }
 
-/** The signed-in user ({ id, email, name, picture, via: "google" | "email" }), or null.
+/** The signed-in user ({ id, email, name, picture, via: "google" | "email" | "agent" }), or null.
  *  A request that changes something counts only from this site's own pages. */
 export async function getUser(request, env) {
   if (!env || !env.AUTH_SECRET) return null;
+  // Claude for a founder: only as handleAuth checked it, never a cookie with it
+  if (request.headers.has(AGENT_HEADER)) return agentUsers.get(request) || null;
   // A WebSocket is a GET another site's page can open with the cookie: only from this app's own origin
   if ((request.headers.get("upgrade") || "").toLowerCase() === "websocket") {
     if (request.headers.get("origin") !== new URL(request.url).origin) return null;
@@ -3712,6 +3722,17 @@ export async function sendSignInLink(request, env, email, next, opts) {
  *  paper, primary, font, logo, fontUrl } (the app's look; checked values only) }. */
 export async function handleAuth(request, env, opts) {
   const url = new URL(request.url);
+  if (request.headers.has(AGENT_HEADER)) {
+    // Claude for a founder (the platform's callApp): its proof for this request, then allowed()
+    const a = await unseal(env, "agent", request.headers.get(AGENT_HEADER));
+    const no = (status, error) => Response.json({ error: error }, { status: status, headers: { "cache-control": "no-store" } });
+    const bodyHash = async () => b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", await request.clone().arrayBuffer())));
+    if (!a || a.m !== request.method || a.p !== url.pathname + url.search || !validEmail(a.email) || typeof a.b !== "string" || a.b !== (await bodyHash())) return no(401, "The agent's sign-in expired or isn't for this request.");
+    if (url.pathname.startsWith(AUTH_PREFIX + "/")) return no(400, "Already signed in as " + a.email + ".");
+    if (!(await mayUse(opts, a.email))) return no(403, a.email + " has no access here.");
+    agentUsers.set(request, { id: String(a.id), email: a.email, name: a.name || null, picture: null, via: "agent" });
+    return null;
+  }
   if (!url.pathname.startsWith(AUTH_PREFIX + "/")) return null;
   const route = url.pathname.slice(AUTH_PREFIX.length);
   const name = (opts && opts.name) || url.host;

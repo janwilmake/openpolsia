@@ -4,10 +4,12 @@
 // signs in, forms from other sites refused; a lead added by hand, its
 // company, contact and fields saved, a stage move on the board (the
 // select and the drop) and a note on its timeline, all escaped; the list's
-// filters and Due; the skill's event scripts run as runAppScript runs them
-// (outreach makes the lead with its ref, a reply and a booking by that ref
-// move it forward, never back, never out of won or lost; the same key
-// twice is filed once) and its reading queries; config.js changed (a
+// filters and Due; the skill's events sent as callApp sends them (POST
+// /api/events as the founder: outreach makes the lead with its ref, a
+// reply and a booking by that ref move it forward, never back, never out
+// of won or lost; the same key twice is filed once) and its reading
+// queries; POST /api/leads/<id> and its notes (only the team, checked
+// values, other sites and signed-out callers refused); config.js changed (a
 // field, a stage) without losing data; Forget (events don't bring them
 // back); the CSV (no formulas); the weekday email per owner. Resend faked.
 // Run: node scripts/check.mjs pipeline
@@ -15,7 +17,7 @@ import assert from "node:assert/strict";
 import { test, done, recipeFiles, skillFile, swap, setup, form, emails, login, type Recipe } from "./recipe-app";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 
-const FILES = { ...recipeFiles("grow", "pipeline.md"), ...recipeFiles("grow", "pipeline-app.md"), ...recipeFiles("grow", "pipeline-views.md") };
+const FILES = { ...recipeFiles("grow", "pipeline.md"), ...recipeFiles("grow", "pipeline-app.md"), ...recipeFiles("grow", "pipeline-views.md"), ...recipeFiles("grow", "pipeline-api.md") };
 const LISA = "lisa@yourco.example";
 const TOM = "tom@yourco.example";
 const files = (o: { digest?: boolean; config?: (c: string) => string } = {}) => {
@@ -39,17 +41,31 @@ const script = async (t: Recipe, name: string, sql: string) => {
   assert.equal(r.error, undefined, JSON.stringify(r));
   return r;
 };
-const SCRIPTS = [...skillFile("grow", "pipeline.md").matchAll(/```sql\n(INSERT[\s\S]*?)```/g)].map((m) => m[1]);
+/** The skill's events (its JSON blocks with a key) */
+const EVENTS = [...skillFile("grow", "pipeline.md").matchAll(/```json\n(\[?\{"key"[\s\S]*?)```/g)].map((m) => m[1]);
+/** callApp as the founder (CompanyApps.callAs): the app's answer as JSON */
+const call = async (t: Recipe, method: string, path: string, body?: unknown, as = LISA) => {
+  const r: any = await t.c.apps.callAs({ name: "pipeline", env: "preview", method, path, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body), contentType: "application/json" }, { email: as, name: null }, "acme");
+  assert.equal(r.error, undefined, JSON.stringify(r));
+  return { status: r.status as number, json: JSON.parse(r.body) };
+};
+const fileEvents = async (t: Recipe, body: string) => {
+  const r = await call(t, "POST", "/api/events", body);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  return r.json.events as { key: string; filed: boolean; lead: { id: number; ref: string; stage: string } | null }[];
+};
 
-await test("the skill serves the pipeline's four files; its settings pass deployApp's checks", () => {
-  assert.deepEqual(Object.keys(FILES).sort(), ["config.js", "index.js", "openpolsia.json", "views.js"]);
+await test("the skill serves the pipeline's five files; its settings pass deployApp's checks", () => {
+  assert.deepEqual(Object.keys(FILES).sort(), ["api.js", "config.js", "index.js", "openpolsia.json", "views.js"]);
   const s: any = parseAppSettings(FILES["openpolsia.json"]);
   assert.ok(!s.error, s.error);
   assert.equal(s.email, true);
   assert.deepEqual(s.auth, { google: true });
   assert.deepEqual(s.crons.map((c: any) => [c.name, c.schedule || c.cron]), [["due", "0 6 * * 1-5"]]);
-  assert.match(skillFile("grow", "SKILL.md"), /pipeline\.md \(its code: pipeline-app\.md, pipeline-views\.md\)/);
-  assert.equal(SCRIPTS.length, 3, "outreach, replies, a booking");
+  assert.match(skillFile("grow", "SKILL.md"), /pipeline\.md \(its code: pipeline-app\.md, pipeline-views\.md, pipeline-api\.md\)/);
+  assert.equal(EVENTS.length, 3, "outreach, replies, a booking");
+  for (const e of EVENTS) JSON.parse(e);
+  assert.match(skillFile("grow", "pipeline.md"), /## For Claude\n\nYou act on the pipeline as the founder with `callApp`/);
 });
 
 await test("pipeline: signed out goes to the sign-in page; only the team gets a link; the board has a column per stage", async () => {
@@ -145,24 +161,25 @@ await test("pipeline: the list's filters, search and Due", async () => {
   assert.doesNotMatch(await get(t, `/?owner=${encodeURIComponent(TOM)}`), /href="\/l\/1"/);
 });
 
-await test("pipeline: the skill's event scripts: outreach makes the lead, a reply and a booking by its ref move it forward; once per key; never back", async () => {
+await test("pipeline: the skill's events by callApp: outreach makes the lead, a reply and a booking by its ref move it forward; once per key; never back", async () => {
   const t = await signedIn();
-  const [outreach, replies, booking] = SCRIPTS;
-  await script(t, "out", outreach);
+  const [outreach, replies, booking] = EVENTS;
+  const first = await fileEvents(t, outreach);
+  assert.deepEqual(first, [{ key: "mail:em_123", filed: true, lead: { id: 1, ref: "out-acme-ada", stage: "emailed" } }]);
   assert.deepEqual(await t.rows("SELECT title, email, stage, owner, source, ref, next_step, next_date FROM lead"), [
     { title: "Acme Offices", email: "ada@acme.example", stage: "emailed", owner: LISA, source: "outreach", ref: "out-acme-ada", next_step: "Follow up", next_date: "2026-12-12" }
   ]);
   assert.deepEqual(await t.rows("SELECT p.name, c.name AS company FROM person p JOIN company c ON c.id = p.company_id"), [{ name: "Ada Berg", company: "Acme Offices" }]);
-  await script(t, "replies", replies);
+  assert.deepEqual((await fileEvents(t, replies)).map((e) => [e.key, e.filed, e.lead?.stage]), [["mail:em_456", true, "replied"], ["mail:em_457", true, "lost"]]);
   assert.deepEqual(await t.rows("SELECT email, stage, next_step, source FROM lead ORDER BY id"), [
     { email: "ada@acme.example", stage: "replied", next_step: "Answer", source: "outreach" },
     { email: "bo@shop.example", stage: "lost", next_step: null, source: "lost" }
   ]);
   // A booking by another address finds the lead by its ref
-  await script(t, "book", booking.replace("'book:k3j9x0q2m1ab', 'booked', 'ada@acme.example'", "'book:k3j9x0q2m1ab', 'booked', 'ada.private@acme.example'"));
+  await fileEvents(t, swap(booking, '"email": "ada@acme.example"', '"email": "ada.private@acme.example"'));
   assert.deepEqual(await t.rows("SELECT stage, next_step, next_date FROM lead WHERE id = 1"), [{ stage: "meeting booked", next_step: "Call", next_date: "2026-12-15" }]);
   // All three again: nothing twice; a late reply doesn't move it back
-  for (const [i, s] of SCRIPTS.entries()) await script(t, "again" + i, s);
+  for (const e of EVENTS) assert.ok((await fileEvents(t, e)).every((x) => !x.filed), "filed before: skipped");
   assert.equal((await t.rows("SELECT COUNT(*) AS n FROM activity"))[0].n, 4);
   await script(t, "late", "INSERT INTO event (kind, email, text) VALUES ('replied', 'ada@acme.example', 'Another reply')");
   assert.deepEqual(await t.rows("SELECT stage FROM lead WHERE id = 1"), [{ stage: "meeting booked" }]);
@@ -177,12 +194,55 @@ await test("pipeline: the skill's event scripts: outreach makes the lead, a repl
   // A note for nobody known makes nothing
   await script(t, "note", "INSERT INTO event (kind, email, text) VALUES ('note', 'who@nowhere.example', 'x')");
   assert.deepEqual(await t.rows("SELECT COUNT(*) AS n FROM person WHERE email = 'who@nowhere.example'"), [{ n: 0 }]);
-  // The page shows the timeline
+  // The page shows the timeline, by Claude
   assert.match(await get(t, "/l/1"), /booked · claude<\/small><br>Call booked: 2026-12-15 13:00 UTC/);
+  assert.deepEqual(await t.rows("SELECT DISTINCT by FROM event WHERE key LIKE 'mail:%' OR key LIKE 'book:%'"), [{ by: "claude" }]);
   // The skill's reading queries run
   for (const [, q] of skillFile("grow", "pipeline.md").matchAll(/^(SELECT [^\n]+)$/gm)) await t.rows(q);
   const week = await t.rows("SELECT id, title, email, owner, stage, next_step, next_date FROM lead WHERE next_date <= date('now') AND stage NOT IN (SELECT name FROM stage_order WHERE closed = 1) ORDER BY next_date");
   assert.ok(week.every((r) => r.stage !== "won" && r.stage !== "lost"));
+});
+
+await test("pipeline: POST /api/leads/<id> and its notes by callApp: only what the body has, checked; a team member's browser too; others refused", async () => {
+  const t = await signedIn();
+  await post(t, "/new", { title: "Acme", email: "ada@acme.example", owner: TOM });
+  // Stage, owner, next step and date, fields as the form takes them (money in units)
+  const r = await call(t, "POST", "/api/leads/1", { stage: "replied", owner: LISA, next_step: "Send the quote", next_date: "2026-12-20", fields: { value: "1,200.50", size: "11-50", nope: "x" } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual({ ...r.json.lead, data: JSON.parse(r.json.lead.data) }, { id: 1, title: "Acme", email: "ada@acme.example", stage: "replied", owner: LISA, next_step: "Send the quote", next_date: "2026-12-20", data: { value: 120050, size: "11-50" } });
+  // Only what the body has: the rest stays
+  assert.equal((await call(t, "POST", "/api/leads/1", { next_date: "" })).json.lead.next_step, "Send the quote");
+  assert.deepEqual(await t.rows("SELECT next_date, owner FROM lead"), [{ next_date: null, owner: LISA }]);
+  // Checked: a stage, an owner outside the team, a date, the lead, the JSON, the method
+  assert.equal((await call(t, "POST", "/api/leads/1", { stage: "maybe" })).status, 400);
+  assert.equal((await call(t, "POST", "/api/leads/1", { owner: "stranger@example.com" })).status, 400);
+  assert.equal((await call(t, "POST", "/api/leads/1", { next_date: "soon" })).status, 400);
+  assert.equal((await call(t, "POST", "/api/leads/9", { stage: "won" })).status, 404);
+  assert.equal((await call(t, "POST", "/api/leads/1", "{nope")).status, 400);
+  assert.equal((await call(t, "GET", "/api/leads/1")).status, 405);
+  assert.equal((await call(t, "POST", "/api/nope", {})).status, 404);
+  assert.equal((await call(t, "POST", "/api/events", [{ email: "x@y.example" }])).status, 400, "an event needs a kind");
+  assert.equal((await call(t, "POST", "/api/events", Array(101).fill({ kind: "note" }))).status, 400, "at most 100");
+  // A note on the timeline
+  assert.equal((await call(t, "POST", "/api/leads/1/notes", { text: "Wants <b>two</b> offices" })).status, 200);
+  assert.equal((await call(t, "POST", "/api/leads/1/notes", { text: " " })).status, 400);
+  assert.deepEqual((await t.rows("SELECT kind, by, text FROM activity WHERE lead_id = 1 ORDER BY id")).slice(1), [
+    { kind: "stage", by: "claude", text: "prospect → replied" },
+    { kind: "note", by: "claude", text: "Wants <b>two</b> offices" }
+  ]);
+  assert.match(await get(t, "/l/1"), /Wants &#60;b&#62;two&#60;\/b&#62; offices/);
+  // Someone not on the team: the app's allowed() refuses their agent like their browser
+  const out: any = await t.c.apps.callAs({ name: "pipeline", env: "preview", method: "POST", path: "/api/leads/1/notes", body: '{"text":"x"}', contentType: "application/json" }, { email: "stranger@example.com", name: null }, "acme");
+  assert.equal(out.status, 403);
+  // A team member's own page (same origin, their session): by their email
+  const json = (body: unknown, extra: Record<string, string> = {}) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), cookie: t.cookie, ...extra });
+  assert.equal((await t.req("/api/leads/1/notes", json({ text: "From the page" }))).status, 200);
+  assert.deepEqual(await t.rows("SELECT by FROM activity WHERE text = 'From the page'"), [{ by: LISA }]);
+  // Another site, or no session: refused, nothing written
+  assert.equal((await t.req("/api/leads/1/notes", json({ text: "evil" }, { origin: "https://evil.example" }))).status, 403);
+  const anon = await t.req("/api/leads/1/notes", { method: "POST", headers: { "content-type": "application/json" }, body: '{"text":"anon"}' });
+  assert.equal(anon.status, 401);
+  assert.deepEqual(await t.rows("SELECT COUNT(*) AS n FROM activity WHERE text IN ('evil', 'anon')"), [{ n: 0 }]);
 });
 
 await test("pipeline: config.js changed (a field, a renamed and an added stage): deployed again, the leads and their values stay", async () => {
@@ -209,12 +269,12 @@ await test("pipeline: config.js changed (a field, a renamed and an added stage):
 
 await test("pipeline: Forget deletes their leads, notes and events; events don't bring them back; added by hand again on purpose", async () => {
   const t = await signedIn();
-  await script(t, "out", SCRIPTS[0]);
+  await fileEvents(t, EVENTS[0]);
   await post(t, "/l/1/note", { text: "Nice call" });
   assert.equal((await post(t, "/l/1/forget", {}, { origin: "https://evil.example" })).status, 403);
   assert.equal((await post(t, "/l/1/forget", {})).status, 303);
   for (const table of ["lead", "activity", "person", "event"]) assert.deepEqual(await t.rows(`SELECT * FROM ${table}`), [], table);
-  await script(t, "out-again", SCRIPTS[0].replace("mail:em_123", "mail:em_999"));
+  assert.deepEqual(await fileEvents(t, swap(EVENTS[0], "mail:em_123", "mail:em_999")), [{ key: "mail:em_999", filed: false, lead: null }]);
   assert.deepEqual(await t.rows("SELECT * FROM lead"), [], "an event for a forgotten address is skipped");
   await post(t, "/new", { title: "Acme", email: "ada@acme.example" });
   assert.deepEqual(await t.rows("SELECT email FROM lead"), [{ email: "ada@acme.example" }]);

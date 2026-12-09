@@ -166,6 +166,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   queryAppDb: "member",
   testApp: "member",
   testAppWrite: "member",
+  // The app's own allowed() decides what the person may do there
+  callApp: "member",
   screenshotPage: "member",
   getAnalytics: "member",
   shareLinks: "member",

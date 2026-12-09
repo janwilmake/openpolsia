@@ -567,6 +567,22 @@ await test("activity: each change with who made it and through what; reads aren'
   assert.equal(q(`SELECT COUNT(*) AS n FROM company_audit`)[0].n, before);
 });
 
+await test("activity: every callApp, a GET too, with the method and the path, never the body or the query; a member may call (the app's allowed() decides)", async () => {
+  const before = q(`SELECT MAX(id) AS id FROM company_audit`)[0].id || 0;
+  const posted = await tool(bob.token, "callApp", { app: "pipeline", method: "POST", path: "/api/leads/7/notes?email=ada@acme.example", body: '{"text":"Ada\'s phone is 0612345678"}', company: "acme" });
+  assert.equal(posted.isError, false, JSON.stringify(posted));
+  assert.equal(doCalls.at(-1)?.name, "callApp", "a member's call reaches the company");
+  assert.equal((await tool(bob.token, "callApp", { app: "pipeline", path: "/api/x", company: "acme" })).isError, false);
+  const rows = q(`SELECT actor_id, actor_label, action, detail, ok FROM company_audit WHERE id > ? AND action = 'callApp' ORDER BY id`, before);
+  assert.equal(rows.length, 2, "the GET is in it too");
+  assert.deepEqual(rows.map((r) => [r.actor_id, r.actor_label, r.ok]), [["u2", "bob@example.com", 1], ["u2", "bob@example.com", 1]]);
+  const detail = JSON.parse(rows[0].detail);
+  assert.equal(detail.path, "/api/leads/7/notes?…");
+  assert.equal(detail.body, "***");
+  assert.equal(detail.method, "POST");
+  assert.doesNotMatch(rows[0].detail, /0612345678|ada@acme/);
+});
+
 await test("activity: the owner sees everyone's (or one person's); a member only their own, never someone else's", async () => {
   const all = await tool(owner.token, "members", { action: "activity", company: "acme" });
   assert.equal(all.isError, false, JSON.stringify(all.data));

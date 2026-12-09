@@ -58,6 +58,7 @@ The sign-in pages in the company's look: give `brand` too, the line from the "Br
 - The user's email is always verified (Google accounts with an unverified address are refused). **Key the customer's data by user.email**, not by user.id: a customer who signs in with Google one day and by email the next has the same email, but not the same id.
 - A POST, PUT or DELETE counts as signed in only when it comes from the app's own pages (other apps on the same apps domain can't act for the customer). Keep forms and fetch calls on the same site.
 - The routes are under /auth/; other /auth/ paths stay the app's own.
+- `callApp` (you, as the founder) comes in signed in: handleAuth checks it and `allowed`, and getUser returns the founder with via "agent", also for a POST. Call handleAuth first on every request, as above.
 
 ## The customer's data
 

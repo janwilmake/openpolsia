@@ -174,6 +174,9 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
         ? null
         : `ran ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)})`,
   runAppCron: (a) => `ran the cron ${q(a.name)} of ${q(a.app)} (${short(a.env, 12)})`,
+  // Method and path only (never the body or the query); a read: no note
+  callApp: (a) =>
+    !a.method || a.method === "GET" ? null : `sent ${q(`${String(a.method)} ${String(a.path).split("?")[0]}`, 80)} to ${q(a.app)} (${short(a.env || "production", 12)}) as you`,
   importAppData: (a, out) =>
     a.from === "durable-object" || a.from === "d1"
       ? doImportNote(a, out)

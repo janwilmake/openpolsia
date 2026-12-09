@@ -257,13 +257,16 @@ const MASKED_ARGS: Record<string, string[]> = {
   stripeRead: ["body", "idempotencyKey"],
   stripeWrite: ["body", "idempotencyKey"],
   stripeRequest: ["body", "idempotencyKey"],
+  // What an app gets as the founder (a lead's details, notes)
+  callApp: ["body"],
   // The company's details: a person's name, contact and address (company-identity.ts)
   updateCompany: ["identity", "postalAddress"],
   // Phone paperwork: the business's and its representative's details (phone-compliance.ts)
   phoneCompliance: ["fields"]
 };
-/** Tools whose path is a Stripe path (stripeRequest: the old name) */
-const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest"];
+/** Tools whose path's query is masked: a Stripe path (stripeRequest: the
+ *  old name), an app's (callApp) */
+const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest", "callApp"];
 
 /** The arguments in short for the log: secrets masked, long text cut. */
 export function argsSummary(args: unknown, tool = ""): string {
@@ -276,7 +279,7 @@ export function argsSummary(args: unknown, tool = ""): string {
     if (Array.isArray(v)) return v.slice(0, 5).map((x) => walk(x, depth + 1));
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && masked.includes(k)) ? "***" : walk(x, depth + 1)]));
   };
-  // A Stripe path's query string can hold customer details (search by email)
+  // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.includes(tool) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
     args = { ...(args as object), path: path.includes("?") ? path.slice(0, path.indexOf("?")) + "?…" : path };

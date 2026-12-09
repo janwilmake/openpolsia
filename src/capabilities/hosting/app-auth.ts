@@ -148,6 +148,65 @@ export async function appSessionSecret(secret: string, companyId: string, app: s
   return b64url(await derive(secret, `session|${companyId}|${app}|${env}${epoch > 0 ? `|${epoch}` : ""}`));
 }
 
+// ---------- The agent's proof (callApp, app-call.ts) ----------
+//
+// Claude, for a signed-in founder, sends a request to an app environment
+// with AGENT_HEADER: the founder's id, email and name, the method and the
+// path with its query, the body's SHA-256, valid AGENT_PROOF_MS, sealed as the helper seals
+// its own values (HMAC-SHA-256 over "agent|<body>") with that app
+// environment's AUTH_SECRET. So it is bound to the company, the app, the
+// environment and its session epoch by the key, and to one request by its
+// fields; the helper's handleAuth checks it (and opts.allowed) before
+// getUser returns the user, with via "agent". Visitors never get the
+// header through: the edge removes every x-openpolsia-* header
+// (visitorRequest, withSpec).
+
+export const AGENT_HEADER = "x-openpolsia-agent";
+export const AGENT_PROOF_MS = 60_000;
+/** The first runtime whose helper takes the proof (app-runtime.ts) */
+export const AGENT_RUNTIME = "r23";
+
+/** callApp's caps: what it sends (the path too) and reads back, and its calls per company
+ *  (a minute: burstLimit; a day: dailyLimit, lifted when paid) */
+export const CALL_APP_LIMITS = { bodyBytes: 64 * 1024, answerBytes: 32 * 1024, pathChars: 1000, perMinute: 30, perDay: 1000 } as const;
+
+/** What the proof says (short names: it rides in a header). */
+export interface AgentProof {
+  id: string;
+  email: string;
+  name: string | null;
+  /** method */
+  m: string;
+  /** path and query, as the app sees new URL(request.url) */
+  p: string;
+  /** the body's SHA-256 (base64url; of nothing without a body) */
+  b: string;
+  exp: number;
+}
+
+/** A value sealed as the helper's seal() does, with an app environment's AUTH_SECRET. */
+export async function sealForApp(appSecret: string, purpose: string, data: object): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", enc.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const body = b64url(enc.encode(JSON.stringify(data)));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(purpose + "|" + body)));
+  return body + "." + b64url(sig);
+}
+
+/** The proof for one request, signed with that app environment's AUTH_SECRET. */
+export async function signAgentProof(
+  secret: string,
+  target: { companyId: string; app: string; env: AppEnv; epoch: number },
+  who: { id: string; email: string; name: string | null },
+  req: { method: string; url: string; body?: string },
+  now = Date.now()
+): Promise<string> {
+  const u = new URL(req.url);
+  const appSecret = await appSessionSecret(secret, target.companyId, target.app, target.env, target.epoch);
+  const b = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(req.body ?? ""))));
+  const proof: AgentProof = { id: who.id, email: who.email, name: who.name, m: req.method.toUpperCase(), p: u.pathname + u.search, b, exp: now + AGENT_PROOF_MS };
+  return sealForApp(appSecret, "agent", proof);
+}
+
 /** The env strings of an app with "auth": AUTH_SECRET, and with "google"
  *  AUTH_URL (the broker's start on the company's brand's site;
  *  BETTER_AUTH_URL's for OpenPolsia, which is localhost in wrangler dev). */
