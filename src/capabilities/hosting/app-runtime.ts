@@ -74,7 +74,7 @@ import { IMAGE_EXT_RE } from "../files/image-types";
 
 /** The runtime this file builds (the rules above): new deploys get it. Part
  *  of the loader id. */
-export const RUNTIME_VERSION = "r24";
+export const RUNTIME_VERSION = "r26";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1273,7 +1273,7 @@ function __guard(self, kind) {
 const __owners = new WeakMap();
 /** The runtime's own methods, kept here only (app code reaches the guarded
  *  ones, also through the prototypes once they are replaced). */
-const __orig = { exec: null, put: null, delete: null, transaction: null };
+const __orig = { exec: null, put: null, delete: null, transaction: null, kvPut: null, kvDelete: null };
 /** ... or, when replaced on the object itself (tests), per object */
 const __origOf = new WeakMap();
 function __put(obj, k, f) {
@@ -1283,13 +1283,13 @@ function __put(obj, k, f) {
 }
 /** Replace a method on the runtime's prototype (so the original isn't
  *  reachable from app code), or on the object itself when its prototype is
- *  a plain object (tests). */
-function __replace(obj, name, make) {
+ *  a plain object (tests). key: its name in __orig (default: name). */
+function __replace(obj, name, make, key) {
   const proto = Object.getPrototypeOf(obj);
   if (proto && proto !== Object.prototype && Object.prototype.hasOwnProperty.call(proto, name) && typeof proto[name] === "function") {
     if (!proto[name].__openpolsia) {
       const orig = proto[name];
-      __orig[name] = orig;
+      __orig[key || name] = orig;
       const f = make(orig);
       f.__openpolsia = true;
       if (__put(proto, name, f)) return;
@@ -1399,6 +1399,33 @@ function __patchStorage(ctx, env, self) {
     const owner = __owners.get(this);
     return orig.call(this, owner ? (txn) => fn(__guardTxn(owner, txn)) : fn, ...rest);
   });
+  // The synchronous key-value API (ctx.storage.kv): the same, throwing
+  const kv = __syncKvOf(s);
+  if (kv) {
+    __owners.set(kv, self);
+    __replace(kv, "put", (orig) => function (...a) {
+      const owner = __owners.get(this);
+      __guard(owner, "grow");
+      __writeRate(owner);
+      __wrote(owner, 1);
+      __markWritten(owner);
+      return orig.apply(this, a);
+    }, "kvPut");
+    __replace(kv, "delete", (orig) => function (...a) {
+      const owner = __owners.get(this);
+      __guard(owner, "shrink");
+      __writeRate(owner);
+      __wrote(owner, 1);
+      __markWritten(owner);
+      return orig.apply(this, a);
+    }, "kvDelete");
+  }
+}
+/** ctx.storage.kv, or null (a storage without it) */
+function __syncKvOf(s) {
+  let kv = null;
+  try { kv = s.kv; } catch (e) {}
+  return kv && typeof kv.put === "function" && typeof kv.delete === "function" ? kv : null;
 }
 /** The ctx OpenPolsia's own operations (app scripts, restores) use:
  *  the same storage, with the runtime's unguarded methods. A script's own
@@ -1416,9 +1443,21 @@ function __rawCtx(ctx) {
       return typeof v === "function" ? v.bind(t) : v;
     }
   });
+  const kv = __syncKvOf(s);
+  const rawKv = kv && new Proxy(kv, {
+    get(t, p) {
+      if (p === "put" || p === "delete") {
+        const own = __origOf.get(t);
+        return ((own && own[p]) || __orig[p === "put" ? "kvPut" : "kvDelete"] || t[p]).bind(t);
+      }
+      const v = Reflect.get(t, p, t);
+      return typeof v === "function" ? v.bind(t) : v;
+    }
+  });
   const storage = new Proxy(s, {
     get(t, p) {
       if (p === "sql") return sql;
+      if (p === "kv" && rawKv) return rawKv;
       if (p === "put" || p === "delete" || p === "transaction") return raw(p);
       const v = Reflect.get(t, p, t);
       return typeof v === "function" ? v.bind(t) : v;
@@ -1470,8 +1509,26 @@ function __spentMark(self, out) {
   try { if (!open && typeof self.ctx.getWebSockets === "function" && self.ctx.getWebSockets().length) open = true; } catch (e) {}
   if (open) out.keep = true;
 }
+/** A class written before \`extends DurableObject\` (constructor(state)):
+ *  the root of its chain gets DurableObject as its base, so the AppHost's
+ *  RPC calls reach it (__openpolsiaAlarm for its alarm(), workerd refuses
+ *  RPC to a class without it). Its own constructor runs as it is. */
+function __asDurableObject(Base) {
+  try {
+    if (Base.prototype instanceof __DO) return;
+    let p = Base.prototype;
+    while (Object.getPrototypeOf(p) && Object.getPrototypeOf(p) !== Object.prototype) p = Object.getPrototypeOf(p);
+    let c = Base;
+    while (Object.getPrototypeOf(c) && Object.getPrototypeOf(c) !== Function.prototype) c = Object.getPrototypeOf(c);
+    // (never a built-in's, e.g. EventTarget: every one of those would change)
+    if (p !== c.prototype || /\\[native code\\]/.test(Function.prototype.toString.call(c))) return;
+    Object.setPrototypeOf(p, __DO.prototype);
+    Object.setPrototypeOf(c, __DO);
+  } catch (e) {}
+}
 function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
+  __asDurableObject(Base);
   return class extends Base {
     constructor(ctx, env) {
       // ctor: what the class's constructor writes isn't the app's write to
@@ -1484,7 +1541,13 @@ function __wrapObject(Base, cls) {
       __patchStorage(ctx, env, self);
       __ctorBlocks(ctx, self);
       __ws.self = self;
-      super(ctx, __envForObject(env));
+      const objEnv = __envForObject(env);
+      super(ctx, objEnv);
+      // A class written before \`extends DurableObject\` (constructor(state))
+      // never sets this.ctx, which the wrapper reads on every request
+      if (this.ctx === undefined) this.ctx = ctx;
+      // (and its env, which runAppScript's scripts get, if it named it otherwise)
+      if (this.env === undefined) this.env = objEnv;
       self.built = true;
       if (!self.ctorWait) self.ctor = false;
       this.__openpolsia = self;
@@ -3302,7 +3365,7 @@ export function wrapperSource(o: WrapperOptions): string {
   const usesDO = classes.includes(KV_CLASS) || classes.includes(D1_CLASS) || classes.includes(QUEUE_CLASS);
   return `import * as user from ${JSON.stringify("./" + (o.entry || "index.js"))};
 ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
-${usesDO ? `import { DurableObject as __DO } from "cloudflare:workers";` : ""}
+import { DurableObject as __DO } from "cloudflare:workers";
 ${classes.includes(KV_CLASS) ? `${KV_STORE_JS}\n${KV_CLIENT_JS}` : ""}
 ${classes.includes(D1_CLASS) ? `${D1_STORE_JS}\n${D1_CLIENT_JS}` : ""}
 ${classes.includes(QUEUE_CLASS) ? `${QUEUE_STORE_JS.replace("__QUEUE_CONSUMERS__", () => JSON.stringify(queues.consumers || {}))}\n${QUEUE_CLIENT_JS}` : ""}

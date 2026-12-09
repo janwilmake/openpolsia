@@ -296,7 +296,7 @@ import {
   isPrivateFile,
   syncHash
 } from "./app-runtime";
-import { RUNTIMES, runtimeFor, runtimeOrder, type RuntimeRegistry } from "./runtimes/index";
+import { RUNTIMES, runtimeFor, runtimeOrder, sandboxShapeParts, type RuntimeRegistry } from "./runtimes/index";
 import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
@@ -4146,8 +4146,9 @@ export class CompanyApps {
    *  app, environment, version content, plan, runtime, secrets and payment
    *  key. Preview and live never share memory, a plan change gets new
    *  gateway limits, and a replaced or deleted secret (their dates are
-   *  hashed in) or a new payment key starts a new sandbox. Synchronous;
-   *  call after stripe.ensureApp. */
+   *  hashed in) or a new payment key starts a new sandbox. Also what the
+   *  platform builds into it (sandboxShape). Synchronous; call after
+   *  stripe.ensureApp. */
   private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
     // Each listed name's level and date (resolveSecrets; the owner's
     // account secrets as last read: accountSecrets() runs before this)
@@ -4164,14 +4165,32 @@ export class CompanyApps {
     const phoneTag = this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
     // A version deployed with its wrangler config's settings (app-config.ts)
     const configTag = v.config ? `:c${syncHash([v.config])}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${this.runtimeOf(v).id}:k${this.sandboxShape(v, tier, script)}${configTag}${secretsTag}${paymentsTag}${fullTag}${epochTag}${phoneTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
-  /** A version's sandbox without its bindings: its modules (behind the
-   *  wrapper, app-runtime.ts), and its secrets and payment keys as env
-   *  strings, decrypted only here (a deleted secret is left out). The same
-   *  for the edge (edgeCode) and this DO (runInSandbox). */
-  private async sandboxCode(name: string, env: AppEnv, v: VersionRow, companyId: string, script?: SandboxScript): Promise<SandboxCode> {
+  private shapes = new Map<string, string>();
+
+  /** A hash of what the platform builds into a version's sandbox
+   *  (sandboxModules: the wrapper and helper module as built, which files
+   *  are modules, the assets' paths, APP_COMPAT_DATE). Platform code
+   *  outside rNN.js shapes it (exportedClasses, servableFiles,
+   *  isServerModule, isPrivateFile), so a platform deploy that changes it
+   *  gets a new sandbox, never a stale one; one that doesn't keeps the id.
+   *  check:app-runtimes fails when it changes for a frozen runtime. */
+  private sandboxShape(v: VersionRow, tier: Tier, script?: SandboxScript): string {
+    const key = `${v.id}:${this.runtimeOf(v).id}:${tier}:${script ? `${script.path}:${script.hash}` : ""}`;
+    let h = this.shapes.get(key);
+    if (!h) {
+      h = syncHash(sandboxShapeParts(this.sandboxModules(v, tier, script)));
+      if (this.shapes.size >= 200) this.shapes.clear();
+      this.shapes.set(key, h);
+    }
+    return h;
+  }
+
+  /** A version's sandbox but its env: the modules (behind the wrapper of
+   *  its runtime, app-runtime.ts) and the assets binding. */
+  private sandboxModules(v: VersionRow, tier: Tier, script?: SandboxScript): Omit<SandboxCode, "env" | "uses"> {
     const files = this.files(v);
     const modules: AppWorkerCode["modules"] = {};
     const paths = new Set(files.map((f) => f.path));
@@ -4204,9 +4223,22 @@ export class CompanyApps {
     // Every worker app runs behind a wrapper (log capture for all; for its
     // Durable Object classes the database guard, alarms and env.OBJECTS,
     // see app-runtime.ts)
-    const lim = APP_OBJECT_LIMITS[await this.tier()];
+    const lim = APP_OBJECT_LIMITS[tier];
     modules[WRAPPER_MODULE] = { js: runtime.wrapperSource({ soft: lim.soft, hard: lim.hard, classes: meta.classes, appClass: !!v.has_app_class, scriptPath: script?.path, entry: meta.entry, aliases: config?.objects, kv: config?.kv, d1: config?.d1, r2: config?.r2, queues: config?.queues }) };
     if (script) modules[script.path] = { js: script.source };
+    // The assets binding (env.ASSETS or its own name; app-assets.ts)
+    const assets = config?.assets?.binding
+      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)) } }
+      : {};
+    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, ...assets };
+  }
+
+  /** A version's sandbox without its bindings: its modules
+   *  (sandboxModules), and its secrets and payment keys as env strings,
+   *  decrypted only here (a deleted secret is left out). The same for the
+   *  edge (edgeCode) and this DO (runInSandbox). */
+  private async sandboxCode(name: string, env: AppEnv, v: VersionRow, companyId: string, script?: SandboxScript): Promise<SandboxCode> {
+    const code = this.sandboxModules(v, await this.tier(), script);
     const secretEnv = await this.appSecretValues(name, this.secretsOf(v));
     // STRIPE_KEY and friends (an app that asks for "stripe" can't also
     // list secrets of those names: deployApp refuses it). A data script's
@@ -4232,19 +4264,12 @@ export class CompanyApps {
     // Phone: the subaccount's restricted key, PHONE_URL and PHONE_SECRET
     // (phone-keys.ts; a secret of those names can't be listed with "phone")
     const phoneEnv = this.phoneOf(v) ? await phoneAppEnv(this.o.env, companyId, name, env, await this.phoneKey()) : {};
-    // The assets binding (env.ASSETS or its own name; app-assets.ts)
-    const assets = config?.assets?.binding
-      ? { assets: { ...config.assets, binding: config.assets.binding, filesId: v.source_version || v.id, paths: meta.files.filter((p) => !meta.serverModules.includes(p) && !isPrivateFile(p)) } }
-      : {};
     // vars (app-config.ts) first: a secret or a key of the same name wins
     // (deployApp refuses such a clash)
     return {
-      compatibilityDate: APP_COMPAT_DATE,
-      mainModule: WRAPPER_MODULE,
-      modules,
-      env: { ...(config?.vars || {}), ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
-      ...(uses.ai || uses.browser || uses.meet ? { uses } : {}),
-      ...assets
+      ...code,
+      env: { ...(this.configOf(v)?.vars || {}), ...secretEnv, ...paymentEnv, ...mailEnv, ...authEnv, ...meetEnv, ...phoneEnv },
+      ...(uses.ai || uses.browser || uses.meet ? { uses } : {})
     };
   }
 

@@ -96,4 +96,4 @@ export declare const runtimeModuleSource: RuntimeBuild["runtimeModuleSource"];
 );
 hashes[id] = sha256(text);
 writeBlock();
-console.log(`Froze ${id}: runtimes/${id}.js (${Math.round(text.length / 1024)} KB). Commit it with runtimes/index.ts.`);
+console.log(`Froze ${id}: runtimes/${id}.js (${Math.round(text.length / 1024)} KB). Record its sandboxes (OP_RECORD_SANDBOXES=1 npm run check:app-runtimes) and commit it with runtimes/index.ts and runtimes/sandboxes.json.`);
