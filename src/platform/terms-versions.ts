@@ -1,13 +1,22 @@
 // Terms versions (research/notice-mailer.md): which text of /terms and
 // /privacy a user agreed to, and which one they were told about.
 //
+// The rule (Jan, 9 Dec 2026):
+// - Small edits (clarifications, a new sign-in option, anything not worse
+//   for users) go straight onto the live pages (and a scheduled version's
+//   pages) with a new "Last updated". No version, no publish: git history
+//   is the archive, and the live pages aren't hash-checked.
+// - A version with a notice only for a change worse for users (fees, fewer
+//   rights, new data use), like 2027-02-01.
+// - A version can be published again in place (new hash) while nothing
+//   was sent: no user notified or accepted, no notice email claimed for
+//   it. After that it is locked: a change is a new id.
+//
 // - terms_version: each published version, its id (a date like
 //   2027-02-01), when it takes effect, and a SHA-256 of each page as
 //   rendered for OpenPolsia when it was published (the live pages, or a
 //   text given for a version that isn't live yet). The admin publishes one
-//   (POST /admin/api/terms); nothing publishes by itself, so GET
-//   /admin/api/terms says when the live pages no longer match the newest
-//   published hashes.
+//   (POST /admin/api/terms); nothing publishes by itself.
 // - user_terms, per user and version:
 //   - accepted, how "consent": Allow on the MCP consent page, under "By
 //     allowing, you agree to the Terms and the Privacy policy" (mcp-oauth.ts):
@@ -28,8 +37,6 @@ import termsPageHTML from "../../public/terms.html";
 import privacyPageHTML from "../../public/privacy.html";
 import terms20270201HTML from "../../public/terms-2027-02-01.html";
 import privacy20270201HTML from "../../public/privacy-2027-02-01.html";
-import terms20270201bHTML from "../../public/terms-2027-02-01-b.html";
-import privacy20270201bHTML from "../../public/privacy-2027-02-01-b.html";
 import { renderPricePage } from "./pages/price-pages";
 import { sha256Hex } from "./encode";
 import type { Env } from "./types";
@@ -41,21 +48,16 @@ export type LegalPage = "terms" | "privacy";
  *  /terms and /privacy themselves from effectiveAt. Their pages are the
  *  final text (no markers or blocks: nothing from env or the date), so they
  *  render the same before and after it. Publish one with its texts as /terms/<id>
- *  and /privacy/<id> render them for OpenPolsia (POST /admin/api/terms):
- *  from effectiveAt the live hashes match it. A published text never
- *  changes: a fix is a new id (2027-02-01-b); at the same effectiveAt the
- *  higher id wins, as in versionInForce. */
+ *  and /privacy/<id> render them for OpenPolsia (POST /admin/api/terms). */
 export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; terms: string; privacy: string }[] = [
   // Pricing v3's billing part, the flat fee, ads, Wilmake B.V. instead of W (the notice terms-2027-02)
-  { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML },
-  // The same, with sign-in by Google, Microsoft or an emailed link (#387)
-  { id: "2027-02-01-b", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201bHTML, privacy: privacy20270201bHTML }
+  { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", terms: terms20270201HTML, privacy: privacy20270201HTML }
 ];
 
 /** The page /terms or /privacy serves at `now`: the newest scheduled
  *  version that took effect, else public/<page>.html. */
 export function legalPageAt(page: LegalPage, now = Date.now()): string {
-  const v = SCHEDULED_VERSIONS.filter((x) => Date.parse(x.effectiveAt) <= now).sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt) || (b.id > a.id ? 1 : -1))[0];
+  const v = SCHEDULED_VERSIONS.filter((x) => Date.parse(x.effectiveAt) <= now).sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt))[0];
   return v ? v[page] : page === "terms" ? termsPageHTML : privacyPageHTML;
 }
 
@@ -109,8 +111,9 @@ export async function versionInForce(db: D1Database, now = Date.now()): Promise<
   );
 }
 
-/** Publish a version. effectiveAt: an ISO time. texts: the version's own
- *  terms and privacy text when it isn't live yet; else the live pages are
+/** Publish a version, or publish it again in place while it isn't locked
+ *  (lockedSql). effectiveAt: an ISO time. texts: the version's own terms
+ *  and privacy text when it isn't live yet; else the live pages are
  *  hashed. url: where its text can be read (a path on the site such as
  *  /terms, or an https link). */
 export async function publishVersion(
@@ -136,13 +139,22 @@ export async function publishVersion(
   }
   const row = await env.DB.prepare(
     `INSERT INTO terms_version (id, effective_at, terms_hash, privacy_hash, note, url, published_at, published_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO NOTHING RETURNING *`
+     ON CONFLICT(id) DO UPDATE SET effective_at = excluded.effective_at, terms_hash = excluded.terms_hash, privacy_hash = excluded.privacy_hash,
+       note = excluded.note, url = excluded.url, published_at = excluded.published_at, published_by = excluded.published_by
+     WHERE NOT ${lockedSql("excluded.id")} RETURNING *`
   )
     .bind(id, new Date(eff).toISOString(), hashes.terms, hashes.privacy, note, url, new Date(now).toISOString(), by)
     .first<TermsVersion>();
-  if (!row) return { error: `Version ${id} is already published (versions never change: publish a new id)`, status: 409 };
+  if (!row) return { error: `Version ${id} is locked: a notice about it went out or someone accepted it (publish a new id)`, status: 409 };
   return { version: row };
 }
+
+/** A version is locked once a user was notified of it or accepted it, or a
+ *  notice email about it was claimed (it may have gone out). A skipped
+ *  row (a suppressed address) sent nothing. */
+const lockedSql = (idExpr: string) =>
+  `(EXISTS (SELECT 1 FROM user_terms WHERE version_id = ${idExpr})
+    OR EXISTS (SELECT 1 FROM notice_send s JOIN notice n ON n.id = s.notice_id WHERE n.terms_version = ${idExpr} AND s.status <> 'skipped'))`;
 
 /** Accepted: the version in force (consent) or a given published version
  *  (the dashboard's OK). A notified row becomes accepted; an accepted one
@@ -196,9 +208,9 @@ export async function acceptTerms(db: D1Database, userId: string, body: unknown,
   return { ok: true, version };
 }
 
-/** GET /admin/api/terms: the versions with their counts, the version in
- *  force, and whether the live pages still match the newest published
- *  version that took effect. usedAfter: notified users with a connected
+/** GET /admin/api/terms: the versions with their counts and the version
+ *  in force (the live pages aren't compared: small edits go onto them
+ *  without a version). usedAfter: notified users with a connected
  *  agent used on or after the effective date (accepted by continued use,
  *  terms §16). */
 export async function termsReport(env: Env, now = Date.now()): Promise<Record<string, unknown>> {
@@ -214,10 +226,8 @@ export async function termsReport(env: Env, now = Date.now()): Promise<Record<st
   ).results ?? []) as { version_id: string; accepted: number; notified: number; used_after: number }[];
   const byId = new Map(counts.map((c) => [c.version_id, c]));
   const inForce = await versionInForce(env.DB, now);
-  const live = await liveTermsHashes(env, now).catch(() => null);
   return {
     inForce: inForce?.id ?? null,
-    live: live ? { ...live, matchesInForce: inForce ? inForce.terms_hash === live.terms && inForce.privacy_hash === live.privacy : null } : null,
     versions: versions.map((v) => {
       const c = byId.get(v.id);
       return { ...v, accepted: Number(c?.accepted) || 0, notified: Number(c?.notified) || 0, usedAfter: v.effective_at <= new Date(now).toISOString() ? Number(c?.used_after) || 0 : null };

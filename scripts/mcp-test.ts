@@ -7224,13 +7224,13 @@ await test("Glama: /.well-known/glama.json on firmkit.cc and openpolsia.com (con
   }
 });
 
-await test("the terms of 2027-02-01 and 2027-02-01-b: /terms/<id> and /privacy/<id> on both brands, each in its own name; /terms itself stays the current text until the date", async () => {
+await test("the terms of 2027-02-01: /terms/2027-02-01 and /privacy/2027-02-01 on both brands, each in its own name; /terms itself stays the current text until the date", async () => {
   for (const [site, name] of [[FK, "Firmkit"], [ORIGIN, "Open Polsia"]] as const) {
-    for (const [page, id] of [["terms", "2027-02-01"], ["privacy", "2027-02-01"], ["terms", "2027-02-01-b"], ["privacy", "2027-02-01-b"]]) {
-      const res = await call(`${site}/${page}/${id}`);
-      assert.equal(res.status, 200, `${site} ${page} ${id}`);
+    for (const page of ["terms", "privacy"]) {
+      const res = await call(`${site}/${page}/2027-02-01`);
+      assert.equal(res.status, 200, `${site} ${page}`);
       const html = await res.text();
-      assert.ok(html.includes(`Version ${id}, in force from 1 February 2027</p>`), `${site} ${page} ${id}`);
+      assert.match(html, /Version 2027-02-01, in force from 1 February 2027/);
       assert.match(html, /&#79;penPolsia and Firmkit are made and run by Wilmake B\.V\./);
       // In the site's look (info-pages.ts): the brand in the menu
       assert.ok(html.includes(`</svg>${name}</a>`), `${site}: the brand's name`);

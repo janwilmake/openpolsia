@@ -208,7 +208,7 @@ From 1 February 2027:
 
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that, and we add $100 to your wallet as thanks.
 
-The new terms: https://firmkit.cc/terms/2027-02-01-b. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using Firmkit after that date means you accept them.
+The new terms: https://firmkit.cc/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using Firmkit after that date means you accept them.
 
 Questions? Just reply.
 
@@ -220,12 +220,12 @@ This email is about your contract, so it also goes to you if you turned off our 
   );
   assert.deepEqual(paid.unfilled, []);
   assert.match(paid.html, /<p>From 1 February 2027:<\/p><ul><li>What your companies use/, "the lead-in, then a real list");
-  assert.match(paid.html, /<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01-b">https:\/\/firmkit\.cc\/terms\/2027-02-01-b<\/a>\. Don&#39;t agree|<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01-b">https:\/\/firmkit\.cc\/terms\/2027-02-01-b<\/a>\. Don't agree/);
+  assert.match(paid.html, /<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01">https:\/\/firmkit\.cc\/terms\/2027-02-01<\/a>\. Don&#39;t agree|<a href="https:\/\/firmkit\.cc\/terms\/2027-02-01">https:\/\/firmkit\.cc\/terms\/2027-02-01<\/a>\. Don't agree/);
   const many = renderNotice(APPROVED, rec({ plan: "paid_many", planCompanies: 3, planUnitCents: 2000, brand: BRANDS.openpolsia }));
   assert.ok(!("error" in many) && many.variant === "openpolsia/paid_many");
   if (!("error" in many)) {
     assert.match(many.text, /and we add \$120 to your wallet as thanks\./, "2 months of 3 × $20");
-    assert.match(many.text, /The new terms: https:\/\/openpolsia\.com\/terms\/2027-02-01-b\./);
+    assert.match(many.text, /The new terms: https:\/\/openpolsia\.com\/terms\/2027-02-01\./);
     assert.match(many.subject, /^OpenPolsia: /);
   }
   const unpaid = renderNotice(APPROVED, rec({ plan: "unpaid", planCompanies: 1 }));
@@ -243,16 +243,12 @@ This email is about your contract, so it also goes to you if you turned off our 
   for (const out of [paid, many, unpaid, free]) if (!("error" in out)) assert.doesNotMatch(out.text + out.subject, /\{\{|\}\}|\[/);
 });
 
-await test("the terms of 2027-02-01-b: readable now at /terms/2027-02-01-b and /privacy/2027-02-01-b, served as /terms and /privacy from 1 Feb 2027 with the published hash (2027-02-01 as published, still readable); the text agrees with the notice and the code", async () => {
+await test("the terms of 2027-02-01: readable now at /terms/2027-02-01 and /privacy/2027-02-01, served as /terms and /privacy from 1 Feb 2027; the text agrees with the notice and the code", async () => {
   const at = Date.parse("2027-02-01T00:00:00Z");
-  assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [["2027-02-01", "2027-02-01T00:00:00Z"], ["2027-02-01-b", "2027-02-01T00:00:00Z"]]);
-  const t = versionPage("/terms/2027-02-01-b");
-  const p = versionPage("/privacy/2027-02-01-b");
+  assert.deepEqual(SCHEDULED_VERSIONS.map((v) => [v.id, v.effectiveAt]), [["2027-02-01", "2027-02-01T00:00:00Z"]]);
+  const t = versionPage("/terms/2027-02-01");
+  const p = versionPage("/privacy/2027-02-01");
   assert.ok(t && t.page === "terms" && p && p.page === "privacy");
-  // 2027-02-01 stays the text published on 8 Dec (its hash in terms_version); -b differs only in sign-in
-  const old = versionPage("/terms/2027-02-01")!.html;
-  assert.match(old, /You sign in with Google\. Keep your Google account secure/);
-  assert.notEqual(old, t!.html);
   assert.equal(versionPage("/terms/2026-12-08"), null, "only versions written ahead");
   assert.equal(versionPage("/terms/2027-02-01/x"), null);
   assert.equal(versionPage("/terms"), null);
@@ -308,7 +304,6 @@ await test("the terms of 2027-02-01-b: readable now at /terms/2027-02-01-b and /
   assert.match(APPROVED.body, /The first \$2 a month is free\. Credit you add stays valid for 12 months\.\n/);
   assert.match(flat, /If you keep using the service after that, you accept the new terms/);
   assert.match(flat, /You sign in with Google, Microsoft or a link we email you\./, "sign-in (#387)");
-  assert.match(terms, /href="\/privacy\/2027-02-01-b"/);
   assert.match(flat, /Usage credit doesn't pay for ads/);
   assert.match(flat, /If you are a consumer, you may go to the courts of the country where you live/);
   assert.match(flat, /report form/);
@@ -338,7 +333,7 @@ await test("recipients: every account of both brands, marketing opt-outs and mem
 });
 
 // Terms versions
-await test("terms versions: published with given texts (hash), refused twice or with a bad id or date; in force by date", async () => {
+await test("terms versions: published with given texts (hash), again in place until a notice is claimed or someone is notified or accepted, then locked; a bad id or date refused; in force by date", async () => {
   const bad = await publishVersion(env, { id: "v1", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "t", privacy: "p" } }, "test", NOW);
   assert.ok("error" in bad && bad.status === 400);
   const noDate = await publishVersion(env, { id: "2026-12-01", effectiveAt: "soon", texts: { terms: "t", privacy: "p" } }, "test", NOW);
@@ -349,8 +344,27 @@ await test("terms versions: published with given texts (hash), refused twice or 
   assert.ok("error" in otherSite, "a protocol-relative link is another site");
   const a = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "old terms", privacy: "old privacy" } }, "test", NOW);
   assert.ok("version" in a && a.version.terms_hash.length === 64);
-  const again = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-02T00:00:00Z", texts: { terms: "x", privacy: "y" } }, "test", NOW);
-  assert.ok("error" in again && again.status === 409, "versions never change");
+  const again = await publishVersion(env, { id: "2026-12-01", effectiveAt: "2026-12-01T00:00:00Z", texts: { terms: "old terms, fixed", privacy: "old privacy" } }, "test", NOW);
+  assert.ok("version" in again && again.version.terms_hash !== a.version.terms_hash && again.version.privacy_hash === a.version.privacy_hash, "nothing sent yet: in place, a new hash");
+  // Locked by a notice email claimed for it (a skipped row sent nothing), or a user notified or accepted
+  const v = { id: "2026-11-01", effectiveAt: "2026-11-01T00:00:00Z", texts: { terms: "t", privacy: "p" } };
+  assert.ok("version" in (await publishVersion(env, v, "test", NOW)));
+  main.prepare(`INSERT INTO notice (id, subject, body, terms_version, created_at, updated_at) VALUES ('lock', 's', 'b', '2026-11-01', ?, ?)`).run(iso(NOW), iso(NOW));
+  const send = main.prepare(`INSERT INTO notice_send (notice_id, user_id, email, brand, variant, status, at, updated_at) VALUES ('lock', 'u9', 'x@example.com', 'firmkit', 'firmkit/free', ?, ?, ?)`);
+  send.run("skipped", iso(NOW), iso(NOW));
+  assert.ok("version" in (await publishVersion(env, v, "test", NOW)), "a skipped row doesn't lock");
+  main.prepare(`UPDATE notice_send SET status = 'claimed' WHERE notice_id = 'lock'`).run();
+  const claimed = await publishVersion(env, v, "test", NOW);
+  assert.ok("error" in claimed && claimed.status === 409, "a claimed send locks it");
+  main.prepare(`DELETE FROM notice_send WHERE notice_id = 'lock'`).run();
+  main.prepare(`DELETE FROM notice WHERE id = 'lock'`).run();
+  for (const status of ["notified", "accepted"]) {
+    main.prepare(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('u9', '2026-11-01', ?, 'notice', ?)`).run(status, iso(NOW));
+    const locked = await publishVersion(env, v, "test", NOW);
+    assert.ok("error" in locked && locked.status === 409, status);
+    main.prepare(`DELETE FROM user_terms WHERE version_id = '2026-11-01'`).run();
+  }
+  main.prepare(`DELETE FROM terms_version WHERE id = '2026-11-01'`).run();
   const b = await publishVersion(env, { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", url: "/terms", note: "ads, the BV, prices", texts: { terms: "new terms", privacy: "new privacy" } }, "test", NOW);
   assert.ok("version" in b);
   assert.equal((await versionInForce(DB, NOW))?.id, "2026-12-01");
@@ -586,6 +600,9 @@ await test("terms: an accepted row stays accepted; the dashboard's OK only for a
   const rep: any = await termsReport(env, Date.parse("2027-02-05"));
   const v = rep.versions.find((x: any) => x.id === "2027-02-01");
   assert.equal(rep.inForce, "2027-02-01");
+  assert.equal(rep.live, undefined, "the live pages aren't hash-checked (small edits need no version)");
+  const locked = await publishVersion(env, { id: "2027-02-01", effectiveAt: "2027-02-01T00:00:00Z", texts: { terms: "changed", privacy: "changed" } }, "test", NOW);
+  assert.ok("error" in locked && locked.status === 409, "notified: locked");
   assert.equal(v.accepted, 2);
   assert.equal(v.notified, 5);
   assert.equal(v.usedAfter, 1, "u1 used it after the date; u5 only before");

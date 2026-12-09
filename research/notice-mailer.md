@@ -6,10 +6,12 @@
 
 ## Terms versions
 
-- `terms_version`: one row per published version: an id (a date, `2027-02-01`), when it takes effect, the SHA-256 of `/terms` and `/privacy` as rendered for OpenPolsia, a note, and a link to its text. Versions never change; a new text is a new id.
+**The rule** (Jan, 9 Dec 2026): small edits (clarifications, a new sign-in option, anything not worse for users) go straight onto the live pages (and a scheduled version's pages) with a new "Last updated"; no version, no publish, git history is the archive. A version with a notice only for a change worse for users (fees, fewer rights, new data use). A version can be published again in place while nothing was sent (no user notified or accepted, no notice email claimed for it); after that it is locked.
+
+- `terms_version`: one row per published version: an id (a date, `2027-02-01`), when it takes effect, the SHA-256 of `/terms` and `/privacy` as rendered for OpenPolsia, a note, and a link to its text. Locked once sent or accepted; a change after that is a new id.
 - Publish: `scripts/opadmin.sh post /admin/api/terms '{"id":"2026-12-08","effectiveAt":"2026-12-08T00:00:00Z","url":"/terms"}'` hashes the live pages. A version that isn't live yet: add `"texts":{"terms":"…","privacy":"…"}` and a `url` where people can read it.
-- A version written ahead: its pages in `public/terms-<id>.html` and `public/privacy-<id>.html`, listed in `SCHEDULED_VERSIONS` (`terms-versions.ts`) with its date. Readable at `/terms/<id>` and `/privacy/<id>` (both brands) at once; `/terms` and `/privacy` serve them from the date. Its pages hold only the text for that date (no plan or fee-bracket blocks, the dates written out), so they render the same before and after. Publish it with `texts` = the two pages as `https://openpolsia.com/terms/<id>` and `/privacy/<id>` serve them, `url` = `/terms/<id>`: from the date `live.matchesInForce` is true.
-- `GET /admin/api/terms`: the versions, the one in force, whether the live pages still match it (`live.matchesInForce`: false means someone changed the text without publishing a version), and per version how many users accepted, were notified, and kept using the service after the date.
+- A version written ahead: its pages in `public/terms-<id>.html` and `public/privacy-<id>.html`, listed in `SCHEDULED_VERSIONS` (`terms-versions.ts`) with its date. Readable at `/terms/<id>` and `/privacy/<id>` (both brands) at once; `/terms` and `/privacy` serve them from the date. Its pages hold only the text for that date (no plan or fee-bracket blocks, the dates written out), so they render the same before and after. Publish it with `texts` = the two pages as `https://openpolsia.com/terms/<id>` and `/privacy/<id>` serve them, `url` = `/terms/<id>`. Edited before anything was sent: publish it again the same way.
+- `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
   - **accepted, consent**: Allow on the MCP consent page, right under "By allowing, you agree to the Terms and the Privacy policy". The version in force at that moment. Signing in to the dashboard alone records nothing (no agreement is shown there).
   - **accepted, accept**: OK on the dashboard's line "New terms from 1 Feb 2027. Read · OK". Shown only to users who were notified of that version, until it takes effect.
@@ -56,7 +58,7 @@ Blocks: `{{#if paid_one}}…{{/if}}`, `{{#unless free}}…{{/unless}}`; flags `f
 
 ## The notice: terms-2027-02 (approved by Jan 8 Dec 2026)
 
-Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom). The new terms and privacy page are version `2027-02-01-b` (`public/terms-2027-02-01-b.html`, `public/privacy-2027-02-01-b.html`; readable at `/terms/2027-02-01-b` and `/privacy/2027-02-01-b` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027. It is `2027-02-01` (published 8 Dec, still readable, never in force) plus sign-in by Google, Microsoft or an emailed link (#387); the link in the notice changed with it.
+Jan's text of 8 Dec 2026, word for word, except "are free from today" → "are now free" (it goes out days later), `[new terms link]` filled with the brand's link, and one sentence added to the first bullet by Jan's decision of 8 Dec ("Credit you add stays valid for 12 months.": wallet credit 12 months, credit from before 1 Feb 2027 counted from then; `wallet.ts` WALLET.validMonths, validFrom). The new terms and privacy page are version `2027-02-01` (`public/terms-2027-02-01.html`, `public/privacy-2027-02-01.html`; readable at `/terms/2027-02-01` and `/privacy/2027-02-01` on both brands now, and served as `/terms` and `/privacy` from 1 Feb 2027, 00:00 UTC: `terms-versions.ts` SCHEDULED_VERSIONS). Effective date: 1 February 2027.
 
 The plan sentence: `{{#if paid}}` is an active subscription (it paid for its period: pricing v3 credits it, `v3-subscribers.ts`) and carries the credit; a live subscription that isn't paid (past due, unpaid, incomplete, paused) gets the same sentence without the credit (`{{#if unpaid}}`): v3 cancels it at the period's end but credits nothing.
 
@@ -77,7 +79,7 @@ Your Company plan stops at the end of the period that runs on 1 February 2027. N
 {{/if}}{{#if unpaid}}
 Your Company plan stops at the end of the period that runs on 1 February 2027. Nothing more is charged after that.
 {{/if}}
-The new terms: https://{{site}}/terms/2027-02-01-b. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using {{brand}} after that date means you accept them.
+The new terms: https://{{site}}/terms/2027-02-01. Don't agree? Cancel before 1 February 2027 and we refund your unused credit; using {{brand}} after that date means you accept them.
 
 Questions? Just reply.
 
