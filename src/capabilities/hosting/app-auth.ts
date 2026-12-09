@@ -6,11 +6,13 @@
 //   app page ── /auth/google (the app's helper, app-runtime.ts) ── a random
 //     s in a cookie sealed with AUTH_SECRET on the app's host, then to
 //   <brand site>/app-auth/google?to=<the app's /auth/callback>&state=<SHA-256(s)>
-//     GET: a small page "Sign in to <company> · powered by <brand>" (Google's
-//     consent screen names our brand, not the company)
-//     POST (its button): our own state, PKCE (S256) and an OIDC nonce in a
-//     signed, HttpOnly cookie on our site (10 minutes), then to Google with
-//     scopes openid email profile only
+//     GET, straight on (no page of ours): the return address checked (below),
+//     our own state, PKCE (S256) and an OIDC nonce in a signed, HttpOnly
+//     cookie on our site (10 minutes), then a 303 to Google with scopes
+//     openid email profile only and prompt=select_account (Google's screen
+//     names <brand>, the sign-in service). No CSRF check is needed here:
+//     a flow started by another site ends in a token for its state hash,
+//     which the visitor's sealed cookie refuses at the app's callback.
 //   Google ── <brand site>/api/auth/callback/google?state=app.<...>&code=...
 //     The redirect URI Better Auth already has registered on the Google
 //     client for each brand: worker.ts hands the request here when the
@@ -82,7 +84,7 @@ export const AUTH_ENV_NAMES = ["AUTH_SECRET", "AUTH_URL"];
 export const APP_AUTH_LIMITS = {
   /** The token handed to the app: valid this long, and single-use */
   tokenMs: 120_000,
-  /** From the button to Google's answer */
+  /** From the start to Google's answer */
   stateMs: 600_000,
   /** Google sign-ins per app per UTC day (each one a token) */
   perAppPerDay: 2000,
@@ -304,7 +306,7 @@ const PAGE_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'"
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 };
 
 function brokerPage(status: number, brand: Brand, title: string, body: string): Response {
@@ -321,49 +323,17 @@ function messagePage(status: number, brand: Brand, text: string): Response {
   return brokerPage(status, brand, "Sign in", `<h1 style="font-size:20px">Sign in</h1><p style="color:#555">${escapeHtml(text)}</p>`);
 }
 
-async function companyName(env: Env, companyId: string): Promise<string> {
-  try {
-    const row = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(companyId).first<{ name: string | null }>();
-    return String(row?.name || "").trim() || "this app";
-  } catch {
-    return "this app";
-  }
-}
-
-/** GET: the page with the Continue button; POST (that button): to Google. */
+/** GET: the return address checked, then straight to Google. */
 export async function handleAppAuthStart(request: Request, env: Env, url: URL, resolve: ResolveAppHost): Promise<Response> {
   const brand = brandOfHost(url.hostname);
-  if (request.method !== "GET" && request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
-  const params = request.method === "POST" ? await request.formData().catch(() => null) : url.searchParams;
-  const rawTo = params ? String(params.get("to") || "") : "";
-  const state = params ? String(params.get("state") || "") : "";
+  if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
+  const rawTo = url.searchParams.get("to") || "";
+  const state = url.searchParams.get("state") || "";
   if (!STATE_RE.test(state)) return messagePage(400, brand, "This sign-in link isn't valid. Go back to the app and try again.");
   const r = await resolveReturn(env, rawTo, resolve);
   if ("error" in r) return messagePage(400, brand, r.error);
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return messagePage(503, brand, "Sign-in with Google is unavailable right now.");
 
-  if (request.method === "GET") {
-    const name = await companyName(env, r.companyId);
-    const label = r.app === "site" ? name : `${name} · ${r.app}`;
-    return brokerPage(
-      200,
-      brand,
-      `Sign in to ${label}`,
-      `<h1 style="font-size:22px;margin-bottom:6px">Sign in to ${escapeHtml(label)}</h1>` +
-        `<p style="color:#666;margin-top:0">powered by ${escapeHtml(brand.name)}</p>` +
-        `<p style="font-size:16px;margin:22px 0 0">You'll return to <strong>${escapeHtml(r.to.host)}</strong></p>` +
-        `<form method="post" action="${APP_AUTH_START_PATH}" style="margin:28px 0">` +
-        `<input type="hidden" name="to" value="${escapeHtml(r.to.toString())}"><input type="hidden" name="state" value="${escapeHtml(state)}">` +
-        `<button type="submit" style="font:inherit;font-size:16px;padding:12px 22px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer">Continue with Google</button></form>` +
-        `<p style="color:#555;font-size:14px">Google will say <strong>${escapeHtml(brand.name)}</strong>: the sign-in service ${escapeHtml(name)} uses. ${escapeHtml(name)} gets your name, email address and profile picture.</p>` +
-        `<p style="font-size:14px"><a href="${escapeHtml(r.to.origin)}/" style="color:#555">Back to ${escapeHtml(r.to.host)}</a></p>`
-    );
-  }
-
-  // The button: only from our own page
-  const site = request.headers.get("sec-fetch-site");
-  const origin = request.headers.get("origin");
-  if ((site && site !== "same-origin") || (!site && origin && origin !== url.origin)) return messagePage(403, brand, "Please start the sign-in from the app.");
   const ours = APP_AUTH_STATE_PREFIX + b64url(crypto.getRandomValues(new Uint8Array(24)));
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(18)));

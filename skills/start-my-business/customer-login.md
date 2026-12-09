@@ -2,7 +2,7 @@
 
 Use it when the business's customers need their own page: a client portal, a course or membership, a SaaS account, their orders or bookings. Two ways in, both without passwords:
 
-- **Sign in with Google**: one click. It runs on OpenPolsia's Google sign-in, so the founder needs no Google account setup. Google's screen names OpenPolsia (the sign-in service); our page before it says "Sign in to <company>" and which address the customer returns to. The app gets the customer's email address, name and picture, nothing else.
+- **Sign in with Google**: one click. It runs on OpenPolsia's Google sign-in, so the founder needs no Google account setup. Google's screen names OpenPolsia, the sign-in service. The app gets the customer's email address, name and picture, nothing else.
 - **An email link**: for everyone else. The customer types their address and gets a link from the company's address; it works once, for 15 minutes.
 
 Never build a password login, and never a login of your own: these two are safer and need nothing from the founder.

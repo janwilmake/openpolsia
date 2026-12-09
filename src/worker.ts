@@ -621,8 +621,8 @@ const worker = {
     if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 
     // --- Sign in with Google for founders' apps (app-auth.ts): the broker's
-    // page and button, and Google's callback when the state is the
-    // broker's (Better Auth's own states never are). Return addresses
+    // start (straight on to Google), and Google's callback when the state is
+    // the broker's (Better Auth's own states never are). Return addresses
     // resolve as visitors' requests do: only hosts a company serves ---
     if (url.pathname === APP_AUTH_START_PATH || isAppAuthCallback(url)) {
       const resolve: ResolveAppHost = (to) => {

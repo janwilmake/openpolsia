@@ -1,8 +1,8 @@
 // Tests for "Sign in with Google" for apps (src/capabilities/hosting/app-auth.ts,
 // the helper in app-runtime.ts, CompanyApps and AppGateway in apps.ts):
-// openpolsia.json "auth", the app's env, the broker's page and button
-// (state, PKCE, nonce, only the /auth/callback of hosts the company serves,
-// the return host shown), Google's callback (our state only, the ID
+// openpolsia.json "auth", the app's env, the broker's start (straight to
+// Google: state, PKCE, nonce, only the /auth/callback of hosts the company
+// serves; no POST), Google's callback (our state only, the ID
 // token's checks, the daily limit), the token (audience, expiry, single
 // use), the helper's routes end to end (a sealed state cookie: a leaked
 // token is useless in another browser; cross-app CSRF on sessions; sign
@@ -194,18 +194,10 @@ const start = (t: Setup, to: string, state = "s".repeat(43), site = "openpolsia.
   return handleAppAuthStart(new Request(url), t.env, new URL(url), t.resolve);
 };
 
-const press = (t: Setup, to: string, state = "s".repeat(43), site = "openpolsia.com", headers: Record<string, string> = { "sec-fetch-site": "same-origin" }) =>
-  handleAppAuthStart(
-    new Request(`https://${site}${APP_AUTH_START_PATH}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ to, state }).toString() }),
-    t.env,
-    new URL(`https://${site}${APP_AUTH_START_PATH}`),
-    t.resolve
-  );
-
-/** The button, then Google's answer: the broker's redirect to the app. */
+/** The broker's start, then Google's answer: the broker's redirect to the app. */
 async function throughGoogle(t: Setup, to: string, state = "s".repeat(43), opts: { site?: string; mutateCallback?: (u: URL) => void; cookie?: string } = {}) {
   const site = opts.site || "openpolsia.com";
-  const pressed = await press(t, to, state, site);
+  const pressed = await start(t, to, state, site);
   assert.equal(pressed.status, 303, await pressed.clone().text());
   const g = new URL(pressed.headers.get("location")!);
   google.nonce = g.searchParams.get("nonce")!;
@@ -323,36 +315,55 @@ await test("return addresses: https, the app's /auth/callback only, no query but
   assert.ok(parseReturnAddress("http://portal--acme.localhost.localhost:8787/auth/callback", { LOCAL_DEV: "1" }), "http on localhost in wrangler dev");
 });
 
-await test("the page: 'Sign in to <company>', where you return to, powered by the brand of the site, escaped, no frames", async () => {
-  const t = await setup({ name: `Acme ${EVIL}` });
+await test("the start: straight to Google (no page, no POST): our state, PKCE S256, a nonce, the minimal scopes, select_account; Better Auth's registered redirect URI; cookie HttpOnly Secure Lax", async () => {
+  const t = await setup();
   try {
-    t.c.apps.promote("portal", "acme");
-    const res = await start(t, CB("portal--acme.openpolsia.app", "/"));
-    assert.equal(res.status, 200);
-    const html = await res.text();
-    assert.match(html, /Sign in to Acme &quot;&gt;&lt;script&gt;/);
-    assert.ok(!html.includes("<script>"), "no script");
-    assert.match(html, /powered by OpenPolsia/);
-    assert.match(html, /You'll return to <strong>portal--acme\.openpolsia\.app<\/strong>/);
-    assert.match(html, /Continue with Google/);
-    assert.equal(res.headers.get("x-frame-options"), "DENY");
-    assert.match(res.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
-    // The Continue button posts here and is answered with a 303 to Google:
-    // browsers apply form-action to that redirect, so Google must be in it
-    assert.match(res.headers.get("content-security-policy")!, /form-action 'self' https:\/\/accounts\.google\.com;/);
-    const fk = await start(t, CB("portal--acme.openpolsia.app"), "s".repeat(43), "firmkit.cc");
-    assert.match(await fk.text(), /powered by Firmkit/);
+    const res = await start(t, CB(t.previewHost, "/account"));
+    assert.equal(res.status, 303, await res.clone().text());
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    const g = new URL(res.headers.get("location")!);
+    assert.equal(g.origin + g.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+    assert.equal(g.searchParams.get("client_id"), CLIENT_ID);
+    assert.equal(g.searchParams.get("redirect_uri"), "https://openpolsia.com/api/auth/callback/google");
+    assert.equal(g.searchParams.get("scope"), "openid email profile");
+    assert.equal(g.searchParams.get("response_type"), "code");
+    assert.equal(g.searchParams.get("code_challenge_method"), "S256");
+    assert.match(g.searchParams.get("code_challenge")!, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(g.searchParams.get("prompt"), "select_account");
+    assert.match(g.searchParams.get("state")!, /^app\.[A-Za-z0-9_-]{32}$/);
+    assert.ok(g.searchParams.get("nonce")!.length >= 22);
+    assert.ok(![...g.searchParams.values()].some((v) => v.includes(t.previewHost)), "Google doesn't see the app's address");
+    const line = res.headers.getSetCookie()[0];
+    assert.match(line, /^__Host-op_app_auth=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=600$/);
+    const fk = await start(t, CB(t.previewHost), "s".repeat(43), "firmkit.cc");
+    assert.equal(fk.status, 303);
+    assert.equal(new URL(fk.headers.get("location")!).searchParams.get("redirect_uri"), "https://firmkit.cc/api/auth/callback/google");
+    // The old page's POST is gone
+    for (const method of ["POST", "PUT"]) {
+      const url = `https://openpolsia.com${APP_AUTH_START_PATH}`;
+      const body = new URLSearchParams({ to: CB(t.previewHost), state: "s".repeat(43) }).toString();
+      const res = await handleAppAuthStart(new Request(url, { method, headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body }), t.env, new URL(url), t.resolve);
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get("location"), null);
+      assert.equal(res.headers.getSetCookie().length, 0);
+    }
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("the page refuses: other sites, other paths, unknown hosts, a bad state, an app without Google, a wrong preview token, a trial, not deployed", async () => {
+await test("the start refuses with a page: other sites, other paths, unknown hosts, a bad state, an app without Google, a wrong preview token, a trial, not deployed", async () => {
   const t = await setup();
   try {
     const refused = async (to: string, state = "s".repeat(43), re = /isn't an app that signs in here/) => {
       const res = await start(t, to, state);
       assert.equal(res.status, 400, to);
+      assert.equal(res.headers.get("location"), null, to);
+      assert.equal(res.headers.getSetCookie().length, 0, "no state cookie");
+      assert.equal(res.headers.get("x-frame-options"), "DENY");
+      assert.match(res.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
+      assert.match(res.headers.get("content-security-policy")!, /form-action 'none'/, "no forms left on the broker's pages");
       assert.match(await res.text(), re, to);
     };
     await refused("https://evil.example/auth/callback");
@@ -363,39 +374,13 @@ await test("the page refuses: other sites, other paths, unknown hosts, a bad sta
     await refused(CB("portal--preview-wrongtoken--acme.openpolsia.app"));
     await refused(CB("portal--acme.firmkit.dev"));
     await refused(CB("acme.openpolsia.app")); // the website has no app "site" here
-    assert.equal((await start(t, CB(t.previewHost))).status, 200, "the preview with its token");
+    assert.equal((await start(t, CB(t.previewHost))).status, 303, "the preview with its token");
     t.c.apps.promote("portal", "acme");
-    assert.equal((await start(t, CB("app.acme-own.com"))).status, 200, "an own domain");
+    assert.equal((await start(t, CB("app.acme-own.com"))).status, 303, "an own domain");
     // An app that only sends email links
     t.c.write("apps/portal/openpolsia.json", `{"auth": {}}`);
     await t.c.apps.deploy({ name: "portal" }, "acme");
     await refused(CB(t.previewHost), "s".repeat(43), /hasn't turned on Sign in with Google/);
-  } finally {
-    t.c.cleanup();
-  }
-});
-
-await test("the button: our state, PKCE S256, a nonce and the minimal scopes; Better Auth's registered redirect URI; cookie HttpOnly Secure Lax", async () => {
-  const t = await setup();
-  try {
-    const res = await press(t, CB(t.previewHost, "/account"));
-    assert.equal(res.status, 303);
-    const g = new URL(res.headers.get("location")!);
-    assert.equal(g.origin + g.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
-    assert.equal(g.searchParams.get("client_id"), CLIENT_ID);
-    assert.equal(g.searchParams.get("redirect_uri"), "https://openpolsia.com/api/auth/callback/google");
-    assert.equal(g.searchParams.get("scope"), "openid email profile");
-    assert.equal(g.searchParams.get("response_type"), "code");
-    assert.equal(g.searchParams.get("code_challenge_method"), "S256");
-    assert.match(g.searchParams.get("state")!, /^app\.[A-Za-z0-9_-]{32}$/);
-    assert.ok(g.searchParams.get("nonce")!.length >= 22);
-    const line = res.headers.getSetCookie()[0];
-    assert.match(line, /^__Host-op_app_auth=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=600$/);
-    const fk = await press(t, CB(t.previewHost), "s".repeat(43), "firmkit.cc");
-    assert.equal(new URL(fk.headers.get("location")!).searchParams.get("redirect_uri"), "https://firmkit.cc/api/auth/callback/google");
-    // Another site's form can't press it
-    assert.equal((await press(t, CB(t.previewHost), "s".repeat(43), "openpolsia.com", { "sec-fetch-site": "cross-site" })).status, 403);
-    assert.equal((await press(t, CB(t.previewHost), "s".repeat(43), "openpolsia.com", { origin: "https://evil.example" })).status, 403);
   } finally {
     t.c.cleanup();
   }
@@ -555,7 +540,7 @@ await test("end to end: the app's /auth/google (sealed state, only its hash leav
     assert.equal(s.to, `${origin}/auth/callback?next=%2Faccount`);
     assert.match(s.state, /^[A-Za-z0-9_-]{43}$/);
     assert.ok(!s.sealed.includes(s.state), "the cookie holds s, sealed; the broker gets only its hash");
-    assert.equal((await start(t, s.to, s.state)).status, 200);
+    assert.equal((await start(t, s.to, s.state)).status, 303);
     const { res } = await throughGoogle(t, s.to, s.state);
     const signedIn = await serve(t, "preview", res.headers.get("location")!, { headers: { cookie: s.cookie } });
     assert.equal(signedIn.status, 303, await signedIn.clone().text());
@@ -868,9 +853,13 @@ await test("worker: /app-auth/google resolves return addresses as visitors' host
     const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
     const call = (url: string, init: RequestInit = {}) => worker.fetch(new Request(url, { redirect: "manual", ...init }), t.env, ctx);
     const state = "w".repeat(43);
-    const page = await call(`https://openpolsia.com/app-auth/google?to=${encodeURIComponent(CB(t.previewHost))}&state=${state}`);
-    assert.equal(page.status, 200, await page.clone().text());
-    assert.match(await page.text(), /Sign in to Acme Bookings · portal/);
+    const go = await call(`https://openpolsia.com/app-auth/google?to=${encodeURIComponent(CB(t.previewHost))}&state=${state}`);
+    assert.equal(go.status, 303, await go.clone().text());
+    assert.match(go.headers.get("location")!, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
+    assert.ok(cookiesOf(go)[APP_AUTH_COOKIE], "the state cookie");
+    const body = new URLSearchParams({ to: CB(t.previewHost), state }).toString();
+    const post = await call("https://openpolsia.com/app-auth/google", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
+    assert.ok(post.status === 405 || post.status === 404, `POST: ${post.status}`);
     for (const host of ["evil.example", "openpolsia.com", "stripe.openpolsia.com", "openpolsia.app", "portal--preview-nottoken--acme.openpolsia.app", "portal--nobody.openpolsia.app"]) {
       const res = await call(`https://openpolsia.com/app-auth/google?to=${encodeURIComponent(CB(host))}&state=${state}`);
       assert.equal(res.status, 400, host);
