@@ -512,7 +512,7 @@ await test("a worker app runs at the edge with the DO's code, its secrets, env.F
     const load = t.edgeLoader.calls.at(-1)!;
     const rec = await t.c.apps.record("api", "production");
     assert.equal(load.id, rec.version!.loaderId, "the sandbox id is the DO's");
-    assert.match(load.id, /^c1:api:production:[0-9a-f]+:paid:r\d+:s[0-9a-f]+$/);
+    assert.match(load.id, /^c1:api:production:[0-9a-f]+:paid:r\d+:k[0-9a-f]+:s[0-9a-f]+$/);
     assert.ok(!load.id.includes("re_first"), "no secret value in the id");
     assert.equal(load.code.mainModule, WRAPPER_MODULE, "behind the same wrapper");
     assert.deepEqual(load.code.globalOutbound, { gateway: { companyId: "c1", app: "api", tier: "paid", env: "production" } }, "fetch() goes through AppGateway");

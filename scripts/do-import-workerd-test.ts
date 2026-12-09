@@ -9,7 +9,7 @@
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
 import { APP_COMPAT_DATE } from "../src/capabilities/hosting/app-serve";
 
 let passed = 0;
@@ -217,6 +217,106 @@ export default { async fetch(request, env) { const o = new URL(request.url).sear
     });
   } finally {
     await app.dispose();
+  }
+
+  // A class written before `extends DurableObject` (constructor(state, env),
+  // no base class), through the whole wrapper: requests, an import, the
+  // AppHost's RPC (a method through env.OBJECTS, its alarm), a hibernated
+  // WebSocket and an app script's env
+  const oldUser = `export class Old {
+  constructor(state, env) { this.state = state; this.e = env; }
+  async fetch(request) {
+    const u = new URL(request.url);
+    if (u.searchParams.get("ws")) {
+      const pair = new WebSocketPair();
+      this.state.acceptWebSocket(pair[1]);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    if (u.searchParams.get("put")) await this.state.storage.put("own", 1);
+    const sql = this.state.storage.sql;
+    const has = sql.exec("SELECT 1 FROM sqlite_master WHERE name = '${IMPORT_MARK_TABLE}'").toArray().length > 0;
+    const mark = has ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE}").toArray()[0] : null;
+    return Response.json({ dirty: mark ? mark.dirty : null, alarmed: (await this.state.storage.get("alarmed")) || null });
+  }
+  async hello(x) { return "hi " + x + " " + (await this.state.storage.get("own") || 0); }
+  async alarm() { await this.state.storage.put("alarmed", 1); }
+  async webSocketMessage(ws, m) { ws.send("echo " + m); }
+}
+export default { fetch() { return new Response("app"); } };`;
+  const oldFront = `import { Old } from "./${WRAPPER_MODULE}";
+export { Old };
+export default { async fetch(request, env) {
+  const u = new URL(request.url);
+  const stub = env.R.get(env.R.idFromName(u.searchParams.get("o")));
+  try {
+    if (u.searchParams.get("rpc")) return Response.json(await stub.__openpolsiaCall("hello", ["x"], u.searchParams.get("o"), "", {}));
+    if (u.searchParams.get("alarm")) return Response.json(await stub.__openpolsiaAlarm({ retryCount: 0, isRetry: false }, u.searchParams.get("o"), "", {}));
+  } catch (e) { return Response.json({ thrown: String((e && e.message) || e) }); }
+  return stub.fetch(request);
+} };`;
+  const old = new Miniflare({
+    workers: [
+      {
+        config: {
+          name: "old",
+          compatibilityDate: APP_COMPAT_DATE,
+          manifest: {
+            mainModule: "front.js",
+            modules: {
+              "front.js": { type: "esm", contents: oldFront },
+              [WRAPPER_MODULE]: { type: "esm", contents: wrapperSource({ soft: 1e9, hard: 2e9, classes: ["Old"], appClass: false, scriptPath: "script.js" }) },
+              [RUNTIME_MODULE]: { type: "esm", contents: runtimeModuleSource({}) },
+              "index.js": { type: "esm", contents: oldUser },
+              "script.js": { type: "esm", contents: "export default async function (db, env) { return typeof env; }" }
+            }
+          },
+          env: { R: { type: "durable-object", worker: "old", exportName: "Old" } },
+          exports: { Old: { type: "durable-object", storage: "sqlite" } }
+        }
+      }
+    ]
+  } as any);
+  const oget = async (o: string, q = "", init?: RequestInit) => {
+    const r = await old.dispatchFetch(`http://x/?o=${o}${q}`, init as any);
+    const text = await r.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { status: r.status, text: text.slice(0, 300) };
+    }
+  };
+  try {
+    await test("workerd, the wrapper (C): a class without extends DurableObject takes requests and an import; a request's write marks it", async () => {
+      assert.deepEqual(await oget("c"), { dirty: null, alarmed: null });
+      const b = await oget("c2", "", { method: "POST", headers: { [OP_HEADER]: MOVE_IMPORT_OP }, body: JSON.stringify({ phase: "begin", guard: true, run: "r1", fresh: true }) });
+      assert.deepEqual(b, { ok: true, had: false });
+      assert.equal((await oget("c2")).dirty, 0);
+      assert.equal((await oget("c2", "&put=1")).dirty, 1);
+    });
+
+    await test("workerd, the wrapper (D): a class without extends DurableObject gets the AppHost's RPC: a method through env.OBJECTS and its alarm()", async () => {
+      const call = await oget("d", "&rpc=1");
+      assert.equal(call.value, "hi x 0", JSON.stringify(call));
+      const alarm = await oget("d", "&alarm=1");
+      assert.equal(alarm.ok, true, JSON.stringify(alarm));
+      assert.equal((await oget("d")).alarmed, 1);
+    });
+
+    await test("workerd, the wrapper (E): a class without extends DurableObject: a hibernated WebSocket's message, an app script's env", async () => {
+      const r = await old.dispatchFetch("http://x/?o=e&ws=1", { headers: { upgrade: "websocket" } });
+      const ws = r.webSocket!;
+      assert.ok(ws, `status ${r.status}`);
+      ws.accept();
+      const got = new Promise<string>((res) => ws.addEventListener("message", (e: any) => res(String(e.data))));
+      ws.send("hey");
+      assert.equal(await got, "echo hey");
+      ws.close();
+      const s = await oget("e", "", { method: "POST", headers: { [OP_HEADER]: SCRIPT_OP }, body: JSON.stringify({ kind: "js" }) });
+      assert.equal(s.ok, true, JSON.stringify(s));
+      assert.equal(s.value, "object");
+    });
+  } finally {
+    await old.dispose();
   }
 } finally {
   await mf.dispose();
