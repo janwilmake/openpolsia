@@ -66,6 +66,7 @@ Built and shown to work for founders in production. Next steps per capability; a
 
 ## Claude
 
+- [ ] Other binary files in an app folder (fonts .woff/.woff2/.ttf, .pdf, audio) still become preview-only files (env.FILES), not files the live app serves; images (.png/.jpg/.webp/.gif/.ico/.avif) are served since the .ico PR. Serve them live too, from the version's files. (Claude, S)
 - [ ] Worker moves with Durable Objects: two real workers moved end to end on 8 Dec (kit, token, secrets by the handoff, import, freeze, switch). After the move-kit fixes deploy, run the final `onlyChanged` delta with the own domain as `exportUrl` after `setupDomain` on the next move; check that the runtime gives `ctx.id.name` for objects reached by id.
 - [ ] Secret levels ([#364](https://github.com/janwilmake/openpolsia/pull/364)), after the deploy: one app secret, one account secret in a company you own alone, and `moveSecret` between levels; then a handover in a test company: the old owner's account secrets stop reaching it (Jan).
 - [ ] `ctx.storage.kv` (the synchronous key-value API, there at the apps' compatibility date) isn't patched by the wrapper: its writes skip the write guard, the usage count and an imported object's written mark. Patch its `put` and `delete` too (`__replace` keeps originals by method name in `__orig`, which storage's `put` and `delete` already use). (Claude, S)
