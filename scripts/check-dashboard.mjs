@@ -225,6 +225,14 @@ const check = (name, ok, detail) => {
       !/>www|>shopper<|>cotwo</.test(twoRow),
     twoRow
   );
+  check(
+    "dashboard: under another company (an indented row) the same two entries",
+    (() => {
+      const h = m.dashboardHTML({ email, companies: [{ ...company, slug: "acme" }, { ...two, depth: 1 }] });
+      const li = h.slice(h.indexOf('<li class="d1">'), h.indexOf("</li>", h.indexOf('<li class="d1">')));
+      return li.includes(">Co Two</a>") && li.includes(`>cotwo.test</a>${icon("cotwo")}`) && li.includes(`>shopper.test</a>${icon("shopper")}`) && (li.match(/<span>/g) || []).length === 2;
+    })()
+  );
   const redirects = rowOf({
     ...two,
     domains: [...two.domains, dom("old-shopper.test", "old"), dom("www.other.test", "site-www"), dom("other.test", "other")],
