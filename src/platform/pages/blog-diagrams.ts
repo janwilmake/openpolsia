@@ -661,7 +661,7 @@ function domainRouting(): string {
 /** Everything is a Durable Object: a periodic table of the primitives we
  *  rebuilt on objects (app-runtime.ts KV and queues, app-crons.ts,
  *  app-host.ts, the company DO), and the strip of what still needs
- *  Cloudflare itself. D1 is PR #380 (in review), drawn dashed. */
+ *  Cloudflare itself. */
 function doTable(): string {
   const id = "dg-do";
   const W = 760;
@@ -670,7 +670,7 @@ function doTable(): string {
   const cells: [string, string, string[], boolean?][] = [
     ["Db", "App database", ["a facet in its own AppHost:", "the app's class, its SQLite"]],
     ["Kv", "KV", ["one object per namespace; list", "is a key range, expiry a column"]],
-    ["D1", "D1 (in review)", ["env.DB with D1's own API", "on one object's SQLite: PR #380"], true],
+    ["D1", "D1 databases", ["env.DB with D1's own API on", "one object's SQLite per binding"]],
     ["Qu", "Queues", ["one object per queue, or shards;", "its alarm delivers each batch"]],
     ["Cr", "Crons", ["the company object's alarm finds", "them; a runner object runs each"]],
     ["Al", "Alarms for facets", ["facets can't set one: the AppHost", "sets its own and forwards it"]],
@@ -694,7 +694,7 @@ function doTable(): string {
   b.push(txt(34, sy + 28, "Not Durable Objects: what we still need Cloudflare for", "t-b", "start"));
   b.push(chips(34, sy + 44, ["R2: bytes", "edge + certificates", "Worker Loader", "Tail Workers: CPU", "D1: cross-company"], "n", 8, 28));
   return figure(
-    svg(id, W, H, "Everything is a Durable Object", "A grid of nine primitives and the Durable Object shape behind each. App database: a facet in its own AppHost. KV: one object per namespace; list is a key range on its SQLite table, expiry a column. D1: env.DB with D1's API on one object's SQLite, in review as PR 380. Queues: one object per queue or several shards, whose alarm delivers batches. Crons: the company object's alarm finds due crons and a runner object runs each. Alarms for facets: the AppHost sets its own alarm and forwards it. The company: one object per company with apps, versions, documents, email and trash. Usage and quotas: counters per app and day, the mail quota and analytics aggregates in the company object. The edge record: built by the company object and cached at the edge with a stamp. Below, what is not built from objects: R2 for bytes, the edge network and certificates, the Worker Loader, Tail Workers for CPU time, and D1 for our own data that spans companies.", b.join("")),
+    svg(id, W, H, "Everything is a Durable Object", "A grid of nine primitives and the Durable Object shape behind each. App database: a facet in its own AppHost. KV: one object per namespace; list is a key range on its SQLite table, expiry a column. D1: env.DB with D1's API on one object's SQLite per binding. Queues: one object per queue or several shards, whose alarm delivers batches. Crons: the company object's alarm finds due crons and a runner object runs each. Alarms for facets: the AppHost sets its own alarm and forwards it. The company: one object per company with apps, versions, documents, email and trash. Usage and quotas: counters per app and day, the mail quota and analytics aggregates in the company object. The edge record: built by the company object and cached at the edge with a stamp. Below, what is not built from objects: R2 for bytes, the edge network and certificates, the Worker Loader, Tail Workers for CPU time, and D1 for our own data that spans companies.", b.join("")),
     "<b>A periodic table with one element.</b> Every primitive above is a Durable Object: SQLite, an alarm and a single thread. The strip at the bottom is what an object can't be.",
     ["cf", "fk"]
   );
