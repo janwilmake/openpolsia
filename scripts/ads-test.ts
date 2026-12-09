@@ -172,10 +172,10 @@ function zipOf(name: string, text: string): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(cdOffset, 16);
   return new Uint8Array(Buffer.concat([local, n, comp, central, n, end]));
 }
-let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; msEditorial?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false };
+let net: { googleSpend: number; googleCurrency: string; metaSpend: string; snapSpend: number; failMutate: boolean; snapRefresh: string; clientAccounts: boolean; googleApproval?: string; msEditorial?: string; googleMutates: any[]; googleInvalid?: string; metaCreatives: number; metaAds: number; metaDisapproved?: string } = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
 const reset = () => {
   calls = [];
-  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false };
+  net = { googleSpend: 0, googleCurrency: "USD", metaSpend: "0", snapSpend: 0, failMutate: false, snapRefresh: "", clientAccounts: net?.clientAccounts ?? false, googleMutates: [], metaCreatives: 0, metaAds: 0 };
 };
 const SNAP_IDS = { account: "11111111-1111-4111-8111-111111111111", campaign: "22222222-2222-4222-8222-222222222222", squad: "33333333-3333-4333-8333-333333333333" };
 let snapStatus: Record<string, string> = {};
@@ -206,11 +206,17 @@ globalThis.fetch = (async (input: any, init?: any) => {
       return Response.json({ resourceName: "customers/7777777777" });
     }
     if (url.pathname.endsWith("/googleAds:search")) {
+      if (String(j.query).includes("FROM asset_group_asset")) return Response.json({ results: [{ assetGroupAsset: { policySummary: { approvalStatus: "DISAPPROVED", policyTopicEntries: [{ topic: "TRADEMARKS_IN_AD_TEXT" }] } } }] });
+      if (String(j.query).includes("FROM asset_group")) return Response.json({ results: [{ assetGroup: { id: "95", primaryStatus: net.googleApproval === "DISAPPROVED" ? "NOT_ELIGIBLE" : "ELIGIBLE", primaryStatusReasons: net.googleApproval === "DISAPPROVED" ? ["ASSET_GROUP_DISAPPROVED"] : [] } }] });
       if (String(j.query).includes("FROM ad_group_ad")) return Response.json({ results: [{ adGroupAd: { policySummary: { approvalStatus: net.googleApproval || "APPROVED", policyTopicEntries: net.googleApproval === "DISAPPROVED" ? [{ topic: "MISLEADING" }] : [] } } }] });
       if (String(j.query).includes("FROM customer")) return Response.json({ results: [{ customer: { currencyCode: net.googleCurrency } }] });
       return Response.json({ results: [{ metrics: { costMicros: String(net.googleSpend), impressions: "1000", clicks: "40", conversions: 2 } }] });
     }
     if (url.pathname.endsWith("/googleAds:mutate")) {
+      net.googleMutates.push(j);
+      if (j.validateOnly) return net.googleInvalid ? Response.json({ error: { message: "Request contains an invalid argument.", details: [{ errors: [{ message: net.googleInvalid }] }] } }, { status: 400 }) : Response.json({});
+      if (j.mutateOperations?.some((o: any) => o.assetGroupOperation))
+        return Response.json({ mutateOperationResponses: [{ campaignBudgetResult: { resourceName: "customers/6154542647/campaignBudgets/91" } }, { campaignResult: { resourceName: "customers/6154542647/campaigns/92" } }, { assetGroupResult: { resourceName: "customers/6154542647/assetGroups/95" } }] });
       if (net.failMutate) return Response.json({ error: { message: "Request contains an invalid argument.", details: [{ errors: [{ message: "The customer account can't be accessed because it is not yet enabled." }] }] } }, { status: 400 });
       return Response.json({
         mutateOperationResponses: [
@@ -233,10 +239,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
     if (p === "act_377489783302502/campaigns") return Response.json({ id: "601" });
     if (p === "act_377489783302502/adsets") return Response.json({ id: "602" });
     if (p === "act_377489783302502/adimages") return Response.json({ images: { "hero.jpg": { hash: "imghash" } } });
-    if (p === "act_377489783302502/adcreatives") return Response.json({ id: "603" });
-    if (p === "act_377489783302502/ads") return Response.json({ id: "604" });
+    if (p === "act_377489783302502/adcreatives") return Response.json({ id: String(603 + 10 * net.metaCreatives++) });
+    if (p === "act_377489783302502/ads") return Response.json({ id: String(604 + 10 * net.metaAds++) });
     if (p === "601/insights") return Response.json({ data: [{ spend: net.metaSpend, impressions: "500", clicks: "25", actions: [{ action_type: "offsite_conversion.fb_pixel_lead", value: "3" }, { action_type: "link_click", value: "25" }] }] });
-    if (/^60\d$/.test(p)) return Response.json({ success: true });
+    if (/^6\d\d$/.test(p) && req.method === "GET") return Response.json({ effective_status: net.metaDisapproved === p ? "DISAPPROVED" : "ACTIVE", ...(net.metaDisapproved === p ? { ad_review_feedback: { global: { "Misleading": "The ad makes a claim it can't back." } } } : {}) });
+    if (/^6\d\d$/.test(p)) return Response.json({ success: true });
     return Response.json({ error: { message: "unknown " + p } }, { status: 400 });
   }
   if (url.hostname === "accounts.snapchat.com") {
@@ -351,6 +358,8 @@ const googleDraft = {
   keywords: ["invoice app freelancer", "send invoice online"],
   dailyBudgetUsd: 10,
   totalCapUsd: 110,
+  // Search (Performance Max, the default for small budgets, is tested apart)
+  automated: false,
   notRestricted: true
 };
 const company = { id: "c1", slug: "acme" };
@@ -390,13 +399,13 @@ await test("draft: the restricted list attested, the company's identity, each ne
   await no({ ...googleDraft, totalCapUsd: 10.5 }, /must cover at least one day/);
   await no({ ...googleDraft, totalCapUsd: 5000 }, /totalCapUsd/);
   await no({ ...googleDraft, startDate: "2020-01-01" }, /startDate and endDate/);
-  await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"] }, /image: a JPEG or PNG/);
+  await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"] }, /images: 1 to 3 images for Meta/);
   await no({ ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], image: "ads/none.jpg" }, /No image ads\/none.jpg in the company.s files or documents/);
   // An uploaded .jpg is a document: read in the company's DO
   const docs = { ...e, adsDocs: (p: string) => (p === "brand/hero.jpg" ? { contentType: "image/jpeg", base64: Buffer.from([0xff, 0xd8, 0xff, 1]).toString("base64") } : null) };
   const fromDoc = await draftCampaign(docs, company, { ...googleDraft, network: "meta", headlines: ["Hi"], descriptions: ["Text"], keywords: undefined, image: "brand/hero.jpg" });
   assert.ok(fromDoc.ok, (fromDoc as any).error);
-  assert.match(JSON.parse((fromDoc as any).row.spec).imageSha256, /^[0-9a-f]{64}$/);
+  assert.match(JSON.parse((fromDoc as any).row.spec).images[0].sha256, /^[0-9a-f]{64}$/);
   e.DB.prepare(`DELETE FROM ad_campaign`).bind().runNow();
   // No identity: no ads (DSA: whose ad it is)
   d.db.exec(`DELETE FROM company_identity`);
@@ -645,7 +654,7 @@ await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend b
   reset();
   const d = fresh(500);
   setRatesForTests({ USD: 1.25 });
-  const metaDraft = { ...googleDraft, network: "meta", headlines: ["Your first invoice in 5 minutes"], descriptions: ["Chasing payments again? Try it free."], keywords: undefined, image: "ads/hero.jpg" };
+  const metaDraft = { ...googleDraft, automated: undefined, network: "meta", headlines: ["Your first invoice in 5 minutes"], descriptions: ["Chasing payments again? Try it free."], keywords: undefined, image: "ads/hero.jpg" };
   const e = env(d);
   const row = await approved(e, metaDraft);
   const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
@@ -658,6 +667,8 @@ await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend b
   assert.equal(adset.get("dsa_payor"), "Wilmake B.V.");
   assert.equal(adset.get("status"), "PAUSED");
   assert.deepEqual(JSON.parse(adset.get("targeting")!).geo_locations.countries, ["NL", "BE"]);
+  assert.equal(JSON.parse(adset.get("targeting")!).targeting_automation.advantage_audience, 1, "Advantage+ audience by default at $10 a day");
+  assert.equal(JSON.parse(adset.get("targeting")!).age_min, 18);
   const camp = new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/campaigns"))!.body);
   assert.equal(camp.get("objective"), "OUTCOME_TRAFFIC");
   assert.equal(camp.get("special_ad_categories"), "[]");
@@ -688,6 +699,242 @@ await test("Meta: our EUR account at a fixed rate (budgets in EUR cents, spend b
   assert.equal(creative.link_data.image_hash, "imghash");
   assert.equal(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/ads"))!.body).get("status"), "PAUSED");
   setRatesForTests(null);
+});
+
+// ---------- The networks' AI: Google Performance Max, Meta Advantage+, variations ----------
+
+/** A PNG's first bytes: enough for its size (the IHDR) */
+function png(w: number, h: number): Uint8Array {
+  const b = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+  b.writeUInt32BE(13, 8);
+  b.write("IHDR", 12);
+  b.writeUInt32BE(w, 16);
+  b.writeUInt32BE(h, 20);
+  return new Uint8Array(b);
+}
+const pmaxDraft = {
+  ...googleDraft,
+  automated: undefined,
+  longHeadlines: ["Send an invoice in a minute and get paid by card or iDEAL"],
+  images: ["ads/wide.png", "ads/square.png"],
+  logo: "ads/logo.png"
+};
+function pmaxFiles(d: ReturnType<typeof fresh>) {
+  d.r2.objects.set("c1/files/ads/wide.png", { bytes: png(1200, 628), contentType: "image/png" });
+  d.r2.objects.set("c1/files/ads/square.png", { bytes: png(1200, 1200), contentType: "image/png" });
+  d.r2.objects.set("c1/files/ads/logo.png", { bytes: png(512, 512), contentType: "image/png" });
+  d.r2.objects.set("c1/files/ads/story.png", { bytes: png(1080, 1920), contentType: "image/png" });
+  d.r2.objects.set("c1/files/ads/tiny.png", { bytes: png(200, 200), contentType: "image/png" });
+}
+
+await test("Google: Performance Max by default for small budgets (images landscape and square, a logo, long headlines, a short description); Search on keywords above $50 a day or with automated false", async () => {
+  reset();
+  const d = fresh(500);
+  pmaxFiles(d);
+  const e = env(d);
+  const no = async (input: Record<string, unknown>, re: RegExp) => {
+    const r = await draftCampaign(e, company, input);
+    assert.equal(r.ok, false, JSON.stringify(input));
+    assert.match((r as any).error, re);
+  };
+  // The default at $10 a day: Performance Max, which needs its images
+  await no({ ...googleDraft, automated: undefined }, /Google Performance Max \(the default up to \$50 a day: Google's AI picks who sees it\) needs images: a landscape .* a square logo, and 1 to 5 long headlines.*Or automated: false for a Search campaign/);
+  await no({ ...pmaxDraft, images: ["ads/wide.png", "ads/story.png"] }, /ads\/story.png is 1080x1920; Performance Max takes landscape/);
+  await no({ ...pmaxDraft, images: ["ads/wide.png", "ads/tiny.png"] }, /ads\/tiny.png is 200x200/);
+  await no({ ...pmaxDraft, images: ["ads/wide.png", "ads/wide.png"] }, /images: a landscape/);
+  await no({ ...pmaxDraft, images: ["ads/wide.png", "ads/hero.jpg"] }, /hero.jpg is not readable/);
+  await no({ ...pmaxDraft, logo: undefined }, /logo: the business's square logo/);
+  await no({ ...pmaxDraft, logo: "ads/wide.png" }, /logo: square, at least 128x128/);
+  await no({ ...pmaxDraft, longHeadlines: undefined }, /longHeadlines: 1 to 5 lines of at most 90/);
+  await no({ ...pmaxDraft, descriptions: ["A description that is longer than sixty characters, as some are.", "Another description that is longer than sixty characters too."] }, /descriptions: one of at most 60 characters/);
+  // Search has no images
+  await no({ ...googleDraft, images: ["ads/wide.png"] }, /images: none for Google Ads/);
+  // Keywords are optional search themes
+  const ok = await draftCampaign(e, company, { ...pmaxDraft, keywords: undefined });
+  assert.ok(ok.ok, (ok as any).error);
+  const spec = JSON.parse((ok as any).row.spec);
+  assert.equal(spec.automated, true);
+  assert.deepEqual(spec.images.map((i: any) => [i.path, i.width, i.height]), [["ads/wide.png", 1200, 628], ["ads/square.png", 1200, 1200]]);
+  assert.equal(spec.logo.width, 512);
+  assert.equal(spec.businessName, "Acme");
+  const view = (await import("../src/capabilities/ads/ads")).campaignView((ok as any).row);
+  assert.equal(view.format, "Performance Max");
+  const card = Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines((ok as any).row));
+  assert.match(card.Format, /Google Performance Max: Google picks who sees it and where.*may make a short video of them, on this landing page only/);
+  assert.match(card.Logo, /ads\/logo.png/);
+  assert.match(card["Image 2"], /ads\/square.png \(1200x1200\)/);
+  // Above $50 a day the default is Search; asked for, Performance Max at any budget
+  const big = await draftCampaign(e, company, { ...googleDraft, automated: undefined, dailyBudgetUsd: 60, totalCapUsd: 600 });
+  assert.ok(big.ok, (big as any).error);
+  assert.equal(JSON.parse((big as any).row.spec).automated, false);
+  assert.equal((await import("../src/capabilities/ads/ads")).campaignView((big as any).row).format, "Search");
+  const bigPmax = await draftCampaign(e, company, { ...pmaxDraft, automated: true, dailyBudgetUsd: 60, totalCapUsd: 600 });
+  assert.ok(bigPmax.ok, (bigPmax as any).error);
+  assert.equal(calls.length, 0, "drafting calls no network");
+});
+
+await test("Google Performance Max: one atomic Mutate, everything PAUSED, Maximize conversions, Google's own text, landing pages and image edits opted out, the approved assets linked, keywords as search themes; validate makes nothing; review reads the asset group", async () => {
+  reset();
+  const d = fresh(500);
+  pmaxFiles(d);
+  const e = env(d);
+  const row = await approved(e, pmaxDraft);
+  // The network checks it first (validateOnly): nothing made, nothing reserved
+  const { validateCampaign } = await import("../src/capabilities/ads/ads");
+  assert.deepEqual(await validateCampaign(e, row), { ok: true });
+  assert.equal(net.googleMutates.length, 1);
+  assert.equal(net.googleMutates[0].validateOnly, true);
+  net.googleInvalid = "Asset group needs a square image.";
+  assert.deepEqual(await validateCampaign(e, row), { ok: false, error: "Google Ads: Asset group needs a square image." });
+  net.googleInvalid = undefined;
+  assert.equal(ledger(d.db).length, 0);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "proposed");
+  net.googleMutates = [];
+  // Approved: reserved, made PAUSED, waits (ADS_LIVE off)
+  const out = await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.match((out as any).result, /reserved/);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "paused");
+  assert.equal(c.pause_reason, "waiting");
+  assert.deepEqual(JSON.parse(c.ext), { account: "6154542647", campaign: "92", budget: "91", assetGroup: "95", ad: "95" });
+  assert.equal(net.googleMutates.length, 1, "one atomic request");
+  const ops: any[] = net.googleMutates[0].mutateOperations;
+  assert.equal(net.googleMutates[0].validateOnly, undefined);
+  const camp = ops.find((o) => o.campaignOperation).campaignOperation.create;
+  assert.equal(camp.advertisingChannelType, "PERFORMANCE_MAX");
+  assert.equal(camp.status, "PAUSED");
+  assert.deepEqual(camp.maximizeConversions, {});
+  assert.equal(camp.targetSpend, undefined);
+  assert.equal(camp.networkSettings, undefined);
+  assert.equal(camp.brandGuidelinesEnabled, false);
+  assert.equal(camp.containsEuPoliticalAdvertising, "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING");
+  assert.deepEqual(
+    camp.assetAutomationSettings.map((x: any) => `${x.assetAutomationType}:${x.assetAutomationStatus}`).sort(),
+    ["FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION:OPTED_OUT", "GENERATE_ENHANCED_YOUTUBE_VIDEOS:OPTED_OUT", "GENERATE_IMAGE_ENHANCEMENT:OPTED_OUT", "TEXT_ASSET_AUTOMATION:OPTED_OUT"]
+  );
+  assert.equal(ops.find((o) => o.campaignBudgetOperation).campaignBudgetOperation.create.explicitlyShared, false);
+  assert.deepEqual(ops.filter((o) => o.campaignCriterionOperation).map((o) => o.campaignCriterionOperation.create.location.geoTargetConstant), ["geoTargetConstants/2528", "geoTargetConstants/2056"]);
+  const group = ops.find((o) => o.assetGroupOperation).assetGroupOperation.create;
+  assert.deepEqual(group.finalUrls, ["https://acme.example/invoices"]);
+  // Every asset made before it is linked, each linked as its field
+  const made = new Map<string, any>();
+  const fields: string[] = [];
+  for (const o of ops) {
+    if (o.assetOperation) made.set(o.assetOperation.create.resourceName, o.assetOperation.create);
+    if (o.assetGroupAssetOperation) {
+      const a = made.get(o.assetGroupAssetOperation.create.asset);
+      assert.ok(a, "the asset is made before its link");
+      assert.equal(o.assetGroupAssetOperation.create.assetGroup, group.resourceName);
+      fields.push(`${o.assetGroupAssetOperation.create.fieldType}:${a.textAsset ? a.textAsset.text : a.name}`);
+    }
+  }
+  assert.deepEqual(fields.sort(), [
+    "BUSINESS_NAME:Acme",
+    "DESCRIPTION:Free to start. No card needed.",
+    "DESCRIPTION:Send invoices in a minute and get paid by card.",
+    "HEADLINE:Get Paid in 2 Days",
+    "HEADLINE:Invoice App for Freelancers",
+    "HEADLINE:Start Free Today",
+    `LOGO:${row.id} ads/logo.png`,
+    "LONG_HEADLINE:Send an invoice in a minute and get paid by card or iDEAL",
+    `MARKETING_IMAGE:${row.id} ads/wide.png`,
+    `SQUARE_MARKETING_IMAGE:${row.id} ads/square.png`
+  ]);
+  assert.equal([...made.values()].find((a) => a.name === `${row.id} ads/wide.png`).imageAsset.data, Buffer.from(png(1200, 628)).toString("base64"));
+  assert.deepEqual(ops.filter((o) => o.assetGroupSignalOperation).map((o) => o.assetGroupSignalOperation.create.searchTheme.text), ["invoice app freelancer", "send invoice online"]);
+  assert.ok(!ops.some((o) => o.adGroupOperation || o.adGroupCriterionOperation || o.adGroupAdOperation));
+  // The tick: the asset group's review; disapproved pauses it (only support resumes)
+  d.db.prepare(`UPDATE ad_campaign SET status = 'active', live = 1, pause_reason = NULL, reviewed_at = NULL WHERE id = ?`).run(row.id);
+  net.googleApproval = "DISAPPROVED";
+  const review = await NETWORKS.google.review!(e, { external_id: "6154542647" } as any, JSON.parse(c.ext));
+  assert.deepEqual(review, { rejected: true, reason: "TRADEMARKS_IN_AD_TEXT" });
+  net.googleApproval = "APPROVED";
+  assert.deepEqual(await NETWORKS.google.review!(e, { external_id: "6154542647" } as any, JSON.parse(c.ext)), { rejected: false });
+  // A changed image after the approval: not made
+  reset();
+  const d2 = fresh(500);
+  pmaxFiles(d2);
+  const e2 = env(d2);
+  const r2 = await approved(e2, pmaxDraft);
+  d2.r2.objects.set("c1/files/ads/square.png", { bytes: png(1000, 1000), contentType: "image/png" });
+  assert.match(((await approveCampaign(e2, "c1", r2.id, r2.spec_hash)) as any).result, /ads\/square.png changed after the founder approved it/);
+  assert.equal(net.googleMutates.length, 0);
+});
+
+await test("Meta: Advantage+ audience by default (youngest age 18 to 25), off when asked or for an older audience; 2 to 3 variations, one ad each, all switched on together; one disapproved is a rejection", async () => {
+  reset();
+  const d = fresh(500);
+  pmaxFiles(d);
+  setRatesForTests({ USD: 1.25 });
+  const e = env(d, { META_ADS_PAGE_ID: "999", ADS_LIVE: "1" });
+  const base = { ...googleDraft, automated: undefined, network: "meta", keywords: undefined };
+  const no = async (input: Record<string, unknown>, re: RegExp) => {
+    const r = await draftCampaign(e, company, input);
+    assert.equal(r.ok, false);
+    assert.match((r as any).error, re);
+  };
+  await no({ ...base, headlines: ["a", "b", "c", "d"], descriptions: ["x"], image: "ads/hero.jpg" }, /headlines: 1 to 3 lines of at most 40/);
+  await no({ ...base, headlines: ["a"], descriptions: ["x"], images: ["ads/hero.jpg", "ads/wide.png", "ads/square.png", "ads/logo.png"] }, /images: 1 to 3 images for Meta/);
+  await no({ ...base, headlines: ["a"], descriptions: ["x"], image: "ads/hero.jpg", ageMin: 30, automated: true }, /Advantage\+ audience keeps a youngest age of 25 at most; for an older audience, automated: false/);
+  // An older audience: manual by default
+  const older = await draftCampaign(e, company, { ...base, headlines: ["a"], descriptions: ["x"], image: "ads/hero.jpg", ageMin: 30 });
+  assert.ok(older.ok, (older as any).error);
+  assert.equal(JSON.parse((older as any).row.spec).automated, false);
+  e.DB.prepare(`DELETE FROM ad_campaign WHERE id = ?`).bind((older as any).row.id).runNow();
+  // Three variations: three headlines, two texts, two images
+  const row = await approved(e, { ...base, headlines: ["Invoices in 5 minutes", "Get paid in 2 days", "No monthly fee"], descriptions: ["Chasing payments? Try it free.", "Made for freelancers."], images: ["ads/square.png", "ads/wide.png"] });
+  const card = Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines(row));
+  assert.match(card.Format, /Meta Advantage\+ audience: Meta picks who sees it, within the countries and the youngest age/);
+  assert.match(card.Ads, /^3 variations/);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  const c = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.equal(c.status, "active", c.last_error || "");
+  assert.deepEqual(JSON.parse(c.ext), { account: "act_377489783302502", campaign: "601", adset: "602", creative: "603", ad: "604", creative2: "613", ad2: "614", creative3: "623", ad3: "624" });
+  const creatives = calls.filter((x) => x.url.pathname.endsWith("/adcreatives")).map((x) => JSON.parse(new URLSearchParams(x.body).get("object_story_spec")!).link_data);
+  assert.deepEqual(creatives.map((l) => [l.name, l.message]), [
+    ["Invoices in 5 minutes", "Chasing payments? Try it free."],
+    ["Get paid in 2 days", "Made for freelancers."],
+    ["No monthly fee", "Chasing payments? Try it free."]
+  ]);
+  assert.equal(calls.filter((x) => x.url.pathname.endsWith("/adimages")).length, 2, "each image uploaded once");
+  const targeting = JSON.parse(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adsets"))!.body).get("targeting")!);
+  assert.equal(targeting.targeting_automation.advantage_audience, 1);
+  assert.equal(targeting.age_max, undefined);
+  // On: every ad, then the ad set, then the campaign
+  const on = calls.filter((x) => x.method === "POST" && /^\/v[\d.]+\/6\d\d$/.test(x.url.pathname)).map((x) => x.url.pathname.split("/").pop());
+  assert.deepEqual(on, ["604", "614", "624", "602", "601"]);
+  // Review: the third ad disapproved is a rejection
+  net.metaDisapproved = "624";
+  assert.deepEqual(await NETWORKS.meta.review!(e, {} as any, JSON.parse(c.ext)), { rejected: true, reason: "The ad makes a claim it can't back." });
+  net.metaDisapproved = undefined;
+  assert.deepEqual(await NETWORKS.meta.review!(e, {} as any, JSON.parse(c.ext)), { rejected: false });
+  // Asked for a manual audience: advantage_audience 0
+  reset();
+  const d2 = fresh(500);
+  const e2 = env(d2, { META_ADS_PAGE_ID: "999" });
+  const r2 = await approved(e2, { ...base, automated: false, headlines: ["Hi"], descriptions: ["Text"], image: "ads/hero.jpg" });
+  await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
+  assert.equal(JSON.parse(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adsets"))!.body).get("targeting")!).targeting_automation.advantage_audience, 0);
+  assert.equal(calls.filter((x) => x.url.pathname.endsWith("/ads")).length, 1, "one variation, one ad");
+  setRatesForTests(null);
+});
+
+await test("a campaign drafted before variations (one image, image and imageSha256) still reads, shows and launches as its one image", async () => {
+  reset();
+  const d = fresh(500);
+  const e = env(d, { META_ADS_PAGE_ID: "999" });
+  const row = await approved(e, { ...googleDraft, automated: false, network: "meta", headlines: ["Hi"], descriptions: ["Text"], keywords: undefined, image: "ads/hero.jpg" });
+  const spec = JSON.parse(row.spec);
+  const legacy = { ...spec, image: spec.images[0].path, imageSha256: spec.images[0].sha256 };
+  delete legacy.images;
+  delete legacy.automated;
+  d.db.prepare(`UPDATE ad_campaign SET spec = ? WHERE id = ?`).run(JSON.stringify(legacy), row.id);
+  const after = (await getCampaign(e.DB, "c1", row.id))!;
+  assert.match(Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines(after)).Image, /^ads\/hero.jpg \(sha256 [0-9a-f]{16}\)$/);
+  await approveCampaign(e, "c1", row.id, row.spec_hash);
+  assert.equal(JSON.parse((await getCampaign(e.DB, "c1", row.id))!.ext).ad, "604");
+  assert.equal(JSON.parse(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adsets"))!.body).get("targeting")!).targeting_automation.advantage_audience, 0, "no automated in the spec: as before");
 });
 
 // ---------- Snapchat: the sign-in, an account per company, no Public Profile yet ----------
@@ -804,7 +1051,7 @@ await test("a running campaign whose numbers can't be read for 2 hours is switch
   setRatesForTests({ USD: 1.25 });
   const e2 = env(d2, { META_ADS_PAGE_ID: "999" });
   const r2 = await approved(e2, { ...googleDraft, network: "meta", headlines: ["Hi there"], descriptions: ["Text"], keywords: undefined, image: "ads/hero.jpg" });
-  assert.match(JSON.parse(r2.spec).imageSha256, /^[0-9a-f]{64}$/);
+  assert.match(JSON.parse(r2.spec).images[0].sha256, /^[0-9a-f]{64}$/);
   d2.r2.objects.set("c1/files/ads/hero.jpg", { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9, 9]), contentType: "image/jpeg" });
   const out = await approveCampaign(e2, "c1", r2.id, r2.spec_hash);
   assert.match((out as any).result, /changed after the founder approved it/);

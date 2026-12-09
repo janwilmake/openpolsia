@@ -1,4 +1,4 @@
-// Google Ads (Search), through the REST API with a service account on the
+// Google Ads (Performance Max or Search), through the REST API with a service account on the
 // Google Cloud project "firmkit-social" (GOOGLE_ADS_SA_JSON), acting through
 // our manager account (GOOGLE_ADS_LOGIN_CUSTOMER_ID, the login-customer-id
 // header). Developer tokens were retired on 9 September 2026: API access is
@@ -14,13 +14,17 @@
 // shared account only. A new client account has no billing of its own
 // yet: its campaigns are made, but serve only once billing is set up.
 //
-// A campaign: one GoogleAdsService.Mutate (atomic): a budget, a Search
-// campaign PAUSED (Maximize clicks; no political ads in the EU), its
-// countries, an ad group with phrase keywords, and a responsive search ad.
+// A campaign: one GoogleAdsService.Mutate (atomic), every object PAUSED, no
+// political ads in the EU, its countries. Performance Max (spec.automated,
+// the default for small budgets): Maximize conversions, one asset group
+// with the approved texts, images and logo, keywords as search themes, and
+// Google's own text, landing pages and image edits opted out. Search: an
+// ad group with phrase keywords and a responsive search ad (Maximize
+// clicks). validate() sends the same Mutate with validateOnly.
 // Google shows the advertiser's verified name on ads (advertiser
 // verification, in the Ads UI; no API).
-import type { AdNetwork, AdsEnv, AdExt } from "./ad-network";
-import { adFetch, AdNetworkError, sharedAccountFor } from "./ad-network";
+import type { AdNetwork, AdsEnv, AdExt, AdCampaignInput, AdImage, AdImageRef } from "./ad-network";
+import { adFetch, AdNetworkError, imageShape, sharedAccountFor } from "./ad-network";
 import { b64url } from "../../platform/encode";
 
 /** The current API version (Dec 2026); GOOGLE_ADS_API_VERSION overrides it. */
@@ -102,6 +106,120 @@ const campaignOf = (ext: AdExt) => {
   return ext.campaign;
 };
 
+const idOf = (v: string) => {
+  if (!/^\d+$/.test(v || "")) throw new Error("Google Ads: no asset group id");
+  return v;
+};
+
+/** Performance Max opts out of what would show the founder's customers
+ *  anything not on the card: text Google writes, landing pages it picks,
+ *  images it changes. Its short videos made of the approved texts and
+ *  images stay (the card says so). */
+const PMAX_OPT_OUT = ["TEXT_ASSET_AUTOMATION", "FINAL_URL_EXPANSION_TEXT_ASSET_AUTOMATION", "GENERATE_IMAGE_ENHANCEMENT", "GENERATE_ENHANCED_YOUTUBE_VIDEOS"];
+
+/** The campaign as one atomic Mutate (temporary ids): Search, or Performance Max when the spec is automated. */
+async function operations(cid: string, c: AdCampaignInput, image: (ref?: AdImageRef) => Promise<AdImage | null>): Promise<any[]> {
+  const rn = (kind: string, n: number) => `customers/${cid}/${kind}/-${n}`;
+  const name = `fk:${c.companySlug} ${c.name} ${c.id}`.slice(0, 255);
+  const geos = c.spec.countries.map(googleCountryId);
+  if (geos.some((g) => g === null)) throw new Error("Google Ads: one of the countries isn't one Google targets");
+  // Budgets in whole cents (Google refuses fractions of the smallest unit)
+  const budget = { campaignBudgetOperation: { create: { resourceName: rn("campaignBudgets", 1), name, deliveryMethod: "STANDARD", amountMicros: String(Math.max(10_000, Math.floor(c.dailyBudgetMicros / 10_000) * 10_000)), explicitlyShared: false } } };
+  const where = geos.map((g) => ({ campaignCriterionOperation: { create: { campaign: rn("campaigns", 2), location: { geoTargetConstant: `geoTargetConstants/${g}` } } } }));
+  if (!c.spec.automated) {
+    return [
+      budget,
+      {
+        campaignOperation: {
+          create: {
+            resourceName: rn("campaigns", 2),
+            name,
+            status: "PAUSED",
+            advertisingChannelType: "SEARCH",
+            campaignBudget: rn("campaignBudgets", 1),
+            targetSpend: {},
+            networkSettings: { targetGoogleSearch: true, targetSearchNetwork: false, targetContentNetwork: false, targetPartnerSearchNetwork: false },
+            geoTargetTypeSetting: { positiveGeoTargetType: "PRESENCE" },
+            containsEuPoliticalAdvertising: "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING"
+          }
+        }
+      },
+      ...where,
+      { adGroupOperation: { create: { resourceName: rn("adGroups", 3), campaign: rn("campaigns", 2), name: `${c.name} ${c.id}`.slice(0, 255), status: "ENABLED", type: "SEARCH_STANDARD" } } },
+      ...c.spec.keywords.map((k) => ({ adGroupCriterionOperation: { create: { adGroup: rn("adGroups", 3), status: "ENABLED", keyword: { text: k, matchType: "PHRASE" } } } })),
+      {
+        adGroupAdOperation: {
+          create: {
+            adGroup: rn("adGroups", 3),
+            status: "ENABLED",
+            ad: { finalUrls: [c.spec.landingUrl], responsiveSearchAd: { headlines: [...new Set(c.spec.headlines)].map((text) => ({ text })), descriptions: c.spec.descriptions.map((text) => ({ text })) } }
+          }
+        }
+      }
+    ];
+  }
+  // Performance Max: Maximize conversions (the only bidding it takes without conversion values), brand
+  // guidelines off (business name and logo in the asset group), the assets made in the same request
+  const group = rn("assetGroups", 3);
+  const ops: any[] = [
+    budget,
+    {
+      campaignOperation: {
+        create: {
+          resourceName: rn("campaigns", 2),
+          name,
+          status: "PAUSED",
+          advertisingChannelType: "PERFORMANCE_MAX",
+          campaignBudget: rn("campaignBudgets", 1),
+          maximizeConversions: {},
+          brandGuidelinesEnabled: false,
+          assetAutomationSettings: PMAX_OPT_OUT.map((t) => ({ assetAutomationType: t, assetAutomationStatus: "OPTED_OUT" })),
+          geoTargetTypeSetting: { positiveGeoTargetType: "PRESENCE" },
+          containsEuPoliticalAdvertising: "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING"
+        }
+      }
+    },
+    ...where,
+    { assetGroupOperation: { create: { resourceName: group, campaign: rn("campaigns", 2), name: `${c.name} ${c.id}`.slice(0, 255), finalUrls: [c.spec.landingUrl], status: "ENABLED" } } }
+  ];
+  let n = 10;
+  const link = (asset: string, fieldType: string) => ops.push({ assetGroupAssetOperation: { create: { assetGroup: group, asset, fieldType } } });
+  // One text asset per text, linked as each field it is used for
+  const texts = new Map<string, string>();
+  const text = (t: string, fieldType: string) => {
+    let a = texts.get(t);
+    if (!a) {
+      a = rn("assets", n++);
+      texts.set(t, a);
+      ops.push({ assetOperation: { create: { resourceName: a, textAsset: { text: t } } } });
+    }
+    link(a, fieldType);
+  };
+  for (const t of new Set(c.spec.headlines)) text(t, "HEADLINE");
+  for (const t of new Set(c.spec.longHeadlines || [])) text(t, "LONG_HEADLINE");
+  for (const t of new Set(c.spec.descriptions)) text(t, "DESCRIPTION");
+  text(String(c.spec.businessName || c.spec.advertiser).slice(0, 25), "BUSINESS_NAME");
+  const FIELD: Record<string, string> = { landscape: "MARKETING_IMAGE", square: "SQUARE_MARKETING_IMAGE", portrait: "PORTRAIT_MARKETING_IMAGE" };
+  const pictures: [AdImageRef, string][] = [...(c.spec.images || []).map((r) => [r, FIELD[imageShape(r.width, r.height) || ""]] as [AdImageRef, string]), ...(c.spec.logo ? [[c.spec.logo, "LOGO"] as [AdImageRef, string]] : [])];
+  for (const [ref, fieldType] of pictures) {
+    if (!fieldType) throw new Error(`Google Ads: ${ref.path} isn't landscape, square or portrait`);
+    const img = await image(ref);
+    if (!img) throw new Error(`Google Ads: the image ${ref.path} couldn't be read from the company's files`);
+    const a = rn("assets", n++);
+    ops.push({ assetOperation: { create: { resourceName: a, name: `${c.id} ${ref.path}`.slice(0, 128), type: "IMAGE", imageAsset: { data: b64(img.bytes) } } } });
+    link(a, fieldType);
+  }
+  // Keywords as search themes: a signal, not a limit
+  for (const k of c.spec.keywords) ops.push({ assetGroupSignalOperation: { create: { assetGroup: group, searchTheme: { text: k } } } });
+  return ops;
+}
+
+const b64 = (bytes: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
 export const googleAds: AdNetwork = {
   id: "google",
   label: "Google Ads",
@@ -111,7 +229,8 @@ export const googleAds: AdNetwork = {
   },
   notes(env) {
     return [
-      "Search ads: 3 to 15 headlines (30 characters), 2 to 4 descriptions (90), and keywords.",
+      "Performance Max by default (Google's AI picks who sees it and where): 3 to 15 headlines (30 characters), 1 to 5 long headlines (90), 2 to 5 descriptions (90, one of at most 60), a landscape and a square image, the logo; keywords optional (search themes).",
+      "Search (automated: false): 3 to 15 headlines (30 characters), 2 to 4 descriptions (90), and keywords.",
       perCompany(env)
         ? "Each company gets its own Google Ads account under our manager account (in our shared account while Google's API access doesn't allow that yet)."
         : "Runs in our Google Ads account (campaigns named per company)."
@@ -146,50 +265,32 @@ export const googleAds: AdNetwork = {
     });
     return { externalId: shared, shared: true, currency: String(r?.results?.[0]?.customer?.currencyCode || "USD") };
   },
-  async create(env, account, c, ext) {
+  async create(env, account, c, ext, _save, image) {
     if (ext.campaign) return { ext, notes: [] };
     const cid = customerOf(ext, account);
-    const rn = (kind: string, n: number) => `customers/${cid}/${kind}/-${n}`;
-    const name = `fk:${c.companySlug} ${c.name} ${c.id}`.slice(0, 255);
-    const geos = c.spec.countries.map(googleCountryId);
-    if (geos.some((g) => g === null)) throw new Error("Google Ads: one of the countries isn't one Google targets");
-    const ops: any[] = [
-      // Budgets in whole cents (Google refuses fractions of the smallest unit)
-      { campaignBudgetOperation: { create: { resourceName: rn("campaignBudgets", 1), name, deliveryMethod: "STANDARD", amountMicros: String(Math.max(10_000, Math.floor(c.dailyBudgetMicros / 10_000) * 10_000)), explicitlyShared: false } } },
-      {
-        campaignOperation: {
-          create: {
-            resourceName: rn("campaigns", 2),
-            name,
-            status: "PAUSED",
-            advertisingChannelType: "SEARCH",
-            campaignBudget: rn("campaignBudgets", 1),
-            targetSpend: {},
-            networkSettings: { targetGoogleSearch: true, targetSearchNetwork: false, targetContentNetwork: false, targetPartnerSearchNetwork: false },
-            geoTargetTypeSetting: { positiveGeoTargetType: "PRESENCE" },
-            containsEuPoliticalAdvertising: "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING"
-          }
-        }
-      },
-      ...geos.map((g) => ({ campaignCriterionOperation: { create: { campaign: rn("campaigns", 2), location: { geoTargetConstant: `geoTargetConstants/${g}` } } } })),
-      { adGroupOperation: { create: { resourceName: rn("adGroups", 3), campaign: rn("campaigns", 2), name: `${c.name} ${c.id}`.slice(0, 255), status: "ENABLED", type: "SEARCH_STANDARD" } } },
-      ...c.spec.keywords.map((k) => ({ adGroupCriterionOperation: { create: { adGroup: rn("adGroups", 3), status: "ENABLED", keyword: { text: k, matchType: "PHRASE" } } } })),
-      {
-        adGroupAdOperation: {
-          create: {
-            adGroup: rn("adGroups", 3),
-            status: "ENABLED",
-            ad: { finalUrls: [c.spec.landingUrl], responsiveSearchAd: { headlines: [...new Set(c.spec.headlines)].map((text) => ({ text })), descriptions: c.spec.descriptions.map((text) => ({ text })) } }
-          }
-        }
-      }
-    ];
-    const r = await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: ops });
+    const r = await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: await operations(cid, c, image) });
     const res: any[] = r?.mutateOperationResponses || [];
     const pick = (k: string) => String(res.find((x) => x?.[k])?.[k]?.resourceName || "").split("/").pop() || "";
     const campaign = pick("campaignResult");
     if (!campaign) throw new Error("Google Ads: no campaign id came back");
-    return { ext: { ...ext, account: cid, campaign, budget: pick("campaignBudgetResult"), adGroup: pick("adGroupResult"), ad: pick("adGroupAdResult").split("~").pop() || "" }, notes: [] };
+    // Performance Max: the asset group stands for the ad (it is what serves, and what is reviewed)
+    const assetGroup = pick("assetGroupResult");
+    return {
+      ext: assetGroup
+        ? { ...ext, account: cid, campaign, budget: pick("campaignBudgetResult"), assetGroup, ad: assetGroup }
+        : { ...ext, account: cid, campaign, budget: pick("campaignBudgetResult"), adGroup: pick("adGroupResult"), ad: pick("adGroupAdResult").split("~").pop() || "" },
+      notes: []
+    };
+  },
+  async validate(env, account, c, image) {
+    // validateOnly: Google checks every operation and makes nothing
+    const cid = customerOf({}, account);
+    try {
+      await gads(env, `customers/${cid}/googleAds:mutate`, { mutateOperations: await operations(cid, c, image), validateOnly: true });
+      return null;
+    } catch (e) {
+      return String((e as Error)?.message || e);
+    }
   },
   async setStatus(env, account, ext, on) {
     const cid = customerOf(ext, account);
@@ -222,8 +323,20 @@ export const googleAds: AdNetwork = {
     return c ? { campaign: c.id, status: c.status, servingStatus: c.servingStatus } : { campaign: campaignOf(ext), found: false };
   },
   async review(env, account, ext) {
-    // The ad's policy review: DISAPPROVED is rejected (its topics say why)
     const cid = customerOf(ext, account);
+    if (ext.assetGroup) {
+      // Performance Max: the asset group disapproved is rejected; its disapproved assets' topics say why
+      const g = await gads(env, `customers/${cid}/googleAds:search`, { query: `SELECT asset_group.id, asset_group.primary_status, asset_group.primary_status_reasons FROM asset_group WHERE asset_group.id = ${idOf(ext.assetGroup)}` });
+      const group = g?.results?.[0]?.assetGroup;
+      const rejected = group?.primaryStatus === "NOT_ELIGIBLE" || (group?.primaryStatusReasons || []).includes("ASSET_GROUP_DISAPPROVED");
+      if (!rejected) return { rejected: false };
+      const a = await gads(env, `customers/${cid}/googleAds:search`, {
+        query: `SELECT asset_group_asset.policy_summary.approval_status, asset_group_asset.policy_summary.policy_topic_entries FROM asset_group_asset WHERE asset_group.id = ${idOf(ext.assetGroup)} AND asset_group_asset.policy_summary.approval_status = 'DISAPPROVED'`
+      }).catch(() => null);
+      const topics = [...new Set((a?.results || []).flatMap((x: any) => (x?.assetGroupAsset?.policySummary?.policyTopicEntries || []).map((t: any) => String(t?.topic || ""))).filter(Boolean))];
+      return { rejected: true, reason: (topics.length ? topics.join(", ") : (group?.primaryStatusReasons || []).join(", ") || "not eligible").slice(0, 200) };
+    }
+    // Search: the ad's policy review, DISAPPROVED is rejected (its topics say why)
     const r = await gads(env, `customers/${cid}/googleAds:search`, {
       query: `SELECT ad_group_ad.ad.id, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.policy_topic_entries FROM ad_group_ad WHERE campaign.id = ${campaignOf(ext)} AND ad_group_ad.status != 'REMOVED'`
     });

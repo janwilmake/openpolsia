@@ -1,6 +1,6 @@
 ---
 name: setup-routines
-description: "Set up Claude scheduled tasks (formerly routines) that run the founder's OpenPolsia company while they're away: a weekly review emailed to them, a weekly growth run and a daily email check, with the exact prompts; routines that start on an event (a customer email, payment, sign-up, app error); and turn the company's older recurring tasks into scheduled tasks. Use when the founder says \"set up my weekly review\", wants things to run by themselves, or asks about routines or schedules, and when whoami says the weekly review isn't set up."
+description: "Set up Claude scheduled tasks (formerly routines) that run the founder's OpenPolsia company while they're away: a weekly review emailed to them, a weekly growth run, a daily email check and a daily ads check, with the exact prompts; routines that start on an event (a customer email, payment, sign-up, app error); and turn the company's older recurring tasks into scheduled tasks. Use when the founder says \"set up my weekly review\", wants things to run by themselves, or asks about routines or schedules, and when whoami says the weekly review isn't set up."
 ---
 
 # Set up routines
@@ -34,6 +34,8 @@ Propose them (prompts.md in this skill has each exact prompt; fill in the compan
 | OpenPolsia email (<slug>) | daily, 09:07 | Answer email |
 
 The weekly review comes first: every company should have one. When the founder asked only for it ("set up my weekly review"), set up that one, then offer the other two. It ends by emailing the founder with `sendWeeklyUpdate`; until a weekly update arrives, OpenPolsia emails the founder reminders to set it up (whoami's weeklyReview says whether it works).
+
+When the company runs ads (`ads` lists an active or paused campaign), offer a fourth: **OpenPolsia ads (<slug>)**, daily 07:13, prompt "Ads daily". It reads the ads' numbers, pauses only on clear waste (no click after 2 days of budget, a landing page that doesn't load), proposes at most one change a day as a card, and never resumes, launches, raises a budget or tops up.
 
 Growth runs a few hours before the review, so the review can report what it tried. A few minutes past the hour starts closer to the time than on the hour. Ask for the founder's time zone; a custom cron is in UTC.
 

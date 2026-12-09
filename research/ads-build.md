@@ -135,8 +135,8 @@ Migration `0090_ads_landing_notice.sql`.
 
 | Network | Account | Status |
 |---|---|---|
-| Google Ads (`ads-google.ts`, API v26) | A client account per company under manager 634-655-5786 (`CreateCustomerClient`). While the Cloud project has Explorer access, Google refuses that, and the shared client account `GOOGLE_ADS_CUSTOMER_ID` is used, with campaigns named `fk:<slug>`. | A service account (`GOOGLE_ADS_SA_JSON`); no developer token (retired Sep 2026). Search campaign, keywords, a responsive search ad. A new client account has no billing until it is set up. |
-| Meta (`ads-meta.ts`, v27.0) | Our ad account `act_1943156289737653` (USD, the BV's portfolio "Wilmake B.V."; the currency is read from Meta), campaigns named `fk:<slug>`. | A system user token. Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
+| Google Ads (`ads-google.ts`, API v26) | A client account per company under manager 634-655-5786 (`CreateCustomerClient`). While the Cloud project has Explorer access, Google refuses that, and the shared client account `GOOGLE_ADS_CUSTOMER_ID` is used, with campaigns named `fk:<slug>`. | A service account (`GOOGLE_ADS_SA_JSON`); no developer token (retired Sep 2026). Performance Max by default up to $50 a day (`automated`): Maximize conversions, one asset group with the approved texts, images and logo, keywords as search themes; Google's own text, final URL expansion and image edits opted out (its short videos of the approved assets stay). Otherwise a Search campaign, keywords, a responsive search ad. A new client account has no billing until it is set up. |
+| Meta (`ads-meta.ts`, v27.0) | Our ad account `act_1943156289737653` (USD, the BV's portfolio "Wilmake B.V."; the currency is read from Meta), campaigns named `fk:<slug>`. | A system user token. Advantage+ audience by default up to $50 a day (youngest age 18 to 25, a hard limit); one ad per variation (up to 3). Without our Facebook Page (`META_ADS_PAGE_ID`), only the campaign and ad set are made, and the campaign can't go live. |
 | Snapchat (`ads-snap.ts`) | An ad account per company in our organization, as an agency for its client, in USD. | Our OAuth app; the refresh token comes from an admin's one-time sign-in (below). Without our Public Profile (`SNAP_ADS_PROFILE_ID`, allowlist pending), only the campaign and ad squad are made. |
 | Microsoft (`ads-microsoft.ts`, REST v13) | Our account 189418403 (customer 255200947), for our own company only. An account per company needs Microsoft's Aggregator role. | An Entra app and a developer token. The refresh token comes from an admin's one-time sign-in (`/admin/api/ads/microsoft/connect`, back at `/api/ads/microsoft/callback`) and rolls on each refresh. A Search campaign, with countries from Microsoft's geo file. Numbers come from a summary report (a zipped CSV). |
 | TikTok (`ads-stubs.ts`) | — | **Not available yet**: a stub that refuses. TikTok's developer review is pending. |
@@ -147,11 +147,15 @@ An account in another currency (Meta's EUR) gets budgets sent in its currency an
 
 The Marketing API makes at most 5 ad accounts per business, so for now every company runs in our one account. With 2-tier access, the adapter's `account()` would make a child business per company: with the founder's own Facebook login and Page, and paid from our credit line. Then it would make that child business's ad account, and campaigns would move there. Nothing else in the core changes.
 
+## The networks' AI and variations (9 Dec)
+
+From [ads-competitors.md](ads-competitors.md): small budgets have too little data to target by hand, so up to $50 a day (`ADS.automatedMaxDailyUsd`) the default is Google Performance Max and Meta Advantage+ audience (`spec.automated`; the AI sets `automated: false` for Search or a manual audience). The card says which, and what the network decides. 2 to 3 variations per ad (prompt rules in `run-ads` creatives.md). A daily routine (setup-routines "Ads daily") pauses only on clear waste and proposes one change a day as a card. Not tried at the networks yet: Performance Max without conversion tracking (Maximize conversions), and its asset rules, need `validate` after the deploy.
+
 ## Admin
 
 - `GET /admin/api/ads`: everything at a glance.
 - `POST /admin/api/ads/tick`: run the tick now.
-- `POST /admin/api/ads/campaign`: tests on our own companies only. Actions: draft, approve (only for a company an admin owns), launch, pause, resume, stop, sync, close (without the 3-day wait), purge (a closed test row).
+- `POST /admin/api/ads/campaign`: tests on our own companies only. Actions: draft, approve (only for a company an admin owns), launch, validate (Google's `validateOnly`: Google checks the campaign, nothing is made), pause, resume, stop, sync, close (without the 3-day wait), purge (a closed test row).
 - Snap's and Microsoft's sign-in, once: open `/admin/api/ads/snapchat/connect` (or `/microsoft/connect`) on openpolsia.com, signed in as the admin with the passkey; with a bearer token, it answers the link. It goes to Snap and comes back at `/api/ads/snapchat/callback`. The refresh token is stored sealed in `ad_network_token` and never shown.
 
 ## Open

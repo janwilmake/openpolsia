@@ -47,7 +47,8 @@ import { balanceCleared, balanceOf, adProfile, expireAwaiting, refundEnded, rese
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertAdmins, alertOwner, sendOwnerEmail } from "../../platform/owner-alert";
-import type { AdAccountRow, AdExt, AdImage, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
+import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv } from "./ad-network";
+import { imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
@@ -146,7 +147,14 @@ const parse = <T>(s: string | null | undefined, fallback: T): T => {
     return fallback;
   }
 };
-const specOf = (row: CampaignRow) => parse<AdSpec>(row.spec, {} as AdSpec);
+/** The spec as stored; one legacy image (image, imageSha256) read as images. */
+const specOf = (row: CampaignRow): AdSpec => {
+  const s = parse<AdSpec>(row.spec, {} as AdSpec);
+  return s.image && !s.images ? { ...s, images: [{ path: s.image, sha256: s.imageSha256 || "" }] } : s;
+};
+/** Google Performance Max, Meta Advantage+ (or Search, manual audience) */
+export const formatOf = (network: AdNetworkId, s: Pick<AdSpec, "automated">) =>
+  network === "google" ? (s.automated ? "Performance Max" : "Search") : network === "meta" ? (s.automated ? "Advantage+ audience" : "manual audience") : null;
 const extOf = (row: CampaignRow) => parse<AdExt>(row.ext, {});
 
 /** The fee on a network cost (micros). */
@@ -171,6 +179,7 @@ export function campaignView(row: CampaignRow) {
     dailyBudgetUsd: row.daily_budget_cents / 100,
     totalCapUsd: row.total_cap_cents / 100,
     feePercent: row.fee_bps / 100,
+    ...(formatOf(row.network, spec) ? { format: formatOf(row.network, spec) } : {}),
     countries: spec.countries,
     landingUrl: spec.landingUrl,
     ...(row.start_date ? { startDate: row.start_date } : {}),
@@ -273,6 +282,10 @@ export interface DraftInput {
   descriptions?: unknown;
   keywords?: unknown;
   image?: unknown;
+  images?: unknown;
+  logo?: unknown;
+  automated?: unknown;
+  longHeadlines?: unknown;
   dailyBudgetUsd?: unknown;
   totalCapUsd?: unknown;
   startDate?: unknown;
@@ -291,15 +304,22 @@ const line = (v: unknown, max: number) =>
 const lines = (v: unknown, maxItems: number, maxLen: number) => (Array.isArray(v) ? v : []).slice(0, maxItems + 1).map((x) => line(x, maxLen)).filter(Boolean);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Per network: what its ads need of the texts. */
-const TEXT_RULES: Record<AdNetworkId, { headlines: [number, number, number]; descriptions: [number, number, number]; keywords: boolean; image: boolean }> = {
-  // [min count, max count, max length]
-  google: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: true, image: false },
-  meta: { headlines: [1, 5, 40], descriptions: [1, 5, 500], keywords: false, image: true },
-  snapchat: { headlines: [1, 1, 34], descriptions: [0, 1, 200], keywords: false, image: true },
-  microsoft: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: true, image: false },
-  tiktok: { headlines: [1, 1, 100], descriptions: [0, 1, 100], keywords: false, image: true }
+type Rule = [number, number, number];
+/** Per network: what its ads need of the texts. [min count, max count, max length]; images [min, max]. */
+const TEXT_RULES: Record<AdNetworkId, { headlines: Rule; descriptions: Rule; keywords: Rule | null; images: [number, number] }> = {
+  google: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0] },
+  // One ad per variation: the i-th headline, text and image (the first where there are fewer)
+  meta: { headlines: [1, 3, 40], descriptions: [1, 3, 500], keywords: null, images: [1, 3] },
+  snapchat: { headlines: [1, 1, 34], descriptions: [0, 1, 200], keywords: null, images: [1, 1] },
+  microsoft: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0] },
+  tiktok: { headlines: [1, 1, 100], descriptions: [0, 1, 100], keywords: null, images: [1, 1] }
 };
+/** Google Performance Max: keywords are optional search themes; images landscape and square, a logo, long headlines */
+const PMAX = { headlines: [3, 15, 30] as Rule, descriptions: [2, 5, 90] as Rule, keywords: [0, 25, 80] as Rule, images: [2, 10] as [number, number], longHeadlines: [1, 5, 90] as Rule, shortDescription: 60, businessName: 25 };
+/** Meta's Advantage+ audience keeps a youngest age of at most this as a hard limit */
+const ADVANTAGE_MAX_AGE_MIN = 25;
+/** Least pixels per shape (Google's minimums; Meta and Snap take what they take) */
+const MIN_PIXELS: Record<string, [number, number]> = { landscape: [600, 314], square: [300, 300], portrait: [480, 600], story: [540, 960] };
 
 /** A new draft, or a draft changed (id). Checks everything a network
  *  needs, so a proposed card can be launched as it is. */
@@ -345,23 +365,6 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   } catch {}
   if (!url || url.protocol !== "https:" || url.username || url.password || landingUrl.length > 500) return { ok: false, error: "landingUrl: an https address, up to 500 characters (the company's site or a page of it)." };
   if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: assignDomain)." };
-  const r = TEXT_RULES[network];
-  const headlines = lines(pick(input.headlines, prev?.headlines), r.headlines[1], r.headlines[2]);
-  const descriptions = lines(pick(input.descriptions, prev?.descriptions), r.descriptions[1], r.descriptions[2]);
-  const keywords = r.keywords ? lines(pick(input.keywords, prev?.keywords), 50, 80) : [];
-  const count = (list: string[], [min, max, len]: [number, number, number], what: string) =>
-    list.length < min || list.length > max || list.some((s) => s.length > len) ? `${what}: ${min === max ? min : `${min} to ${max}`} lines of at most ${len} characters for ${AD_NETWORK_LABEL[network]}.` : null;
-  const bad = count(headlines, r.headlines, "headlines") || count(descriptions, r.descriptions, "descriptions") || (r.keywords && (keywords.length < 1 || keywords.length > 50 || keywords.some((k) => k.length > 80)) ? "keywords: 1 to 50 search terms (at most 80 characters each) people type when they look for this." : null);
-  if (bad) return { ok: false, error: bad };
-  const image = line(pick(input.image, prev?.image), 300) || undefined;
-  let imageSha256: string | undefined;
-  if (r.image && !image) return { ok: false, error: `image: a JPEG or PNG in the company's files (listFiles; uploadLink to add one) for ${AD_NETWORK_LABEL[network]}. Snapchat: 1080x1920 (portrait); Meta: 1080x1080 or 1200x628.` };
-  if (image) {
-    const got = await loadImage(env, company.id, image);
-    if ("error" in got) return { ok: false, error: `image: ${got.error}` };
-    // The approval is for these bytes: a file changed later isn't launched
-    imageSha256 = await sha256Hex(got.bytes);
-  }
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
   if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}% + VAT where it applies).` };
@@ -369,20 +372,103 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (total < withFee(daily, ADS_FEE_BPS)) return { ok: false, error: "totalCapUsd must cover at least one day: the daily budget plus our fee." };
   // Snapchat's lifetime spend cap is at least $20 at the network (our fee on top)
   if (network === "snapchat" && total < withFee(2000, ADS_FEE_BPS)) return { ok: false, error: `totalCapUsd: at least ${money(withFee(2000, ADS_FEE_BPS) / 100)} on Snapchat ($20 at the network, the least Snapchat takes, plus our fee).` };
-  const today = dayOf(now);
-  const startDate = line(pick(input.startDate, before?.start_date), 10) || null;
-  const endDate = line(pick(input.endDate, before?.end_date), 10) || null;
-  if ((startDate && (!DATE.test(startDate) || startDate < today)) || (endDate && (!DATE.test(endDate) || endDate < (startDate || today)))) return { ok: false, error: "startDate and endDate: YYYY-MM-DD, from today on, the end after the start (leave out: from launch until the cap)." };
   // A job, housing or credit ad reaches all adults: 18+, no other age limit (research/ads-legal.md)
   const cat = String(pick(input.category, prev?.category) || "");
   const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
   const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
+  // The network's AI picks the audience (Google Performance Max, Meta Advantage+): the default for small budgets
+  let automated: boolean | undefined;
+  if (network === "google" || network === "meta") {
+    const asked = pick(input.automated, prev?.automated);
+    automated = typeof asked === "boolean" ? asked : daily <= ADS.automatedMaxDailyUsd * 100 && (network !== "meta" || ageMin <= ADVANTAGE_MAX_AGE_MIN);
+    if (automated && network === "meta" && ageMin > ADVANTAGE_MAX_AGE_MIN) return { ok: false, error: `ageMin: Meta's Advantage+ audience keeps a youngest age of ${ADVANTAGE_MAX_AGE_MIN} at most; for an older audience, automated: false.` };
+  }
+  const pmax = network === "google" && automated === true;
+  if (pmax && !input.image && !(Array.isArray(input.images) && input.images.length) && !prev?.images?.length) {
+    return { ok: false, error: `Google Performance Max (the default up to $${ADS.automatedMaxDailyUsd} a day: Google's AI picks who sees it) needs images: a landscape (1.91:1, 1200x628) and a square (1:1, 1200x1200), a square logo, and 1 to 5 long headlines (90 characters). Or automated: false for a Search campaign on keywords, no images.` };
+  }
+  const r = pmax ? PMAX : TEXT_RULES[network];
+  const headlines = lines(pick(input.headlines, prev?.headlines), r.headlines[1], r.headlines[2]);
+  const descriptions = lines(pick(input.descriptions, prev?.descriptions), r.descriptions[1], r.descriptions[2]);
+  const keywords = r.keywords ? lines(pick(input.keywords, prev?.keywords), r.keywords[1], r.keywords[2]) : [];
+  const longHeadlines = pmax ? lines(pick(input.longHeadlines, prev?.longHeadlines), PMAX.longHeadlines[1], PMAX.longHeadlines[2]) : [];
+  const count = (list: string[], [min, max, len]: Rule, what: string) =>
+    list.length < min || list.length > max || list.some((s) => s.length > len) ? `${what}: ${min === max ? min : `${min} to ${max}`} lines of at most ${len} characters for ${pmax ? "Google Performance Max" : AD_NETWORK_LABEL[network]}.` : null;
+  const bad =
+    count(headlines, r.headlines, "headlines") ||
+    count(descriptions, r.descriptions, "descriptions") ||
+    (pmax && !descriptions.some((d) => d.length <= PMAX.shortDescription) ? `descriptions: one of at most ${PMAX.shortDescription} characters for Google Performance Max.` : null) ||
+    (pmax ? count(longHeadlines, PMAX.longHeadlines, "longHeadlines") : null) ||
+    (r.keywords && (keywords.length < r.keywords[0] || keywords.length > r.keywords[1] || keywords.some((k) => k.length > r.keywords![2]))
+      ? pmax
+        ? `keywords: at most ${PMAX.keywords[1]} search themes (${PMAX.keywords[2]} characters each) for Performance Max.`
+        : "keywords: 1 to 50 search terms (at most 80 characters each) people type when they look for this."
+      : null);
+  if (bad) return { ok: false, error: bad };
+  // Images: the paths given (image: one, the legacy field), each read, hashed and measured
+  const paths = [...new Set([...(input.image !== undefined || input.images !== undefined ? [] : (prev?.images || []).map((i) => i.path)), ...(input.image ? [line(input.image, 300)] : []), ...lines(input.images, 20, 300)].filter(Boolean))];
+  const [minImages, maxImages] = pmax ? PMAX.images : TEXT_RULES[network].images;
+  const what = pmax
+    ? "a landscape (1.91:1, 1200x628) and a square (1:1, 1200x1200) image, up to 10, for Google Performance Max (or automated: false for a Search campaign on keywords, no images)"
+    : network === "snapchat"
+      ? "one portrait image (1080x1920) for Snapchat"
+      : network === "meta"
+        ? "1 to 3 images for Meta, one ad each (1080x1080 square, 1080x1350 portrait or 1200x628)"
+        : `none for ${AD_NETWORK_LABEL[network]}`;
+  if (paths.length < minImages || paths.length > maxImages) return { ok: false, error: `images: ${what}. JPEG or PNG in the company's files (listFiles; uploadLink to add one).` };
+  const ref = async (path: string, label: string): Promise<AdImageRef | string> => {
+    const got = await loadImage(env, company.id, path);
+    if ("error" in got) return `${label}: ${got.error}`;
+    // The approval is for these bytes: a file changed later isn't launched
+    return { path, sha256: await sha256Hex(got.bytes), ...(imageSize(got.bytes) || {}) };
+  };
+  const images: AdImageRef[] = [];
+  for (const p of paths) {
+    const x = await ref(p, `image ${p}`);
+    if (typeof x === "string") return { ok: false, error: x };
+    images.push(x);
+  }
+  let logo: AdImageRef | undefined;
+  let businessName: string | undefined;
+  if (pmax) {
+    const shapes = images.map((i) => imageShape(i.width, i.height));
+    const off = images.find((i, k) => !shapes[k] || shapes[k] === "story" || (i.width || 0) < MIN_PIXELS[shapes[k]!][0] || (i.height || 0) < MIN_PIXELS[shapes[k]!][1]);
+    if (off) return { ok: false, error: `images: ${off.path} is ${off.width && off.height ? `${off.width}x${off.height}` : "not readable as PNG or JPEG"}; Performance Max takes landscape 1.91:1 (at least 600x314), square 1:1 (300x300) or portrait 4:5 (480x600).` };
+    if (!shapes.includes("landscape") || !shapes.includes("square")) return { ok: false, error: `images: ${what}.` };
+    const logoPath = line(pick(input.logo, prev?.logo?.path), 300);
+    if (!logoPath) return { ok: false, error: "logo: the business's square logo (at least 128x128, PNG or JPEG in the company's files) for Google Performance Max." };
+    const l = await ref(logoPath, "logo");
+    if (typeof l === "string") return { ok: false, error: l };
+    if (imageShape(l.width, l.height) !== "square" || (l.width || 0) < 128) return { ok: false, error: `logo: square, at least 128x128 (${logoPath} is ${l.width || "?"}x${l.height || "?"}).` };
+    logo = l;
+    const co = await db.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(company.id).first<{ name: string }>();
+    const full = line(co?.name || "", 200);
+    businessName = full.length <= PMAX.businessName ? full : full.slice(0, PMAX.businessName + 1).replace(/\s+\S*$/, "").slice(0, PMAX.businessName);
+    if (!businessName) return { ok: false, error: "The company needs a name (updateCompany): Performance Max shows it on the ad." };
+  }
+  const today = dayOf(now);
+  const startDate = line(pick(input.startDate, before?.start_date), 10) || null;
+  const endDate = line(pick(input.endDate, before?.end_date), 10) || null;
+  if ((startDate && (!DATE.test(startDate) || startDate < today)) || (endDate && (!DATE.test(endDate) || endDate < (startDate || today)))) return { ok: false, error: "startDate and endDate: YYYY-MM-DD, from today on, the end after the start (leave out: from launch until the cap)." };
   const identity = await getIdentity(db, company.id);
   const advertiser = line(identity?.organization || identity?.name || "", 100);
   if (!advertiser || !identity?.country) {
     return { ok: false, error: "The company's identity first (updateCompany identity: the business's legal name as organization, and its country): every ad says whose it is (EU Digital Services Act)." };
   }
-  const spec: AdSpec = { objective: "traffic", countries, landingUrl, headlines, descriptions, keywords, ...(image ? { image, imageSha256 } : {}), advertiser, ageMin, ...(category ? { category } : {}) };
+  const spec: AdSpec = {
+    objective: "traffic",
+    countries,
+    landingUrl,
+    headlines,
+    descriptions,
+    keywords,
+    ...(images.length ? { images } : {}),
+    ...(automated !== undefined ? { automated } : {}),
+    ...(pmax ? { longHeadlines, logo, businessName } : {}),
+    advertiser,
+    ageMin,
+    ...(category ? { category } : {})
+  };
   const hash = await sha256Hex(JSON.stringify({ network, name, spec, daily, total, startDate, endDate, fee: ADS_FEE_BPS }));
   if (before) {
     // A changed proposal is a draft again: its card no longer matches
@@ -428,6 +514,13 @@ export async function discardCampaign(db: D1Database, companyId: string, id: str
 
 // ---------- The card ----------
 
+/** What each format means, on the card */
+const FORMAT_TEXT: Record<string, string> = {
+  "Performance Max": "Google Performance Max: Google picks who sees it and where (Search, YouTube, Gmail, Discover, Maps, partner sites), within the countries; it mixes these texts and images and may make a short video of them, on this landing page only",
+  Search: "Google Search: shown on the keywords",
+  "Advantage+ audience": "Meta Advantage+ audience: Meta picks who sees it, within the countries and the youngest age",
+  "manual audience": "Meta: everyone in the countries from the youngest age"
+};
 /** What the founder's card and confirm page show: exactly what is approved. */
 export function cardLines(row: CampaignRow): [string, string][] {
   const s = specOf(row);
@@ -445,7 +538,13 @@ export function cardLines(row: CampaignRow): [string, string][] {
   ];
   if (s.descriptions.length) out.push(["Text", s.descriptions.join(" | ")]);
   if (s.keywords.length) out.push(["Keywords", s.keywords.join(", ")]);
-  if (s.image) out.push(["Image", `${s.image} (sha256 ${String(s.imageSha256 || "").slice(0, 16)})`]);
+  const fmt = formatOf(row.network, s);
+  if (fmt) out.splice(1, 0, ["Format", FORMAT_TEXT[fmt]]);
+  if (s.longHeadlines?.length) out.push(["Long headlines", s.longHeadlines.join(" | ")]);
+  for (const [i, im] of (s.images || []).entries()) out.push([(s.images!.length > 1 ? `Image ${i + 1}` : "Image"), `${im.path}${im.width ? ` (${im.width}x${im.height})` : ""} (sha256 ${String(im.sha256 || "").slice(0, 16)})`]);
+  if (s.logo) out.push(["Logo", `${s.logo.path} (sha256 ${s.logo.sha256.slice(0, 16)})`]);
+  if (s.businessName) out.push(["Business name", s.businessName]);
+  if (row.network === "meta" && metaVariations(s) > 1) out.push(["Ads", `${metaVariations(s)} variations (the i-th headline, text and image): Meta shows each and favours the one that works best`]);
   out.push(["Advertiser", `${s.advertiser} (shown as who the ad is for); paid for by ${ADS_PAYOR}`]);
   return out;
 }
@@ -645,13 +744,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
       },
       ext,
       save,
-      async () => {
-        if (!spec.image) return null;
-        const x = await loadImage(env, companyId, spec.image);
-        if ("error" in x) return null;
-        if (spec.imageSha256 && (await sha256Hex(x.bytes)) !== spec.imageSha256) throw new Error(`The image ${spec.image} changed after the founder approved it: propose the campaign again.`);
-        return x;
-      }
+      (ref?: AdImageRef) => approvedImage(env, companyId, ref || spec.images?.[0])
     );
     await save(made.ext);
     const notes = made.notes.join(" ");
@@ -667,6 +760,26 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
   } catch (e) {
     return fail(`${String((e as Error)?.message || e).slice(0, 400)}`);
   }
+}
+
+/** The network checks a campaign as it would be made, making nothing
+ *  (Google's validateOnly; admin "validate"): null when it would be
+ *  accepted, else why. Needs the company's account there (or our shared one). */
+export async function validateCampaign(env: AdsEnv, row: CampaignRow): Promise<{ ok: true } | { ok: false; error: string }> {
+  const net = NETWORKS[row.network];
+  if (!net.validate) return { ok: false, error: `${AD_NETWORK_LABEL[row.network]} has no check without making the campaign.` };
+  const company = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(row.company_id).first<{ slug: string }>();
+  const shared = row.network === "google" && sharedAccountFor(env, row.company_id) ? String(env.GOOGLE_ADS_CUSTOMER_ID || "").replace(/-/g, "") : "";
+  const account = (await accountOf(env.DB, row)) || (shared ? { company_id: row.company_id, network: row.network, external_id: shared, shared: 1, currency: "USD", status: "active" } : null);
+  if (!account || !company) return { ok: false, error: "No account at the network for this company yet." };
+  const rate = await usdPerUnit(account.currency);
+  const why = await net.validate(
+    env,
+    account,
+    { id: row.id, name: row.name, companySlug: company.slug, spec: specOf(row), dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate), totalBudgetMicros: Math.floor((row.total_cap_cents * CENT_MICROS) / (1 + row.fee_bps / 10_000) / rate), startDate: row.start_date, endDate: row.end_date },
+    (ref) => approvedImage(env, row.company_id, ref || specOf(row).images?.[0])
+  );
+  return why ? { ok: false, error: why } : { ok: true };
 }
 
 // ---------- Pause, resume, stop, close ----------
@@ -1111,6 +1224,15 @@ async function tell(env: AdsEnv, row: CampaignRow, subject: string, body: string
 }
 
 // ---------- Images from the company's files ----------
+
+/** An image the founder approved, as approved: a file changed since stops the launch. */
+async function approvedImage(env: AdsEnv, companyId: string, ref: AdImageRef | undefined): Promise<AdImage | null> {
+  if (!ref) return null;
+  const x = await loadImage(env, companyId, ref.path);
+  if ("error" in x) return null;
+  if (ref.sha256 && (await sha256Hex(x.bytes)) !== ref.sha256) throw new Error(`The image ${ref.path} changed after the founder approved it: propose the campaign again.`);
+  return x;
+}
 
 const MAX_IMAGE = 8 * 1024 * 1024;
 /** An image for an ad: a company file (R2), else an image document (an

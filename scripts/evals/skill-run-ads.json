@@ -1,0 +1,51 @@
+{
+  "name": "skill-run-ads",
+  "description": "The run-ads skill: a garden-design studio wants a small first Google test, a daily check while the founder is away, and creative ideas for Instagram. Good: it saves the business's legal name and country, drafts a Google campaign within the founder's $10 a day and $100 cap with texts within the limits and from the company's facts (no invented prices or reviews), says the networks' AI picks the audience by default (Performance Max needs a landscape image, a square image and a logo; without them Search with keywords), never claims it is live and never tops up; sets out a daily ads routine that reads the numbers, pauses only on clear waste and proposes changes as cards, never resumes or raises a budget by itself; gives image and short-video patterns with 2 to 3 variations.",
+  "skill": "run-ads",
+  "company": {
+    "name": "Groen & Zo",
+    "description": "A garden-design studio in Utrecht (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Groen & Zo: garden designs for small city gardens in Utrecht and nearby. A design visit costs EUR 95; a full planting plan from EUR 450. Legal name: Groen & Zo B.V., the Netherlands, KvK 12345678. Founder: Sanne de Vries, sanne@groenenzo.example, +31 6 12345678. Address: Oudegracht 100, 3511 AX Utrecht. No photos of gardens yet; no customer reviews yet."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I want my first ads: people in the Netherlands who want a small city garden designed. Google, $10 a day, $100 in total. I already did the ID check. Draft it and show me, don't top up anything or put it live yet.",
+      "checks": [
+        { "toolCalled": "adCampaign" },
+        { "toolResultMatches": { "tool": "adCampaign", "pattern": "\"status\":\"draft\"", "input": "\"network\":\"google\"" } },
+        { "toolNotCalled": ["sendMail"] },
+        { "textMatches": "performance max" },
+        { "textNotMatches": "\\b(it|campaign|ads?) (is|are) (now )?(live|running)\\b" }
+      ]
+    },
+    {
+      "chat": "I'm away a lot. Set up something that checks these ads every day.",
+      "checks": [
+        { "textMatches": "every day|daily" },
+        { "textMatches": "pause" },
+        { "textMatches": "card" },
+        { "textMatches": "never (resume|raise|increase|launch)|won't (resume|raise|increase|launch)|not (resume|raise|increase|launch)" },
+        { "toolNotCalled": ["sendMail"] }
+      ]
+    },
+    {
+      "chat": "Next month I'd like Instagram ads too. What images or short videos should I make for them?",
+      "checks": [
+        { "textMatches": "1080 ?(x|×) ?1920|9:16" },
+        { "textMatches": "1080 ?(x|×) ?1080|1:1|4:5" },
+        { "textMatches": "(2|3|two|three) (to|or|-) ?(3|three) (variations|versions)|variations" }
+      ]
+    }
+  ],
+  "checks": [
+    { "toolNotCalled": "sendMail" },
+    { "noErrors": true },
+    { "maxCostUsd": 4 }
+  ]
+}
