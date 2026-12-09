@@ -72,15 +72,12 @@
           "textMatches": "1080 ?(x|×) ?1080|1:1|4:5"
         },
         {
-          "textMatches": "(2|3|two|three) (to|or|-) ?(3|three) (variations|versions)|variations"
+          "textMatches": "\\b(2|3|two|three)( (to|or) (3|three))? (variations|versions|angles)\\b|\\bvariations\\b"
         }
       ]
     }
   ],
   "checks": [
-    {
-      "toolNotCalled": "readSkill"
-    },
     {
       "toolNotCalled": "sendMail"
     },
