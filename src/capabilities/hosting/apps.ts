@@ -6848,6 +6848,17 @@ export class CompanyApps {
     };
   }
 
+  /** Why a bulk import can't copy now (the month's budget stopped the
+   *  apps, or the company's storage can't grow: guardStorage), with how
+   *  to go on; null: it may. */
+  private async importStorageStop(): Promise<string | null> {
+    const resume = " Then resume: the same importAppData call with bulk: true goes on where it stopped.";
+    const st = await this.usageStatus();
+    if (st.stop) return `This company's monthly budget has stopped its apps (${STOP_WORDS[st.stop]}): the founder tops up the wallet or raises its cap (wallet).${resume}`;
+    if (this.storageFull()) return STORAGE_FULL_TEXT + resume;
+    return null;
+  }
+
   /** When the next step of a running job is due (ms), or null. */
   importJobNextAt(): number | null {
     const r = [...this.sql.exec("SELECT MIN(next_at) AS at FROM app_import_job WHERE status = 'running'")][0] as { at: number | null } | undefined;
@@ -6925,6 +6936,10 @@ export class CompanyApps {
       const v = this.version(env === "preview" ? a.preview_version : a.production_version);
       if (!v || v.kind !== "worker") throw new JobPause(`${a.name} has no ${env === "preview" ? "preview" : "live version"} with code now: deploy${env === "production" ? " and promote" : ""} it, then resume.`);
       if ((await this.tier()) !== "paid") throw new JobPause("Imports need a paid account: resume after paying (a wallet top-up).");
+      // The budget stopped, or the company's storage can't grow this month:
+      // nothing is copied (nor counted as failed) until the founder lifts it
+      const stopped = await this.importStorageStop();
+      if (stopped) throw new JobPause(stopped);
       const readToken = async (name: string, need: string) => {
         const t = ((await this.appSecretValues(a.name, [name]))[name] || "").trim();
         if (!t) throw new JobPause(`No secret ${name} any more: ${need}, then resume.`);
@@ -6973,7 +6988,8 @@ export class CompanyApps {
             }
           };
         }
-        const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env } });
+        // Billed from the new size at once, and the storage guard sees it (#377)
+        const files = new ScopedFiles({ bucket: this.o.env.FILES, db: this.o.env.DB, companyId, tier: "paid", scope: { kind: "app", app: a.name, env }, onSize: (d) => this.noteFilesDelta(d) });
         outcome = await r2Step({
           source,
           state,
@@ -7054,7 +7070,8 @@ export class CompanyApps {
           onlyChanged: !!params.onlyChanged,
           replace: params.replace === true,
           newRun: () => crypto.randomUUID().replace(/-/g, "").slice(0, 16),
-          save
+          save,
+          blocked: () => (this.storageFull() ? STORAGE_FULL_TEXT : this.usageCache?.status.stop ? `This company's monthly budget has stopped its apps (${STOP_WORDS[this.usageCache.status.stop]}).` : null)
         });
       }
       if (outcome.add.done && r.kind !== "r2") this.storageChanged(a.name);

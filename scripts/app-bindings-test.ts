@@ -843,5 +843,66 @@ await test("importAppData bulk R2 from Cloudflare's API (no kit): paced under it
     t.cleanup();
   }
 });
+await test("importAppData move-kit R2 and #377's storage: the copied bytes are billed at once (the guard sees them); storage full or the budget stopped pauses the job before it copies, nothing failed; lifted, resumed to the end", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { COMPANY_STORAGE_APP } = await import("../src/platform/usage");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 120; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: "x".repeat(1000) };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  const month = new Date().toISOString().slice(0, 7);
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
+    const before = t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP);
+    await t.c.apps.importAppData(args);
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const first = (await jobs(t))[0];
+    assert.ok(first.done > 0 && first.done < 120, JSON.stringify(first));
+    assert.equal(t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP) - before, first.done * 1000, "billed from the new size at once");
+    // Full: the next step pauses before copying anything
+    t.c.apps.usage.setStorageValue("storage_full", month);
+    w.calls.length = 0;
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const paused = (await jobs(t))[0];
+    assert.deepEqual([paused.status, paused.done, paused.failed], ["paused", first.done, 0], JSON.stringify(paused));
+    assert.match(paused.lastError, /storage can't grow this month.*Then resume/);
+    assert.equal(w.calls.filter((c) => c.op === "get").length, 0, "nothing read from the old worker");
+    t.c.apps.usage.setStorageValue("storage_full", "");
+    // The budget stopped: the same
+    const real = t.c.apps.usageStatus.bind(t.c.apps);
+    t.c.apps.usageStatus = async (...a: any[]) => ({ ...(await real(...a)), stop: "empty" });
+    assert.equal(((await t.c.apps.importAppData(args)) as any).resumed, true);
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const stopped = (await jobs(t))[0];
+    assert.deepEqual([stopped.status, stopped.done, stopped.failed], ["paused", first.done, 0], JSON.stringify(stopped));
+    assert.match(stopped.lastError, /monthly budget has stopped its apps \(the included amount is used and the founder.s wallet is empty\)/);
+    t.c.apps.usageStatus = real;
+    assert.equal(((await t.c.apps.importAppData(args)) as any).resumed, true);
+    await runJobs(t.c.apps);
+    const done = (await jobs(t))[0];
+    assert.deepEqual([done.status, done.done, done.failed], ["done", 120, 0], JSON.stringify(done));
+    assert.equal(t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP) - before, 120 * 1000);
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("import jobs: an R2 body that stalls or trickles past its time is cut (a stalled old worker never holds the alarm and the crons); a whole one passes", async () => {
+  const { guardedBody } = await import("../src/capabilities/hosting/import-jobs");
+  // The guard itself: nothing for idleMs cuts the body
+  const stall = new ReadableStream({ pull: () => new Promise(() => {}) });
+  const began = Date.now();
+  await assert.rejects(new Response(guardedBody(stall, 50, 10_000)).arrayBuffer(), /sent nothing for/);
+  assert.ok(Date.now() - began < 2000);
+  // ... and a body that trickles past totalMs
+  let n = 0;
+  const trickle = new ReadableStream({ pull: async (c) => (await new Promise((r) => setTimeout(r, 20)), c.enqueue(new Uint8Array([n++]))) });
+  await assert.rejects(new Response(guardedBody(trickle, 1000, 150)).arrayBuffer(), /wasn't through in/);
+  const ok = new Uint8Array(await new Response(guardedBody(new Response("whole").body!, 1000, 1000)).arrayBuffer());
+  assert.equal(new TextDecoder().decode(ok), "whole");
+})
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

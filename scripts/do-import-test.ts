@@ -1449,5 +1449,58 @@ await test("importAppData durable-object bulk: the old worker failing mid-object
   }
 });
 
+await test("importAppData durable-object bulk: the company's storage full (the budget, #377) mid-job pauses it, no object counted as failed (one in progress is kept to do); lifted and resumed, every object comes", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const month = new Date().toISOString().slice(0, 7);
+  const full = (on: boolean) => t.c.apps.usage.setStorageValue("storage_full", on ? month : "");
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 12 }, (_, i) => `s${i}`);
+    for (const n of names) w.rooms.byName(n).storage.kv.set("x", n);
+    const withKit = globalThis.fetch;
+    let exports = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const req = new Request(input, init);
+      if (new URL(req.url).origin === OLD) {
+        const body = await req.clone().json().catch(() => ({}));
+        // Storage turns full while the fifth object is being copied
+        if (body.op === "export" && ++exports === 5) full(true);
+      }
+      return withKit(input, init);
+    }) as typeof fetch;
+    try {
+      const start = (await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any;
+      assert.equal(start.started, true, JSON.stringify(start));
+      await runJobs(t.c.apps);
+      let job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.equal(job.status, "paused", JSON.stringify(job));
+      assert.match(job.lastError, /storage can't grow this month/);
+      assert.equal(job.failed, 0, "nothing counted as failed");
+      assert.ok(job.done < 12, JSON.stringify(job));
+      // Still full: a resume pauses again at once, nothing copied
+      assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any).resumed, true);
+      const before = job.done;
+      await runJobs(t.c.apps);
+      job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.done, job.failed], ["paused", before, 0], JSON.stringify(job));
+      assert.match(job.lastError, /Then resume: the same importAppData call with bulk: true/);
+      // Lifted (a top-up): resumed, the rest comes
+      full(false);
+      assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any).resumed, true);
+      await runJobs(t.c.apps);
+      job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([job.status, job.done, job.failed], ["done", 12, 0], JSON.stringify(job));
+      for (const n of names) assert.deepEqual((await t.room(`name=${n}`)).kv, { x: n });
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    full(false);
+    w.restore();
+    t.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -36,7 +36,10 @@
 //
 // What pauses a job (bulk: true again resumes it where it was): a missing
 // or refused token, the move kit missing or too old, the files' size
-// limit, the app's version gone. Other errors are retried with a growing
+// limit, the app's version gone, the month's budget stopped or the
+// company's storage full (apps.ts guardStorage: checked before each step,
+// and a Durable Object refused for the company's room pauses the job
+// instead of failing). An R2 body that stalls is cut (guardedBody). Other errors are retried with a growing
 // wait, then pause the job after IMPORT_JOB_LIMITS.retries in a row. Each
 // failed object is kept (app_import_failed): retryFailed copies them again.
 // Tokens are read from their secrets at every step and never stored in the
@@ -63,8 +66,13 @@ export const IMPORT_JOB_LIMITS = {
   /** R2 keys in one listed page */
   r2Page: 200,
   /** Subrequests one R2 object takes (the source's GET, the daily count,
-   *  the size check and its row, the put) */
-  r2CallsPerObject: 5,
+   *  the storage guard's flags, the size check and its row, the put) */
+  r2CallsPerObject: 6,
+  /** An R2 object's body that sends nothing this long, or isn't through
+   *  in objectMs, is cut (the copy is tried again, then counted as
+   *  failed): a stalled source never holds the alarm (and the crons) */
+  streamIdleMs: 30_000,
+  objectMs: 5 * 60_000,
   /** Objects copied between two saves of the job */
   saveEvery: 25,
   /** The same object stopping its page this often: counted as failed */
@@ -201,6 +209,35 @@ export interface StepOutcome {
 export type SaveStep = (state: ImportJobState, add: ImportJobCounts, failures: Failure[]) => boolean;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The body, cut with an error when nothing comes for idleMs or it isn't
+ *  through within totalMs (the source is cancelled then). */
+export function guardedBody(body: ReadableStream, idleMs: number = IMPORT_JOB_LIMITS.streamIdleMs, totalMs: number = IMPORT_JOB_LIMITS.objectMs): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  const deadline = Date.now() + totalMs;
+  return new ReadableStream<Uint8Array>({
+    async pull(ctl) {
+      const wait = Math.max(0, Math.min(idleMs, deadline - Date.now()));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(Date.now() >= deadline ? `the source's body wasn't through in ${Math.round(totalMs / 1000)} s` : `the source sent nothing for ${Math.round(idleMs / 1000)} s`)), wait);
+      });
+      try {
+        const r = await Promise.race([reader.read(), late]);
+        if (r.done) ctl.close();
+        else ctl.enqueue(r.value as Uint8Array);
+      } catch (e) {
+        reader.cancel(e).catch(() => {});
+        ctl.error(e);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
+}
 const errText = (e: unknown) => String((e as Error)?.message || e).slice(0, 400);
 
 // ---------- R2 ----------
@@ -323,6 +360,8 @@ export async function r2Step(o: {
         pending.skipped++;
         return;
       }
+      // A stalled or endless body is cut (then tried again)
+      got = { ...got, body: guardedBody(got.body) };
       try {
         await o.put(x.key, got);
       } catch (e) {
@@ -405,6 +444,9 @@ export async function doStep(o: {
   newRun: () => string;
   save: SaveStep;
   now?: () => number;
+  /** Why this company's storage can't grow now (the budget, storage
+   *  full), or null: the job pauses then instead of failing objects */
+  blocked?: () => string | null;
 }): Promise<StepOutcome & { error?: string }> {
   const total = zeroCounts();
   const s = o.state;
@@ -414,10 +456,20 @@ export async function doStep(o: {
     addTo(total, add);
     return o.save(s, add, f);
   };
+  // The company's room for the objects (its total, the storage budget) is
+  // the company's, not one object's: refused, the job pauses (the objects
+  // stay to do), nothing is counted as failed
+  let full: string | null = null;
+  const blocked = () => full ?? o.blocked?.() ?? null;
   // The port's calls count against the step; once it is spent, importObjects
   // sees its time as up (it pauses the object, keeping its place)
   const port: DoImportPort = {
     ...o.port,
+    room: (t, b) => {
+      const why = o.port.room(t, b);
+      if (why) full ??= why;
+      return why;
+    },
     remote: (b) => (o.budget.spend(), o.port.remote(b)),
     local: (t, b) => (o.budget.spend(), o.port.local(t, b)),
     done: (t, a) => (o.budget.spend(2), o.port.done(t, a)),
@@ -425,6 +477,7 @@ export async function doStep(o: {
   };
   let stopped = false;
   let error: string | undefined;
+  let paused = false;
   while (!stopped && !error && !o.budget.spent()) {
     // The next page of refs
     if (!s.page.length) {
@@ -453,6 +506,13 @@ export async function doStep(o: {
     // This page, a few objects at a time
     const queue = s.page.slice();
     const one = async (key: string) => {
+      const pause = blocked();
+      if (pause) {
+        error ??= pause;
+        paused = true;
+        stopped = true;
+        return;
+      }
       const r = await importObjects({ refs: [refOfKey(key)], cursor: s.doing![key], onlyChanged: o.onlyChanged, replace: o.replace, port, newRun: o.newRun });
       if (r.error) {
         // The old worker as a whole: this object keeps its place (saved
@@ -470,6 +530,17 @@ export async function doStep(o: {
         return;
       }
       delete s.doing![key];
+      if (r.failed.length) {
+        // Failed because the company's storage is full: kept to do (its
+        // copy here was emptied again), the job pauses
+        const pause = blocked();
+        if (pause) {
+          error ??= pause;
+          paused = true;
+          stopped = true;
+          return;
+        }
+      }
       s.page = s.page!.filter((k) => k !== key);
       const add = { ...zeroCounts(), done: r.imported.length, unchanged: r.unchanged.length, failed: r.failed.length };
       if (!record(add, r.failed.map((x) => ({ item: key, error: x.error })))) stopped = true;
@@ -480,6 +551,7 @@ export async function doStep(o: {
     await Promise.all(Array.from({ length: Math.min(IMPORT_JOB_LIMITS.doConcurrency, queue.length) }, worker));
     if (error) {
       record(zeroCounts(), []);
+      if (paused) throw new JobPause(error);
       break;
     }
     if (!s.page.length && s.listed) {
