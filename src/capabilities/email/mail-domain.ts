@@ -75,7 +75,7 @@ export const RESEND_DOMAIN_LIMIT_DEFAULT = 10;
 /** Domains of the platform itself in the same Resend account: each
  *  brand's noreply@ domain and company mail domain (brand.ts brandMail:
  *  openpolsia.com, openpolsia.app, firmkit.cc, firmkit.cloud) */
-export const PLATFORM_RESEND_DOMAINS = new Set(ALL_BRANDS.flatMap((b) => [b.siteDomain, brandMail(b).companyMailDomain])).size;
+export const PLATFORM_RESEND_DOMAINS = new Set(ALL_BRANDS.flatMap((b) => [b.mailDomain, brandMail(b).companyMailDomain])).size;
 /** The owner is warned from this share of the limit */
 export const RESEND_DOMAIN_WARN_SHARE = 0.8;
 /** Own email domains per company when MAIL_DOMAINS_PER_COMPANY isn't set */

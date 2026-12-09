@@ -52,7 +52,7 @@ import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { b64url, fromB64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
-import { brandOfHost, siteBrandOf } from "../platform/brand";
+import { brandOfHost, brandSiteHost } from "../platform/brand";
 import { hostBlockReason, readCapped } from "../platform/net-guard";
 import { ipLimitKey } from "../capabilities/git/repos-host";
 import { alertOwner } from "../platform/owner-alert";
@@ -97,22 +97,26 @@ const CIMD_MAX_BYTES = 64 * 1024;
  *  any other preset (the old "read" and "build") are revoked on use. */
 export const MCP_SCOPE = "full";
 
-/** The issuer: the brand's site the client used (brand.ts), so connectors
- *  added with https://firmkit.cc/mcp are Firmkit's issuer and resource and
- *  the ones added with openpolsia.com stay openpolsia.com's; each token,
- *  code and refresh token is bound to its resource (<issuer>/mcp) and works
- *  only there. Any other host: https://openpolsia.com (PLATFORM_DOMAIN).
+/** The issuer: the brand's site the client used, as it used it (brand.ts
+ *  brandSiteHost), so connectors added with https://firmkit.ai/mcp are
+ *  firmkit.ai's issuer and resource, the ones added with
+ *  https://firmkit.cc/mcp (Firmkit's former site) stay firmkit.cc's, and
+ *  openpolsia.com's stay openpolsia.com's; each token, code and refresh
+ *  token is bound to its resource (<issuer>/mcp) and works only there. A
+ *  site that moved keeps its issuer, so connected clients never notice.
+ *  Any other host: https://openpolsia.com (PLATFORM_DOMAIN).
  *  In wrangler dev (LOCAL_DEV) on localhost, that origin. */
 export function issuerOf(env: Pick<Env, "LOCAL_DEV">, url: URL): string {
   if (env.LOCAL_DEV === "1" && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return url.origin;
-  return `https://${siteBrandOf(url.hostname)?.siteDomain || PLATFORM_DOMAIN}`;
+  return `https://${brandSiteHost(url.hostname) || PLATFORM_DOMAIN}`;
 }
 /** The one resource tokens are for: <issuer>/mcp */
 export const resourceOf = (issuer: string) => issuer + MCP_PATH;
 /** Where the 401 of /mcp points (RFC 9728), with the request's ref */
 export const resourceMetadataUrl = (issuer: string, ref: string | null = null) => `${issuer}/.well-known/oauth-protected-resource${ref ? `?ref=${ref}` : ""}`;
 
-/** A store's ref: the MCP stores list https://firmkit.cc/mcp?ref=mcp-so, so
+/** A store's ref: the MCP stores list https://firmkit.cc/mcp?ref=mcp-so (and
+ *  firmkit.ai's from now on), so
  *  connections can be counted per store (mcp_grant.ref). [a-z0-9-], at most
  *  32 characters; anything else is no ref (null). */
 export function cleanRef(v: unknown): string | null {
@@ -185,7 +189,7 @@ export function protectedResourceMetadata(issuer: string, ref: string | null = n
   };
 }
 
-/** /.well-known/glama.json on firmkit.cc and openpolsia.com: Glama's
+/** /.well-known/glama.json on firmkit.ai, firmkit.cc and openpolsia.com: Glama's
  *  connector ownership file (https://glama.ai/mcp/schemas/connector.json).
  *  The maintainer's email is the Glama account that claims the connectors
  *  served from this host. Glama's newer claim token (glama_claim_...: no

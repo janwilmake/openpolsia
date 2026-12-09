@@ -39,7 +39,7 @@
 //     support.google.com/analytics/answer/11202874 (limits)
 //   GitHub: github.com/pricing
 //
-// Written naming OpenPolsia (brandText renames it on firmkit.cc). Names
+// Written naming OpenPolsia (brandText renames it on firmkit.ai). Names
 // only, no logos (nominative use); the legal line says so.
 
 import { appLd, faqBlock, faqLd, icon, page, urlFor, type FooterLinks } from "./site-kit";

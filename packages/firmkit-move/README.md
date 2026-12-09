@@ -1,6 +1,6 @@
 # firmkit-move
 
-Moves an old Cloudflare Worker's data and its own secrets to [Firmkit](https://firmkit.cc): its Durable Objects, (1.2) its R2 buckets and KV namespaces and (1.3) its D1 databases, the last three through the worker's own bindings, so no Cloudflare API token is needed and no API rate limit applies. Add it for the move, then remove it.
+Moves an old Cloudflare Worker's data and its own secrets to [Firmkit](https://firmkit.ai): its Durable Objects, (1.2) its R2 buckets and KV namespaces and (1.3) its D1 databases, the last three through the worker's own bindings, so no Cloudflare API token is needed and no API rate limit applies. Add it for the move, then remove it.
 
 ## Steps
 

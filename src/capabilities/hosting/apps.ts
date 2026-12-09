@@ -2616,7 +2616,7 @@ export class CompanyApps {
 
   /** These apps as an MCP connection shows them (mcp-tools.ts, mcp-apps.ts):
    *  every address on the apps domain of the connection's brand (over
-   *  firmkit.cc: <slug>.firmkit.cloud), whatever the company's brand; both
+   *  firmkit.ai: <slug>.firmkit.cloud), whatever the company's brand; both
    *  apps domains serve every company's apps (hosts.ts SITES_DOMAINS). The
    *  same object underneath (state, caches, writes): only sitesDomain()
    *  differs. */

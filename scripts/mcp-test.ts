@@ -6844,9 +6844,10 @@ await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (fir
     assert.equal(res.status, 401);
     assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource"`);
   }
-  // The MCP page for browsers on firmkit.cc: Add to Claude with firmkit.cc
+  // The MCP page for browsers on firmkit.cc (kept there, not redirected):
+  // Add to Claude with firmkit.ai, where new connections go
   const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
-  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "the Add to Claude link");
+  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.ai%2Fmcp"), "the Add to Claude link");
   assert.doesNotMatch(page, /Open ?Polsia/);
 });
 
@@ -7322,10 +7323,10 @@ await test("weekly review over MCP: whoami says it isn't set up and offers setup
   const good = await call(await stopUrl(SECRET, "u8", BRANDS.openpolsia), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://mail.example" }, body: "List-Unsubscribe=One-Click" });
   assert.equal(good.status, 200, "a mail client's one-click POST from anywhere");
   assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
-  // A Firmkit company's stop link is on firmkit.cc: the worker answers it there too, in Firmkit's name
+  // A Firmkit company's stop link is on firmkit.ai: the worker answers it there too, in Firmkit's name
   main.exec(`DELETE FROM weekly_review_stop WHERE user_id = 'u8'`);
   const fkStop = await stopUrl(SECRET, "u8", BRANDS.firmkit);
-  assert.ok(fkStop.startsWith("https://firmkit.cc/weekly-review/stop/u8."), fkStop);
+  assert.ok(fkStop.startsWith("https://firmkit.ai/weekly-review/stop/u8."), fkStop);
   const fk = await call(fkStop);
   assert.equal(fk.status, 200);
   assert.match(await fk.text(), /<title>Firmkit<\/title>/);

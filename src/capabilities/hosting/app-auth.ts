@@ -63,7 +63,7 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "../../platform/encode";
-import { brandOfHost, companyBrand, DEFAULT_BRAND, type Brand } from "../../platform/brand";
+import { brandOfHost, companyBrand, DEFAULT_BRAND, brandSiteHost, type Brand } from "../../platform/brand";
 import { reserveDailyLimit } from "../../platform/caps";
 import type { AppEnv, AppTarget, Tier } from "./app-serve";
 import { APP_MAIL_LIMITS } from "../email/app-mail";
@@ -455,11 +455,13 @@ export async function handleAppAuthStart(request: Request, env: Env, url: URL, r
 }
 
 /** The provider's redirect URI on this site: the one Better Auth uses
- *  (auth.ts authBaseURL: firmkit.cc for Firmkit's site, else
- *  BETTER_AUTH_URL), registered on Google's client and the Entra app. */
+ *  (auth.ts authBaseURL: the Firmkit site asked, firmkit.ai or the former
+ *  firmkit.cc, else BETTER_AUTH_URL), registered on Google's client and the
+ *  Entra app. The state cookie is on this host, so the callback is too. */
 function redirectUri(env: Pick<Env, "BETTER_AUTH_URL">, url: URL, provider: AppAuthProvider): string {
   const brand = brandOfHost(url.hostname);
-  const base = brand.id !== DEFAULT_BRAND.id && url.hostname === brand.siteDomain ? `https://${brand.siteDomain}` : String(env.BETTER_AUTH_URL).replace(/\/+$/, "");
+  const host = brandSiteHost(url.hostname);
+  const base = brand.id !== DEFAULT_BRAND.id && host ? `https://${host}` : String(env.BETTER_AUTH_URL).replace(/\/+$/, "");
   return base + (provider === "google" ? GOOGLE_CALLBACK_PATH : MICROSOFT_CALLBACK_PATH);
 }
 

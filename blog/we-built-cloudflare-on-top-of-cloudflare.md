@@ -198,7 +198,7 @@ Cloudflare provides the network and the storage. We try not to be the weak link.
 - **Preview, promote, and a one-call rollback.**
 - **No surprise data loss.** A 7-day trash, imports that never overwrite unless asked, and a restore point before production scripts (up to a size limit).
 - **Clean limits.** A full database refuses writes. A spent budget stops growth and never deletes anything.
-- **Watched.** A public [status page](https://firmkit.cc/status) checks sites, apps, MCP, database and files at most once a minute.
+- **Watched.** A public [status page](https://firmkit.ai/status) checks sites, apps, MCP, database and files at most once a minute.
 
 Not claimed yet:
 
@@ -282,7 +282,7 @@ All three 522s fell between two API calls: detaching the old Worker and creating
 
 Cloudflare solved the hard parts: code everywhere, consistent storage, certificates for millions of hostnames. We add the layer a founder, or their AI, can use without an account, a key or a dashboard.
 
-`firmkit-move` is on npm. Firmkit is one connector for Claude or ChatGPT at [firmkit.cc](https://firmkit.cc), free to start. Building on Durable Objects too? jan@firmkit.cc.
+`firmkit-move` is on npm. Firmkit is one connector for Claude or ChatGPT at [firmkit.ai](https://firmkit.ai), free to start. Building on Durable Objects too? jan@firmkit.cc.
 
 <aside class="code-box">
 <h2>Read the code</h2>

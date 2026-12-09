@@ -235,7 +235,7 @@ await test("the pieces: object names as idFromName makes them here, the old work
   assert.equal(moveKitVersionError(null), null, "the kit served as /move-kit.js before the package (format 1)");
   assert.match(moveKitVersionError("2.0.0")!, /a kit format this platform doesn't read \(it reads 1\.x\): install firmkit-move@1/);
   assert.match(moveKitVersionError("banana")!, /doesn't read/);
-  assert.deepEqual([...kit.FIRMKIT_ORIGINS], ["https://firmkit.cc", "https://openpolsia.com"]);
+  assert.deepEqual([...kit.FIRMKIT_ORIGINS], ["https://firmkit.ai", "https://firmkit.cc", "https://openpolsia.com"]);
 });
 
 await test("a wrangler bundle as it is: export { Room, worker_default as default } deploys (no edit), serves and takes the import", async () => {

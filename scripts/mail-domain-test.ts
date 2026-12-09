@@ -1789,14 +1789,14 @@ await test("company mail: a Firmkit company sends from <slug>@firmkit.cloud; an 
   assert.deepEqual(sent("/emails")[0].headers, { Authorization: "Bearer re_test", "Content-Type": "application/json", "Idempotency-Key": "k-1" });
 });
 
-await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmkit.cc>, in Firmkit with firmkit.cc links; OpenPolsia's byte for byte as before", async () => {
+await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmkit.cc>, in Firmkit with firmkit.ai links; OpenPolsia's byte for byte as before", async () => {
   reset();
   const text = "Hi,\n\nYour page: https://openpolsia.com/dashboard/c2/domain. The AI emails from beta@openpolsia.app, your site is beta.openpolsia.app.\n\nOpenPolsia";
   assert.equal(await sendPlatformEmail("re_test", { to: "u2@founder.example", subject: "OpenPolsia: done", text, brand: BRANDS.firmkit }, "key-1"), true);
   let mail = sent("/emails")[0];
   assert.equal(mail.body.from, "Firmkit <noreply@firmkit.cc>");
   assert.equal(mail.body.subject, "Firmkit: done");
-  assert.equal(mail.body.text, "Hi,\n\nYour page: https://firmkit.cc/dashboard/c2/domain. The AI emails from beta@firmkit.cloud, your site is beta.firmkit.cloud.\n\nFirmkit");
+  assert.equal(mail.body.text, "Hi,\n\nYour page: https://firmkit.ai/dashboard/c2/domain. The AI emails from beta@firmkit.cloud, your site is beta.firmkit.cloud.\n\nFirmkit");
   assert.equal(mail.headers["Idempotency-Key"], "key-1");
   // OpenPolsia: unchanged
   calls = [];
@@ -1818,7 +1818,7 @@ await test("platform mail: a Firmkit founder's comes from Firmkit <noreply@firmk
   assert.equal(fail[0].body.from, "Firmkit <noreply@firmkit.cc>");
   assert.equal(fail[0].body.to[0], "u2@founder.example");
   assert.match(fail[0].body.text, /keeps emailing from beta@firmkit\.cloud\./);
-  assert.match(fail[0].body.text, /https:\/\/firmkit\.cc\/dashboard\/c2\/domain/);
+  assert.match(fail[0].body.text, /https:\/\/firmkit\.ai\/dashboard\/c2\/domain/);
   assert.doesNotMatch(fail[0].body.text, /Open ?Polsia|openpolsia\./);
 });
 

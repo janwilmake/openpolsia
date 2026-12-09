@@ -107,7 +107,7 @@ export const MCP_MODERN_VERSIONS = ["2026-07-28"];
 // MCP Apps (io.modelcontextprotocol/ui) declared too: claude.ai shows a
 // server's views only when it does
 export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {}, "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
-/** Who answers: OpenPolsia on openpolsia.com, Firmkit on firmkit.cc (brand.ts) */
+/** Who answers: OpenPolsia on openpolsia.com, Firmkit on firmkit.ai (brand.ts) */
 export const serverInfoOf = (brand: Brand) => ({ name: brand.id, title: brand.name, version: "1.0.0" });
 /** How long a modern client may keep tools/list and server/discover
  *  (they follow the founder's company: private) */
@@ -364,7 +364,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   // The brand of the host the client uses (brand.ts): its name in the
   // instructions, tool descriptions, skills and views. Tool results are
   // data and stay as they are; the app addresses in them are on this
-  // brand's apps domain (CompanyApps.shownOn: firmkit.cc, firmkit.cloud).
+  // brand's apps domain (CompanyApps.shownOn: firmkit.ai, firmkit.cloud).
   const brand = brandOfHost(url.hostname);
   const serverInfo = serverInfoOf(brand);
   const inBrand = <T>(value: T): T => brandJson(value, brand);

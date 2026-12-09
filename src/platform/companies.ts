@@ -70,7 +70,7 @@ export async function createCompanyRecord(
 
   // Active (pricing v3: no slots, plan.ts). Its brand is the founder's
   // (the host they signed up on, brand.ts), or the one asked (createCompany
-  // over firmkit.cc): a Firmkit company gets its addresses on firmkit.cloud.
+  // over firmkit.ai): a Firmkit company gets its addresses on firmkit.cloud.
   await env.DB.prepare(
     `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand)
      VALUES (?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, 1, ?7, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1)))`

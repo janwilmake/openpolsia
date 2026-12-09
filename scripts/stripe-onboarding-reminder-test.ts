@@ -205,16 +205,16 @@ await test("the founder: one reminder 48 hours on, in the company's brand", asyn
   assert.match(t, /^Hi Ann,/);
   assert.match(t, /You started setting up payments for Ann's Bakery with Stripe on 6 December, but it isn't finished yet/);
   assert.match(t, /Stripe still needs: your name, date of birth/);
-  assert.match(t, /Finish setting up payments: https:\/\/firmkit\.cc\/api\/company\/c1\/stripe\/onboard\n/);
-  assert.match(t, /Reminder 1 of 2\. Stop these reminders: https:\/\/firmkit\.cc\/payments-reminder\/stop\/acct_c1\./);
+  assert.match(t, /Finish setting up payments: https:\/\/firmkit\.ai\/api\/company\/c1\/stripe\/onboard\n/);
+  assert.match(t, /Reminder 1 of 2\. Stop these reminders: https:\/\/firmkit\.ai\/payments-reminder\/stop\/acct_c1\./);
   assert.match(t, /\n\nFirmkit$/);
   for (const s of [t, m.body.html]) {
     assert.doesNotMatch(s, /OpenPolsia|undefined|null|NaN|\{\{|\$\{/);
     assert.doesNotMatch(s, /external_account|tos_acceptance|representative\.|stripe\.com/);
   }
-  assert.match(m.body.html, /<a href="https:\/\/firmkit\.cc\/payments-reminder\/stop\/acct_c1\.[^"]+"[^>]*>Stop these reminders<\/a>/);
-  assert.match(m.body.html, /<a href="https:\/\/firmkit\.cc\/api\/company\/c1\/stripe\/onboard">Finish setting up payments<\/a>/);
-  assert.match(m.body.headers["List-Unsubscribe"], /^<https:\/\/firmkit\.cc\/payments-reminder\/stop\/acct_c1\./);
+  assert.match(m.body.html, /<a href="https:\/\/firmkit\.ai\/payments-reminder\/stop\/acct_c1\.[^"]+"[^>]*>Stop these reminders<\/a>/);
+  assert.match(m.body.html, /<a href="https:\/\/firmkit\.ai\/api\/company\/c1\/stripe\/onboard">Finish setting up payments<\/a>/);
+  assert.match(m.body.headers["List-Unsubscribe"], /^<https:\/\/firmkit\.ai\/payments-reminder\/stop\/acct_c1\./);
   assert.equal(m.body.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
   assert.equal(m.key, "stripe-onboarding-reminder-acct_c1-1-2026-12-09");
   assert.equal(reminderRow("acct_c1").sent, 1);
@@ -418,8 +418,8 @@ await test("the stop link: GET or POST stops that account's reminders; a wrong o
 
 await test("the admin's preview texts: both kinds, no placeholders", async () => {
   const [f, c] = await sampleReminders(SECRET, BRANDS.firmkit);
-  assert.match(f.text, /Finish setting up payments: https:\/\/firmkit\.cc\//);
-  assert.match(c.text, /Continue with Stripe: https:\/\/firmkit\.cc\/payments-setup\//);
+  assert.match(f.text, /Finish setting up payments: https:\/\/firmkit\.ai\//);
+  assert.match(c.text, /Continue with Stripe: https:\/\/firmkit\.ai\/payments-setup\//);
   for (const m of [f, c]) assert.doesNotMatch(m.text + m.html, /OpenPolsia|undefined|null|\{\{/);
 });
 

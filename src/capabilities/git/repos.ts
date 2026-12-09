@@ -150,7 +150,7 @@ export interface RepoCtx {
   authSecret?: string;
   /** The worker's bindings: importRepo reads a bundle from the company files (FILES) */
   env?: { FILES?: R2Bucket };
-  /** The brand's site the repo pages in answers are on (firmkit.cc): the
+  /** The brand's site the repo pages in answers are on (firmkit.ai): the
    *  MCP connection's; OpenPolsia's when not given (repoPageUrl) */
   site?: string;
 }
@@ -1604,7 +1604,7 @@ async function revokeReadTokens(artifacts: Artifacts, artifactName: string, keep
 export const REPO_PATH = "/repo";
 
 /** The page of a company's repos, or of one repo, on a brand's site
- *  (firmkit.cc; OpenPolsia's when not given). A public repo clones from it
+ *  (firmkit.ai; OpenPolsia's when not given). A public repo clones from it
  *  with ".git" added (repoCloneUrl). */
 export function repoPageUrl(slug: string, repo?: string, site: string = DEFAULT_BRAND.siteDomain): string {
   return `https://${site}${REPO_PATH}/${slug}${repo ? "/" + repo : ""}`;

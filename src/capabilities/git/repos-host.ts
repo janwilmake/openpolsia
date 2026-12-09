@@ -13,7 +13,7 @@
 //   POST /api/repo/<slug>/<repo>/(public|clone-link|share-link|revoke-links|delete)
 //                                              the team's actions on a repo page
 //
-// <site> is a brand's site (openpolsia.com, firmkit.cc: hosts.ts), each with
+// <site> is a brand's site (openpolsia.com, firmkit.ai: hosts.ts), each with
 // its own dashboard session. Links we hand out are on the company's brand's
 // site, or, in an MCP answer, on the site the agent connected to
 // (repos.ts repoPageUrl). "-" is no slug (slugs.ts), so /repo/-/ is ours.
@@ -539,7 +539,7 @@ const REPO_SUBPAGE = /^\/([a-z0-9][a-z0-9._-]{0,40})\/(tree|blob|raw|commits)(?:
 
 // ---------- The old repos host: raw files, Git, and redirects to the site ----------
 
-/** The brand's site a company's pages are on (https://firmkit.cc), or the
+/** The brand's site a company's pages are on (https://firmkit.ai), or the
  *  local server in wrangler dev. */
 function siteOrigin(company: HostCompany, host: ReposHost, url: URL): string {
   return host.local ? `${url.protocol}//localhost${url.port ? ":" + url.port : ""}` : `https://${brandOf(company.brand).siteDomain}`;

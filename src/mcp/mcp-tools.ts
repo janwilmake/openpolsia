@@ -117,7 +117,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     artifacts: d.artifacts,
     env: d.env,
     // Addresses on the apps domain of the host the client connected to
-    // (firmkit.cc: firmkit.cloud), not the company's brand (brand.ts)
+    // (firmkit.ai: firmkit.cloud), not the company's brand (brand.ts)
     apps: d.apps?.shownOn(linkSite(caller.origin).brand),
     companyId: d.companyId,
     companySlug: d.companySlug,

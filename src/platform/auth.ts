@@ -4,20 +4,22 @@ import { D1Dialect } from "kysely-d1";
 import type { Env } from "./types";
 import { recordSignupSource } from "./signup-source";
 import { recordCountry } from "./founder-country";
-import { DEFAULT_BRAND, siteBrandOf, type Brand } from "./brand";
+import { DEFAULT_BRAND, siteBrandOf, brandSiteHost, type Brand } from "./brand";
 import { pictureOf } from "./picture";
 import { b64url, fromB64url, sha256, timingSafeEqual } from "./encode";
 
 /** Better Auth's base URL for a request: a brand's own site for that
- *  brand's host (firmkit.cc: Google sends the founder back there, and the
- *  session cookie is firmkit.cc's, host-only), else BETTER_AUTH_URL
- *  (openpolsia.com; localhost in wrangler dev). Only the fixed brand
- *  sites, never a Host header as such. Each brand's callback,
- *  https://<site>/api/auth/callback/google (and /callback/microsoft), must
+ *  brand's host, as asked (firmkit.ai, and firmkit.cc for the sign-ins
+ *  that stay there, an OAuth consent on firmkit.cc: Google sends the
+ *  founder back to that host, and the session cookie is that host's,
+ *  host-only), else BETTER_AUTH_URL (openpolsia.com; localhost in wrangler
+ *  dev). Only the fixed brand sites (brand.ts brandSiteHost), never a Host
+ *  header as such. Each such host's callback,
+ *  https://<host>/api/auth/callback/google (and /callback/microsoft), must
  *  be an authorized redirect URI of the Google OAuth client (and the Entra app). */
 export function authBaseURL(env: Pick<Env, "BETTER_AUTH_URL">, url?: URL | null): { baseURL: string; brand: Brand } {
   const site = url ? siteBrandOf(url.hostname) : null;
-  if (site && site.id !== DEFAULT_BRAND.id) return { baseURL: `https://${site.siteDomain}`, brand: site };
+  if (site && site.id !== DEFAULT_BRAND.id) return { baseURL: `https://${brandSiteHost(url!.hostname)}`, brand: site };
   return { baseURL: env.BETTER_AUTH_URL, brand: DEFAULT_BRAND };
 }
 
