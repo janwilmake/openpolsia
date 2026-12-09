@@ -80,9 +80,10 @@ export const IMPORT_JOB_LIMITS = {
   /** Objects copied between two saves of the job */
   saveEvery: 25,
   /** A move-kit R2 job: runners copying pages at once (copyR2Page), and
-   *  at most this many for all of a company's jobs together */
-  r2Runners: 8,
-  r2RunnersPerCompany: 8,
+   *  at most this many for all of a company's jobs together. 8 copied
+   *  110 objects/s (100 KB each) with the kit's answers to spare (9 Dec) */
+  r2Runners: 16,
+  r2RunnersPerCompany: 16,
   /** Keys the company DO lists at once (then cut into r2Page pages) */
   r2ListPage: 1000,
   /** A runner's alarm: its subrequests (counted as the step's are) and
