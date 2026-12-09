@@ -136,7 +136,9 @@ type DomainRow = {
 
 const isLive = (d: Pick<DomainRow, "status" | "ssl_status">) => (d.status === "active" || d.status === "active_redeploying") && d.ssl_status === "active";
 
-function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
+/** site: the host the dashboard is open on (its /repo/ pages), so repo links
+ *  stay on the site the founder is signed in to; else the company's brand */
+function companyOf(c: CompanyRow, rows: DomainRow[], site?: string): OverviewCompany {
   const brand: Brand = brandOf(c.brand);
   return {
     id: c.id,
@@ -165,7 +167,7 @@ function companyOf(c: CompanyRow, rows: DomainRow[]): OverviewCompany {
       .filter(Boolean)
       .map((r) => {
         const [name, app] = r.split(">");
-        return { name, url: repoPageUrl(c.slug, name, brand.siteDomain), app: app || null };
+        return { name, url: repoPageUrl(c.slug, name, site || brand.siteDomain), app: app || null };
       })
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
     // "<name>", "<name>?" with only a preview, "<name>!" a redirect (APPS)
@@ -214,7 +216,7 @@ const PARKED = (where: string) => `SELECT g.company_id, g.domain, NULL, NULL, NU
 
 /** All of the user's companies (A to Z, each followed by the ones this
  *  user put under it, A to Z: depth) with their own domains and repos. */
-export async function accountOverview(db: D1Database, userId: string): Promise<OverviewCompany[]> {
+export async function accountOverview(db: D1Database, userId: string, site?: string): Promise<OverviewCompany[]> {
   const order = `ORDER BY LOWER(c.name), c.id`;
   const [companies, domains, placed] = await Promise.all([
     withMembers(
@@ -235,13 +237,13 @@ export async function accountOverview(db: D1Database, userId: string): Promise<O
     placementRows(db, userId)
   ]);
   const rows = domains.results || [];
-  const list = (companies.results || []).map((c) => companyOf(c, rows));
+  const list = (companies.results || []).map((c) => companyOf(c, rows, site));
   const parents = effectiveParents(placed, new Set(list.map((c) => c.id)));
   return treeOrder(list, parents).map(({ item, depth }) => ({ ...item, depth }));
 }
 
 /** One company of the user's (any role), with its own and parked domains and repos; null when it isn't theirs. */
-export async function companyOverview(db: D1Database, userId: string, companyId: string): Promise<OverviewCompany | null> {
+export async function companyOverview(db: D1Database, userId: string, companyId: string, site?: string): Promise<OverviewCompany | null> {
   if (!companyId) return null;
   const c = await withMembers(
     () => db.prepare(`SELECT c.id, c.name, c.slug, c.brand, ${roleSql("?2")} AS role, ${REPOS}, ${APPS}, NULL AS people FROM "company" c WHERE c.id = ?1 AND ${accessSql("?2")}`).bind(companyId, userId).first<CompanyRow>(),
@@ -253,5 +255,5 @@ export async function companyOverview(db: D1Database, userId: string, companyId:
     .bind(c.id)
     .all<DomainRow>()
     .catch(() => ({ results: [] as DomainRow[] }));
-  return companyOf(c, results || []);
+  return companyOf(c, results || [], site);
 }
