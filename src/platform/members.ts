@@ -107,6 +107,30 @@ export async function roleOf(db: D1Database, companyId: string, userId: string):
   return isMemberRole(m?.role) ? m.role : null;
 }
 
+/** The role in the company now of the account with this verified email
+ *  ("owner", "admin", "member"), or null: for apps (getUser's user.team,
+ *  app-auth.ts /team), asked on each request. Only through the company's
+ *  own rows (the owner and company_member, joined to "user" by id), so it
+ *  reads at most the company's people. */
+export async function roleByEmail(db: D1Database, companyId: string, email: string): Promise<Role | null> {
+  const e = String(email || "").trim().toLowerCase();
+  if (!companyId || !e) return null;
+  const owner = await db
+    .prepare(`SELECT 1 AS x FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ? AND lower(u.email) = ? AND u.emailVerified = 1`)
+    .bind(companyId, e)
+    .first<{ x: number }>();
+  if (owner) return "owner";
+  const m = await withMembers(
+    () =>
+      db
+        .prepare(`SELECT m.role FROM company_member m JOIN "user" u ON u.id = m.user_id WHERE m.company_id = ? AND lower(u.email) = ? AND u.emailVerified = 1`)
+        .bind(companyId, e)
+        .first<{ role: string }>(),
+    () => null
+  );
+  return isMemberRole(m?.role) ? m.role : null;
+}
+
 /** SQL: the role of user ?U in company c ("owner", the member row's, or
  *  NULL), and the condition that they have one. ?U is the placeholder. */
 export const roleSql = (u: string) => `CASE WHEN c.user_id = ${u} THEN 'owner' ELSE (SELECT m.role FROM company_member m WHERE m.company_id = c.id AND m.user_id = ${u}) END`;

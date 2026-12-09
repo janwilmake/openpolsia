@@ -25,5 +25,5 @@ export default {
 ## apps/books/openpolsia.json
 
 ```json
-{ "auth": { "google": true }, "email": true, "stripe": true, "crons": [{ "name": "stripe", "schedule": "0 3 * * *" }, { "name": "monthly", "schedule": "0 6 1 * *" }] }
+{ "auth": true, "email": true, "stripe": true, "crons": [{ "name": "stripe", "schedule": "0 3 * * *" }, { "name": "monthly", "schedule": "0 6 1 * *" }] }
 ```

@@ -590,12 +590,12 @@ await test("openpolsia.json is read leniently at run time: an entry that no long
 });
 
 await test("firmkit.json is the same settings file: secrets, crons and auth work; both names refused; messages name the file the app has", async () => {
-  const c = await setup({ secrets: ["MAIL_KEY"], file: "firmkit.json", extra: { auth: { google: true } } });
+  const c = await setup({ secrets: ["MAIL_KEY"], file: "firmkit.json", extra: { auth: true } });
   try {
     assert.ok(c.cronRow(), "the cron is scheduled");
     assert.equal((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" })).ok, true);
     assert.ok(c.logs().some((l) => l.includes('"key":"string"')), "env.MAIL_KEY is there");
-    assert.deepEqual(c.apps.authInfo("news", "production", null), { google: true });
+    assert.deepEqual(c.apps.authInfo("news", "production", null), { on: true });
     assert.deepEqual(appSecretLevels(c.sql, null).find((a) => a.app === "news")?.secrets, { MAIL_KEY: "company" }, "listed for the app");
     c.write("apps/news/firmkit.json", JSON.stringify({ secrets: ["MAIL_KEY", "NOPE_KEY"] }));
     assert.match(String((await c.apps.deploy({ name: "news", goLive: true }, "acme")).error), /^apps\/news\/firmkit\.json lists secrets that don't exist: NOPE_KEY/);

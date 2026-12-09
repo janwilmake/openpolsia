@@ -50,7 +50,7 @@ await test("the skill serves the customer list's four files; its settings pass d
   const s: any = parseAppSettings(FILES["openpolsia.json"]);
   assert.ok(!s.error, s.error);
   assert.equal(s.email, true);
-  assert.deepEqual(s.auth, { google: true });
+  assert.equal(s.auth, true);
   assert.deepEqual(s.crons.map((c: any) => c.name), ["stripe", "digest"]);
   assert.ok(s.stripe);
   assert.match(skillFile("grow", "SKILL.md"), /customers\.md \(its code: customers-app\.md\)/);

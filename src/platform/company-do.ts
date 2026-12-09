@@ -27,6 +27,7 @@ import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type Repor
 import type { StaticSignup, StaticSignupAnswer } from "../capabilities/hosting/static-signups";
 import { alarmWithCrons, earlierAlarm, CRON_LIMITS } from "../capabilities/hosting/app-crons";
 import type { CronReport } from "../capabilities/hosting/app-cron-runner";
+import type { AppAuthInfo } from "../capabilities/hosting/app-auth";
 import type { ImportClaim } from "../capabilities/hosting/app-import-runner";
 import type { R2Report } from "../capabilities/hosting/import-jobs";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
@@ -417,12 +418,11 @@ export class CompanyDO extends DurableObject<Env> {
     return { usage };
   }
 
-  // --- Sign in with Google for apps (app-auth.ts): the broker and
-  // AppGateway call these ---
+  // --- Sign-in for apps (app-auth.ts): the broker and AppGateway call these ---
 
-  /** Does this app environment sign in with Google (a preview on its app
+  /** Does this app environment sign in ("auth"; a preview on its app
    *  host only with its token)? */
-  async appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<{ google: boolean } | { error: string }> {
+  async appAuthInfo(app: string, env: AppEnv, previewToken: string | null): Promise<AppAuthInfo | { error: string }> {
     if (!this.hasApps()) return { error: "no apps" };
     await this.ensureInit();
     return this.apps.authInfo(String(app), this.envOf(env), typeof previewToken === "string" ? previewToken : null);

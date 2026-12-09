@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID, createHash } from "node:crypto";
 import { fakeCompany, hostControlOf } from "./app-fakes";
 import { parseAppSettings, AppGateway } from "../src/capabilities/hosting/apps";
-import { APP_AUTH_API_HOST } from "../src/capabilities/hosting/app-auth";
+import { APP_AUTH_API_HOST, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { AppMeet, MEET_LIMITS } from "../src/capabilities/meet/meet";
 
@@ -173,12 +173,13 @@ function config(hosts = [FOUNDER]) {
 /** A company with the meet app deployed (a preview); env.MEET is AppMeet
  *  itself, its arguments and answers copied as RPC copies them. */
 async function setup(o: { hosts?: string[] } = {}) {
+  resetAppAuthOnCache();
   rtk.reset();
   emails.length = 0;
   const c = fakeCompany();
   const { db, d1 } = meetD1(c.workerEnv.DB);
   c.workerEnv.DB = d1;
-  c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
+  c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp), appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))) }) };
   gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app: "meet", tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;
   const meetCalls: { method: string; args: any[]; props: any }[] = [];
   const meetOf = (props: any) => {
@@ -266,7 +267,7 @@ await test("the skill serves the template's four files; its settings pass deploy
   assert.ok(!("error" in s), JSON.stringify(s));
   assert.deepEqual(s.meet, { webhook: null, events: [] });
   assert.equal(s.email, true);
-  assert.deepEqual(s.auth, { google: true });
+  assert.equal(s.auth, true);
   for (const f of ["config.js", "openpolsia.json", "page.js", "index.js", "template.md", "template-server.md"]) assert.ok(SKILL_MD.includes(f), `SKILL.md names ${f}`);
   for (const [f, code] of Object.entries(TEMPLATE)) for (const [, dep] of code.matchAll(/from "\.\/([a-z_-]+\.js)"/g)) assert.ok(dep === "__openpolsia.js" || dep in TEMPLATE, `${f} imports ${dep}`);
   // The UI kit and SDK at a pinned major version, not @latest

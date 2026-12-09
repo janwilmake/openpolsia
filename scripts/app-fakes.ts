@@ -290,8 +290,14 @@ export function fakeLoader() {
             async fetch(request: Request, init?: { signal?: AbortSignal }) {
               const { mod, env } = await ready;
               const d = mod.default;
-              const ctx = { waitUntil() {}, passThroughOnException() {} };
-              const res = bindingFetch(request, (r) => (typeof d === "function" ? new d(ctx, env).fetch(r) : d.fetch(r, env, ctx)));
+              // waitUntil work ends before the answer reaches the test (a test reads its effects next)
+              const later: Promise<unknown>[] = [];
+              const ctx = { waitUntil: (p: Promise<unknown>) => void later.push(Promise.resolve(p).catch(() => {})), passThroughOnException() {} };
+              const res = bindingFetch(request, async (r) => {
+                const out = await (typeof d === "function" ? new d(ctx, env).fetch(r) : d.fetch(r, env, ctx));
+                while (later.length) await Promise.all(later.splice(0));
+                return out;
+              });
               const signal = init?.signal;
               if (!signal) return res;
               return new Promise<Response>((resolve, reject) => {
@@ -374,6 +380,8 @@ export function fakeFacets() {
       }))
     };
   };
+  // The facets' waitUntil work (any instance): ended before an answer reaches the test
+  const later: Promise<unknown>[] = [];
   const facets = {
     get(name: string, startup: () => any) {
       const entryOf = () => {
@@ -392,7 +400,7 @@ export function fakeFacets() {
             const ctx = {
               storage: guarded(storage, life),
               id: { toString: () => "facet:" + name },
-              waitUntil() {},
+              waitUntil: (p: Promise<unknown>) => void later.push(Promise.resolve(p).catch(() => {})),
               abort() {},
               blockConcurrencyWhile: (fn: () => any) => {
                 const p = (async () => fn())();
@@ -412,7 +420,8 @@ export function fakeFacets() {
       const target = {
         async fetch(request: Request) {
           const { inst, life } = entryOf();
-          return Promise.race([bindingFetch(request, async (r) => (await inst).fetch(r)), life.killed]);
+          // waitUntil work ends before the answer reaches the test
+          return Promise.race([bindingFetch(request, async (r) => { const out = await (await inst).fetch(r); while (later.length) await Promise.all(later.splice(0)); return out; }), life.killed]);
         }
       };
       // RPC: any other method of the instance

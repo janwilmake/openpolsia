@@ -17,7 +17,7 @@ export default {
 ## apps/meet/openpolsia.json
 
 ```json
-{ "meet": true, "email": true, "auth": { "google": true } }
+{ "meet": true, "email": true, "auth": true }
 ```
 
 ## apps/meet/page.js

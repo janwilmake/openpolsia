@@ -1,7 +1,8 @@
 // Tests for the sales pipeline recipe of the grow skill
 // (skills/grow/pipeline.md): its files exactly as the skill serves them,
-// deployed to a preview (scripts/recipe-app.ts) and run: only the team
-// signs in, forms from other sites refused; a lead added by hand, its
+// deployed to a preview (scripts/recipe-app.ts) and run: only the company's
+// team signs in (user.team; a removal at once), the owners to pick are those
+// who signed in, forms from other sites refused; a lead added by hand, its
 // company, contact and fields saved, a stage move on the board (the
 // select and the drop) and a note on its timeline, all escaped; the list's
 // filters and Due; the skill's events sent as callApp sends them (POST
@@ -11,7 +12,8 @@
 // queries; POST /api/leads/<id> and its notes (only the team, checked
 // values, other sites and signed-out callers refused); config.js changed (a
 // field, a stage) without losing data; Forget (events don't bring them
-// back); the CSV (no formulas); the weekday email per owner. Resend faked.
+// back); the CSV (no formulas); the weekday email per owner (the company's
+// owner gets the unowned; someone off the team none). Resend faked.
 // Run: node scripts/check.mjs pipeline
 import assert from "node:assert/strict";
 import { test, done, recipeFiles, skillFile, swap, setup, form, emails, login, type Recipe } from "./recipe-app";
@@ -20,17 +22,20 @@ import { parseAppSettings } from "../src/capabilities/hosting/apps";
 const FILES = { ...recipeFiles("grow", "pipeline.md"), ...recipeFiles("grow", "pipeline-app.md"), ...recipeFiles("grow", "pipeline-views.md"), ...recipeFiles("grow", "pipeline-api.md") };
 const LISA = "lisa@yourco.example";
 const TOM = "tom@yourco.example";
+// The company's team on Firmkit: Lisa owns the company, Tom is a member
+const TEAM = { "Lisa@YourCo.example": "owner", [TOM]: "member" } as const;
 const files = (o: { digest?: boolean; config?: (c: string) => string } = {}) => {
-  let config = swap(FILES["config.js"], 'team: ["founder@example.com"]', `team: ["Lisa@YourCo.example", "${TOM}"]`);
-  config = swap(config, 'bookingUrl: ""', 'bookingUrl: "https://book.yourco.example"');
+  let config = swap(FILES["config.js"], 'bookingUrl: ""', 'bookingUrl: "https://book.yourco.example"');
   if (o.digest === false) config = swap(config, "digest: true", "digest: false");
   if (o.config) config = o.config(config);
   return { ...FILES, "config.js": config };
 };
 const today = () => new Date().toISOString().slice(0, 10);
 
+/** Signed in as Lisa; Tom signed in once before (so he is an owner to pick) */
 async function signedIn(o: Parameters<typeof files>[0] = {}): Promise<Recipe & { cookie: string }> {
-  const t = await setup("pipeline", files(o), { auth: true });
+  const t = await setup("pipeline", files(o), { auth: true, team: TEAM });
+  await t.req("/", { cookie: await login(t, TOM) });
   return { ...t, cookie: await login(t, LISA) };
 }
 const post = (t: Recipe & { cookie: string }, path: string, fields: Record<string, string>, extra: { origin?: string } = {}) => t.req(path, { ...form(fields), cookie: t.cookie, ...extra });
@@ -59,8 +64,8 @@ await test("the skill serves the pipeline's five files; its settings pass deploy
   assert.deepEqual(Object.keys(FILES).sort(), ["api.js", "config.js", "index.js", "openpolsia.json", "views.js"]);
   const s: any = parseAppSettings(FILES["openpolsia.json"]);
   assert.ok(!s.error, s.error);
-  assert.equal(s.email, true);
-  assert.deepEqual(s.auth, { google: true });
+  assert.equal(s.auth, true, "sign-in, and its email for the links and the due email");
+  assert.doesNotMatch(FILES["config.js"], /team:/, "who signs in is the company's team, not a list");
   assert.deepEqual(s.crons.map((c: any) => [c.name, c.schedule || c.cron]), [["due", "0 6 * * 1-5"]]);
   assert.match(skillFile("grow", "SKILL.md"), /pipeline\.md \(its code: pipeline-app\.md, pipeline-views\.md, pipeline-api\.md\)/);
   assert.equal(EVENTS.length, 3, "outreach, replies, a booking");
@@ -68,8 +73,8 @@ await test("the skill serves the pipeline's five files; its settings pass deploy
   assert.match(skillFile("grow", "pipeline.md"), /## For Claude\n\nYou act on the pipeline as the founder with `callApp`/);
 });
 
-await test("pipeline: signed out goes to the sign-in page; only the team gets a link; the board has a column per stage", async () => {
-  const t = await setup("pipeline", files(), { auth: true });
+await test("pipeline: signed out goes to the sign-in page; only the company's team gets a link; the board has a column per stage; someone taken off the team is out at once", async () => {
+  const t = await setup("pipeline", files(), { auth: true, team: TEAM });
   const r = await t.req("/list?due=1");
   assert.equal(r.status, 303);
   const loc = new URL(r.headers.get("location")!);
@@ -84,6 +89,14 @@ await test("pipeline: signed out goes to the sign-in page; only the team gets a 
   assert.match(html, /Due \(0\)/);
   assert.equal((await t.req("/nope", { cookie })).status, 404);
   assert.equal((await t.req("/l/99", { cookie })).status, 404);
+  // Taken off the company's team: the next request, the same session, goes to the sign-in page
+  t.team(TOM, null);
+  const out = await t.req("/", { cookie });
+  assert.equal(out.status, 303);
+  assert.match(out.headers.get("location")!, /\/auth\/login/);
+  emails.length = 0;
+  await t.req("/auth/email", form({ email: TOM }));
+  assert.equal(emails.length, 0, "and no new link");
 });
 
 await test("pipeline: the pages in the company's brand (config.js brand: colors, font, logo); only checked values reach the page", async () => {
@@ -297,7 +310,7 @@ await test("pipeline: the CSV has every lead with its fields, quoted, with no fo
   assert.equal((await t.req("/export.csv")).status, 303);
 });
 
-await test("pipeline: weekday mornings each owner gets the follow-ups due today; the first of the team the ones without an owner; none when off", async () => {
+await test("pipeline: weekday mornings each owner gets the follow-ups due today; the company's owner the ones without an owner; someone off the team none; none when off", async () => {
   const t = await signedIn();
   await t.req("/", { cookie: t.cookie }); // the app learns its address
   emails.length = 0;
@@ -320,7 +333,14 @@ await test("pipeline: weekday mornings each owner gets the follow-ups due today;
   assert.equal(by[TOM].text, `${d}  Acme: Follow up  https://pipeline--preview-abcd1234--acme.openpolsia.app/l/1`);
   assert.match(by[LISA].text, /Cove: Call/);
   assert.equal(by[LISA].from, "Acme <hello@example.com>");
-  const off = await setup("pipeline", files({ digest: false }), { auth: true });
+  // Tom leaves the team: no email for him; his lead goes to the company's owner
+  t.team(TOM, null);
+  emails.length = 0;
+  await t.cron("due");
+  assert.deepEqual(emails.map((e) => e.to), [LISA]);
+  assert.match(emails[0].text, /Acme: Follow up/);
+  assert.match(emails[0].text, /Cove: Call/);
+  const off = await setup("pipeline", files({ digest: false }), { auth: true, team: TEAM });
   emails.length = 0;
   await off.cron("due");
   assert.equal(emails.length, 0);

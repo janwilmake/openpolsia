@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fakeCompany, hostControlOf } from "./app-fakes";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { AppGateway } from "../src/capabilities/hosting/apps";
-import { APP_AUTH_API_HOST } from "../src/capabilities/hosting/app-auth";
+import { APP_AUTH_API_HOST, resetAppAuthOnCache } from "../src/capabilities/hosting/app-auth";
 import { STRIPE_API_HOST, stripeSignatureHeader } from "../src/capabilities/payments/stripe-connect";
 
 let passed = 0;
@@ -89,12 +89,15 @@ export const form = (fields: Record<string, string> | [string, string][]) => ({ 
 export const PREVIEW_HOST = (app: string) => `${app}--preview-abcd1234--acme.openpolsia.app`;
 export const WHSEC = "whsec_recipe_test_secret";
 
-/** The company's D1 stub, with daily_cap (the sign-in API's and the files' limits) and the files'
- *  rows on SQLite in front of it */
+/** The company's D1 stub, with daily_cap (the sign-in API's and the files' limits), the files'
+ *  rows and the company's team (members.ts roleByEmail: getUser's team) on SQLite in front of it */
 export function capsD1(stub: any) {
   const db = new DatabaseSync(":memory:");
   for (const m of ["0013_daily_caps.sql", "0022_files.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
-  const local = (q: string) => /\b(daily_cap|file_object|file_cleanup)\b/.test(q);
+  db.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT);
+    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, emailVerified INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE company_member (company_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (company_id, user_id));`);
+  const local = (q: string) => /\b(daily_cap|file_object|file_cleanup|company_member)\b|JOIN "user"/.test(q);
   const stmt = (q: string, args: any[]) => ({
     first: async () => (local(q) ? ((db.prepare(q).get(...args) as any) ?? null) : stub.prepare(q).bind(...args).first()),
     run: async () => (local(q) ? db.prepare(q).run(...args) : stub.prepare(q).bind(...args).run()),
@@ -106,7 +109,19 @@ export function capsD1(stub: any) {
     for (const s of stmts) out.push(await s.all());
     return out;
   };
-  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }), batch };
+  return { prepare: (q: string) => ({ ...stmt(q, []), bind: (...args: any[]) => stmt(q, args) }), batch, local: db };
+}
+
+export type TeamRole = "owner" | "admin" | "member";
+/** Put someone on the company's team (c1) on the platform, or take them off (null) */
+export function setTeam(d1: { local: DatabaseSync }, email: string, role: TeamRole | null) {
+  const db = d1.local;
+  const id = "u_" + email.toLowerCase();
+  db.prepare(`INSERT OR IGNORE INTO "user" (id, email) VALUES (?, ?)`).run(id, email);
+  db.prepare(`DELETE FROM company_member WHERE user_id = ?`).run(id);
+  db.prepare(`UPDATE company SET user_id = NULL WHERE user_id = ?`).run(id);
+  if (role === "owner") db.prepare(`INSERT INTO company (id, user_id) VALUES ('c1', ?) ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id`).run(id);
+  else if (role) db.prepare(`INSERT INTO company_member (company_id, user_id, role) VALUES ('c1', ?, ?)`).run(id, role);
 }
 
 /** env.FILES: an in-memory bucket */
@@ -143,13 +158,15 @@ export function memoryR2() {
 export async function setup(
   app: string,
   appFiles: Record<string, string>,
-  o: { ai?: (model: string, inputs: any) => any; browser?: Record<string, (...a: any[]) => any>; files?: boolean; stripe?: boolean; auth?: boolean } = {}
+  o: { ai?: (model: string, inputs: any) => any; browser?: Record<string, (...a: any[]) => any>; files?: boolean; stripe?: boolean; auth?: boolean; team?: Record<string, TeamRole> } = {}
 ) {
+  resetAppAuthOnCache();
   const c = fakeCompany();
   if (o.ai) c.hosts.exports.AppAI = () => ({ run: async (model: string, inputs: any) => o.ai!(model, inputs) });
   if (o.browser) (c.hosts.exports as any).AppBrowser = () => o.browser;
   if (o.files || o.auth) c.workerEnv.DB = capsD1(c.workerEnv.DB);
   if (o.files) c.workerEnv.FILES = memoryR2();
+  for (const [email, role] of Object.entries(o.team || {})) setTeam(c.workerEnv.DB, email, role);
   if (o.stripe) {
     // Payments as stripe-test.ts tests them; here only what the app gets
     const s = c.apps.stripe as any;
@@ -159,7 +176,7 @@ export async function setup(
   }
   if (o.auth) {
     // The company DO's door for the sign-in API (single-use ids)
-    c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp) }) };
+    c.workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), appAuthConsume: async (jti: string, exp: number) => c.apps.authConsume(jti, exp), appAuthInfo: async (app: string, env: any, token: string | null) => JSON.parse(JSON.stringify(c.apps.authInfo(app, env, token))) }) };
     gateway = Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app, tier: "paid", env: "preview" }, waitUntil() {} } }) as AppGateway;
   }
   for (const [p, content] of Object.entries(appFiles)) c.write(`apps/${app}/${p}`, content);
@@ -191,7 +208,9 @@ export async function setup(
   /** A Stripe event to the app's webhook, signed as the platform signs it */
   const webhook = async (type: string, object: any) =>
     (await c.apps.deliverStripeEvent(app, "preview", JSON.stringify({ id: `evt_${type}_${object.id}_${++n}`, object: "event", type, data: { object } }), "acme")) as any;
-  return { c, out, req, rows, logs, cron, webhook };
+  /** The company's team on the platform: someone on it (a role) or off it (null) */
+  const team = (email: string, role: TeamRole | null) => setTeam(c.workerEnv.DB, email, role);
+  return { c, out, req, rows, logs, cron, webhook, team };
 }
 export type Recipe = Awaited<ReturnType<typeof setup>>;
 
