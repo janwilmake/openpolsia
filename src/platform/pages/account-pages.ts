@@ -303,9 +303,7 @@ function domainGroups(ds: OverviewDomain[]): { label: string; href: string | nul
  *    company's slug or "site" the website's) as a small icon after it;
  *    else it is its own entry. */
 function companyEntries(c: OverviewCompany): Entry[] {
-  // The website only once it is deployed (else its address shows "Not live yet")
-  const site = c.apps.find((a) => a.name === "site");
-  const apps = [...(site ? [{ name: "site", home: site.live ? `https://${c.appsHost}` : site.home, live: site.live, redirect: site.redirect }] : []), ...c.apps.filter((a) => a.name !== "site")];
+  const apps = [{ name: "site", home: `https://${c.appsHost}`, live: true, redirect: false }, ...c.apps.filter((a) => a.name !== "site")];
   const byName = new Map(apps.map((a) => [a.name, a]));
   const prod = c.domains.filter((d) => d.env === "production");
   const appOf = new Map(prod.map((d) => [d.hostname, d.app]));
@@ -466,7 +464,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
 <div class="head"><h1>${escapeHtml(c.name)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 <div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
-    .join("")}${c.apps.some((a) => a.name === "site" && a.live) ? `<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li>` : ""}<li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
+    .join("")}<li><span class="name">${ext(c.appsHost)}</span><span class="end">website</span></li><li><span class="name">${escapeHtml(c.address)}</span><span class="end">email</span></li></ul></div>${
     c.apps.length
       ? `<div class="card"><h2>Apps</h2><ul class="rows">${c.apps
           .map((a) => `<li>${link(a.url, a.name, ' class="name"')}<span class="end">${a.live ? escapeHtml(a.url.replace(/^https:\/\//, "")) : "preview"}</span></li>`)
