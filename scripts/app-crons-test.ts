@@ -25,7 +25,7 @@ import {
   CRON_LIMITS
 } from "../src/capabilities/hosting/app-crons";
 import { appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
-import { saveSecret } from "../src/platform/secrets";
+import { saveSecret, appSecretLevels } from "../src/platform/secrets";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { CRON_RUNNER } from "../src/capabilities/hosting/app-cron-runner";
 import { RUNTIMES } from "../src/capabilities/hosting/runtimes/index";
@@ -204,13 +204,14 @@ const settings = (crons: { name: string; schedule: string }[], secrets: string[]
  *  stop it inside the wrapper too. */
 const CRON_TEST_RUNTIMES = ["r18", RUNTIMES.current];
 
-async function setup(opts: { index?: string; crons?: { name: string; schedule: string }[]; live?: boolean; secrets?: string[]; runtime?: string } = {}) {
+async function setup(opts: { index?: string; crons?: { name: string; schedule: string }[]; live?: boolean; secrets?: string[]; runtime?: string; file?: string; extra?: Record<string, unknown> } = {}) {
   const c = fakeCompany(opts.runtime ? { runtimes: { ...RUNTIMES, current: opts.runtime } } : {});
   let cronChanges = 0;
   (c.apps as any).o.onCronsChanged = () => cronChanges++;
   if (opts.secrets) for (const n of opts.secrets) await saveSecret(c.sql, "test-auth-secret", "c1", { name: n, value: "secret-value-" + n.toLowerCase() + "-123456" });
   c.write("apps/news/index.js", opts.index ?? PLAIN);
-  c.write("apps/news/openpolsia.json", settings(opts.crons ?? [{ name: "newsletter", schedule: "0 9 * * 1" }], opts.secrets));
+  const own = settings(opts.crons ?? [{ name: "newsletter", schedule: "0 9 * * 1" }], opts.secrets);
+  c.write(`apps/news/${opts.file || "openpolsia.json"}`, opts.extra ? JSON.stringify({ ...JSON.parse(own), ...opts.extra }) : own);
   const out = await c.apps.deploy({ name: "news", goLive: opts.live !== false }, "acme");
   assert.ok(!out.error, String(out.error));
   const tools = appTools(c.apps, () => "acme") as any;
@@ -583,6 +584,26 @@ await test("openpolsia.json is read leniently at run time: an entry that no long
     assert.equal(out.ok, true);
     assert.ok(c.logs().some((l) => l.includes('"key":"string"')), "env.MAIL_KEY still there");
     assert.match(String((await c.apps.runCronNow({ app: "news", name: "often", env: "production" })).error), /has no cron "often"; it has "newsletter"/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("firmkit.json is the same settings file: secrets, crons and auth work; both names refused; messages name the file the app has", async () => {
+  const c = await setup({ secrets: ["MAIL_KEY"], file: "firmkit.json", extra: { auth: { google: true } } });
+  try {
+    assert.ok(c.cronRow(), "the cron is scheduled");
+    assert.equal((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" })).ok, true);
+    assert.ok(c.logs().some((l) => l.includes('"key":"string"')), "env.MAIL_KEY is there");
+    assert.deepEqual(c.apps.authInfo("news", "production", null), { google: true });
+    assert.deepEqual(appSecretLevels(c.sql, null).find((a) => a.app === "news")?.secrets, { MAIL_KEY: "company" }, "listed for the app");
+    c.write("apps/news/firmkit.json", JSON.stringify({ secrets: ["MAIL_KEY", "NOPE_KEY"] }));
+    assert.match(String((await c.apps.deploy({ name: "news", goLive: true }, "acme")).error), /^apps\/news\/firmkit\.json lists secrets that don't exist: NOPE_KEY/);
+    c.write("apps/news/firmkit.json", JSON.stringify({ cron: [] }));
+    assert.match(String((await c.apps.deploy({ name: "news" }, "acme")).error), /firmkit\.json has unknown keys \(cron\)/);
+    c.write("apps/news/openpolsia.json", settings([{ name: "newsletter", schedule: "0 9 * * 1" }]));
+    assert.match(String((await c.apps.deploy({ name: "news" }, "acme")).error), /has both openpolsia\.json and firmkit\.json: they are the same settings file\. Keep one/);
+    assert.ok(c.cronRow(), "the refused deploys changed nothing");
   } finally {
     c.cleanup();
   }

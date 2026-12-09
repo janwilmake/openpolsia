@@ -290,6 +290,8 @@ import {
   readOnlyQueryError,
   isServerModule,
   APP_SETTINGS_FILE,
+  APP_SETTINGS_FILES,
+  findSettingsFile,
   isPrivateFile,
   syncHash
 } from "./app-runtime";
@@ -1086,8 +1088,7 @@ export function missingImports(files: { path: string; content: string }[]): { fi
   return out;
 }
 
-/** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
-/** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
+/** apps/<app>/openpolsia.json (or firmkit.json, `file`): {"secrets": ["NAME", ...], "crons":
  *  [{"name", "schedule"}], "stripe": ..., "email": true, "ai": true,
  *  "browser": true, "auth": {"google": true}, "sitemap": ["/path", ...]}
  *  (the secrets the app gets in its env, its scheduled jobs, see
@@ -1097,83 +1098,84 @@ export function missingImports(files: { path: string; content: string }[]): { fi
  *  HTML files, see app-seo.ts). Only these keys are read; anything else is
  *  refused, so a typo doesn't pass silently. */
 export function parseAppSettings(
-  content: string
+  content: string,
+  file = APP_SETTINGS_FILE
 ): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean; auth?: { google: boolean }; sitemap?: string[]; meet?: MeetAppSettings; phone?: PhoneAppSettings } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
     j = JSON.parse(content);
   } catch {
-    return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
+    return { error: `${file} is not valid JSON. Write it like ${example}.` };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${file} must be an object, like ${example}.` };
   // "assets", "objects", "vars", "kv", "d1" and "redirect" are checked with the wrangler config's (app-config.ts)
   const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser", "auth", "sitemap", "meet", "phone", "assets", "objects", "vars", "kv", "d1", "redirect"].includes(k));
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1" and "redirect" are read, like ${example}.` };
+  if (extra.length) return { error: `${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai", "browser", "auth", "meet", "sitemap", "phone", "assets", "objects", "vars", "kv", "d1" and "redirect" are read, like ${example}.` };
   // Pages for sitemap.xml besides the HTML files (app-seo.ts)
-  const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, APP_SETTINGS_FILE);
+  const sitemapList = parseSitemapSetting((j as { sitemap?: unknown }).sitemap, file);
   if ("error" in sitemapList) return sitemapList;
   const sitemap = sitemapList.length ? { sitemap: sitemapList } : {};
   const list = (j as { secrets?: unknown }).secrets ?? [];
-  if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) return { error: `"secrets" in ${APP_SETTINGS_FILE} must be a list of secret names, like ${example}.` };
+  if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) return { error: `"secrets" in ${file} must be a list of secret names, like ${example}.` };
   const names = [...new Set(list.map((x: string) => x.trim()))];
   const bad = names.filter((n) => secretNameError(n));
-  if (bad.length) return { error: `${APP_SETTINGS_FILE}: ${bad.slice(0, 3).map((n) => JSON.stringify(n)).join(", ")} ${bad.length === 1 ? "isn't a secret name" : "aren't secret names"} (capital letters, digits and _, as in listSecrets).` };
-  if (names.length > MAX_SECRETS) return { error: `${APP_SETTINGS_FILE} lists ${names.length} secrets; at most ${MAX_SECRETS}.` };
-  const crons = parseCrons((j as { crons?: unknown }).crons, APP_SETTINGS_FILE);
+  if (bad.length) return { error: `${file}: ${bad.slice(0, 3).map((n) => JSON.stringify(n)).join(", ")} ${bad.length === 1 ? "isn't a secret name" : "aren't secret names"} (capital letters, digits and _, as in listSecrets).` };
+  if (names.length > MAX_SECRETS) return { error: `${file} lists ${names.length} secrets; at most ${MAX_SECRETS}.` };
+  const crons = parseCrons((j as { crons?: unknown }).crons, file);
   if ("error" in crons) return crons;
   const rawEmail = (j as { email?: unknown }).email;
-  if (rawEmail !== undefined && typeof rawEmail !== "boolean") return { error: `"email" in ${APP_SETTINGS_FILE} is true or false, like {"email": true}.` };
+  if (rawEmail !== undefined && typeof rawEmail !== "boolean") return { error: `"email" in ${file} is true or false, like {"email": true}.` };
   const email = rawEmail === true ? ({ email: true } as const) : {};
   if (rawEmail === true && names.includes(MAIL_ENV_NAME)) {
-    return { error: `${APP_SETTINGS_FILE} asks for "email", which sets ${MAIL_ENV_NAME} itself: remove ${MAIL_ENV_NAME} from "secrets" (or remove "email" to use your own Resend key).` };
+    return { error: `${file} asks for "email", which sets ${MAIL_ENV_NAME} itself: remove ${MAIL_ENV_NAME} from "secrets" (or remove "email" to use your own Resend key).` };
   }
   // env.AI and env.BROWSER: true (false is the same as leaving it out)
   const platform: { ai?: boolean; browser?: boolean } = {};
   for (const [key, env] of [["ai", "AI"], ["browser", "BROWSER"]] as const) {
     const v = (j as Record<string, unknown>)[key];
     if (v === undefined) continue;
-    if (typeof v !== "boolean") return { error: `"${key}" in ${APP_SETTINGS_FILE} is true or false, like {"${key}": true}.` };
+    if (typeof v !== "boolean") return { error: `"${key}" in ${file} is true or false, like {"${key}": true}.` };
     if (!v) continue;
-    if (names.includes(env)) return { error: `${APP_SETTINGS_FILE} asks for "${key}", which sets env.${env} itself: remove ${env} from "secrets".` };
+    if (names.includes(env)) return { error: `${file} asks for "${key}", which sets env.${env} itself: remove ${env} from "secrets".` };
     platform[key] = true;
   }
   // Sign-in (app-auth.ts): env.AUTH_SECRET and env.AUTH_URL
   const rawAuth = (j as { auth?: unknown }).auth;
   let auth: { auth?: { google: boolean } } = {};
   if (rawAuth !== undefined) {
-    const parsedAuth = parseAuthSetting(rawAuth, APP_SETTINGS_FILE);
+    const parsedAuth = parseAuthSetting(rawAuth, file);
     if ("error" in parsedAuth) return parsedAuth;
     const clash = names.filter((n) => AUTH_ENV_NAMES.includes(n));
-    if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "auth", which sets ${AUTH_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
+    if (clash.length) return { error: `${file} asks for "auth", which sets ${AUTH_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
     auth = { auth: parsedAuth };
   }
   // Calls (meet.ts): env.MEET, and env.MEET_WEBHOOK_SECRET with a webhook
   const rawMeet = (j as { meet?: unknown }).meet;
   let meet: { meet?: MeetAppSettings } = {};
   if (rawMeet !== undefined && rawMeet !== false) {
-    const parsedMeet = parseMeetSettings(rawMeet, APP_SETTINGS_FILE);
+    const parsedMeet = parseMeetSettings(rawMeet, file);
     if ("error" in parsedMeet) return parsedMeet;
     const clash = names.filter((n) => MEET_ENV_NAMES.includes(n));
-    if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "meet", which sets ${MEET_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
+    if (clash.length) return { error: `${file} asks for "meet", which sets ${MEET_ENV_NAMES.join(" and ")} itself: remove ${clash.join(", ")} from "secrets".` };
     meet = { meet: parsedMeet };
   }
   // Phone (phone-settings.ts): the Twilio key and the webhook paths
   const rawPhone = (j as { phone?: unknown }).phone;
   let phone: { phone?: PhoneAppSettings } = {};
   if (rawPhone !== undefined && rawPhone !== false) {
-    const parsedPhone = parsePhoneSetting(rawPhone, APP_SETTINGS_FILE);
+    const parsedPhone = parsePhoneSetting(rawPhone, file);
     if ("error" in parsedPhone) return parsedPhone;
     const clash = names.filter((n) => PHONE_ENV_NAMES.includes(n));
-    if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "phone", which sets ${PHONE_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
+    if (clash.length) return { error: `${file} asks for "phone", which sets ${PHONE_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
     phone = { phone: parsedPhone };
   }
   const rawStripe = (j as { stripe?: unknown }).stripe;
   if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone };
-  const stripe = parseStripeSettings(rawStripe, APP_SETTINGS_FILE);
+  const stripe = parseStripeSettings(rawStripe, file);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
-  if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
+  if (clash.length) return { error: `${file} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
   return { secrets: names, crons, stripe, ...email, ...platform, ...auth, ...meet, ...sitemap, ...phone };
 }
 
@@ -1246,7 +1248,8 @@ function configEnvError(
   auth: unknown,
   meet: unknown,
   phone: unknown,
-  stripe: unknown
+  stripe: unknown,
+  file = APP_SETTINGS_FILE
 ): string | null {
   const own = new Set<string>(["OBJECTS", "FILES", "AI", "BROWSER", "MEET"]);
   if (email) own.add(MAIL_ENV_NAME);
@@ -1268,7 +1271,7 @@ function configEnvError(
     // An R2 bucket named FILES is env.FILES (the R2 API on the app's files)
     if (n === "FILES" && what === "an R2 bucket") continue;
     if (n.startsWith("__") || own.has(n)) return `env.${n} (${what}) is a name OpenPolsia sets itself here; rename it.`;
-    if (secrets.includes(n)) return `env.${n} is both ${what} and a secret in ${APP_SETTINGS_FILE}: keep one (a key belongs in secrets: uploadSecretLink).`;
+    if (secrets.includes(n)) return `env.${n} is both ${what} and a secret in ${file}: keep one (a key belongs in secrets: uploadSecretLink).`;
     const before = seen.get(n);
     if (before) return `env.${n} is both ${before} and ${what}: rename one.`;
     seen.set(n, what);
@@ -1701,7 +1704,7 @@ export class CompanyApps {
     const env = input.env === "preview" ? "preview" : "production";
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!input.id && !(v && this.emailOf(v))) {
-      out.setup = `The ${env} version of ${a.name} doesn't send email: add "email": true to apps/${a.name}/openpolsia.json, call Resend's API with env.RESEND_KEY, and deploy.`;
+      out.setup = `The ${env} version of ${a.name} doesn't send email: add "email": true to apps/${a.name}/${this.settingsName(v)}, call Resend's API with env.RESEND_KEY, and deploy.`;
     }
     return out;
   }
@@ -2216,7 +2219,7 @@ export class CompanyApps {
   /** The secrets a version lists in its settings file (checked at deploy;
    *  read leniently here, see runtimeSettings). */
   private secretsOf(v: VersionRow): string[] {
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).secrets : [];
   }
 
@@ -2224,7 +2227,7 @@ export class CompanyApps {
    *  read leniently here, see runtimeSettings). */
   private cronsOf(v: VersionRow): CronSpec[] {
     if (v.kind !== "worker") return [];
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     const own = f ? runtimeSettings(f.content).crons : [];
     // Else the wrangler config's cron triggers (app-config.ts)
     return own.length ? own : lenientCrons(this.configOf(v)?.crons);
@@ -2234,14 +2237,14 @@ export class CompanyApps {
    *  leniently, see runtimeSettings). */
   private stripeOf(v: VersionRow): StripeAppSettings | null {
     if (v.kind !== "worker") return null;
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).stripe : null;
   }
 
   /** Whether a version asks for email (worker apps only; app-mail.ts). */
   private emailOf(v: VersionRow): boolean {
     if (v.kind !== "worker") return false;
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).email : false;
   }
 
@@ -2249,7 +2252,7 @@ export class CompanyApps {
    *  phone-settings.ts). Null: no "phone". */
   private phoneOf(v: VersionRow): PhoneAppSettings | null {
     if (v.kind !== "worker") return null;
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).phone : null;
   }
 
@@ -2257,7 +2260,7 @@ export class CompanyApps {
    *  only; app-auth.ts). Null: no "auth". */
   private authOf(v: VersionRow): { google: boolean } | null {
     if (v.kind !== "worker") return null;
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).auth : null;
   }
 
@@ -2290,7 +2293,7 @@ export class CompanyApps {
     this.sql.exec(`UPDATE app SET ${col} = ${col} + 1 WHERE name = ?`, name);
     this.changed();
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    return { signedOut: env, ...(v && this.authOf(v) ? {} : { note: `The ${env} version of ${name} has no "auth" in its openpolsia.json: nobody was signed in through it.` }) };
+    return { signedOut: env, ...(v && this.authOf(v) ? {} : { note: `The ${env} version of ${name} has no "auth" in its ${this.settingsName(v)}: nobody was signed in through it.` }) };
   }
 
   /** A sign-in token's single-use id, taken once (app-auth.ts). */
@@ -2300,21 +2303,21 @@ export class CompanyApps {
 
   /** The "sitemap" paths of a version (app-seo.ts; any app). */
   private sitemapOf(v: VersionRow): string[] {
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).sitemap : [];
   }
 
   /** Whether a version asks for env.AI, env.BROWSER or env.MEET (worker apps only). */
   private usesOf(v: VersionRow): SandboxUses {
     if (v.kind !== "worker") return {};
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).uses : {};
   }
 
   /** A version's "meet" settings (worker apps only; meet.ts). Null: none. */
   private meetOf(v: VersionRow): MeetAppSettings | null {
     if (v.kind !== "worker") return null;
-    const f = this.file(v, APP_SETTINGS_FILE);
+    const f = this.settingsFile(v);
     return f ? runtimeSettings(f.content).meet : null;
   }
 
@@ -2477,6 +2480,14 @@ export class CompanyApps {
   }
   private file(v: VersionRow, path: string): { path: string; content: string } | undefined {
     return [...this.sql.exec("SELECT path, content FROM app_file WHERE version_id = ? AND path = ?", v.source_version || v.id, path)][0] as any;
+  }
+  /** A version's settings file, openpolsia.json or firmkit.json (findSettingsFile). */
+  private settingsFile(v: VersionRow): { path: string; content: string } | undefined {
+    return findSettingsFile((p) => this.file(v, p))?.value;
+  }
+  /** The name of the settings file a version has, for messages (openpolsia.json when none). */
+  private settingsName(v: VersionRow | undefined): string {
+    return (v && this.settingsFile(v)?.path) || APP_SETTINGS_FILE;
   }
   /** Name of an app environment's database (Durable Object facet). */
   private facetName(a: Pick<AppRow, "name" | "facet_key">, env: AppEnv): string {
@@ -2826,16 +2837,20 @@ export class CompanyApps {
     // The wrangler config's assets, Durable Object bindings and vars, and the
     // same keys of openpolsia.json (app-config.ts; the file itself is
     // checked below)
+    // The settings file: openpolsia.json or firmkit.json, not both
+    const both = APP_SETTINGS_FILES.filter((p) => byPath.has(p));
+    if (both.length > 1) return { error: `${prefix} has both ${both.join(" and ")}: they are the same settings file. Keep one (delete the other with deleteFile) and deploy again.` };
+    const settingsName = findSettingsFile((p) => byPath.get(p))?.name || APP_SETTINGS_FILE;
     let rawSettings: Record<string, unknown> | null = null;
     try {
-      const j = JSON.parse(byPath.get(APP_SETTINGS_FILE) ?? "null");
+      const j = JSON.parse(byPath.get(settingsName) ?? "null");
       if (j && typeof j === "object" && !Array.isArray(j)) rawSettings = j;
     } catch {}
-    const cfg = appConfigOf(byPath, rawSettings, { worker: !!entry });
+    const cfg = appConfigOf(byPath, rawSettings, { worker: !!entry, settingsFile: settingsName });
     if ("error" in cfg) return { error: `${prefix}${cfg.error}` };
     const config = cfg.config;
     const kind: "static" | "worker" | null = entry ? "worker" : byPath.has("index.html") || config.assets || config.redirect ? "static" : null;
-    if (kind === "worker" && config.redirect) return { error: `${prefix}${APP_SETTINGS_FILE} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${APP_SETTINGS_FILE}).` };
+    if (kind === "worker" && config.redirect) return { error: `${prefix}${settingsName} has "redirect", which sends every request elsewhere: an app with code never runs it. Remove "redirect", or the code (a redirect needs only ${settingsName}).` };
     if (!kind) {
       return {
         error: `${prefix} has no index.js or index.ts (worker app; or "main" in wrangler.toml) or index.html (static app). Files found: ${files.slice(0, 10).map((f) => f.path).join(", ")}.`
@@ -2873,39 +2888,39 @@ export class CompanyApps {
     let appAuth: { google: boolean } | null = null;
     let appMeet: MeetAppSettings | null = null;
     let appPhone: PhoneAppSettings | null = null;
-    const settings = byPath.get(APP_SETTINGS_FILE);
+    const settings = byPath.get(settingsName);
     if (settings !== undefined) {
-      const parsed = parseAppSettings(settings);
+      const parsed = parseAppSettings(settings, settingsName);
       if ("error" in parsed) return { error: `${prefix}${parsed.error}` };
       appSecrets = parsed.secrets;
       appCrons = parsed.crons;
       appStripe = parsed.stripe || null;
       appEmail = parsed.email === true;
       if (appEmail && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "email", but only worker apps (index.js) send email: a static app's files are public. Make it a worker app, or remove "email".` };
+        return { error: `${prefix}${settingsName} asks for "email", but only worker apps (index.js) send email: a static app's files are public. Make it a worker app, or remove "email".` };
       }
       appPhone = parsed.phone || null;
       if (appPhone && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "phone", but only worker apps (index.js) answer calls: a static app's files are public. Make it a worker app, or remove "phone".` };
+        return { error: `${prefix}${settingsName} asks for "phone", but only worker apps (index.js) answer calls: a static app's files are public. Make it a worker app, or remove "phone".` };
       }
       appAuth = parsed.auth || null;
       if (appAuth && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "auth", but only worker apps (index.js) sign people in: a static app has no server to keep a session. Make it a worker app, or remove "auth".` };
+        return { error: `${prefix}${settingsName} asks for "auth", but only worker apps (index.js) sign people in: a static app has no server to keep a session. Make it a worker app, or remove "auth".` };
       }
       appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}), ...(parsed.meet ? { meet: true } : {}) };
       appMeet = parsed.meet || null;
       const asked = Object.keys(appUses);
       if (asked.length && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
+        return { error: `${prefix}${settingsName} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
       }
       if (appStripe && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "stripe", but only worker apps (index.js) get a key: a static app's files are public. Make it a worker app, or remove "stripe".` };
+        return { error: `${prefix}${settingsName} asks for "stripe", but only worker apps (index.js) get a key: a static app's files are public. Make it a worker app, or remove "stripe".` };
       }
       if (appCrons.length && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} lists crons, but only worker apps (index.js) run code. Make it a worker app with a scheduled handler, or remove "crons".` };
+        return { error: `${prefix}${settingsName} lists crons, but only worker apps (index.js) run code. Make it a worker app with a scheduled handler, or remove "crons".` };
       }
       if (appSecrets.length && kind !== "worker") {
-        return { error: `${prefix}${APP_SETTINGS_FILE} lists secrets, but only worker apps (index.js) get them: a static app's files are public. Make it a worker app, or remove the file.` };
+        return { error: `${prefix}${settingsName} lists secrets, but only worker apps (index.js) get them: a static app's files are public. Make it a worker app, or remove the file.` };
       }
       // Each from its most specific level (the app's, the company's, the
       // owner's account's when they reach this company: resolveSecrets)
@@ -2920,12 +2935,12 @@ export class CompanyApps {
         // come from the old worker through the move kit, after this deploy)
         if (input.goLive) {
           return {
-            error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again (a preview deploy without goLive goes ahead without them). Existing secrets: ${have.join(", ") || "none"}.${offNote}`
+            error: `${prefix}${settingsName} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with uploadSecretLink {"name": "${missing[0]}"} (never ask for a key in chat), then deployApp again (a preview deploy without goLive goes ahead without them). Existing secrets: ${have.join(", ") || "none"}.${offNote}`
           };
         }
         secretsMissing = {
           secretsMissing: missing,
-          secretsWarning: `${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. The preview runs without them (env.${missing[0]} is undefined) until they exist; each takes effect without a deploy. Ask the founder with uploadSecretLink {"names": [...]} (never in chat), or hand them over from an old Cloudflare Worker with the move kit (importAppData's steps). promoteApp waits until they all exist.${offNote}`
+          secretsWarning: `${settingsName} lists secrets that don't exist: ${missing.join(", ")}. The preview runs without them (env.${missing[0]} is undefined) until they exist; each takes effect without a deploy. Ask the founder with uploadSecretLink {"names": [...]} (never in chat), or hand them over from an old Cloudflare Worker with the move kit (importAppData's steps). promoteApp waits until they all exist.${offNote}`
         };
       }
     }
@@ -2980,12 +2995,12 @@ export class CompanyApps {
       const mainModule = build.built ? build.entrySource : byPath.get("index.js") || "";
       hasAppClass = exportsAppClass(mainModule);
       // env names of the config: each once, none of OpenPolsia's own
-      const envError = configEnvError(config, appSecrets, appUses, appEmail, appAuth, appMeet, appPhone, appStripe);
+      const envError = configEnvError(config, appSecrets, appUses, appEmail, appAuth, appMeet, appPhone, appStripe, settingsName);
       if (envError) return { error: `${prefix}${envError}` };
       // A Durable Object binding's class must be one the entry exports
       for (const [bindingName, cls] of Object.entries(config.objects || {})) {
         if (exportedClasses(mainModule).includes(cls) || /\bexport\s*\*\s*from\b/.test(mainModule) || new RegExp(`\\bexport\\s*\\{[^}]*\\b${cls.replace(/[$]/g, "\\$")}\\b[^}]*\\}`).test(mainModule)) continue;
-        return { error: `${prefix}${cfg.file || APP_SETTINGS_FILE} binds env.${bindingName} to the Durable Object class ${cls}, but ${entry} doesn't export it: add \`export class ${cls} extends DurableObject { ... }\` (or export { ${cls} } from its file).` };
+        return { error: `${prefix}${cfg.file || settingsName} binds env.${bindingName} to the Durable Object class ${cls}, but ${entry} doesn't export it: add \`export class ${cls} extends DurableObject { ... }\` (or export { ${cls} } from its file).` };
       }
       if (!hasAppClass && !hasDefaultExport(mainModule)) {
         return {
@@ -3017,7 +3032,7 @@ export class CompanyApps {
       }
       if (appCrons.length && !appCrons[0].cron && !hasScheduledHandler(serverCode)) {
         return {
-          error: `${prefix}${APP_SETTINGS_FILE} lists crons (${appCrons.map((c) => c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
+          error: `${prefix}${settingsName} lists crons (${appCrons.map((c) => c.name).join(", ")}), but the code has no scheduled handler. Add ${hasAppClass ? "a method `async scheduled(event) { ... }` to class App" : "`async scheduled(event, env, ctx) { ... }` next to fetch in `export default { ... }`"}; event = {name, scheduledTime, cron}.`
         };
       }
     }
@@ -3216,7 +3231,7 @@ export class CompanyApps {
       const missing = wanted.filter((n) => !got.has(n));
       if (missing.length) {
         return {
-          error: `${APP_SETTINGS_FILE} lists secrets that don't exist yet: ${missing.join(", ")}. The app can't go live without them: ask the founder with uploadSecretLink {"name": "${missing[0]}"} (never in chat), or hand them over from the old worker with the move kit, then promoteApp again.`
+          error: `${this.settingsName(v)} lists secrets that don't exist yet: ${missing.join(", ")}. The app can't go live without them: ask the founder with uploadSecretLink {"name": "${missing[0]}"} (never in chat), or hand them over from the old worker with the move kit, then promoteApp again.`
         };
       }
     }
@@ -4871,7 +4886,7 @@ export class CompanyApps {
     const v = a ? this.version(a.preview_version) : undefined;
     if (!a || !v) return { error: `No app named "${name}" with a preview. Deploy it first with deployApp.` };
     const s = this.stripeOf(v);
-    if (!s?.webhook) return { error: `${name}'s preview takes no Stripe events: add "stripe": {"webhook": "/stripe/webhook", "events": [...]} to its openpolsia.json and deploy.` };
+    if (!s?.webhook) return { error: `${name}'s preview takes no Stripe events: add "stripe": {"webhook": "/stripe/webhook", "events": [...]} to its ${this.settingsName(v)} and deploy.` };
     const type = String(input.type || "").trim();
     const eventId = String(input.eventId || "").trim();
     if (!type && !eventId) return { error: "Give the event type (e.g. checkout.session.completed) or the id of a recent event." };
@@ -6596,7 +6611,7 @@ export class CompanyApps {
     if (d1) {
       if (!binding || !(config?.d1 || []).includes(binding) || !this.metaOf(v).classes.includes(D1_CLASS)) {
         return {
-          error: `The ${env} version of ${a.name} has no D1 database ${JSON.stringify(binding).slice(0, 70)}. It has: ${(config?.d1 || []).join(", ") || "none"} (d1_databases of its wrangler config, or "d1" in ${APP_SETTINGS_FILE}). Deploy the old worker's code with its wrangler config first.`
+          error: `The ${env} version of ${a.name} has no D1 database ${JSON.stringify(binding).slice(0, 70)}. It has: ${(config?.d1 || []).join(", ") || "none"} (d1_databases of its wrangler config, or "d1" in ${this.settingsName(v)}). Deploy the old worker's code with its wrangler config first.`
         };
       }
       if (input.list || (input.objects && input.objects.length) || (input.ids && input.ids.length)) return { error: 'from "d1" copies the whole database of the binding: leave out list, objects and ids.' };
@@ -6654,7 +6669,7 @@ export class CompanyApps {
     if (!input.exportUrl) {
       return {
         ...head,
-        order: `This app is deployed (a preview deploy goes ahead while the secrets its ${APP_SETTINGS_FILE} names are missing; they come with the kit). Then: the kit and the token (setup 1-3), the worker's secrets (secrets), the list of objects (setup 4), the import into preview, promoteApp, the import into production (setup 5), the final delta and the switch (setup 6), the cleanup (setup 7).`,
+        order: `This app is deployed (a preview deploy goes ahead while the secrets its ${this.settingsName(v)} names are missing; they come with the kit). Then: the kit and the token (setup 1-3), the worker's secrets (secrets), the list of objects (setup 4), the import into preview, promoteApp, the import into production (setup 5), the final delta and the switch (setup 6), the cleanup (setup 7).`,
         setup: [
           `In the old worker's repo: ${MOVE_KIT_INSTALL} (or ${MOVE_KIT_COPY}). Wire it in its entry file: ${MOVE_KIT_WIRING} (a class default export: firmkitRoute(request, env) first in its fetch); and firmkitObject(this.ctx, this.env, request) first in the fetch of class ${cls} (add a fetch if it has none). Its README has the details.`,
           `The token (this company's id and the old worker's host are in it), made in your shell and never shown, with OLD_HOST replaced by the host exportUrl will name (lower case, e.g. name.account.workers.dev or its own domain): ${moveTokenCommand(companyId)}; then npx wrangler secret put ${MOVE_TOKEN_SECRET} < ~/.firmkit-move-token there, and the same value here with uploadSecretLink {"name": "${MOVE_TOKEN_SECRET}"} (curl -sS -X PUT --data-binary @"$HOME/.firmkit-move-token" '<the link>'). It lasts 2 days and is sent to that host only. A second old worker in this company needs its own token (another host): its own file (~/.firmkit-move-token-2), its own secret name here (e.g. ${MOVE_TOKEN_SECRET}_2), and "tokenSecret": "${MOVE_TOKEN_SECRET}_2" in each importAppData call for it; on the old worker the secret is ${MOVE_TOKEN_SECRET} as always.`,
@@ -7540,7 +7555,7 @@ export class CompanyApps {
       return {
         error: crons.length
           ? `The ${env} version of ${a.name} has no cron "${name}"; it has ${crons.map((c) => `"${c.name}"`).join(", ")}.`
-          : `The ${env} version of ${a.name} has no crons. List them in ${a.folder}/${APP_SETTINGS_FILE} ({"crons": [{"name": "${name || "newsletter"}", "schedule": "0 9 * * 1"}]}) and deployApp${env === "production" ? ", then promoteApp" : ""}.`
+          : `The ${env} version of ${a.name} has no crons. List them in ${a.folder}/${this.settingsName(v)} ({"crons": [{"name": "${name || "newsletter"}", "schedule": "0 9 * * 1"}]}) and deployApp${env === "production" ? ", then promoteApp" : ""}.`
       };
     }
     const handed = await this.dispatchCron(a, env, v, spec, Date.now(), true);
@@ -7739,7 +7754,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       description:
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js or index.ts (or wrangler.toml's main) makes a worker app (Company plan and the free trial: on Free, offer the founder the trial, whoami has the link; ES modules, TypeScript and JSX with types stripped (no type check; class decorators work, decorators on members don't), npm packages listed in package.json (package-lock.json's versions), installed from esm.sh at deploy, no Node.js built-ins; export default {fetch} (a Hono app works) or, for a database, export class App extends DurableObject), " +
-        "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
+        "else index.html makes a static app: on every plan its forms that post to /signup save sign-ups (queryAppDb lists them). A worker app gets the secrets named in openpolsia.json (or firmkit.json, the same settings file; not both) ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "A Cloudflare Worker repo deploys as it is: its wrangler config's assets (that folder's files are served before the code; env.ASSETS), Durable Object bindings (env.NAME, also env.OBJECTS.Class), vars (plain env values), KV namespaces (the KV API, Cloudflare's limits), D1 databases (D1's API: prepare/bind/first/all/run/raw, batch, exec, withSession; one SQLite per binding, up to 10 GB, one primary), R2 buckets (get, head, put, delete, list on env.FILES), [triggers] crons (down to every minute, as on Cloudflare) and queues (producers send, sendBatch; the same app's queue(batch, env, ctx) handler gets batches with ack, retry, max_retries and a dead-letter queue; Cloudflare's limits) work here; openpolsia.json \"assets\", \"objects\", \"vars\", \"kv\" and \"d1\" do the same. Service bindings don't exist here, nor a queue shared by two apps (deployApp names them). {\"redirect\": \"https://www.example.com\"} alone makes an app that sends every request there (301, path kept): put an old domain on it with setupDomain. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
         "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +

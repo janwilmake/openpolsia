@@ -170,6 +170,9 @@ await test("a static app is served at the edge from the record and file caches; 
     const post = await t.visit(MAIN_APP, "/", { init: { method: "POST", body: "a=1" } });
     assert.equal(post.status, 405);
     assert.equal(t.forwarded.length, 0, "nothing went through the company DO");
+    await t.deploy("fk", { "index.html": "<h1>fk</h1>", "firmkit.json": "{}" });
+    assert.equal((await t.visit("fk", "/firmkit.json")).status, 404, "nor under its other name");
+    assert.ok(!t.rpc.files.includes("firmkit.json"), t.rpc.files);
     await t.settle();
   } finally {
     t.cleanup();

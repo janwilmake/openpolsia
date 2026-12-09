@@ -42,7 +42,7 @@ SELECT email, name, ref, created_at FROM signups ORDER BY id DESC LIMIT 50
 
 ## A confirmation email to each new sign-up
 
-Worker apps can send email from the company address. Add apps/<app>/openpolsia.json:
+Worker apps can send email from the company address. Add apps/<app>/openpolsia.json (or firmkit.json: the same settings file):
 
 ```json
 {"email": true}
