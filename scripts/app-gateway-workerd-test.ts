@@ -7,7 +7,7 @@
 // the upstream takes a cut-off upload for a whole one. Also: a fixed-length
 // body keeps its Content-Length end to end, a declared one over the cap is
 // never sent, a chunked one under it arrives whole.
-// Run: node scripts/check.mjs app-gateway-workerd
+// Run: node scripts/check.mjs app-gateway (with app-gateway-test)
 import assert from "node:assert/strict";
 import http from "node:http";
 import { Miniflare } from "miniflare";
