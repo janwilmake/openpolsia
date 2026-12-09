@@ -10,7 +10,8 @@
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES } from "../src/capabilities/hosting/apps";
+import { AppGateway, OUTBOUND_LIMITS, APP_DAILY_FETCHES, OWN_HOST_HOPS, OWN_HOST_MAX_HOPS } from "../src/capabilities/hosting/apps";
+import { setSelfHandler } from "../src/platform/self-fetch";
 import { usageBuffer, companySink } from "../src/platform/usage";
 
 let passed = 0;
@@ -191,6 +192,33 @@ await test("a slow upstream (over 10 s) answers: no timeout of ours", async () =
   const res = await slow;
   assert.equal(res.status, 200, await res.clone().text());
   assert.ok(Date.now() - slowStarted >= 10_000, "it really took over 10 s");
+});
+
+await test("a company's own domain live here: served in-process, not sent out (Cloudflare would answer 522)", async () => {
+  db.exec(`CREATE TABLE IF NOT EXISTS custom_domain (hostname TEXT PRIMARY KEY, status TEXT, ssl_status TEXT, verified_at INTEGER)`);
+  db.prepare(`INSERT INTO custom_domain VALUES ('app.own-test.com', 'active', 'active', 1), ('moving.own-test.com', 'pending', 'pending', 1)`).run();
+  const served: Request[] = [];
+  setSelfHandler(async (r) => {
+    served.push(r);
+    return new Response("from here", { status: 201 });
+  });
+  const before = seen.length;
+  const res = await call("https://app.own-test.com/x?y=1");
+  assert.equal(res.status, 201);
+  assert.equal(await res.text(), "from here");
+  assert.equal(served.length, 1);
+  assert.equal(served[0].url, "https://app.own-test.com/x?y=1");
+  assert.equal(served[0].headers.get(OWN_HOST_HOPS), "1");
+  assert.equal(seen.length, before, "nothing went upstream");
+  // Still out: a domain still moving in (its old origin answers), any other host
+  await call("https://moving.own-test.com/");
+  await call("https://api.upstream-test.com/ok");
+  assert.equal(served.length, 1);
+  assert.equal(seen.length, before + 2);
+  // A loop between apps that pass their headers on stops
+  const loop = await call("https://app.own-test.com/", { headers: { [OWN_HOST_HOPS]: String(OWN_HOST_MAX_HOPS) } });
+  assert.equal(loop.status, 508);
+  assert.equal(served.length, 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

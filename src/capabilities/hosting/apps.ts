@@ -117,6 +117,7 @@ import { recordFailure } from "../../platform/metrics";
 import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
 import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomains } from "../email/mail";
 import { reserveDailyLimit } from "../../platform/caps";
+import { selfFetch } from "../../platform/self-fetch";
 import {
   CompanyUsage,
   USAGE_CAPS,
@@ -649,6 +650,24 @@ export function outboundBlockReason(raw: string): string | null {
   return null;
 }
 
+/** Header that counts app-to-app fetches served in-process (AppGateway) */
+export const OWN_HOST_HOPS = "x-openpolsia-app-hops";
+export const OWN_HOST_MAX_HOPS = 8;
+
+/** Whether this platform answers the host itself: a company's own domain
+ *  that is live here (Cloudflare for SaaS, status and certificate active).
+ *  A pending one (a domain still moving in) still reaches its old origin,
+ *  so it goes out as usual. Plain SQL: domains.ts imports this file. */
+export async function servedHere(db: D1Database, host: string): Promise<boolean> {
+  if (!host || host === "?") return false;
+  const row = await db
+    .prepare(`SELECT 1 AS live FROM custom_domain WHERE hostname = ? AND status = 'active' AND ssl_status = 'active' AND verified_at IS NOT NULL`)
+    .bind(host.toLowerCase())
+    .first<{ live: number }>()
+    .catch(() => null);
+  return !!row;
+}
+
 /**
  * Every fetch() of an app arrives here (globalOutbound). Only public https
  * hosts, a daily number of fetches per company, a request body of at most
@@ -746,6 +765,26 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
+    // A company's own domain that is live here: a subrequest to a hostname
+    // of our own Cloudflare for SaaS zone never comes back to this worker
+    // (Cloudflare answers 522), so it is served in-process, as a visitor's
+    // request would be (self-fetch.ts). The hop header stops a loop between
+    // apps that pass their request headers on.
+    if (await servedHere(this.env.DB, host)) {
+      const hops = Number(request.headers.get(OWN_HOST_HOPS) || "0") || 0;
+      if (hops >= OWN_HOST_MAX_HOPS) {
+        log("loop");
+        return new Response(`Blocked by OpenPolsia: more than ${OWN_HOST_MAX_HOPS} fetches in a row between apps here (a loop?).`, { status: 508 });
+      }
+      const self = selfFetch(this.env, this.ctx as unknown as ExecutionContext);
+      if (self) {
+        const inner = new Request(request);
+        inner.headers.set(OWN_HOST_HOPS, String(hops + 1));
+        const res = await self(inner);
+        log(`own:${res.status}`);
+        return res;
+      }
+    }
     // The body streams through (OUTBOUND_LIMITS), never held here
     const max = OUTBOUND_LIMITS.maxBodyBytes;
     const out = await sendOutbound(request, max);
