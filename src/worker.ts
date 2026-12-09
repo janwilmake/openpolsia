@@ -3,7 +3,7 @@ import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
 import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
-import { SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
+import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
@@ -298,10 +298,12 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   }
 }
 
-/** www of a brand's site (a former one too: www.firmkit.cc): the brand
- *  whose site it is under, else null. */
-function wwwBrandOf(hostname: string): Brand | null {
-  return ALL_BRANDS.find((b) => siteHostsOf(b).some((d) => hostname === "www." + d)) || null;
+/** www of a brand's site: the site it is under (www.firmkit.cc is
+ *  firmkit.cc, a former site, where formerSiteRedirect decides what goes
+ *  on to firmkit.ai), else null. */
+function wwwSiteOf(hostname: string): string | null {
+  for (const b of ALL_BRANDS) for (const d of siteHostsOf(b)) if (hostname === "www." + d) return d;
+  return null;
 }
 
 /** What a client already holds on a former site (firmkit.cc), never
@@ -319,19 +321,26 @@ const keptOnFormerSite = (path: string): boolean =>
  *  (firmkit.ai), path and query kept, a fixed host. Only GET and HEAD that
  *  ask for HTML (a browser's navigation; git, curl, MCP and API clients
  *  don't), and never what keptOnFormerSite keeps. The sign-in page stays
- *  when it goes on to a kept page: an OAuth authorization on firmkit.cc
- *  signs in and consents there. Else null. */
+ *  when it goes on to a kept page: an OAuth authorization (or an /mcp/ or
+ *  /connect/ link) on firmkit.cc signs in and consents there. An emailed
+ *  sign-in link (/sign-in/link) always stays: its token was minted for
+ *  this host and its next is only ever the dashboard and the like
+ *  (sign-in.ts linkNext), so the session it makes must be this host's, or
+ *  a founder who signs in by email could never authorise a firmkit.cc
+ *  connector. The answer depends on Accept, so no cache keeps it
+ *  (no-store: a cache that ignores Vary can't serve it to git or an API
+ *  client; Vary as well, for the rest). Else null. */
 function formerSiteRedirect(request: Request, url: URL, hostname: string): Response | null {
   const brand = formerSiteBrandOf(hostname);
   if (!brand || (request.method !== "GET" && request.method !== "HEAD")) return null;
   if (!(request.headers.get("accept") || "").toLowerCase().includes("text/html")) return null;
   const p = url.pathname;
-  if (keptOnFormerSite(p)) return null;
-  if (p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/")) {
+  if (keptOnFormerSite(p) || p === SIGN_IN_LINK_PATH) return null;
+  if (p === SIGN_IN_PATH) {
     const next = url.searchParams.get("next") || "";
     if (next.startsWith("/") && !next.startsWith("//") && keptOnFormerSite(new URL(next, url.origin).pathname)) return null;
   }
-  return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "public, max-age=3600" } });
+  return new Response(null, { status: 301, headers: { Location: `https://${brand.siteDomain}${p}${url.search}`, "Cache-Control": "no-store", Vary: "Accept" } });
 }
 
 const worker = {
@@ -506,10 +515,11 @@ const worker = {
     if (reposHost) return handleReposHost(request, env, reposHost);
 
     // --- www.openpolsia.com, www.firmkit.ai and www.firmkit.cc: on to the
-    // brand's site (path and query kept), so sign-in cookies are set on the
-    // host Google sends people back to ---
-    const www = wwwBrandOf(hostname);
-    if (www) return Response.redirect(`https://${www.siteDomain}${url.pathname}${url.search}`, 301);
+    // site without www (path and query kept), so sign-in cookies are set on
+    // the host Google sends people back to; www.firmkit.cc to firmkit.cc,
+    // which keeps /mcp, OAuth and the callbacks (formerSiteRedirect) ---
+    const www = wwwSiteOf(hostname);
+    if (www) return Response.redirect(`https://${www}${url.pathname}${url.search}`, 301);
 
     // --- A former site (firmkit.cc): browsers' pages on to firmkit.ai; what
     // clients hold (MCP, OAuth, callbacks, webhooks, API) stays (brand.ts) ---

@@ -91,7 +91,7 @@ A D1 database (`[[d1_databases]]` in the wrangler config) becomes `env.<binding>
 
 ## Secrets
 
-`POST /__firmkit/secrets {"secrets": [{"env": "NAME", "url": "<a link from uploadSecretLink names>"}]}` with `Authorization: Bearer <token>`. Each value goes from the worker straight to its link. Only one-time links on `https://firmkit.cc` and `https://openpolsia.com` are accepted. Redirects are not followed, and the answer never contains a value.
+`POST /__firmkit/secrets {"secrets": [{"env": "NAME", "url": "<a link from uploadSecretLink names>"}]}` with `Authorization: Bearer <token>`. Each value goes from the worker straight to its link. Only one-time links on `https://firmkit.ai`, `https://firmkit.cc` and `https://openpolsia.com` are accepted (`firmkit.ai` from 1.4.1). Redirects are not followed, and the answer never contains a value.
 
 ## Safety
 

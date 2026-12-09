@@ -33,11 +33,16 @@
 //
 // A site that moved (firmkit.cc to firmkit.ai, 9 December 2026): the old
 // host stays one of the brand's sites (formerSiteDomains). Browser page
-// GETs there go to the new one (formerSiteRedirect); everything a client
-// already holds keeps working on it as before: /mcp and its OAuth server
-// (its own issuer: tokens are bound to <issuer>/mcp), the sign-in callbacks
-// registered at Google and Microsoft, webhooks, the API and the links in
-// MCP answers. Texts and new links name siteDomain.
+// GETs there go to the new one (formerSiteRedirect). What stays on it
+// (worker.ts FORMER_SITE_KEPT): /mcp and its OAuth server (its own issuer:
+// tokens are bound to <issuer>/mcp), the /mcp/... links in MCP answers
+// (approve, delete, secret, wallet, unlock), /connect/ links, the sign-in
+// callbacks registered at Google and Microsoft, emailed sign-in links,
+// webhooks, the API, the admin, /app-auth/, /trial. Every other page a
+// firmkit.cc connection links to (the dashboard, /billing, /invite,
+// /payments-setup, /repo, ...) opens on the new site, whose session is
+// its own: the founder signs in there once more. Texts and new links name
+// siteDomain.
 //
 // Not a brand's: the internal names (the worker, D1, R2, KV, the
 // openpolsia.json settings file (or firmkit.json), x-openpolsia-* headers,

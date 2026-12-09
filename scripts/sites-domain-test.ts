@@ -385,7 +385,7 @@ await test("brandText: OpenPolsia's texts unchanged; in Firmkit the name, site, 
   assert.equal(brandJson(v, BRANDS.openpolsia), v);
 });
 
-await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies like openpolsia.app; its bare name, www.firmkit.ai and www.firmkit.cc go to firmkit.ai; other firmkit.ai and firmkit.cc names are nothing", async () => {
+await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies like openpolsia.app; its bare name and www.firmkit.ai go to firmkit.ai, www.firmkit.cc to firmkit.cc; other firmkit.ai and firmkit.cc names are nothing", async () => {
   const fresh = new Date().toISOString();
   const d = fakeDb(
     [{ id: "c1", slug: "acme" }, { id: "c2", slug: "my-shop" }],
@@ -409,7 +409,11 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
     ["https://firmkit.cloud/", "https://firmkit.ai/"],
     ["https://www.firmkit.cloud/pricing?x=1", "https://firmkit.ai/pricing?x=1"],
     ["https://www.firmkit.ai/dashboard?x=1", "https://firmkit.ai/dashboard?x=1"],
-    ["https://www.firmkit.cc/dashboard?x=1", "https://firmkit.ai/dashboard?x=1"],
+    // www of the former site: to the former site itself (which keeps /mcp, OAuth and the callbacks)
+    ["https://www.firmkit.cc/dashboard?x=1", "https://firmkit.cc/dashboard?x=1"],
+    ["https://www.firmkit.cc/mcp", "https://firmkit.cc/mcp"],
+    ["https://www.firmkit.cc/oauth/authorize?client_id=x", "https://firmkit.cc/oauth/authorize?client_id=x"],
+    ["https://www.firmkit.cc/api/auth/callback/google?code=x", "https://firmkit.cc/api/auth/callback/google?code=x"],
     ["https://openpolsia.app/", "https://openpolsia.com/"]
   ]) {
     r = await get(env, url);
@@ -447,6 +451,9 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
     const r = await get(env, `https://firmkit.cc${path}`, { headers: html });
     assert.equal(r.status, 301, path);
     assert.equal(r.headers.get("location"), `https://firmkit.ai${path}`, path);
+    // It depends on Accept: no cache keeps it
+    assert.equal(r.headers.get("cache-control"), "no-store", path);
+    assert.equal(r.headers.get("vary"), "Accept", path);
     const head = await get(env, `https://firmkit.cc${path}`, { method: "HEAD", headers: html });
     assert.equal(head.status, 301, `HEAD ${path}`);
   }
@@ -471,7 +478,8 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
     "/app-auth/google?x=1",
     "/trial",
     "/sign-in?next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
-    "/sign-in/link?token=x&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx"
+    "/sign-in?next=%2Fmcp%2Fapprove%2Fopap_x",
+    "/sign-in?next=%2Fconnect%2Flinkedin%2Fopsc_x"
   ]) {
     // (the fake D1 can't answer every handler: a throw is past the redirect, so not one)
     const r = await get(env, `https://firmkit.cc${path}`, { headers: html }).catch(() => null);
@@ -479,6 +487,21 @@ await test("the former site firmkit.cc: a browser's pages 301 to firmkit.ai (pat
     assert.notEqual(r.status, 301, path);
     if (r.status >= 300 && r.status < 400) assert.ok(!String(r.headers.get("location")).startsWith("https://firmkit.ai"), path);
   }
+  // An emailed sign-in link: always firmkit.cc's (its token was minted
+  // there; its next is only ever the dashboard and the like, sign-in.ts
+  // linkNext), so the session lands where the connector signs in
+  for (const path of ["/sign-in/link?token=x&next=%2Fdashboard", "/sign-in/link?token=x&next=%2Faccount", "/sign-in/link?token=x"]) {
+    let r: Response | null = null;
+    try {
+      r = await get(env, `https://firmkit.cc${path}`, { headers: html });
+    } catch {
+      // the fake D1 threw in the handler: past the redirect, so not one
+    }
+    if (r) {
+      assert.ok(r.status < 300 || r.status >= 400, `${path}: ${r.status}`);
+    }
+  }
+  assert.equal((await get(env, "https://firmkit.cc/sign-in?next=%2Fdashboard", { headers: html })).headers.get("location"), "https://firmkit.ai/sign-in?next=%2Fdashboard", "the sign-in page on its way to the dashboard: on to firmkit.ai");
   // Not a browser's page: git, curl, API and MCP clients, any POST
   for (const [path, init] of [
     ["/", {}],
