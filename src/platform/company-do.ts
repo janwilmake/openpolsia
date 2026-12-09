@@ -46,7 +46,7 @@ import {
   listRepos,
   type RepoCtx
 } from "../capabilities/git/repos";
-import { liveAppNames, repoIndexKey, repoNames, writeRepoIndex } from "../capabilities/git/repo-index";
+import { indexedApps, indexedRepos, repoIndexKey, writeRepoIndex } from "../capabilities/git/repo-index";
 import { SECRET_TABLE_SQL, SECRET_COLUMN_MIGRATIONS, listSecrets, closeSecretRequests, accountSecretsChanged, moveSecret, parseLevel, setAccountSecretsFor } from "./secrets";
 import type { SecretsCardView } from "./pages/account-pages";
 import { socialPublisher } from "../capabilities/social/social";
@@ -92,8 +92,8 @@ export class CompanyDO extends DurableObject<Env> {
       const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
       if (!companyId) return { repos: 0, apps: 0 };
       if (this.repoIndexWritten === undefined) this.repoIndexWritten = ((await this.ctx.storage.get("repoIndex")) as string | undefined) ?? null;
-      const names = repoNames(this.ctx.storage.sql);
-      const apps = liveAppNames(this.ctx.storage.sql);
+      const names = indexedRepos(this.ctx.storage.sql);
+      const apps = indexedApps(this.ctx.storage.sql);
       const key = repoIndexKey(names, apps);
       const counts = { repos: names.length, apps: apps.length };
       if (!force && key === this.repoIndexWritten) return counts;
@@ -111,6 +111,17 @@ export class CompanyDO extends DurableObject<Env> {
    *  tables. */
   async repoIndexBackfill(): Promise<{ repos: number; apps: number }> {
     return this.syncRepoIndex(true);
+  }
+
+  /** An app's preview address now (it holds the preview's token: never in
+   *  D1), for /dashboard's link to an app with only a preview, after the
+   *  worker checked the session is in the company (worker.ts). null: no
+   *  such app, no preview, or turned off. */
+  async appPreviewUrl(name: string): Promise<string | null> {
+    await this.ensureInit();
+    await this.apps.ownDomains().catch(() => null);
+    const app = this.apps.list(await this.storedSlug()).find((a) => a.name === String(name));
+    return app && !app.disabled ? app.previewUrl : null;
   }
 
   /** The company's apps (see apps.ts). */

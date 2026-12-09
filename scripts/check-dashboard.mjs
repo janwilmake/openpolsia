@@ -10,11 +10,15 @@
 //   landing's "Also works in" row, the menu (the brand to /, Billing,
 //   Agents, Account, Log out); a notice only from the fixed list; no
 //   paragraphs of explanation; their inline scripts parse. A company's
-//   repos (escaped, to their pages) and live apps (escaped, each to its
-//   live address in a new tab; none: no row, no card) on /dashboard and
-//   its page; a pending
-//   domain with the address its app runs at meanwhile; its parked domains
-//   (dim, with when they renew or end); its people as a small stack of
+//   row on /dashboard: one list A to Z by what each entry shows, escaped:
+//   an app without an own domain by its name (to its apps-domain address;
+//   only a preview: dim, to its preview link); with one (www and the bare
+//   one as one) by the domain (pending: dim, to where the app runs); with
+//   more by its name and a domain count that lists them on hover; a repo
+//   of an app as a small icon after it, one without as its own entry; the
+//   parked domains dim with when they renew or end. Its page: the cards,
+//   the arrow to where an app runs only for a domain not live yet. Its
+//   people as a small stack of
 //   pictures (only Google's, no referrer, lazy; else the initial) when it
 //   has more than one; the signed-in person's picture in the menu.
 // - The domain page (domain-page.ts) and its panel renderer
@@ -84,9 +88,14 @@ const check = (name, ok, detail) => {
   const company = {
     id: "c1", name: "Acme <b>", slug: "acme", role: "owner", appsHost: "acme.openpolsia.app", address: "acme@openpolsia.app",
     domains: [
-      { hostname: "www.acme.test", app: "site", env: "production", live: true, runsAt: null },
-      { hostname: "shop.acme.test", app: "shop", env: "production", live: false, runsAt: "https://shop--acme.openpolsia.app" },
-      { hostname: "beta.acme.test", app: "site", env: "preview", live: false, runsAt: null }
+      { hostname: "www.acme.test", app: "site", env: "production", live: true, alias: "acme.test", runsAt: null },
+      { hostname: "crm.acme.test", app: "crm", env: "production", live: true, alias: null, runsAt: null },
+      { hostname: "hub.one.test", app: "hub", env: "production", live: true, alias: null, runsAt: null },
+      { hostname: "www.hub.two.test", app: "hub", env: "production", live: true, alias: null, runsAt: null },
+      { hostname: "hub.two.test", app: "hub", env: "production", live: true, alias: null, runsAt: null },
+      { hostname: "hub.three.test", app: "hub", env: "production", live: false, alias: null, runsAt: "https://hub--acme.openpolsia.app" },
+      { hostname: "shop.acme.test", app: "shop", env: "production", live: false, alias: null, runsAt: "https://shop--acme.openpolsia.app" },
+      { hostname: "beta.acme.test", app: "site", env: "preview", live: false, alias: null, runsAt: null }
     ],
     parked: [{ domain: "acme-old.test", ends: "2027-03-01", renews: true }, { domain: "acme<x>.test", ends: "2027-05-02", renews: false }, { domain: "acme-new.test", ends: null, renews: false }],
     people: [
@@ -94,8 +103,21 @@ const check = (name, ok, detail) => {
       { name: 'Bo "<b>"', email: "bo@example.com", image: "https://evil.example/bo.png" },
       { name: "", email: "cy@example.com", image: null }
     ],
-    repos: [{ name: "booking", url: "https://openpolsia.com/repo/acme/booking" }, { name: 'x"<y>', url: 'https://openpolsia.com/repo/acme/x"<y>' }],
-    apps: [{ name: "crm", url: "https://crm.acme.test" }, { name: "pipeline", url: "https://pipeline--acme.openpolsia.app" }, { name: 'a"<b>', url: 'https://a"<b>--acme.openpolsia.app' }]
+    repos: [
+      { name: "booking", url: "https://openpolsia.com/repo/acme/booking", app: null },
+      { name: "crm-code", url: "https://openpolsia.com/repo/acme/crm-code", app: "crm" },
+      { name: "web", url: "https://openpolsia.com/repo/acme/web", app: "site" },
+      { name: "gone-code", url: "https://openpolsia.com/repo/acme/gone-code", app: "gone" },
+      { name: 'x"<y>', url: 'https://openpolsia.com/repo/acme/x"<y>', app: null }
+    ],
+    apps: [
+      { name: "crm", url: "https://crm.acme.test", home: "https://crm--acme.openpolsia.app", live: true },
+      { name: "draft", url: "/dashboard/app/c1/draft/preview", home: "/dashboard/app/c1/draft/preview", live: false },
+      { name: "hub", url: "https://hub.one.test", home: "https://hub--acme.openpolsia.app", live: true },
+      { name: "pipeline", url: "https://pipeline--acme.openpolsia.app", home: "https://pipeline--acme.openpolsia.app", live: true },
+      { name: "shop", url: "https://shop--acme.openpolsia.app", home: "https://shop--acme.openpolsia.app", live: true },
+      { name: 'a"<b>', url: 'https://a"<b>--acme.openpolsia.app', home: 'https://a"<b>--acme.openpolsia.app', live: true }
+    ]
   };
   const email = "ada<b>@example.com";
   const html = m.dashboardHTML({ email, companies: [company], notice: m.movedNotice(new URLSearchParams("billing=success")) });
@@ -110,43 +132,89 @@ const check = (name, ok, detail) => {
   );
   check("dashboard: the company's name escaped, its live domain a link", html.includes("Acme &lt;b&gt;") && !html.includes("Acme <b>") && html.includes('href="https://www.acme.test"'));
   const companyHtml = m.companyPageHTML({ email, company });
+  const row = html.slice(html.indexOf('<span class="doms">'), html.indexOf("</li>", html.indexOf('<span class="doms">')));
+  const T = ' target="_blank" rel="noopener"';
+  const at = (s) => row.indexOf(s);
   check(
-    "dashboard and company page: a pending domain with the address its app runs at (a link, no https:// shown); a pending preview without one",
-    html.includes('<a class="dim" href="/dashboard/c1" title="Pending">shop.acme.test</a> <span class="to">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span>') &&
-      companyHtml.includes('<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">') &&
-      !html.includes("beta.acme.test") &&
-      companyHtml.includes('<span class="name">beta.acme.test</span><span class="end">')
+    "dashboard: an app without an own domain by its name, to its apps-domain address; the website's to the company's",
+    row.includes(`<span><a href="https://pipeline--acme.openpolsia.app"${T}>pipeline</a></span>`) &&
+      m.dashboardHTML({ email, companies: [{ ...company, domains: [] }] }).includes(`<span><a href="https://acme.openpolsia.app"${T}>site</a><a class="ri"`)
   );
   check(
-    "dashboard and company page: the repos, each to its page (/repo/<slug>/<repo>), escaped",
-    html.includes('<a href="https://openpolsia.com/repo/acme/booking" target="_blank" rel="noopener">booking</a>') &&
-      html.includes(">x&quot;&lt;y&gt;</a>") && !html.includes('x"<y>') &&
-      companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>openpolsia.com/repo/acme/booking</a>') && !companyHtml.includes('x"<y>') &&
-      !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>") &&
-      !m.dashboardHTML({ email, companies: [{ ...company, repos: [] }] }).includes('class="doms repos"')
+    "dashboard: an app with one own domain shows the domain (no name), to its live address",
+    row.includes(`<span><a href="https://crm.acme.test"${T}>crm.acme.test</a><a class="ri"`) && !row.includes(">crm</a>")
   );
   check(
-    "dashboard and company page: the live apps, each to its live address in a new tab, escaped; none: no row, no card",
-    html.includes('<span class="doms apps"><svg') &&
-      html.includes('</svg><a href="https://crm.acme.test" target="_blank" rel="noopener">crm</a><a href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a>') &&
-      html.indexOf('class="doms apps"') < html.indexOf('class="doms repos"') &&
-      html.includes(">a&quot;&lt;b&gt;</a>") && !html.includes('a"<b>') &&
-      companyHtml.includes('<h2>Apps</h2><ul class="rows"><li><a class="name" href="https://crm.acme.test" target="_blank" rel="noopener">crm</a><span class="end">crm.acme.test</span></li>') &&
-      companyHtml.includes('<li><a class="name" href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a><span class="end">pipeline--acme.openpolsia.app</span></li>') &&
-      !companyHtml.includes('a"<b>') &&
-      m.companyPageHTML({ email, company: { ...company, role: "member" } }).includes(">pipeline</a>") &&
-      !m.companyPageHTML({ email, company: { ...company, apps: [] } }).includes("<h2>Apps</h2>") &&
-      !m.dashboardHTML({ email, companies: [{ ...company, apps: [] }] }).includes('class="doms apps"')
+    "dashboard: www and the bare domain of one app (an alias, or two rows): one entry, the bare domain, to the live address",
+    row.includes(`<span><a href="https://www.acme.test"${T}>acme.test</a><a class="ri" href="https://openpolsia.com/repo/acme/web"`) && !row.includes(">www.acme.test<") && !row.includes(">site</a>")
   );
   check(
-    "dashboard and company page: parked domains dim (to the domains bought here for the owner, the company's page for a member), with renews or ends, escaped",
-    html.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">acme-old.test</a> <span class="to">renews 2027-03-01</span></span>') &&
-      html.includes('title="Parked">acme&lt;x&gt;.test</a> <span class="to">ends 2027-05-02</span>') &&
-      html.includes('title="Parked">acme-new.test</a></span>') &&
+    "dashboard: an app with several domains: its name (to its first live one) and a count that lists them on hover (www and bare as one; pending dim)",
+    row.includes(
+      `<span><a href="https://hub.one.test"${T}>hub</a><span class="dn" tabindex="0" aria-label="3 domains"><svg`
+    ) &&
+      row.includes(
+        `</svg>3<span class="pop"><a href="https://hub.one.test"${T}>hub.one.test</a><a class="dim" title="Pending" href="https://hub--acme.openpolsia.app"${T}>hub.three.test</a><a href="https://hub.two.test"${T}>hub.two.test</a></span></span></span>`
+      ) &&
+      !row.includes("www.hub.two.test") &&
+      /\.dn:hover \.pop,\.dn:focus-within \.pop\{display:grid\}/.test(html)
+  );
+  check(
+    "dashboard: a pending domain (the app's only one): dim, to where the app runs meanwhile; a preview address: not listed",
+    row.includes(`<span><a class="dim" title="Pending" href="https://shop--acme.openpolsia.app"${T}>shop.acme.test</a></span>`) && !row.includes(">shop</a>") && !html.includes("beta.acme.test")
+  );
+  check(
+    "dashboard: an app with only a preview: its name, dim, to its preview link (ours, same tab)",
+    row.includes('<span><a class="dim" title="Preview" href="/dashboard/app/c1/draft/preview">draft</a></span>')
+  );
+  check(
+    "dashboard: parked domains dim (to the domains bought here for the owner, the company's page for a member), with renews or ends, escaped",
+    row.includes('<span><a class="dim" href="/dashboard/c1/domains" title="Parked">acme-old.test</a> <span class="to">renews 2027-03-01</span></span>') &&
+      row.includes('title="Parked">acme&lt;x&gt;.test</a> <span class="to">ends 2027-05-02</span>') &&
+      row.includes('title="Parked">acme-new.test</a></span>') &&
       !html.includes("acme<x>") &&
       m.dashboardHTML({ email, companies: [{ ...company, role: "member" }] }).includes('<a class="dim" href="/dashboard/c1" title="Parked">acme-old.test</a>') &&
       companyHtml.includes('<li><span class="name">acme-old.test</span><span class="end">parked · renews 2027-03-01</span></li>') &&
       companyHtml.includes('<li><span class="name">acme-new.test</span><span class="end">parked</span></li>')
+  );
+  check(
+    "dashboard: a repo of an app: a small icon after it (to the repo's page); one without an app, or of an app not shown: its own entry with the icon, escaped",
+    row.includes(`<a class="ri" href="https://openpolsia.com/repo/acme/crm-code"${T} title="crm-code" aria-label="Repo crm-code"><svg`) &&
+      !row.includes(">crm-code</a>") &&
+      row.includes(`<span class="rp"><svg`) &&
+      row.includes(`</svg><a href="https://openpolsia.com/repo/acme/booking"${T}>booking</a></span>`) &&
+      row.includes(`>gone-code</a></span>`) &&
+      row.includes(">x&quot;&lt;y&gt;</a>") && !html.includes('x"<y>')
+  );
+  check(
+    "dashboard: one list A to Z by what each entry shows",
+    [">a&quot;&lt;b&gt;</a>", ">acme-new.test<", ">acme-old.test<", ">acme.test<", ">acme&lt;x&gt;.test<", ">booking<", ">crm.acme.test<", ">draft<", ">gone-code<", ">hub<", ">pipeline<", ">shop.acme.test<", ">x&quot;&lt;y&gt;<"].every(
+      (s, i, all) => at(s) >= 0 && (i === 0 || at(all[i - 1]) < at(s))
+    ) && !html.includes('a"<b>'),
+    row
+  );
+  check(
+    "company page: a pending domain with the address its app runs at (a link, no https:// shown); a live one without the arrow; a pending preview without one",
+    companyHtml.includes('<span class="name">shop.acme.test</span><span class="runs">→ <a href="https://shop--acme.openpolsia.app" target="_blank" rel="noopener">shop--acme.openpolsia.app</a></span><span class="end">') &&
+      companyHtml.includes('<span class="name"><a href="https://crm.acme.test" target="_blank" rel="noopener">crm.acme.test</a></span><span class="end">') &&
+      !m
+        .companyPageHTML({ email, company: { ...company, domains: [{ hostname: "live.acme.test", app: "site", env: "production", live: true, alias: null, runsAt: "https://acme.openpolsia.app" }] } })
+        .includes('class="runs"') &&
+      companyHtml.includes('<span class="name">beta.acme.test</span><span class="end">')
+  );
+  check(
+    "company page: the repos, each to its page (/repo/<slug>/<repo>), escaped; none: no card",
+    companyHtml.includes('<h2>Repos</h2>') && companyHtml.includes('>openpolsia.com/repo/acme/booking</a>') && !companyHtml.includes('x"<y>') &&
+      !m.companyPageHTML({ email, company: { ...company, repos: [] } }).includes("<h2>Repos</h2>")
+  );
+  check(
+    "company page: the apps, each to its live address in a new tab (only a preview: to its preview link), escaped; none: no card",
+    companyHtml.includes('<h2>Apps</h2><ul class="rows"><li><a class="name" href="https://crm.acme.test" target="_blank" rel="noopener">crm</a><span class="end">crm.acme.test</span></li>') &&
+      companyHtml.includes('<li><a class="name" href="/dashboard/app/c1/draft/preview">draft</a><span class="end">preview</span></li>') &&
+      companyHtml.includes('<li><a class="name" href="https://pipeline--acme.openpolsia.app" target="_blank" rel="noopener">pipeline</a><span class="end">pipeline--acme.openpolsia.app</span></li>') &&
+      !companyHtml.includes('a"<b>') &&
+      m.companyPageHTML({ email, company: { ...company, role: "member" } }).includes(">pipeline</a>") &&
+      !m.companyPageHTML({ email, company: { ...company, apps: [] } }).includes("<h2>Apps</h2>")
   );
   const many = { ...company, people: Array.from({ length: 8 }, (_, k) => ({ name: `P${k}`, email: `p${k}@example.com`, image: null })) };
   check(
