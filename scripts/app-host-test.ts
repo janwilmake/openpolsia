@@ -16,6 +16,7 @@ import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/capabilities
 import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/capabilities/hosting/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/capabilities/hosting/app-runtime";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
+import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
 
 let passed = 0;
 let failed = 0;
@@ -468,33 +469,35 @@ await test("paid companies have no total: storage is billed per MB-day", () => {
   assert.equal(APP_OBJECT_LIMITS.free.total, 10 * 1024 * 1024);
 });
 
-await test("the company's total: past it the objects are \"full\" (only deleting works, also through RPC), no new objects; read-only objects on the free plan refuse writes through RPC too", async () => {
+await test("the storage guard: objects holding more than the budget can pay to the month's end are \"full\" (only deleting works, also through RPC), no new objects; read-only objects on the free plan refuse writes through RPC too", async () => {
   const t = await setup();
-  // Paid companies have no total (storage is billed per MB-day): the
-  // mechanism, with a finite total for this test
-  const total = APP_OBJECT_LIMITS.paid.total;
-  (APP_OBJECT_LIMITS.paid as any).total = 50 * 1024 * 1024 * 1024;
   try {
     await t.text("/room/r1?who=a", "preview", { method: "POST" });
     const app = t.c.sql.exec("SELECT created_at FROM app WHERE name = 'objs'").toArray()[0] as any;
-    t.c.apps.noteObjectSize("objs", "preview", "Room", "r1", APP_OBJECT_LIMITS.paid.total + 1);
+    // $50 of SQLite to the month's end; the budget: the included $10 (no wallet)
+    const now = Date.now();
+    const bytes = Math.ceil(50 / (USAGE_PRICES.storage_byte_ms * (nextMonthStart(now) - now)));
+    t.c.apps.noteObjectSize("objs", "preview", "Room", "r1", bytes);
+    const st = await t.c.apps.usageStatus(true);
+    assert.equal(st.reached, false, "not stopped: only growth is refused");
+    assert.equal(t.c.apps.storageFull(), true);
     const rec = await t.c.apps.record("objs", "preview");
     assert.equal(rec.full, true);
-    assert.match(String(((await t.c.apps.registerObject("objs", "preview", "Room", "new", app.created_at)) as any).error), /together, the limit/);
+    assert.match(String(((await t.c.apps.registerObject("objs", "preview", "Room", "new", app.created_at)) as any).error), /storage can't grow this month.*Nothing is deleted/);
     const r = await t.text("/room/r1?who=b", "preview", { method: "POST" });
     assert.match(r.body, /This app ran into an error/, "a write through RPC is refused");
     await t.settle();
     assert.ok(readAppLogs(t.c.sql as any, { app: "objs", env: "preview" }).some((l) => /database is full/.test(l.text)));
     assert.deepEqual(JSON.parse((await t.text("/room/r1")).body).people, ["a"], "reads work");
     t.c.apps.noteObjectSize("objs", "preview", "Room", "r1", 1000);
-    assert.equal((await t.c.apps.record("objs", "preview")).full, undefined, "below the total again");
+    await t.c.apps.usageStatus(true);
+    assert.equal((await t.c.apps.record("objs", "preview")).full, undefined, "within the budget again");
     // Free plan: a Room is read-only, also through RPC
     const spec = await t.visitorSpec();
     const room = hostStub(t.c.workerEnv, spec, "Room", "r1");
     await assert.rejects(room.call({ ...spec, cls: "Room", name: "r1", tier: "free" }, "join", ["c"]), /read-only/);
     assert.equal(await room.call({ ...spec, cls: "Room", name: "r1", tier: "paid" }, "join", ["c"]), 2, "paid again: writes work");
   } finally {
-    (APP_OBJECT_LIMITS.paid as any).total = total;
     t.c.cleanup();
   }
 });

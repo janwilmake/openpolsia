@@ -486,6 +486,10 @@ export interface EdgeReport {
   /** at: when the usage happened (ms; the sender held it a moment), so it
    *  counts on its own day and month; at most an hour back */
   usage?: { app: string; env: AppEnv; m: Record<string, number>; at?: number }[];
+  /** The company's files grew (+) or shrank (-) by this many bytes since
+   *  the last report (files.ts puts and deletes): storage is billed from the
+   *  new size at once */
+  files?: number;
   /** Counted once: a report sent again with the same id is dropped */
   id?: string;
 }

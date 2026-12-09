@@ -35,6 +35,7 @@ import {
   usedBytes,
   FILE_FREE_BYTES,
   fileQuotaBytes,
+  storageBlocked,
   FILE_DAILY_OPS,
   MAX_FILE_BYTES,
   FILES_API_PATH
@@ -294,8 +295,29 @@ await throws(() => paidCo.put("past-1gb.bin", new Uint8Array(30)), /monthly budg
 await paidCo.put("past-1gb.bin", new Uint8Array(5));
 ok(r2.objects.get("c1/files/past-1gb.bin")!.bytes.byteLength === 5, "budget stopped: a smaller replacement works");
 db.raw.prepare("UPDATE company_usage SET amount = 0 WHERE company_id = 'c1' AND metric = 'budget_stopped'").run();
+// The storage guard (apps.ts guardStorage): more than the budget can pay to the month's end
+db.raw.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES ('c1', ?, '', 'storage_full', 1, ?)").run(month, new Date().toISOString());
+await throws(() => paidCo.put("more.bin", new Uint8Array(20)), /storage can't grow this month.*Nothing is deleted/, "storage full: a new file is refused", 507);
+await paidCo.put("past-1gb.bin", new Uint8Array(3));
+ok(r2.objects.get("c1/files/past-1gb.bin")!.bytes.byteLength === 3, "storage full: a smaller replacement works");
+// D1 unreadable: the stop last read stands (fail closed), logged
+const realPrepare = db.prepare;
+db.prepare = () => {
+  throw new Error("D1 down");
+};
+ok((await storageBlocked(db, "c1")) === "full", "D1 down: the stop in force stays");
+ok((await storageBlocked(db, "c2")) === null, "D1 down, nothing known: not blocked (the reservation needs D1 anyway)");
+db.prepare = realPrepare;
+db.raw.prepare("UPDATE company_usage SET amount = 0 WHERE company_id = 'c1' AND metric = 'storage_full'").run();
 await paidCo.put("more.bin", new Uint8Array(20));
 ok(r2.objects.has("c1/files/more.bin"), "the budget back: files grow again");
+// Size changes go to the billing at once (onSize: + on a put, - on a delete)
+const sizes: number[] = [];
+const sized = new ScopedFiles({ bucket: r2 as any, db, companyId: "c1", tier: "paid", scope: { kind: "company" }, onSize: (d) => sizes.push(d) });
+await sized.put("sized.bin", new Uint8Array(30));
+await sized.put("sized.bin", new Uint8Array(10));
+await sized.delete("sized.bin");
+ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
 db.raw.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES ('c1', '2000-01', '', 'budget_stopped', 1, ?)").run(new Date().toISOString());
 await paidCo.put("more2.bin", new Uint8Array(1));
 ok(r2.objects.has("c1/files/more2.bin"), "an old month's stop doesn't count");

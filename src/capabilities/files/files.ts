@@ -47,7 +47,7 @@
 import { reserveDailyLimit } from "../../platform/caps";
 import { dailyLimit, isPaidCompany, payLifts } from "../../platform/paid-limits";
 import { readCapped } from "../../platform/net-guard";
-import { BUDGET_STOPPED_METRIC } from "../../platform/usage";
+import { BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC } from "../../platform/usage";
 import type { TrashHandler } from "../../platform/trash";
 
 const MB = 1024 * 1024;
@@ -60,18 +60,35 @@ export const MAX_FILE_BYTES = 100 * MB;
 export const FILE_FREE_BYTES = 100 * MB;
 /** The limit for a tier: null when there is none (paid: billed by use). */
 export const fileQuotaBytes = (tier: FilesTier): number | null => (tier === "paid" ? null : FILE_FREE_BYTES);
-/** The month's budget stop as the company DO last mirrored it to D1
- *  (company_usage, metric BUDGET_STOPPED_METRIC, usage.ts mirrorUsage). */
-export async function budgetStopped(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
+type Blocked = "stopped" | "full" | null;
+/** What storageBlocked last read per company in this isolate (its month):
+ *  kept while D1 can't be read */
+const lastBlocked = new Map<string, { month: string; v: Blocked }>();
+
+/** Whether the company's files may grow now, as its company DO wrote it to
+ *  D1 (company_usage, this month, app ""): "stopped", the month's budget
+ *  has stopped its apps (BUDGET_STOPPED_METRIC); "full", its storage kept
+ *  to the month's end would cost more than the budget can still pay
+ *  (STORAGE_FULL_METRIC, apps.ts guardStorage); null: it may. When D1
+ *  can't be read it is logged and the last answer this isolate read
+ *  stands: a stop in force stays in force (fail closed). */
+export async function storageBlocked(db: D1Database, companyId: string, now = Date.now()): Promise<Blocked> {
+  const month = new Date(now).toISOString().slice(0, 7);
   try {
-    const month = new Date(now).toISOString().slice(0, 7);
-    const row = await db
-      .prepare("SELECT amount FROM company_usage WHERE company_id = ? AND month = ? AND app = '' AND metric = ?")
-      .bind(companyId, month, BUDGET_STOPPED_METRIC)
-      .first<{ amount: number }>();
-    return Number(row?.amount) > 0;
-  } catch {
-    return false;
+    const rows = await db
+      .prepare("SELECT metric, amount FROM company_usage WHERE company_id = ? AND month = ? AND app = '' AND metric IN (?, ?)")
+      .bind(companyId, month, BUDGET_STOPPED_METRIC, STORAGE_FULL_METRIC)
+      .all<{ metric: string; amount: number }>();
+    const on = (m: string) => (rows.results || []).some((r) => r.metric === m && Number(r.amount) > 0);
+    const v: Blocked = on(BUDGET_STOPPED_METRIC) ? "stopped" : on(STORAGE_FULL_METRIC) ? "full" : null;
+    if (lastBlocked.size > 10_000) lastBlocked.clear();
+    if (v) lastBlocked.set(companyId, { month, v });
+    else lastBlocked.delete(companyId);
+    return v;
+  } catch (e) {
+    console.error("files: budget stop not read", companyId, String(e).slice(0, 200));
+    const last = lastBlocked.get(companyId);
+    return last && last.month === month ? last.v : null;
   }
 }
 /** Per company per UTC day: reads (get, head, list) and writes (put, delete). */
@@ -400,6 +417,10 @@ export interface ScopedFilesOptions {
   companyId: string;
   tier: FilesTier;
   scope: FileScope;
+  /** The company's files grew (+) or shrank (-) by this many bytes (a put,
+   *  a delete): storage is billed from the new size at once (apps.ts
+   *  noteFilesDelta, or usageBuffer.addFiles from a worker) */
+  onSize?: (delta: number) => void;
 }
 
 /** The files of one company in one scope (its company files, or one app
@@ -492,17 +513,20 @@ export class ScopedFiles {
     const b = toBody(body, options?.size);
     if (b.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
     await this.op("write");
-    // Free: the fixed limit. Paid: none (billed per MB-day), except that
-    // while the budget has stopped the apps the files can't grow
+    // Free: the fixed limit. Paid: none (billed per MB-day). Either way,
+    // while the budget has stopped the apps or can't pay for more storage
+    // this month the files can't grow (smaller replacements still fit)
     const fixed = fileQuotaBytes(this.o.tier);
-    const stopped = fixed === null && (await budgetStopped(this.o.db, this.o.companyId));
-    // (no limit: null, reserveObject then sums nothing)
-    const quota = fixed !== null ? fixed : stopped ? await usedBytes(this.o.db, this.o.companyId) : null;
     const cancel = () => {
       if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
     };
+    let blocked: Blocked;
+    let quota: number | null;
     let r: Reservation | null;
     try {
+      blocked = await storageBlocked(this.o.db, this.o.companyId);
+      // (no limit: null, reserveObject then sums nothing)
+      quota = blocked ? Math.min(fixed ?? Number.MAX_SAFE_INTEGER, await usedBytes(this.o.db, this.o.companyId)) : fixed;
       r = await reserveObject(this.o.db, this.o.companyId, key, b.size, quota);
     } catch (e) {
       cancel();
@@ -513,10 +537,12 @@ export class ScopedFiles {
       cancel();
       throw new FilesError(
         507,
-        stopped
+        blocked === "stopped"
           ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (wallet), or delete files first. Nothing is deleted."
-          : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
-        this.o.tier === "paid" ? undefined : "storage"
+          : blocked === "full"
+            ? "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete files first. Nothing is deleted."
+            : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
+        this.o.tier === "paid" || blocked ? undefined : "storage"
       );
     }
     let stored: R2Object;
@@ -527,7 +553,18 @@ export class ScopedFiles {
       if (e instanceof FilesError) throw e;
       throw new FilesError(500, `The file couldn't be stored: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }
+    this.sized(b.size - (r.old?.size ?? 0));
     return this.info(stored);
+  }
+
+  /** Tell the billing of a size change (never fails the operation). */
+  private sized(delta: number) {
+    if (!delta || !this.o.onSize) return;
+    try {
+      this.o.onSize(delta);
+    } catch (e) {
+      console.error("files: size change not reported", String(e).slice(0, 200));
+    }
   }
 
   async delete(path: string): Promise<boolean> {
@@ -537,6 +574,7 @@ export class ScopedFiles {
     if (old) await this.o.bucket.delete(key);
     // Whoever deletes first removes the row; a stale row goes too
     await forgetObject(this.o.db, key);
+    if (old) this.sized(-old.size);
     return !!old;
   }
 
@@ -622,6 +660,8 @@ export interface FilesCaller {
   hasApp?: (name: string) => boolean;
   /** Company files changed (the dashboard refreshes) */
   onChange?: () => void;
+  /** The files' size changed by this many bytes (ScopedFilesOptions.onSize) */
+  onSize?: (delta: number) => void;
   /** DELETE moves the file to the trash, and this records it (trash.ts);
    *  without it a DELETE is immediate */
   trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
@@ -629,9 +669,9 @@ export interface FilesCaller {
   trashAllowed?: () => string | null;
 }
 
-function scoped(env: FilesBindings, caller: { companyId: string; tier: FilesTier }, scope: FileScope): ScopedFiles {
+function scoped(env: FilesBindings, caller: { companyId: string; tier: FilesTier; onSize?: (delta: number) => void }, scope: FileScope): ScopedFiles {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: caller.companyId, tier: caller.tier, scope });
+  return new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: caller.companyId, tier: caller.tier, scope, onSize: caller.onSize });
 }
 
 /** A request body as one file: the body itself, or the first file of a

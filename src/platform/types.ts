@@ -88,6 +88,11 @@ export interface Env {
    *  billed at cost + 10% (usage.ts usageMarkupStart: from the first month
    *  that starts then or later); unset or empty: at cost, as before */
   USAGE_MARKUP_FROM?: string;
+  /** From when (ISO time, UTC) the company's own database (documents,
+   *  email, data) is billed as storage (usage.ts storageBillingStart: from
+   *  the first month that starts then or later); unset or empty: its size
+   *  is shown, not billed */
+  STORAGE_BILLING_FROM?: string;
   /** From when (ISO time, UTC) pricing v3 holds (pricing.ts): free
    *  companies, the card gate, the shared allowance, auto-charge, the
    *  builder share; unset or empty: the plan as before */

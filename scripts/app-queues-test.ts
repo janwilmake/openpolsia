@@ -24,6 +24,7 @@ import { QUEUE_CLASS, QUEUE_LIMITS } from "../src/capabilities/hosting/app-runti
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { hostStub, HOST_LIMITS } from "../src/capabilities/hosting/app-host";
 import { APP_OBJECT_LIMITS } from "../src/capabilities/hosting/app-serve";
+import { USAGE_PRICES, nextMonthStart } from "../src/platform/usage";
 
 let passed = 0;
 let failed = 0;
@@ -530,13 +531,17 @@ await test("a delivery that never ended (the consumer restarted) counts as a fai
 
 await test("the company's objects full: sends are refused; deliveries and their bookkeeping (lease, retries, deletes) go on", async () => {
   const t = await deployed();
-  // Paid companies have no total (billed per MB-day): a finite one here
-  const total = APP_OBJECT_LIMITS.paid.total;
-  (APP_OBJECT_LIMITS.paid as any).total = 50 * 1024 * 1024 * 1024;
   try {
     await t.req("/modes?m=ok,ok");
-    const full = (on: boolean) => t.c.sql.exec("UPDATE app_object SET bytes = ? WHERE app = 'demo' AND cls = ?", on ? 60 * 1024 * 1024 * 1024 : 0, QUEUE_CLASS);
-    full(true);
+    // Full: the storage guard (more than the budget can pay to the month's end)
+    const full = async (on: boolean) => {
+      const now = Date.now();
+      const bytes = on ? Math.ceil(50 / (USAGE_PRICES.storage_byte_ms * (nextMonthStart(now) - now))) : 0;
+      t.c.sql.exec("UPDATE app_object SET bytes = ? WHERE app = 'demo' AND cls = ?", bytes, QUEUE_CLASS);
+      t.c.apps.usage.noteStorage("sqlite", "demo", bytes);
+      await t.c.apps.usageStatus(true);
+    };
+    await full(true);
     // A send with the company's mode now (a running sandbox learns it with its next spec)
     const apps = t.c.apps as any;
     const a = apps.app("demo");
@@ -548,15 +553,14 @@ await test("the company's objects full: sends are refused; deliveries and their 
     later(2100);
     await t.fire();
     assert.deepEqual(t.rows().map((r) => r.attempts), [1, 1]);
-    assert.ok((await t.logs()).some((l) => /queue jobs: .*hold more than 50 GB together/.test(l)));
+    assert.ok((await t.logs()).some((l) => /queue jobs: .*storage can't grow this month/.test(l)));
     // Data deleted: delivered and deleted
-    full(false);
+    await full(false);
     later(2100);
     await t.fire();
     assert.equal(t.rows().length, 0);
     assert.deepEqual((await t.req("/seen")).json.map((s: any) => s.attempts), [2, 2]);
   } finally {
-    (APP_OBJECT_LIMITS.paid as any).total = total;
     t.cleanup();
   }
 });

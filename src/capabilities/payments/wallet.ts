@@ -726,7 +726,17 @@ export class CompanyWallet {
       u.setWalletValue("held", String(Math.max(0, Math.round(s.held))));
     }
     if (s.capCents !== undefined) u.setWalletValue("cap", String(s.capCents));
-    if (s.available !== undefined) u.setWalletValue("frozen", s.available < 0 ? "1" : "0");
+    if (s.available !== undefined) {
+      u.setWalletValue("frozen", s.available < 0 ? "1" : "0");
+      // (the storage guard: what the owner's credit can still pay, apps.ts)
+      u.setWalletValue("available", String(Math.round(s.available)));
+    }
+  }
+
+  /** The owner's available credit as last read (USD), or null: never read. */
+  available(): number | null {
+    const v = this.d.usage.walletValue("available");
+    return v === "" || v === null || v === undefined ? null : usdOf(Number(v));
   }
 
   /** Read D1's view again: every WALLET.checkMs while it matters, or now
@@ -768,7 +778,7 @@ export class CompanyWallet {
         return false;
       }
       const out = await drawHold(db, await this.d.companyId(), st.month, microsOf(want), now, this.d.v3?.() ?? false);
-      this.store(st.month, { held: out.held });
+      this.store(st.month, { held: out.held, ...("available" in out ? { available: out.available } : {}) });
       if ("error" in out) {
         this.d.usage.setWalletValue("empty_at", String(now));
         if (out.userId && out.error === "empty") this.d.afterDraw?.(out.userId, true);

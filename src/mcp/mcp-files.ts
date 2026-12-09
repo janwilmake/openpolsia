@@ -95,6 +95,7 @@ function filesApi(ctx: ToolContext, method: string, path: string, headers?: Reco
       tier: ctx.paidSubscriber ? "paid" : "free",
       hasApp: (name) => !!ctx.apps?.hasApp(name),
       onChange: () => ctx.onDataChange?.("files"),
+      onSize: (delta) => ctx.apps?.noteFilesDelta(delta),
       trashAllowed: () => spendDeletes(budget, "files"),
       trash: (f) => {
         const item = addTrash(ctx.sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType } });

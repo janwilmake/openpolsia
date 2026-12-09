@@ -108,12 +108,36 @@ export const STORAGE_METRICS: ReadonlySet<string> = new Set(["storage_byte_ms", 
 /** A storage amount (byte-ms) as MB-days. */
 export const mbDays = (byteMs: number): number => (Number(byteMs) || 0) / MB_DAY_BYTE_MS;
 /** company_usage's metric (app "") that says the month's budget has
- *  stopped the company's apps (1) or not (0): mirrored with the usage, so
- *  the edge (files.ts) refuses to grow a paid company's files while it is
- *  set. Not a usage metric. */
+ *  stopped the company's apps (1) or not (0): written to D1 as soon as it
+ *  changes, so the edge (files.ts) refuses to grow the company's files
+ *  while it is set. Not a usage metric. */
 export const BUDGET_STOPPED_METRIC = "budget_stopped";
+/** company_usage's metric (app "") that says the company's storage can't
+ *  grow this month (1): what it holds, kept to the month's end, plus
+ *  STORAGE_GUARD_BYTES more, would cost more than its budget can still pay
+ *  (the included amount, then the wallet). Written like
+ *  BUDGET_STOPPED_METRIC; files.ts and the apps' objects stop growing. */
+export const STORAGE_FULL_METRIC = "storage_full";
+/** The guard's margin: the largest single write (a 100 MB file), priced
+ *  as SQLite (the dearer storage), kept to the month's end. */
+export const STORAGE_GUARD_BYTES = 100 * 1024 * 1024;
 /** The "app" of the company's own storage (its files, its database). */
 export const COMPANY_STORAGE_APP = "";
+/** How the company's own usage (app "") is named where apps are listed. */
+export const COMPANY_USAGE_LABEL = "the company (its files, documents, email and other data)";
+export const usageAppLabel = (app: string): string => (app === COMPANY_STORAGE_APP ? COMPANY_USAGE_LABEL : app);
+
+/** When the company's own database (the company DO: documents, email,
+ *  data) is billed as storage: STORAGE_BILLING_FROM (an ISO time, UTC),
+ *  from the first month that starts at or after it, like the mark-up
+ *  (founders get the pricing notice first). Unset or empty: never (its size
+ *  is shown, not charged). Apps' databases and files were billed already. */
+export function storageBillingStart(env: { STORAGE_BILLING_FROM?: string }): number {
+  const raw = String(env.STORAGE_BILLING_FROM || "").trim();
+  const t = raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(t)) return Infinity;
+  return t === monthStart(t) ? t : nextMonthStart(t);
+}
 /** Durable Objects are billed at 128 MB each. */
 const DO_GB = 0.125;
 
@@ -619,6 +643,14 @@ export class CompanyUsage {
     this.ensure();
     this.sql.exec("INSERT INTO usage_setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
   }
+  /** A value of the storage guard's (apps.ts guardStorage), kept with the
+   *  usage settings ("storage:" keys). */
+  storageValue(k: string): string {
+    return this.setting("storage:" + k);
+  }
+  setStorageValue(k: string, v: string) {
+    this.setSetting("storage:" + k, v);
+  }
   /** A value of the wallet's (wallet.ts CompanyWallet), kept with the
    *  usage settings ("wallet:" keys). */
   walletValue(k: string): string {
@@ -734,6 +766,23 @@ export class CompanyUsage {
       Math.max(0, Number(bytes) || 0),
       now
     );
+  }
+
+  /** The size last noted for this app (and kind), in bytes (0: none). */
+  storageBytes(kind: "sqlite" | "r2", app: string): number {
+    this.ensure();
+    const r = [...this.sql.exec("SELECT bytes FROM usage_storage WHERE kind = ? AND app = ?", kind, app)][0] as { bytes: number } | undefined;
+    return Number(r?.bytes) || 0;
+  }
+
+  /** What all the storage held now costs per ms (USD, list prices). */
+  storageRate(): number {
+    this.ensure();
+    let rate = 0;
+    for (const r of [...this.sql.exec("SELECT kind, SUM(bytes) AS n FROM usage_storage GROUP BY kind")] as { kind: string; n: number }[]) {
+      rate += (Number(r.n) || 0) * USAGE_PRICES[r.kind === "r2" ? "r2_byte_ms" : "storage_byte_ms"];
+    }
+    return rate;
   }
 
   /** Whether a size was noted for this app (and kind) at all. */
@@ -861,7 +910,8 @@ export class CompanyUsage {
     for (const r of this.rows(month)) {
       total[r.metric] = (total[r.metric] || 0) + Number(r.amount);
       const c = (Number(r.amount) || 0) * USAGE_PRICES[r.metric];
-      if (r.app) perApp.set(r.app, (perApp.get(r.app) || 0) + c);
+      // (app "": the company's own storage, COMPANY_USAGE_LABEL)
+      perApp.set(r.app, (perApp.get(r.app) || 0) + c);
     }
     const ours = usageCost(total);
     const cloud = this.cloudOf(month, total);
@@ -959,6 +1009,7 @@ export interface UsageSink {
     errors: never[];
     hits: never[];
     usage: { app: string; env: "production"; m: Record<string, number> }[];
+    files?: number;
     id: string;
   }): Promise<{ budget?: string } | unknown>;
 }
@@ -969,6 +1020,10 @@ export interface UsageSink {
  *  is dropped, never sent twice. */
 export class UsageBuffer {
   private amounts = new Map<string, Map<string, Record<string, number>>>();
+  /** Changes of the size of a company's files (bytes, + or -) since the
+   *  last flush: the company DO bills storage from the new size at once,
+   *  not only from its next mirror (mirrorUsage makes it exact again). */
+  private files = new Map<string, number>();
   private items = 0;
   private timer: Promise<void> | null = null;
   constructor(private o: { flushMs?: number; flushAt?: number } = {}) {}
@@ -980,6 +1035,17 @@ export class UsageBuffer {
     let m = byApp.get(app);
     if (!m) byApp.set(app, (m = {}));
     m[metric] = (m[metric] || 0) + n;
+    this.queued(sink, waitUntil);
+  }
+
+  /** The company's files grew or shrank by `delta` bytes (files.ts). */
+  addFiles(sink: (companyId: string) => UsageSink | null, companyId: string, delta: number, waitUntil?: (p: Promise<unknown>) => void) {
+    if (!companyId || !Number.isFinite(delta) || delta === 0) return;
+    this.files.set(companyId, (this.files.get(companyId) || 0) + delta);
+    this.queued(sink, waitUntil);
+  }
+
+  private queued(sink: (companyId: string) => UsageSink | null, waitUntil?: (p: Promise<unknown>) => void) {
     this.items++;
     if (this.items >= (this.o.flushAt ?? 100)) {
       waitUntil?.(this.flush(sink));
@@ -996,14 +1062,26 @@ export class UsageBuffer {
 
   async flush(sink: (companyId: string) => UsageSink | null): Promise<void> {
     const all = [...this.amounts.entries()];
+    const files = new Map(this.files);
+    for (const id of files.keys()) if (!this.amounts.has(id)) all.push([id, new Map()]);
     this.amounts.clear();
+    this.files.clear();
     this.items = 0;
     await Promise.all(
       all.map(async ([companyId, byApp]) => {
         try {
           const to = sink(companyId);
           if (!to) return;
-          await to.appEdgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production", m })), id: crypto.randomUUID() });
+          const delta = files.get(companyId);
+          await to.appEdgeReport({
+            requests: 0,
+            logs: [],
+            errors: [],
+            hits: [],
+            usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production", m })),
+            ...(delta ? { files: delta } : {}),
+            id: crypto.randomUUID()
+          });
         } catch (e) {
           console.error("usage: report lost", companyId, String(e).slice(0, 200));
         }
