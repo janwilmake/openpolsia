@@ -59,8 +59,9 @@ import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 import { paywall, type PaywallFeature } from "../../platform/paywall";
 
+/** Repos per company while the owner doesn't pass the card gate
+ *  (pricing.ts); none once they do (Jan, 9 Dec 2026) */
 export const FREE_REPO_LIMIT = 2;
-export const PAID_REPO_LIMIT = 25;
 /** Bytes in one commit. Artifacts takes 64 MiB per push; a document is at
  *  most 2 MB (Durable Object SQLite) and the DO has 128 MB of memory. The
  *  push is streamed (see git-pack.ts), but the files are held in memory
@@ -142,7 +143,7 @@ export interface RepoCtx {
   companyId: string;
   companySlug: string;
   companyName?: string;
-  /** Active trial or paid subscription: decides the repo limit */
+  /** The owner passes the card gate (pricing.ts): no repo limit */
   paidSubscriber?: boolean;
   /** BETTER_AUTH_SECRET: encrypts the clone proxy's stored read token
    *  (without it the token is minted per request and not stored) */
@@ -211,8 +212,9 @@ function getRow(sql: any, name: string): RepoRow | undefined {
   return [...sql.exec("SELECT * FROM repo WHERE name = ?", normalizeRepoName(name))][0] as RepoRow | undefined;
 }
 
-export function repoLimit(paid?: boolean) {
-  return paid ? PAID_REPO_LIMIT : FREE_REPO_LIMIT;
+/** Repos a company may have: no limit (null) when its owner passes the gate. */
+export function repoLimit(paid?: boolean): number | null {
+  return paid ? null : FREE_REPO_LIMIT;
 }
 
 /** Repos as the dashboard and the AI see them. */
@@ -387,9 +389,9 @@ function reserveRow(ctx: RepoCtx, rawName: string, rawFolder: string | undefined
   if (trashed) return fail(`A repo named "${name}" is in the trash (until ${trashed.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${trashed.id}"}, or pick another name.`);
   const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
   const limit = repoLimit(ctx.paidSubscriber);
-  if (count >= limit) {
-    const error = `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` With a saved card (a monthly top-up or auto-recharge): ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`;
-    return ctx.paidSubscriber ? fail(error) : { error, ...paywall("more_repos") };
+  if (limit !== null && count >= limit) {
+    const error = `This company has ${count} of ${limit} repos. With a saved card (a monthly top-up or auto-recharge): no limit. Or reuse an existing repo.`;
+    return { error, ...paywall("more_repos") };
   }
   // Take the place before the network call (no await between the count and
   // this insert), so two runs at once can't both pass the limit
@@ -2024,7 +2026,7 @@ export function repoTrashHandler(ctx: RepoCtx): TrashHandler {
       if (getRow(ctx.sql, r.name)) return { error: `A repo named "${r.name}" exists again; it can't be restored next to it.`, keep: true };
       const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
       const limit = repoLimit(ctx.paidSubscriber);
-      if (count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
+      if (limit !== null && count >= limit) return { error: `Not restored: this company has ${count} of ${limit} repos. Delete one first.`, keep: true };
       ctx.sql.exec(
         "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public, branch, docs_commit, push_until, exec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         r.name,

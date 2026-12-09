@@ -222,8 +222,12 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
     for (const n of ["r1", "r2"]) co.sql.exec("INSERT INTO repo (name, artifact_name, created_at) VALUES (?, ?, ?)", n, n, new Date().toISOString());
     const repo = await call("createRepo", { name: "r3" });
     assert.equal(repo.paywall, "more_repos");
-    assert.match(repo.error, /This company has 2 of 2 repos\. With a saved card \(a monthly top-up or auto-recharge\): 25\./);
+    assert.match(repo.error, /This company has 2 of 2 repos\. With a saved card \(a monthly top-up or auto-recharge\): no limit\./);
     assert.equal((await call("createRepo", { name: "r3" }, true)).paywall, undefined, "a paid plan's limit is no paywall");
+    // Past the gate: no repo limit (25 was the old one)
+    for (let i = 4; i <= 30; i++) co.sql.exec("INSERT OR IGNORE INTO repo (name, artifact_name, created_at) VALUES (?, ?, ?)", `r${i}`, `r${i}`, new Date().toISOString());
+    const many = await call("createRepo", { name: "r31" }, true);
+    assert.ok(!/ of \d+ repos/.test(String(many.error || "")), `no repo limit when paid: ${JSON.stringify(many)}`);
   } finally {
     co.cleanup?.();
   }

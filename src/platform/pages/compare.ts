@@ -273,7 +273,7 @@ export const COMPARES: Compare[] = [
     rows: [
       [SIGNUP, OURS, OWN()],
       ["Documents", ["yes", "Your AI reads and writes them; 100 MB of files free, with a card billed per MB per day"], ["part", "Files live in repos"]],
-      ["Repos", ["yes", "2 free, 25 with a card"], ["yes", "Unlimited private repos on Free"]],
+      ["Repos", ["yes", "2 free, unlimited with a card"], ["yes", "Unlimited private repos on Free"]],
       ["Bring a repo", ["yes", "With its history: every branch and tag"], ["yes", "git push"]],
       ["Clone and push", ["yes", "By short-lived links"], ["yes", "Always"]],
       ["Restore a version", ["yes", "Into the live files, one step, undo kept"], ["part", "Revert a commit"]],
