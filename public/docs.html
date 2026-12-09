@@ -148,7 +148,7 @@
 
     <h3 id="sign-in">Sign in</h3>
     <p>
-      Connecting opens a sign-in page: sign in with Google and allow the connection. One connection reaches
+      Connecting opens a sign-in page: sign in with Google, Microsoft or a link we email you, and allow the connection. One connection reaches
       all your companies. <!--if:plan-->Free to start; the Company plan adds apps with code, your own domain and payments.
       See <a href="/pricing">pricing</a>. Your plan, card and invoices: <a href="/billing">billing</a>.<!--/if:plan--><!--if:v3-->Companies are free. A saved card with auto-recharge adds apps with code, payments in
       apps, a phone number and ads; usage above {{FREE_ALLOWANCE_USD}} a month is paid at cost + 10%. See <a href="/pricing">pricing</a>.
@@ -161,7 +161,7 @@
       <code>POST https://openpolsia.com/trial</code> with <code>Content-Type: application/json</code>
       (body optional: <code>{"idea": "...", "client": "Claude Code"}</code>). The answer has a bearer token for
       <code>https://openpolsia.com/mcp</code> (header <code>Authorization: Bearer …</code>, with ready lines for Claude Code,
-      Codex and JSON configs) and a claim link. Open the claim link and sign in with Google to keep the company;
+      Codex and JSON configs) and a claim link. Open the claim link and sign in to keep the company;
       unclaimed trials are deleted after 7 days. Until it is claimed, a trial has previews on <code>firmkit.dev</code>, documents and
       files. Nothing goes live, and there is no email, posting or payments. A 404 means trials are off right now.
     </p>
@@ -171,7 +171,7 @@
 
     <h3 id="troubleshooting">Troubleshooting</h3>
     <ul>
-      <li><strong>Connect or Reconnect shows, or calls fail with an authorization error</strong>: reconnect the connector (Settings → Connectors → OpenPolsia) and sign in with Google again. A connection unused for 30 days needs this.</li>
+      <li><strong>Connect or Reconnect shows, or calls fail with an authorization error</strong>: reconnect the connector (Settings → Connectors → OpenPolsia) and sign in again. A connection unused for 30 days needs this.</li>
       <li><strong>A tool is missing or "unknown"</strong>: start a new chat; clients keep the tool list of an open chat. If that doesn't help, disconnect and connect again.</li>
       <li><strong>The overview or approvals show as text</strong>: your client doesn't show MCP app views there (Claude Code, some clients). The same answer comes as text; use claude.ai or the Claude app for the views.</li>
       <li><strong>The wrong company</strong>: ask to switch company, or name the company in your request.</li>

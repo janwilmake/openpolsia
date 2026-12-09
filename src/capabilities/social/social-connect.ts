@@ -86,7 +86,8 @@
 //                                     as the colleague's, each network once
 //   /connect/approve/<t>, /leave/<t>  their signed approval and leave links
 import { recordAudit, recordGrantAudit } from "../../platform/audit";
-import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { type Auth } from "../../platform/auth";
+import { signInRedirect } from "../../platform/sign-in";
 import { argsSummary } from "../../mcp/mcp";
 import { liveGrant } from "../../mcp/mcp-oauth";
 import { companyWithRole } from "../../platform/members";
@@ -318,11 +319,9 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
       drop();
       const browser = request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
       if (method === "GET" && ((!session && browser) || url.searchParams.get("signin") === "1")) {
-        const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
-        if (go) {
-          go.headers.set("Referrer-Policy", "no-referrer");
-          return go;
-        }
+        const go = signInRedirect(request, url.pathname, { switchAccount: !!session });
+        go.headers.set("Referrer-Policy", "no-referrer");
+        return go;
       }
       return html(connectSignInHTML({ label, companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
     }

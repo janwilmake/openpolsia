@@ -77,6 +77,7 @@ const TESTS = {
   "connect-welcome": ["connect-welcome-test"], // the welcome email after a first connection with no call (connect-welcome.ts)
   "weekly-review": ["weekly-review-test"], // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
+  "sign-in": ["sign-in-test"], // sign-in (sign-in.ts, auth.ts): the page (Google, Microsoft, an emailed link), founder pages to it and back (the next allow-list), Microsoft (state, PKCE, nonce, verified email, linking), the emailed link (hashed, 15 minutes, once, any browser, the old session ended), the rate limits, same-origin only, admin Google-only; the real worker, D1 on SQLite
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
   blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo

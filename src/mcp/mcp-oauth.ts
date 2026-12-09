@@ -48,7 +48,7 @@
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
 import type { Auth } from "../platform/auth";
-import { googleSignInRedirect } from "../platform/auth";
+import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { b64url, fromB64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
 import { PLATFORM_DOMAIN } from "../platform/hosts";
@@ -1027,13 +1027,13 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
 
-/** GET /oauth/authorize: sign in (Google, back here), then the consent page. */
+/** GET /oauth/authorize: sign in (the sign-in page: Google, Microsoft or an emailed link; back here), then the consent page. */
 async function authorize(request: Request, env: Env, url: URL, auth: Auth, issuer: string): Promise<Response> {
   const r = await checkAuthRequest(env.DB, issuer, url.searchParams, request.headers.get("cf-connecting-ip"));
   if ("page" in r) return errorPage(r.page);
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
-    const signIn = (await googleSignInRedirect(auth, request, url.pathname + url.search)) || errorPage("Sign-in isn't available right now.", 503);
+    const signIn = signInRedirect(request, url.pathname + url.search);
     // A sign-up may start here, without the landing page: the client is
     // its source (signup-source.ts)
     return withOAuthTouch(request, url, signIn, { name: r.client.client_name, redirectHost: redirectHostOf(r.redirect_uri) });

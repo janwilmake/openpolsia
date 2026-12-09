@@ -26,7 +26,8 @@
 
 import { noStoreJson as json, type Env, type Company } from "../../platform/types";
 import { companyWithRole } from "../../platform/members";
-import { googleSignInRedirect, type createAuth } from "../../platform/auth";
+import { type createAuth } from "../../platform/auth";
+import { signInRedirect } from "../../platform/sign-in";
 import { canOwnDomain, getPlan, isInactive, passesGate } from "../../platform/plan";
 import {
   addBareDomain,
@@ -237,7 +238,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     // Start: sign in, then back to this same address (its query too), as
     // the dashboard does; Cloudflare's callback: to the dashboard
     if (request.method === "GET" && p === "/api/domains/cloudflare/start") {
-      return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin + "/dashboard", 302);
+      return signInRedirect(request, url.pathname + url.search);
     }
     if (request.method === "GET" && p.endsWith("/callback")) return Response.redirect(url.origin + "/dashboard", 302);
     return json({ error: "Unauthorized" }, 401);

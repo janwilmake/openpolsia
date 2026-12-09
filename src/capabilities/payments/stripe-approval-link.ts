@@ -29,7 +29,8 @@
 // it), or the rule is stored, and the result is stored on the card. The agent can't use the link:
 // it needs the founder's browser session.
 import { recordAudit } from "../../platform/audit";
-import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { type Auth } from "../../platform/auth";
+import { signInRedirect } from "../../platform/sign-in";
 import { reserveDailyLimit } from "../../platform/caps";
 import { b64url, sha256Hex } from "../../platform/encode";
 import { liveGrant } from "../../mcp/mcp-oauth";
@@ -150,7 +151,7 @@ export async function handleApprovalLink(request: Request, env: Env, url: URL, a
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, url.pathname);
   }
   const userId = session.user.id;
   const hash = await hashOf(token);

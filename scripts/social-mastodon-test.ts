@@ -297,7 +297,7 @@ await test("Mastodon works at once (no app of ours to wait for): the link opens 
   assert.equal(page.headers.get("cache-control"), "no-store");
   const out = await call(link, { headers: browser });
   assert.equal(out.status, 302);
-  assert.match(out.headers.get("location") || "", /^https:\/\/accounts\.google\.com\//);
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Fconnect%2Fmastodon%2F/, "the sign-in page, back to the link");
   assert.equal((await submit(link, "mastodon.social", other)).status, 403, "another account can't use it");
   assert.equal(seen.length, 0, "nothing asked of any server");
 });

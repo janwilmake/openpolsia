@@ -89,6 +89,6 @@ export function connectSignInHTML(v: { label: string; companyName: string; signe
     "Sign in",
     `<h1>Sign in</h1>
 <p class="can">Sign in as the owner of ${escapeHtml(v.companyName)} to connect ${escapeHtml(v.label)}.${v.signedInAs ? ` You're signed in as ${escapeHtml(v.signedInAs)}.` : ""}</p>
-<p class="can"><a href="?signin=1">Sign in with Google</a></p>`
+<p class="can"><a href="?signin=1">Sign in</a></p>`
   );
 }

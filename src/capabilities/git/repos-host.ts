@@ -615,7 +615,7 @@ export interface RepoViewer {
 export interface RepoSiteDeps {
   /** The signed-in user (the dashboard session), or null */
   viewer: () => Promise<RepoViewer | null>;
-  /** Sign in with Google, then back to this path (auth.ts googleSignInRedirect) */
+  /** Sign in (Google, Microsoft or an emailed link), then back to this path (sign-in.ts signInRedirect) */
   signIn: (returnPath: string) => Promise<Response | null>;
 }
 

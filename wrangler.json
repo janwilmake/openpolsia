@@ -64,7 +64,7 @@
     { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }],
-  "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }],
+  "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1002", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1006", "simple": { "limit": 5, "period": 60 } }],
 
   "env": {
     "prod": {
@@ -107,7 +107,7 @@
         { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
       ],
       "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files" }],
-      "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1001", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }],
+      "ratelimits": [{ "name": "APP_RATE", "namespace_id": "1001", "simple": { "limit": 5000, "period": 10 } }, { "name": "MEET_RATE", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }, { "name": "SIGNIN_RATE", "namespace_id": "1005", "simple": { "limit": 5, "period": 60 } }],
       "d1_databases": [
         {
           "binding": "DB",

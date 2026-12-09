@@ -28,6 +28,16 @@ export interface Env {
   APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
+  /** Sign in with Microsoft (auth.ts): the Entra app's client id and a
+   *  client secret (secrets; both unset: no Microsoft button). The app
+   *  allows personal and work accounts ("common"), its redirect URIs are
+   *  https://<site>/api/auth/callback/microsoft per brand, and its ID
+   *  token carries the optional claims email and xms_edov. */
+  MICROSOFT_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_SECRET?: string;
+  /** Burst limit of emailed sign-in links (rate limiting binding, keyed
+   *  per address and per IP: sign-in.ts); the daily caps in D1 hold too */
+  SIGNIN_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   RESEND_API_KEY: string;
   /** Signing secret (whsec_...) of the Resend webhook: inbound email on
    *  founders' own domains, and the outbound events of app email

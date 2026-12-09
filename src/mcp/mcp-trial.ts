@@ -34,7 +34,7 @@
 //   a time budget); the agent_trial row stays for the numbers (trialMetrics,
 //   /admin/metrics), its client name for 30 days.
 import type { Auth } from "../platform/auth";
-import { googleSignInRedirect } from "../platform/auth";
+import { signInRedirect } from "../platform/sign-in";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
 import { createCompanyRecord, deleteCompanyEverything } from "../platform/companies";
 import { b64url, timingSafeEqual } from "../platform/encode";
@@ -336,7 +336,7 @@ export async function handleClaim(request: Request, env: Env, url: URL, auth: Au
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return claimPage("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, url.pathname)) || claimPage("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, url.pathname);
   }
   const db = env.DB;
   const read = () => db.prepare(`SELECT ${TRIAL_COLUMNS} FROM agent_trial WHERE id = ?`).bind(trialId).first<TrialRow>();

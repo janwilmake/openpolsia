@@ -296,8 +296,8 @@ await test("exportAccount: the link goes only to the founder's own email, never 
 
 await test("the file: only signed in as that account; the account, own companies with their data, memberships, wallet, calls; no secrets", async () => {
   const out = await call(exportLink);
-  assert.equal(out.status, 302, "signed out: on to Google sign-in, the link alone isn't enough");
-  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  assert.equal(out.status, 302, "signed out: on to the sign-in page, the link alone isn't enough");
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Faccount%2Fexport%2Fopex_/);
   const daves = await call(exportLink, { headers: { cookie: await sessionCookie("u2") } });
   assert.equal(daves.status, 410, "another account");
   assert.equal(q(`SELECT downloads FROM account_export`)[0].downloads, 0, "not counted");
@@ -385,8 +385,8 @@ await test("the page: signed in as that account only; what goes; a wrong address
   await tool(olive.token, "deleteAccount");
   deleteLink = linkIn(lastMailTo("olive@example.com").text, "/account/delete/");
   const out = await call(deleteLink);
-  assert.equal(out.status, 302, "signed out: on to Google sign-in");
-  assert.match(out.headers.get("location") || "", /accounts\.google\.com/);
+  assert.equal(out.status, 302, "signed out: on to the sign-in page");
+  assert.match(out.headers.get("location") || "", /^https:\/\/openpolsia\.com\/sign-in\?next=%2Faccount%2Fdelete%2F/);
   assert.equal((await call(deleteLink, form(null, "confirm=olive%40example.com"))).status, 401, "the link alone deletes nothing");
   const other = await call(deleteLink, { headers: { cookie: await sessionCookie("u2") } });
   assert.equal(other.status, 410, "another account's session");

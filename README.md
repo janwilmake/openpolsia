@@ -59,10 +59,10 @@ What is left, by owner: [TODO.md](TODO.md). Who it's for and how we talk about i
 The code is the hosted service, so you can run your own copy. You need:
 
 - **A Cloudflare account** on Workers Paid, and `wrangler` (`npm install`). Worker Loaders and Artifacts are Cloudflare betas your account may need access to.
-- **Bindings** (`wrangler.json`): D1 `DB` (apply every file in `migrations/`, in order), R2 `FILES`, Durable Objects `COMPANY_DO` and `APP_HOST`, Workers AI `AI`, Images `IMAGES`, Worker Loader `LOADER`, Artifacts `ARTIFACTS`, rate limits `APP_RATE` and `MEET_RATE`.
+- **Bindings** (`wrangler.json`): D1 `DB` (apply every file in `migrations/`, in order), R2 `FILES`, Durable Objects `COMPANY_DO` and `APP_HOST`, Workers AI `AI`, Images `IMAGES`, Worker Loader `LOADER`, Artifacts `ARTIFACTS`, rate limits `APP_RATE`, `MEET_RATE` and `SIGNIN_RATE`.
 - **Your own domains**: the brands and hosts are in `src/platform/brand.ts` and `src/platform/hosts.ts`, the routes in `wrangler.json`.
 - **Required secrets**: `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (sign-in), `RESEND_API_KEY` (all email), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PRICE_COMPANY` (the paid plan).
-- **Optional**, each turns on one feature: Stripe Connect keys (payments in apps), `CF_SAAS_TOKEN` + `CF_ZONE_ID` (own domains), `AI_GATEWAY_*` (frontier models in apps), `TWILIO_*` (phone), the social networks' app keys, `TURNSTILE_*`, `OUTREACH_HASH_KEY`. Every one is described in `src/platform/types.ts` (`Env`); unset, the feature says it isn't available.
+- **Optional**, each turns on one feature: Stripe Connect keys (payments in apps), `CF_SAAS_TOKEN` + `CF_ZONE_ID` (own domains), `AI_GATEWAY_*` (frontier models in apps), `TWILIO_*` (phone), the social networks' app keys, `TURNSTILE_*`, `OUTREACH_HASH_KEY`, `MICROSOFT_CLIENT_ID` + `MICROSOFT_CLIENT_SECRET` (Sign in with Microsoft; an Entra app, see `types.ts`). Every one is described in `src/platform/types.ts` (`Env`); unset, the feature says it isn't available.
 
 What doesn't come with the code: our accounts and approvals. Ads run on our ad accounts; email sends from our domain and its reputation (bring your own Resend domain); domain sales, phone (Twilio's business profile), Stripe Connect and each social network need your own account and their review; the store listings are ours.
 

@@ -13,7 +13,7 @@
 // earlier, but sells none.
 import { pricingV3BillingOn, pricingV3On } from "../../platform/pricing";
 import type { createAuth } from "../../platform/auth";
-import { googleSignInRedirect } from "../../platform/auth";
+import { signInRedirect } from "../../platform/sign-in";
 import { brandOfHost } from "../../platform/brand";
 import { noStoreJson as json, type Company, type Env } from "../../platform/types";
 import {
@@ -78,7 +78,7 @@ export async function handleDomainSalesRoutes(request: Request, env: Env, url: U
   if (!salesOn(env) && !(await anyRegistrations(env))) return null;
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
-    if (page && request.method === "GET") return (await googleSignInRedirect(auth, request, p + url.search)) || Response.redirect(url.origin, 302);
+    if (page && request.method === "GET") return signInRedirect(request, p + url.search);
     return json({ error: "Unauthorized" }, 401);
   }
   const companyId = decodeURIComponent((page || api)![1]);

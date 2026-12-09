@@ -630,11 +630,12 @@ await test("GET /billing?monthly=N: signed in, no live top-up: a 303 to Checkout
     }) as any;
   const open = (path: string, signedIn = true, init?: RequestInit) => handleBillingPage(new Request("https://openpolsia.com" + path, init), env, new URL("https://openpolsia.com" + path), auth(signedIn));
   try {
-    // Signed out: Google, and back to the same link
+    // Signed out: the sign-in page, and back to the same link
     const out = await open("/billing?monthly=50", false);
     assert.equal(out.status, 302);
-    assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
-    assert.equal(callback, "/billing?monthly=50");
+    const signInPage = new URL(out.headers.get("location")!);
+    assert.equal(signInPage.pathname, "/sign-in");
+    assert.equal(signInPage.searchParams.get("next"), "/billing?monthly=50");
     // Signed in, none running: straight to Stripe's Checkout, with the trial
     calls.length = 0;
     const go = await open("/billing?monthly=50");

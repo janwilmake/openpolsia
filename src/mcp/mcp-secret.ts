@@ -65,7 +65,8 @@ import {
   type SecretLevel
 } from "../platform/secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
-import { googleSignInRedirect, type Auth } from "../platform/auth";
+import { type Auth } from "../platform/auth";
+import { signInRedirect } from "../platform/sign-in";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpDeps } from "./mcp-tools";
 import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML } from "./pages/mcp-secret";
@@ -365,10 +366,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     const isOwner = !!session && session.user.id === owner.ownerId;
     if (!isOwner) {
       drop();
-      if (read && url.searchParams.get("signin") === "1") {
-        const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
-        if (go) return go;
-      }
+      if (read && url.searchParams.get("signin") === "1") return signInRedirect(request, url.pathname, { switchAccount: !!session });
       return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined, routine: !!routineEvents }), session ? 403 : 401);
     }
   }

@@ -2,7 +2,8 @@ import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { creditBuilderShares } from "./capabilities/payments/builder-share";
 import { billingNotices } from "./capabilities/payments/billing-cycle";
 import { pruneSkillUse } from "./mcp/mcp-skill-use";
-import { createAuth, googleSignInRedirect, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
+import { createAuth, pruneSessions, pruneVerifications, signOutResponse, type Auth } from "./platform/auth";
+import { SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, agentsPageHTML, companyPageHTML, dashboardHTML, movedNotice, type SecretsCardView } from "./platform/pages/account-pages";
 import { ACCOUNT_PATH, SIGN_OUT_PATH } from "./platform/pages/account-nav";
@@ -169,13 +170,15 @@ export type { Env } from "./platform/types";
  * client's payments link (/payments-setup/, stripe-client-setup.ts);
  * and the Delete button of an account's deletion link (/account/,
  * account-routes.ts); and the menu's Sign out (/sign-out, account-nav.ts);
+ * and the sign-in page's buttons and email form and its emailed link's
+ * button (/sign-in, /sign-in/link, sign-in.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH)) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(UNLOCK_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for the ad balance (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -574,6 +577,11 @@ const worker = {
     // firmkit.cc's (auth.ts)
     const auth = createAuth(env, url);
 
+    // --- The sign-in page: Google, Microsoft or an emailed link, and that
+    // link's page (sign-in.ts; its POSTs same-origin only, above) ---
+    const signInRes = await handleSignIn(request, env, ctx, url, auth);
+    if (signInRes) return signInRes;
+
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
     if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
@@ -645,7 +653,7 @@ const worker = {
         const s = await auth.api.getSession({ headers: request.headers });
         return s ? { userId: s.user.id, email: s.user.email } : null;
       },
-      signIn: (r) => googleSignInRedirect(auth, request, r).catch(() => null)
+      signIn: async (r) => signInRedirect(request, r)
     });
     if (repoRes) return repoRes;
 
@@ -745,7 +753,7 @@ const worker = {
     if (onboardMatch && (request.method === "POST" || request.method === "GET")) {
       const session = await auth.api.getSession({ headers: request.headers });
       // Signed out on a GET (the onboarding reminder's link): sign in, then back here
-      if (!session && request.method === "GET") return (await googleSignInRedirect(auth, request, url.pathname).catch(() => null)) || Response.redirect(url.origin, 302);
+      if (!session && request.method === "GET") return signInRedirect(request, url.pathname);
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(onboardMatch[1], session.user.id).first<{ id: string }>();
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
@@ -816,7 +824,7 @@ const worker = {
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) {
-        return withFirstTouch(request, url, (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302));
+        return withFirstTouch(request, url, signInRedirect(request, url.pathname + url.search));
       }
       if (dashboardMatch[2] === "domain") {
         // Domains are the company's settings: its admins too (members.ts)
@@ -857,7 +865,7 @@ const worker = {
     // Delete my account, buttons for the POSTs of account-routes.ts ---
     if (url.pathname === ACCOUNT_PATH && (request.method === "GET" || request.method === "HEAD")) {
       const session = await auth.api.getSession({ headers: request.headers });
-      if (!session) return withFirstTouch(request, url, (await googleSignInRedirect(auth, request, url.pathname)) || Response.redirect(url.origin, 302));
+      if (!session) return withFirstTouch(request, url, signInRedirect(request, url.pathname));
       return new Response(accountPageHTML({ email: session.user.email, me: session.user, brand: brandOfHost(hostname) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });

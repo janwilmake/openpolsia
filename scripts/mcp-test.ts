@@ -492,6 +492,18 @@ async function call(input: string | URL | Request, init?: RequestInit): Promise<
   await Promise.all(pending.splice(0));
   return res;
 }
+/** A signed-out page's redirect: to the sign-in page (sign-in.ts) with
+ *  where to come back; its Google button then: Google's redirect */
+async function viaGoogle(res: Response, cookie?: string): Promise<Response> {
+  assert.equal(res.status, 302);
+  const to = new URL(res.headers.get("location")!);
+  assert.equal(to.pathname, "/sign-in", "to the sign-in page");
+  return call(to.origin + "/sign-in", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin", ...(cookie ? { cookie } : {}) },
+    body: "via=google&next=" + encodeURIComponent(to.searchParams.get("next") || "")
+  });
+}
 
 // Outside fetches: only client ID metadata documents (served below: JSON,
 // or a function that makes the response)
@@ -718,9 +730,11 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.equal(authUrl.searchParams.get("resource"), MCP_URL);
   assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
 
-  // Not signed in: to Google, with the state cookie
-  const signIn = await call(String(authUrl));
-  assert.equal(signIn.status, 302);
+  // Not signed in: to the sign-in page, back here after; its Google
+  // button to Google, with the state cookie
+  const signInPage = await call(String(authUrl));
+  assert.equal(new URL(signInPage.headers.get("location")!).searchParams.get("next"), authUrl.pathname + authUrl.search, "back to this request");
+  const signIn = await viaGoogle(signInPage);
   assert.equal(new URL(signIn.headers.get("location")!).host, "accounts.google.com");
   assert.ok(signIn.headers.getSetCookie().length > 0, "state cookie goes with the redirect");
 
@@ -2546,11 +2560,11 @@ await test("the page only for the owner, signed in: not signed in or another use
   assert.equal(anon.headers.get("cache-control"), "no-store");
   const anonHtml = await answerText(anon);
   assert.match(anonHtml, /Sign in as the owner of Acme to add this secret\./);
-  assert.match(anonHtml, /<a href="\?signin=1">Sign in with Google<\/a>/);
+  assert.match(anonHtml, /<a href="\?signin=1">Sign in<\/a>/);
   assert.doesNotMatch(anonHtml, /<form|<input type="password"|founder@example\.com/, "no form, no owner address");
   const signIn = await call(link.url + "?signin=1");
   assert.equal(signIn.status, 302);
-  assert.equal(new URL(signIn.headers.get("location")!).host, "accounts.google.com");
+  assert.equal(new URL((await viaGoogle(signIn)).headers.get("location")!).host, "accounts.google.com");
   const anonPost = await call(link.url, { method: "POST", headers: { ...FORM, "sec-fetch-site": "same-origin" }, body: form({ value: SECRET_VALUE }) });
   assert.equal(anonPost.status, 401);
   assert.doesNotMatch(await answerText(anonPost), /<form/);
@@ -3634,7 +3648,7 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     // Signed out: Google sign-in (back to /billing afterwards); a POST is refused
     const out = await call(BILLING);
     assert.equal(out.status, 302);
-    assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
+    assert.equal(new URL((await viaGoogle(out)).headers.get("location")!).host, "accounts.google.com");
     assert.equal((await call(BILLING, { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 401);
     assert.equal(calls.length, 0);
 
@@ -3961,7 +3975,7 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
   // Signed out: to Google first; another account: refused
   const out = await call(link);
   assert.equal(out.status, 302);
-  assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
+  assert.equal(new URL((await viaGoogle(out)).headers.get("location")!).host, "accounts.google.com");
   const stranger = await call(link, { headers: { cookie: three } });
   assert.equal(stranger.status, 404);
   assert.doesNotMatch(await stranger.text(), /Dog walking/);
@@ -5533,7 +5547,7 @@ await test("a live Stripe request from stripeWrite: the model's decideCard can't
     // The link: signed out to sign-in; another account, a bearer token, a cross-site post refused
     const out = await openLink(link);
     assert.equal(out.status, 302);
-    assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
+    assert.equal(new URL((await viaGoogle(out)).headers.get("location")!).host, "accounts.google.com");
     const stranger = await openLink(link, three);
     assert.equal(stranger.status, 404);
     assert.doesNotMatch(await stranger.text(), /pi_1/);
@@ -7044,7 +7058,7 @@ await test("Firmkit: sign-in on firmkit.cc comes back to firmkit.cc (Google redi
   for (const site of [FK, ORIGIN]) {
     const u = new URL(site + "/oauth/authorize");
     for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256("c".repeat(50)), code_challenge_method: "S256", resource: site + "/mcp" })) u.searchParams.set(k, v);
-    const signIn = await call(String(u));
+    const signIn = await viaGoogle(await call(String(u)));
     assert.equal(signIn.status, 302, site);
     const google = new URL(signIn.headers.get("location")!);
     assert.equal(google.host, "accounts.google.com");

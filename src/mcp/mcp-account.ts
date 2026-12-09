@@ -48,7 +48,8 @@
 // time); on the free plan a page with the plan and a Subscribe button (a
 // same-origin POST: Checkout, one company). Signed out: Google sign-in,
 // then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
-import { googleSignInRedirect, type Auth } from "../platform/auth";
+import { type Auth } from "../platform/auth";
+import { signInRedirect } from "../platform/sign-in";
 import { reserveDailyLimit } from "../platform/caps";
 import { dailyLimit, isPaidAccount, payLifts } from "../platform/paid-limits";
 import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
@@ -850,7 +851,7 @@ export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<Exe
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, url.pathname);
   }
   const userId = session.user.id;
   const hash = await hashOf("delete", token);
@@ -906,7 +907,7 @@ export async function handleTokenLink(request: Request, env: Env, url: URL, auth
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
     if (request.method === "POST") return pageOf("Signed out", "Sign in, then open the link again.", 401);
-    return (await googleSignInRedirect(auth, request, url.pathname)) || pageOf("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, url.pathname);
   }
   const userId = session.user.id;
   const hash = await hashOf("token", link);
@@ -965,7 +966,7 @@ export async function handleBillingPage(request: Request, env: Env, url: URL, au
     const co = url.searchParams.get("company");
     if (co && /^[a-z0-9-]{1,100}$/i.test(co)) keep.set("company", co);
     const back = start === "trial" ? trialLink("", from || undefined) : start === "subscribe" ? subscribeLink("", from || undefined) : BILLING_PATH + (keep.toString() ? `?${keep}` : "");
-    return (await googleSignInRedirect(auth, request, back)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
+    return signInRedirect(request, back);
   }
   const userId = session.user.id;
   // Pricing v3: the card, auto-recharge and limits instead of the plan

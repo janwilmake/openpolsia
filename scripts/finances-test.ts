@@ -316,14 +316,17 @@ await test("the CSV: payments and wallet use, a file; one company's alone; a cel
   assert.deepEqual(one, ["date,company,type,item,amount,currency", `${LAST},Bakery <b>,wallet use,Apps and AI,0.5000,USD`]);
 });
 
-await test("signed out: Google, back to the same company", async () => {
+await test("signed out: the sign-in page, back to the same company", async () => {
+  const nextOf = (r: Response) => {
+    const to = new URL(r.headers.get("location")!);
+    assert.equal(to.pathname, "/sign-in");
+    return to.searchParams.get("next");
+  };
   const r = await open(env, "/billing?company=acme", null);
   assert.equal(r.status, 302);
-  assert.equal(callback, "/billing?company=acme");
-  await open(env, "/billing?monthly=50&company=acme", null);
-  assert.equal(callback, "/billing?monthly=50&company=acme");
-  await open(env, "/billing?company=%3Cx%3E", null);
-  assert.equal(callback, "/billing");
+  assert.equal(nextOf(r), "/billing?company=acme");
+  assert.equal(nextOf(await open(env, "/billing?monthly=50&company=acme", null)), "/billing?monthly=50&company=acme");
+  assert.equal(nextOf(await open(env, "/billing?company=%3Cx%3E", null)), "/billing");
 });
 
 await test("migration domain_payment_payer: the payer of each domain payment from before (the owner before a handover for what was paid before it; a refund its charge's payer)", () => {
