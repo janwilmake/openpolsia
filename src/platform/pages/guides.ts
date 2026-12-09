@@ -40,6 +40,7 @@ import {
 } from "./site-kit";
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
+import { BLOG_PATHS } from "./blog-posts";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
@@ -430,8 +431,8 @@ export const GUIDE_PAGES: Record<string, string> = {
 };
 
 /** Every page of the brand sites for search engines: the static pages in
- *  public/ and the guides */
-export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES)];
+ *  public/, the guides and the blog */
+export const SITE_PATHS: string[] = ["/", "/pricing", "/docs", "/terms", "/privacy", "/security", "/dpa", ...Object.keys(GUIDE_PAGES), ...BLOG_PATHS];
 
 /** Where security reports go (security.txt, public/security.html): the
  *  support address the terms name for abuse reports, then the owner's.

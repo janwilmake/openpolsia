@@ -77,6 +77,7 @@ const TESTS = {
   account: ["account-test"], // the account: the export (exportAccount, the dashboard, the download link), the deletion (its emailed link, blockers, the click, the wallet refund, the cron); the real worker, D1 on SQLite
   members: ["members-test"], // members, roles, invitations and ownership transfer (members.ts, mcp-members.ts); the real worker, D1 on SQLite
   trial: ["agent-trial-test"], // the agent-first trial: POST /trial, its limits and tools, the claim link, expiry, the preview guard
+  blog: ["blog-test"], // the blog (pages/blog.ts, blog/*.md): /blog, the posts and their diagrams, the Atom feed, the sitemap, the footers, the renderer, links to the repo
   trust: ["trust-test"], // security.txt, /security, /dpa, /status (live checks, incidents, 503), the footers' trust links; the real worker
   pricing: ["pricing-v3-test"], // pricing v3 (PRICING_V3_FROM): the flag inert unset, the card gate, the shared allowance, auto-charge limits only the founder raises, reservations, a failed recharge's grace and overdraft, the monthly limit, the builder share, domains + 10%, the paywall, the handover, the subscribers' route
   notices: ["notices-test"] //the notice mailer and terms versions: the template, recipients, the dry run, batches, retries, the stop on bounces (the real webhook), the dashboard OK

@@ -35,6 +35,7 @@
     "check:mail-domain": "node scripts/check.mjs mail-domain",
     "check:stripe": "node scripts/check.mjs stripe",
     "check:payments-reminder": "node scripts/check.mjs payments-reminder",
+    "check:blog": "node scripts/check.mjs blog",
     "check:booking": "node scripts/check.mjs booking",
     "check:usage": "node scripts/check.mjs usage",
     "check:wallet": "node scripts/check.mjs wallet",

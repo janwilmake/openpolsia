@@ -60,7 +60,7 @@ writeFileSync(
     `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
-await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
+await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error", loader: { ".html": "text", ".md": "text", ".png": "binary" } });
 const m = await import(pathToFileURL(join(dir, "out.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
