@@ -58,6 +58,7 @@ const TESTS = {
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   seo: ["app-seo-test"], // also in app-edge
+  "repo-public": ["repo-public-test"], // the agent's setRepoPublic: both ways, only the named company's repo, an admin's, in the activity (and the page's switch); the real worker, D1 on SQLite
   repos: ["repos-host-test", "repo-import-test"], // repo-import-test: importRepo (url, bundle), repoPushLink and the branch sync, on real git (git upload-pack/receive-pack)
   sites: ["sites-domain-test"],
   "social-team": ["social-team-test"], // also in social and mcp // the real worker with a fake D1

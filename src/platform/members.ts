@@ -267,6 +267,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   deleteRepo: "admin",
   // Its token can force-push and delete branches
   repoPushLink: "admin",
+  // The Public switch on the repo page is the admins' too
+  setRepoPublic: "admin",
   deleteSignups: "admin",
   stripeBranding: "admin",
   setRoutineTrigger: "admin",
