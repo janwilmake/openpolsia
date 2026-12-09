@@ -10,7 +10,7 @@ You run unattended as a scheduled task for the founder's OpenPolsia company "<co
 1. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami; never call switchCompany (other chats on this connector would follow it).
 2. If you can read the resource skill://grow/SKILL.md of the OpenPolsia connector, follow it, including its part "In a scheduled run". Otherwise:
    a. Read the document "Growth log" (readFile; ids from whoami); create it with writeFile if missing, starting with "Started: <today>".
-   b. Last 7 days: overview for each app's visitors, sign-ups and revenue; getAnalytics (range 7d) for the sources and pages; new sign-ups with queryAppDb (signups.ref is the source); revenue with stripeStatus; listCards for what the founder did. Write last week's results into the log.
+   b. Last 7 days: overview for each app's visitors, sign-ups and revenue; getAnalytics (range 7d) for the sources and pages; new sign-ups with queryAppDb (signups.ref is the source); revenue with stripeStatus; listCards for what the founder did. With an app "pipeline": readSkill grow pipeline.md and file the week's outreach replies and bookings there first, then report its replies, bookings and due follow-ups. Write last week's results into the log.
    c. Choose one or two small experiments with a concrete goal. Every link gets ?ref=<channel>.
    d. Put what needs the founder on cards with proposeCard (check listCards first; at most 3 new): a post with the exact text, outreach drafts to business contacts (kind decision: each with why and the email; the founder sends them from a chat), a price or offer change as a decision.
    e. Small copy or page fixes only: deployApp, testApp, then promoteApp.

@@ -40,8 +40,9 @@ CREATE INDEX IF NOT EXISTS booking_start ON booking (start_ms);
 CREATE TABLE IF NOT EXISTS busy (start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))`);
-    // Added later (bookings made before keep theirs): a booking's video room
-    if (!this.sql.exec("PRAGMA table_info(booking)").toArray().some((c) => c.name === "meeting_id")) this.sql.exec("ALTER TABLE booking ADD COLUMN meeting_id TEXT");
+    // Added later (older bookings keep theirs): a room, the ?ref=
+    const cols = this.sql.exec("PRAGMA table_info(booking)").toArray().map((c) => c.name);
+    for (const c of ["meeting_id", "ref"]) if (!cols.includes(c)) this.sql.exec(`ALTER TABLE booking ADD COLUMN ${c} TEXT`);
     this.feedToken();
   }
 
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     const email = String(f.email || "").trim().toLowerCase();
     const note = String(f.note || "").trim().slice(0, 1000);
     const tz = validZone(String(f.tz || "")) ? String(f.tz) : null;
+    const ref = /^[\w-]{1,64}$/.test(String(f.ref || "")) ? String(f.ref) : null;
     if (!name) return fail("Please enter your name.");
     if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email)) return fail("Please enter a valid email address.");
     if (!Number.isFinite(start)) return fail("Please pick a time.");
@@ -180,6 +182,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
         paid ? "held" : "confirmed", paid ? now + (PAY_MINUTES + 2) * MIN : null,
         paid ? CONFIG.price.amount : null, paid ? CONFIG.price.currency : null, url.origin, now, now
       );
+      if (ref) this.sql.exec("UPDATE booking SET ref = ? WHERE id = ?", ref, id);
       return true;
     });
     if (!ok) return fail("Sorry, that time was just taken. Please pick another one.", 409);

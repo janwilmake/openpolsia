@@ -1,6 +1,6 @@
 ---
 name: grow
-description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, and a customer list for follow-up. Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, or who to follow up."
+description: "Bring the founder's OpenPolsia company customers, one week at a time: look back at real results, run one or two small experiments with a concrete goal, tag every link with ?ref=, and keep the \"Growth log\" document; tested recipes for a waitlist with referrals, short links with QR codes for print, forms and surveys, a customer list for follow-up, and a sales pipeline for a team (leads by stage, owners, outreach, replies and bookings). Use when the website is live but has few or no sign-ups, when the founder asks for more customers, visitors or sales, and in a scheduled weekly growth run, or when the founder asks for a waitlist, a short link, a QR code, a survey or a form (feedback, a quote request, a registration), a customer list or CRM, a sales pipeline, leads or deals, or who to follow up."
 ---
 
 # Grow
@@ -46,6 +46,7 @@ Tested apps the founder's experiments can use; each file has the code to copy ex
 - short-links.md: short links and QR codes for print, a podcast or a shop window (the app "go"): each lands on the website with its ?ref=, clicks counted per code.
 - survey.md: a form of the founder's own questions (a customer survey, a quote request, a registration; the app "survey"): answers in the app's database by question id, optionally emailed to the founder.
 - customers.md (its code: customers-app.md): one customer list for follow-up (the app "customers", only the founder signs in): Stripe's buyers by themselves, sign-ups and others you import, notes, the last contact and the next step with its date, a Due view, a CSV and a Monday email.
+- pipeline.md (its code: pipeline-app.md, pipeline-views.md): a sales pipeline for a team (the app "pipeline", the company's own CRM): companies, contacts, leads by stage with an owner, the next step and fields from config.js; a board, a list with filters, Due; outreach, replies and bookings move leads once you file them as events.
 
 ## 4. Log
 
@@ -60,6 +61,7 @@ On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verd
 - Pass the company's id (from whoami) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 - What needs the founder becomes a card with `proposeCard` (check `listCards` first; at most 3 new): a post with the exact text (kind post), outreach drafts (kind decision: each prospect with why, the address's source and the email; the founder sends them from a chat), a price or offer change or anything big (kind decision).
 - Yourself only small copy or page fixes, tested with `testApp` before `promoteApp`. No email sent, no new apps, no live payments in this run.
+- With the app "pipeline": file the week's outreach replies and bookings as events (pipeline.md), then put its numbers and who to follow up in the log.
 
 ## Outreach
 

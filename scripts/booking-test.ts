@@ -315,6 +315,26 @@ await test("a booking: one per time, its page, its invite, the buffer around it;
   }
 });
 
+await test("a booking keeps the ?ref= the visitor came by (the page sends it); anything else isn't kept", async () => {
+  assert.match(TEMPLATE["page.js"], /ref: new URLSearchParams\(location\.search\)\.get\("ref"\)/);
+  const t = await setup();
+  try {
+    const s = await t.slots();
+    const a = await t.bookJson(s[0], { ref: "out-acme-ada" });
+    assert.equal(a.status, 200);
+    const b = linkOf(await t.bookForm(s[2], { ref: "x' OR 1=1" }));
+    const c = linkOf(await t.bookForm(s[4]));
+    assert.deepEqual(await t.rows("SELECT email, ref FROM booking ORDER BY start_ms"), [
+      { email: "bo@example.com", ref: "out-acme-ada" },
+      { email: "ada@example.com", ref: null },
+      { email: "ada@example.com", ref: null }
+    ]);
+    assert.ok(idOf(b) && idOf(c));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 await test("a price without payments set up books nothing (never free by mistake); hours may be written 9:00", async () => {
   const t = await setup({ config: config({ price: PRICE, hours: '{ mon: ["9:00-10:00"] }' }) });
   try {
@@ -878,8 +898,8 @@ await test("meet: a room that can't be made leaves the booking as it is (logged)
   }
 });
 
-await test("meet: an install from before the room keeps its bookings (the column is added once, on the next start)", async () => {
-  const MIGRATION = /\n {4}\/\/ Added later[^\n]*\n[^\n]*ALTER TABLE booking ADD COLUMN meeting_id TEXT"\);/;
+await test("meet: an install from before the room and the ref keeps its bookings (the columns are added once, on the next start)", async () => {
+  const MIGRATION = /\n {4}\/\/ Added later[^\n]*\n[^\n]*PRAGMA table_info\(booking\)[^\n]*\n[^\n]*for \(const c of \["meeting_id", "ref"\]\)[^\n]*ALTER TABLE booking ADD COLUMN \$\{c\} TEXT`\);/;
   assert.match(TEMPLATE["index.js"], MIGRATION);
   const t = await setup({ index: TEMPLATE["index.js"].replace(MIGRATION, "") });
   try {
@@ -889,9 +909,9 @@ await test("meet: an install from before the room keeps its bookings (the column
     t.c.write("apps/book/index.js", TEMPLATE["index.js"]);
     assert.equal((await t.c.apps.deploy({ name: "book" }, "acme")).error, undefined);
     const link = linkOf(await t.bookForm("2027-03-29T08:00:00.000Z"));
-    assert.deepEqual(await t.rows("SELECT id, status, meeting_id FROM booking ORDER BY start_ms"), [
-      { id: before, status: "confirmed", meeting_id: null },
-      { id: idOf(link), status: "confirmed", meeting_id: null }
+    assert.deepEqual(await t.rows("SELECT id, status, meeting_id, ref FROM booking ORDER BY start_ms"), [
+      { id: before, status: "confirmed", meeting_id: null, ref: null },
+      { id: idOf(link), status: "confirmed", meeting_id: null, ref: null }
     ]);
     // And again (a restart): no second column, nothing lost
     t.c.write("apps/book/page.js", TEMPLATE["page.js"] + "\n");

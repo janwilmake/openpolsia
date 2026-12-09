@@ -44,9 +44,9 @@ Every confirmed booking also lands in the founder's calendar through a private f
 `queryAppDb` (env production):
 
 ```sql
-SELECT name, email, datetime(start_ms / 1000, 'unixepoch') AS start_utc, status, amount, currency, note FROM booking ORDER BY start_ms DESC LIMIT 50
+SELECT name, email, datetime(start_ms / 1000, 'unixepoch') AS start_utc, status, amount, currency, note, ref FROM booking ORDER BY start_ms DESC LIMIT 50
 ```
 
-Status: confirmed; held (paying, at most 32 minutes); processing (a bank payment on its way); expired (not paid in time); cancelled; conflict (paid after the time was taken: tell the founder, who offers another time or a refund). Nothing is refunded by itself: when the founder's policy or their word says so, `stripeRead` /v1/checkout/sessions/<session_id> gives the payment_intent, and `stripeWrite` POST /v1/refunds refunds it (live, it waits for the founder's confirm). A booking's own page, with its cancel button, is <address>/booking/<id>?t=<token> (both in the table).
+ref: the ?ref= of the link the visitor came by (an outreach email's link carries the lead's ref: the grow skill's sales pipeline). Status: confirmed; held (paying, at most 32 minutes); processing (a bank payment on its way); expired (not paid in time); cancelled; conflict (paid after the time was taken: tell the founder, who offers another time or a refund). Nothing is refunded by itself: when the founder's policy or their word says so, `stripeRead` /v1/checkout/sessions/<session_id> gives the payment_intent, and `stripeWrite` POST /v1/refunds refunds it (live, it waits for the founder's confirm). A booking's own page, with its cancel button, is <address>/booking/<id>?t=<token> (both in the table).
 
 To change the hours, price or texts later: edit config.js or page.js, `deployApp`, `testApp`, and `promoteApp` with the founder's yes. The bookings stay.
