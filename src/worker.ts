@@ -277,9 +277,10 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     const main = domain.is_primary ? null : (await activeOwnDomains(env.DB, company.id))[t.app]?.[t.env];
     // x and www.x: a page load on the one that isn't main goes on to the
     // main one (AppEdge.serve, as from an openpolsia.app address: GET and
-    // HEAD navigations, 301); every other request is served here
+    // HEAD navigations, 301, never cached: the main one can flip); every
+    // other request is served here
     const twin = main && (main === "www." + hostname || hostname === "www." + main) ? main : null;
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...(twin ? { ownHost: twin, twin: true as const } : {}), ...seoTarget(company, hostname, "", t.env, main || hostname) };
   }
   return null;
 }

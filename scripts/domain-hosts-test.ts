@@ -223,6 +223,7 @@ await test("the openpolsia.app address redirects page loads to the main address"
     const res = await worker.fetch(new Request("https://voice--acme.openpolsia.app/start?a=1"), env, ctx);
     assert.equal(res.status, 301);
     assert.equal(res.headers.get("location"), "https://voice.example.com/start?a=1");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=300", "the openpolsia.app redirect: kept 5 minutes, as before");
   } finally {
     c.cleanup();
   }
@@ -291,7 +292,7 @@ const hit = (url: string, init: RequestInit, env: any) => worker.fetch(new Reque
 /** The edge keeps a host's target 10 s (app-edge.ts hostMs): forgotten after a change here */
 const forgetHosts = () => (appEdge as any).hosts.clear();
 
-await test("x and www.x on one app, x main: GET and HEAD page loads on www.x are a 301 to x (path and query kept, as from an openpolsia.app address); a POST, PUT, DELETE, an API call (Authorization) or a page's fetch there is served; x serves; once www.x is main, x goes on to www.x the same way", async () => {
+await test("x and www.x on one app, x main: GET and HEAD page loads on www.x are a 301 to x (path and query kept, as from an openpolsia.app address, but never cached); a POST, PUT, DELETE, an API call (Authorization) or a page's fetch there is served; x serves; once www.x is main, x goes on to www.x the same way", async () => {
   const { db, d1 } = freshDb();
   const { c, env } = await liveVoice(d1);
   try {
@@ -302,7 +303,7 @@ await test("x and www.x on one app, x main: GET and HEAD page loads on www.x are
       const r = await hit("https://www.voice-co.com/calls/1?x=1&y=2", { method }, env);
       assert.equal(r.status, 301, method);
       assert.equal(r.headers.get("location"), "https://voice-co.com/calls/1?x=1&y=2", method);
-      assert.equal(r.headers.get("cache-control"), "public, max-age=300", method);
+      assert.equal(r.headers.get("cache-control"), "no-store", `${method}: never cached (the main one can flip: a kept 301 would loop)`);
     }
     for (const headers of [{ authorization: "Bearer k" }, { "sec-fetch-mode": "cors", origin: "https://voice-co.com" }]) {
       const r = await hit("https://www.voice-co.com/api/me", { headers }, env);
@@ -330,6 +331,7 @@ await test("x and www.x on one app, x main: GET and HEAD page loads on www.x are
     const toWww = await hit("https://voice-co.com/a/b?c=d", {}, env);
     assert.equal(toWww.status, 301);
     assert.equal(toWww.headers.get("location"), "https://www.voice-co.com/a/b?c=d");
+    assert.equal(toWww.headers.get("cache-control"), "no-store");
     const post = await hit("https://voice-co.com/hooks", { method: "POST", body: "x" }, env);
     assert.equal(post.status, 200, "POST on the bare domain: served");
     assert.equal(((await post.json()) as any).body, "x");

@@ -198,15 +198,17 @@ export function sentToOwnDomain(request: Request): boolean {
 /** The redirect from an openpolsia.app address to the own domain, path and
  *  query kept: 301 for a live app (its one address from now on; cached by
  *  browsers for 5 minutes, so removing the domain takes effect soon), 302
- *  for a preview (a preview domain is often removed again). */
-export function ownDomainRedirect(request: Request, hostname: string, env: AddressEnv): Response {
+ *  for a preview (a preview domain is often removed again). twin: from x
+ *  to www.x or back (the main one of the two can flip, and a kept 301
+ *  would then loop): 301, never cached. */
+export function ownDomainRedirect(request: Request, hostname: string, env: AddressEnv, twin = false): Response {
   const u = new URL(request.url);
   const status = env === "production" ? 301 : 302;
   return new Response(null, {
     status,
     headers: {
       Location: `https://${hostname}${u.pathname}${u.search}`,
-      "Cache-Control": env === "production" ? "public, max-age=300" : "no-store",
+      "Cache-Control": env === "production" && !twin ? "public, max-age=300" : "no-store",
       // A client that doesn't say it navigates may be a script: it can follow
       "Access-Control-Allow-Origin": "*"
     }

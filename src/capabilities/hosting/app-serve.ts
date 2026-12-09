@@ -72,6 +72,9 @@ export interface AppTarget {
    *  other one: visitors are sent there (app-address.ts; a preview only
    *  with its token) */
   ownHost?: string;
+  /** ownHost is this host's www twin (x and www.x): its redirect is never
+   *  cached, as the main one of the two can flip */
+  twin?: true;
   /** A live app's address for search engines (an origin): its own domain,
    *  else its host on the company's brand's apps domain. Answers on another
    *  address say so (Link rel="canonical", app-seo.ts) */
