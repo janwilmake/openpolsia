@@ -41,6 +41,8 @@ import {
 import { worksWithPage } from "./works-with";
 import { capabilitiesPage } from "./compare";
 import { mkbPage } from "./mkb";
+import { forSmbPage } from "./for-smb";
+import { forAgenciesPage } from "./for-agencies";
 import { BLOG_PATHS } from "./blog-posts";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
@@ -430,7 +432,11 @@ export const GUIDE_PAGES: Record<string, string> = {
   // Each capability next to the product founders use otherwise (compare.ts)
   "/capabilities": capabilitiesPage(FOOTER),
   // For Dutch MKB teams, in Dutch (mkb.ts); not linked from the landing page
-  "/mkb": mkbPage(FOOTER)
+  "/mkb": mkbPage(FOOTER),
+  // For small businesses: AI-native first, then what replacing their tools saves (for-smb.ts)
+  "/for/smb": forSmbPage(FOOTER),
+  // For agencies and builders: a company per client, the handover, the builder share (for-agencies.ts)
+  "/for/agencies": forAgenciesPage(FOOTER)
 };
 
 /** Every page of the brand sites for search engines: the static pages in

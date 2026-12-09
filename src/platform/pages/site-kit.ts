@@ -377,6 +377,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:700;letter-spacing:-.02em}
 .links{display:flex;align-items:center;gap:24px;font-size:15px}
 .links a{text-decoration:none;color:var(--muted);white-space:nowrap}
 .links a:hover{color:var(--ink)}
+@media (max-width:900px){.links{gap:16px}}
 .links a.gh{display:inline-flex;align-items:center;gap:7px;font-size:13px;line-height:1;padding:6px 11px;border:1px solid var(--rule);border-radius:999px}
 .gh svg{width:15px;height:15px;fill:currentColor}
 .gh-stars{min-width:5ch;padding-left:8px;border-left:1px solid var(--rule);font-variant-numeric:tabular-nums;visibility:hidden}
@@ -622,6 +623,8 @@ export function page(o: { path: string; title: string; description: string; body
   <nav class="top"><div class="wrap">
     <a class="brand" href="/">${MARK}Open Polsia</a>
     <div class="links">
+      <a class="hide-s" href="/for/smb">For SMBs</a>
+      <a class="hide-s" href="/for/agencies">For agencies</a>
       <a class="hide-s" href="/agents">Agents</a>
       <a class="hide-s" href="/pricing">Pricing</a>
       <a href="/docs">Docs</a>
@@ -645,6 +648,8 @@ ${o.body}
         { path: "/vs/diy", name: "vs DIY" },
         { path: "/capabilities", name: "Compared" },
         { path: "/works-with", name: "Works with" },
+        { path: "/for/smb", name: "For SMBs" },
+        { path: "/for/agencies", name: "For agencies" },
         { path: "/mkb", name: "Voor het mkb" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" },
