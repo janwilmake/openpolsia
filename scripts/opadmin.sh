@@ -24,6 +24,9 @@
 #       a zone's records from another account into the registrar account (dry run first)
 #   scripts/opadmin.sh import-domain <domain> <company> [app]
 #       attach a moved-in registration to a company (research/domain-move-runbook.md)
+#   scripts/opadmin.sh renewal-prices [offset]
+#       imported domains whose stored renewal price (or auto-renew) differs
+#       from Cloudflare's now, 50 at a time; a report only, nothing changed
 #   scripts/opadmin.sh edge-deploy <registrar|platform>
 #       (re)deploy the catch-all's edge worker in that Cloudflare account,
 #       with the platform's EDGE_FORWARD_SECRET (domain-catchall.ts)
@@ -157,6 +160,8 @@ case "${1:-}" in
   import-domain)
     [ $# -ge 3 ] || { echo "Usage: $0 import-domain <domain> <company> [app]" >&2; exit 1; }
     api POST /admin/api/domains/import "$(jq -cn --arg d "$2" --arg c "$3" --arg a "${4:-}" '{domain: $d, company: $c} + (if $a == "" then {} else {app: $a} end)')" ;;
+  renewal-prices)
+    api GET "/admin/api/domains/renewal-prices?limit=50&offset=$(enc "${2:-0}")" ;;
   edge-deploy)
     case "${2:-}" in registrar|platform) ;; *) echo "Usage: $0 edge-deploy <registrar|platform>" >&2; exit 1 ;; esac
     api POST /admin/api/domains/edge-deploy "$(jq -cn --arg a "$2" '{account: $a}')" ;;
@@ -170,5 +175,5 @@ case "${1:-}" in
   logout)
     rm -f "$TOKEN_FILE"; echo "Logged out" ;;
   *)
-    sed -n 2,33p "$0"; exit 1 ;;
+    sed -n 2,38p "$0"; exit 1 ;;
 esac

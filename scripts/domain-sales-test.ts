@@ -51,7 +51,7 @@ import { walletRenewal,
 } from "../src/capabilities/domains/domain-sales";
 import { handleDomainSalesRoutes } from "../src/capabilities/domains/domain-sales-routes";
 import { boughtHere, checkDomainForAi, maybeEmailLive } from "../src/capabilities/domains/domain-setup";
-import { eppPhone, errorText } from "../src/capabilities/domains/registrar";
+import { domainRenewalFee, eppPhone, errorText } from "../src/capabilities/domains/registrar";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { toolNames, MCP_TOOL_NAMES } from "../src/mcp/tools";
@@ -132,7 +132,10 @@ interface FakeCf {
   patchFails: boolean;
   /** GET registrations' paging: page numbers, a cursor, or no result_info at all */
   listMode: "pages" | "cursor" | "none";
-  registrations: Map<string, { status: string; expires_at: string; auto_renew: boolean; created_at: string }>;
+  /** auto_renew may be left out (Cloudflare not saying) */
+  registrations: Map<string, { status: string; expires_at: string; auto_renew?: boolean; created_at: string }>;
+  /** GET registrar/domains/{d} (the older API's domain object): its fields; not set: 404 */
+  domains: Map<string, Record<string, unknown>>;
   zones: Map<string, string>;
   dns: Map<string, { id: string; type: string; name: string; content: string; comment?: string }[]>;
   calls: { method: string; path: string; body: any; token: string }[];
@@ -141,7 +144,7 @@ interface FakeCf {
 }
 let cf: FakeCf;
 function resetCf() {
-  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] } };
+  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), domains: new Map(), zones: new Map(), dns: new Map(), calls: [], source: { zone: "", records: [] } };
 }
 const REG_ACCOUNT = "acc_reg";
 const SRC_TOKEN = "src_token_0123456789abcdef";
@@ -198,6 +201,12 @@ globalThis.fetch = (async (input: any, init?: any) => {
       }
       const page = Number(url.searchParams.get("page")) || 1;
       return body(all.slice((page - 1) * per, page * per), { page, per_page: per, total_pages: Math.max(1, Math.ceil(all.length / per)), total_count: all.length });
+    }
+    const dom = rest.match(/^\/domains\/([^/]+)$/);
+    if (dom) {
+      assert.equal(method, "GET", "the domain object is only read");
+      const d = cf.domains.get(decodeURIComponent(dom[1]));
+      return d ? cfJson({ name: decodeURIComponent(dom[1]), ...d }) : cfJson(null, 404, [{ code: 404, message: "not found" }]);
     }
     if (rest === "/domain-check" && method === "POST") {
       return cfJson({
@@ -2335,6 +2344,160 @@ await test("an imported domain renews like a handed-over one: no card yet, no ch
   assert.equal(reg(db, "nocard.com")!.auto_renew, 0);
   assert.equal(cf.registrations.get("nocard.com")!.auto_renew, false);
   assert.ok(emails.some((m) => m.to === "ada@acme.example" && /nocard\.com wasn't renewed/.test(m.subject)));
+});
+
+await test("import keeps auto-renew as Cloudflare has it: off stays off (never turned on at Cloudflare, never charged, the refresh keeps it), on stays on; Cloudflare silent: off, with a warning", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  movedIn("offone.com", 30, false);
+  movedIn("onone.com", 200, true);
+  cf.registrations.set("quiet.com", { status: "active", expires_at: new Date(Date.now() + 200 * DAY).toISOString(), created_at: "2019-05-01T00:00:00.000Z" });
+  const off = await admin(env, "POST", "/admin/api/domains/import", { domain: "offone.com", company: "c1" });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  assert.equal(reg(db, "offone.com")!.auto_renew, 0, "off at Cloudflare: off here");
+  assert.equal(off.body.autoRenewAtCloudflare, false);
+  assert.equal(off.body.imported.autoRenew, false);
+  assert.equal(off.body.imported.renewal, "off");
+  const on = await admin(env, "POST", "/admin/api/domains/import", { domain: "onone.com", company: "c1" });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(reg(db, "onone.com")!.auto_renew, 1, "on at Cloudflare: on here");
+  assert.equal(on.body.autoRenewAtCloudflare, true);
+  const quiet = await admin(env, "POST", "/admin/api/domains/import", { domain: "quiet.com", company: "c1" });
+  assert.equal(quiet.status, 200, JSON.stringify(quiet.body));
+  assert.equal(reg(db, "quiet.com")!.auto_renew, 0, "Cloudflare doesn't say: never on");
+  assert.equal(quiet.body.autoRenewAtCloudflare, null);
+  assert.ok(quiet.body.warnings.some((w: string) => /didn't say whether auto-renew is on/.test(w)));
+  assert.ok(!cf.calls.some((c) => c.method === "PATCH"), "the import never changes auto-renew at Cloudflare");
+  assert.equal(cf.registrations.get("offone.com")!.auto_renew, false);
+  // In the renewal window with a card saved: off is never charged
+  db.prepare(`UPDATE domain_registration SET payment_method_id = 'pm_off', stripe_customer_id = 'cus_ada' WHERE domain = 'offone.com'`).run();
+  assert.deepEqual(await runDomainRenewals(env), { charged: 0, failed: 0 });
+  assert.ok(!stripeCalls.some((c) => c.op === "charge"));
+  // The daily refresh reads Cloudflare again: still off, still on
+  await refreshRegistrations(env);
+  assert.equal(reg(db, "offone.com")!.auto_renew, 0);
+  assert.equal(reg(db, "onone.com")!.auto_renew, 1);
+  assert.ok(!cf.calls.some((c) => c.method === "PATCH"));
+});
+
+await test("import prices the renewal from the domain's own fee at Cloudflare (+ 10%), and that price is what the card and the wallet are charged; the ending's standard price only when Cloudflare gives none of the domain's own (logged, with a warning); renewalCostUsd still wins", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  chargeMode = "succeeded";
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const logs: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  try {
+    // The domain object's fees: a renewal fee above the ending's $10.44
+    movedIn("pricey.com", 34);
+    cf.domains.set("pricey.com", { auto_renew: true, fees: { icann_fee: 0.2, registration_fee: 10.44, renewal_fee: 25.5, transfer_fee: 10.44, redemption_fee: 80 } });
+    const r = await admin(env, "POST", "/admin/api/domains/import", { domain: "pricey.com", company: "c1" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = reg(db, "pricey.com")!;
+    assert.equal(row.renewal_cost_cents, 2550, "the domain's own renewal fee, not the ending's");
+    assert.equal(renewalPriceCents(row), 2805, "+ 10%");
+    assert.deepEqual(r.body.renewalPrice, { cloudflareUsd: 25.5, chargedUsd: 28.05, from: "the domain's fees.renewal_fee" });
+    assert.ok(!(r.body.warnings || []).some((w: string) => /standard price/.test(w)));
+    assert.ok(logs.some((l) => l === "domain import renewal price pricey.com 25.50 own the domain's fees.renewal_fee"), logs.join("\n"));
+    assert.ok(cf.calls.some((c) => c.method === "GET" && c.path === `/accounts/${REG_ACCOUNT}/registrar/domains/pricey.com`));
+    // A price on the registration object itself
+    movedIn("onreg.com", 200);
+    Object.assign(cf.registrations.get("onreg.com")!, { renewal_price: "48.00" });
+    const r2 = await admin(env, "POST", "/admin/api/domains/import", { domain: "onreg.com", company: "c1" });
+    assert.equal(reg(db, "onreg.com")!.renewal_cost_cents, 4800);
+    assert.equal(r2.body.renewalPrice.from, "the registration's renewal_price");
+    // No price of its own (no domain object): the ending's, logged and warned
+    movedIn("plain.com", 200);
+    const r3 = await admin(env, "POST", "/admin/api/domains/import", { domain: "plain.com", company: "c1" });
+    assert.equal(r3.status, 200);
+    assert.equal(reg(db, "plain.com")!.renewal_cost_cents, 1044, "the fallback: the .com standard price");
+    assert.match(r3.body.renewalPrice.from, /^the \.com standard price/);
+    assert.ok(r3.body.warnings.some((w: string) => /the ending's standard price \(US\$10\.44\): Cloudflare gave none of the domain's own/.test(w)));
+    assert.ok(logs.some((l) => /^domain import renewal price plain\.com 10\.44 ending /.test(l)));
+    // A fee in another currency is never taken as dollars: the fallback
+    movedIn("euro.com", 200);
+    cf.domains.set("euro.com", { fees: { renewal_fee: 9, currency: "EUR" } });
+    await admin(env, "POST", "/admin/api/domains/import", { domain: "euro.com", company: "c1" });
+    assert.equal(reg(db, "euro.com")!.renewal_cost_cents, 1044);
+    // renewalCostUsd (the admin's override) wins over Cloudflare's
+    movedIn("given.com", 200);
+    cf.domains.set("given.com", { fees: { renewal_fee: 30 } });
+    const r5 = await admin(env, "POST", "/admin/api/domains/import", { domain: "given.com", company: "c1", renewalCostUsd: "12.00" });
+    assert.equal(reg(db, "given.com")!.renewal_cost_cents, 1200);
+    assert.equal(r5.body.renewalPrice.from, "renewalCostUsd (given)");
+  } finally {
+    console.log = log;
+  }
+  // The card: charged the stored price + 10%
+  db.prepare(`UPDATE domain_registration SET payment_method_id = 'pm_p', stripe_customer_id = 'cus_ada' WHERE domain = 'pricey.com'`).run();
+  assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  assert.equal(stripeCalls.find((c) => c.op === "charge")!.args.cents, 2805);
+  // The wallet (pricing v3): the same price taken
+  const v3 = envOf(d1, { PRICING_V3_BILLING_FROM: "2020-01-01T00:00:00Z" });
+  movedIn("walletfee.com", 34);
+  cf.domains.set("walletfee.com", { fees: { renewal_fee: "25.50" } });
+  await admin(env, "POST", "/admin/api/domains/import", { domain: "walletfee.com", company: "c1" });
+  const at = new Date().toISOString();
+  db.prepare(`INSERT INTO wallet (user_id, created_at, updated_at, auto_on) VALUES ('u1', ?, ?, 0)`).run(at, at);
+  db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 50000000, 'pi:t1', ?)`).run(at);
+  assert.equal((await walletRenewal(v3, reg(db, "walletfee.com")!)).ok, true);
+  const debit = q(db, `SELECT amount_micros FROM wallet_ledger WHERE kind = 'domain' AND ref LIKE '%' || ? || '%'`, reg(db, "walletfee.com")!.id);
+  assert.deepEqual(debit.map((x: any) => x.amount_micros), [-2805 * 10_000]);
+});
+
+await test("renewal-prices: imported domains' stored renewal price against the domain's own at Cloudflare now (differ, unknown, same) and auto-renew here against Cloudflare's; a report only: nothing charged, stored or changed at Cloudflare", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const d of ["a-same.com", "b-differ.com", "c-unknown.com"]) {
+    movedIn(d, 200);
+    await admin(env, "POST", "/admin/api/domains/import", { domain: d, company: "c1" });
+  }
+  // Imported with the ending's $10.44; Cloudflare's own fees now
+  cf.domains.set("a-same.com", { fees: { renewal_fee: 10.44 } });
+  cf.domains.set("b-differ.com", { fees: { renewal_fee: 31 } });
+  // Turned off at Cloudflare since: reported, not changed
+  cf.registrations.get("c-unknown.com")!.auto_renew = false;
+  const before = JSON.stringify(q(db, `SELECT * FROM domain_registration ORDER BY domain`));
+  const callsBefore = cf.calls.length;
+  const rep = await admin(env, "GET", "/admin/api/domains/renewal-prices");
+  assert.equal(rep.status, 200, JSON.stringify(rep.body));
+  assert.equal(rep.body.reportOnly, true);
+  assert.equal(rep.body.checked, 3);
+  assert.equal(rep.body.same, 1);
+  assert.deepEqual(
+    rep.body.differ.map((x: any) => [x.domain, x.storedUsd, x.chargedUsd, x.cloudflareUsd, x.wouldChargeUsd, x.from]),
+    [["b-differ.com", 10.44, 11.49, 31, 34.1, "the domain's fees.renewal_fee"]]
+  );
+  assert.deepEqual(rep.body.unknown.map((x: any) => x.domain), ["c-unknown.com"], "no price of its own: never the ending's in the report");
+  assert.deepEqual(rep.body.autoRenewDiffers.map((x: any) => [x.domain, x.autoRenew]), [["c-unknown.com", { here: true, cloudflare: false }]]);
+  assert.equal(JSON.stringify(q(db, `SELECT * FROM domain_registration ORDER BY domain`)), before, "nothing stored");
+  const made = cf.calls.slice(callsBefore);
+  assert.ok(made.every((c) => c.method === "GET" || (c.method === "POST" && c.path.endsWith("/domain-check"))), "reads only: " + made.map((c) => c.method + " " + c.path).join(", "));
+  assert.ok(!stripeCalls.length, "nothing charged");
+  // Paging
+  const p1 = await admin(env, "GET", "/admin/api/domains/renewal-prices?limit=2");
+  assert.equal(p1.body.checked, 2);
+  assert.equal(p1.body.nextOffset, 2);
+  const p2 = await admin(env, "GET", "/admin/api/domains/renewal-prices?limit=2&offset=2");
+  assert.equal(p2.body.checked, 1);
+  assert.equal(p2.body.nextOffset, undefined);
+});
+
+await test("domainRenewalFee: fees.renewal_fee, then the other names; numbers or strings in dollars; another currency, zero or nothing: null", () => {
+  assert.deepEqual(domainRenewalFee({ fees: { renewal_fee: 12.29 } }), { cents: 1229, field: "fees.renewal_fee" });
+  assert.deepEqual(domainRenewalFee({ fees: { renewal_fee: "88.00" }, renewal_price: 1 }), { cents: 8800, field: "fees.renewal_fee" });
+  assert.deepEqual(domainRenewalFee({ pricing: { currency: "USD", renewal_cost: "9.95" } }), { cents: 995, field: "pricing.renewal_cost" });
+  assert.equal(domainRenewalFee({ fees: { renewal_fee: 9, currency: "EUR" } }), null);
+  assert.equal(domainRenewalFee({ fees: { renewal_fee: 0 } }), null);
+  assert.equal(domainRenewalFee({ auto_renew: true }), null);
+  assert.equal(domainRenewalFee(null), null);
 });
 
 await test("copy-dns: a dry run lists the source zone's records against the registrar account's (nothing made); apply makes the zone and adds them (MX, SPF, DKIM kept for the mail); the source token is only read, never answered or logged", async () => {

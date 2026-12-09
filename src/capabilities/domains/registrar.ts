@@ -14,6 +14,8 @@
 // - GET    /accounts/{a}/registrar/registrations/{d}/registration-status
 // - GET    /accounts/{a}/registrar/registrations/{d}
 // - PATCH  /accounts/{a}/registrar/registrations/{d}     {auto_renew} (the only field it takes)
+// - GET    /accounts/{a}/registrar/domains/{d}           the older API's domain object: its own
+//          fees (renewal_fee), read by the import (domain-admin.ts)
 // The sandbox: the same paths under registrar-sandbox (fake domains,
 // nothing billed, no zone made; only .com and .net). Every call says which
 // one (a row's own `sandbox`), so a sandbox row never reaches the real
@@ -218,6 +220,45 @@ export async function getRegistration(env: Env, sandbox: boolean, domain: string
   const p = await registrarPath(env, sandbox, `/registrations/${encodeURIComponent(domain)}`);
   if (!p) return noAccount();
   return call(env, "GET", p);
+}
+
+/** GET registrar/domains/{domain}: the older Registrar API's domain object
+ *  (the one the dashboard's Manage domains page reads; no longer in the API
+ *  reference). It carries the domain's own fees, among them its renewal
+ *  fee, which the registrations API doesn't give for a domain already
+ *  registered (domain-check prices only names that are free). Read only:
+ *  domainRenewalFee reads the price from it. 404 or an error: not known. */
+export async function getRegistrarDomain(env: Env, sandbox: boolean, domain: string): Promise<CfAnswer<Record<string, unknown>>> {
+  const p = await registrarPath(env, sandbox, `/domains/${encodeURIComponent(domain)}`);
+  if (!p) return noAccount();
+  return call(env, "GET", p);
+}
+
+/** A domain's own renewal fee a year (USD cents) in a Cloudflare domain or
+ *  registration object, and the field it came from: fees.renewal_fee (the
+ *  domain object), else renewal_fee, renewal_price, renewal_cost or
+ *  pricing.renewal_cost. A currency other than USD, or no positive amount:
+ *  null (never a guess). */
+export function domainRenewalFee(o: unknown): { cents: number; field: string } | null {
+  if (!o || typeof o !== "object") return null;
+  const obj = o as Record<string, unknown>;
+  const sub = (k: string) => (obj[k] && typeof obj[k] === "object" && !Array.isArray(obj[k]) ? (obj[k] as Record<string, unknown>) : null);
+  const fees = sub("fees");
+  const pricing = sub("pricing");
+  const candidates: [string, unknown, unknown][] = [
+    ["fees.renewal_fee", fees?.renewal_fee, fees?.currency ?? obj.currency],
+    ["renewal_fee", obj.renewal_fee, obj.currency],
+    ["renewal_price", obj.renewal_price, obj.currency],
+    ["renewal_cost", obj.renewal_cost, obj.currency],
+    ["pricing.renewal_cost", pricing?.renewal_cost, pricing?.currency ?? obj.currency]
+  ];
+  for (const [field, v, currency] of candidates) {
+    if (v === undefined || v === null || v === "") continue;
+    if (currency !== undefined && currency !== null && String(currency).toUpperCase() !== "USD") continue;
+    const n = typeof v === "number" || typeof v === "string" ? Number(v) : NaN;
+    if (Number.isFinite(n) && n > 0) return { cents: Math.round(n * 100), field };
+  }
+  return null;
 }
 
 /** PATCH registrations/{domain} {auto_renew}. A 202 (still running) counts

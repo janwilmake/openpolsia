@@ -47,8 +47,13 @@ the import: Cloudflare's renewal price + 10%, like every domain bought here.
    website answers, mail arrives (send a test mail to an address on it).
 7. **Import**: `scripts/opadmin.sh import-domain example.com <company> [app]`
    With an app: www and the bare domain go to that app like a bought domain.
-   Without: parked; the founder's AI can put it on an app later. Read the
-   `warnings` (ends within 35 days; no card for renewals).
+   Without: parked; the founder's AI can put it on an app later. Auto-renew
+   stays as Cloudflare has it (off stays off). The renewal is the domain's own
+   price at Cloudflare + 10% (`renewalPrice.from` says where it came from).
+   Read the `warnings` (the ending's standard price used; ends within 35 days;
+   no card for renewals).
+   Later, `scripts/opadmin.sh renewal-prices` lists imported domains whose
+   stored price or auto-renew differs from Cloudflare's (a report only).
 8. **Card for renewals**: the owner adds one on the company's Domains page
    (*Add a card for renewals*). Without it, auto-renew turns off 33 days before
    the end and the owner is emailed.
@@ -66,7 +71,7 @@ for d in $(cat ~/moving.txt); do
 done
 # read them, then --apply, start and accept the moves, then:
 while read -r d company; do
-  scripts/opadmin.sh import-domain "$d" "$company" | jq '{imported, warnings}'
+  scripts/opadmin.sh import-domain "$d" "$company" | jq '{imported, renewalPrice, warnings}'
 done < ~/moving-to.txt
 unset CF_SOURCE_TOKEN
 ```
