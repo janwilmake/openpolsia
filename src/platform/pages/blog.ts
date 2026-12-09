@@ -98,6 +98,8 @@ const CSS = `
 }
 @media (max-width:680px){
   .blog-wrap{padding-top:24px}
+  /* On a phone the post itself is the first screen, not the list of sections */
+  .post-grid .toc{display:none}
   .post{font-size:17px}
   .post h2{margin-top:48px}
   .post .anchor{display:none}

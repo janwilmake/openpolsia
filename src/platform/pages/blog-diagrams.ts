@@ -572,10 +572,96 @@ function perfChart(): string {
   );
 }
 
+/** "Put it on example.com": the sequence of an own domain, from the
+ *  founder's words to the "is live" email (domain-setup.ts, domains.ts,
+ *  domain-guide.ts, domain-cloudflare.ts, checkPendingDomains) */
+function domainSequence(): string {
+  const id = "dg-dseq";
+  const W = 760;
+  const H = 478;
+  const b: string[] = [];
+  const lanes: [string, string, Tone][] = [
+    ["Founder", "", "n"],
+    ["Their AI", "", "app"],
+    ["Firmkit", "", "fk"],
+    ["Cloudflare", "for SaaS", "cf"],
+    ["Their DNS", "any provider", "n"]
+  ];
+  const X = [76, 222, 380, 532, 684];
+  lanes.forEach(([name, sub, tone], k) => {
+    b.push(`<line class="ln dash" x1="${X[k]}" y1="64" x2="${X[k]}" y2="${H - 14}"/>`);
+    b.push(box(X[k] - 62, 16, 124, 48, tone, sub ? [name, sub] : [name]));
+  });
+  const msgs: [number, number, string, ("fk" | "ok")?, boolean?][] = [
+    [0, 1, "“put it on example.com”"],
+    [1, 2, "setupDomain()", undefined, true],
+    [2, 4, "who hosts it? what's there now?", "fk"],
+    [2, 3, "hostnames www + bare", "fk"],
+    [2, 1, "the records, in the provider's words", "fk"],
+    [0, 4, "adds a CNAME for www, or one “Connect with Cloudflare” sign-in"],
+    [3, 4, "sees it, validates"],
+    [3, 2, "certificate issued"],
+    [2, 0, "the 15-minute check: email “www.example.com is live”", "ok"]
+  ];
+  msgs.forEach(([from, to, label, kind, mono], k) => {
+    const y = 104 + k * 42;
+    const dir = to > from ? 1 : -1;
+    const mid = (X[from] + X[to]) / 2;
+    const w = Math.round(label.length * (mono ? 7.1 : 6.4) + 12);
+    b.push(arrow(id, [[X[from] + dir * 4, y], [X[to] - dir * 6, y]], kind ? { kind } : {}));
+    // The label on the card's colour, so the lifelines behind it don't cross it
+    b.push(`<rect x="${mid - w / 2}" y="${y - 22}" width="${w}" height="18" rx="4" style="fill:var(--card)"/>`);
+    b.push(txt(mid, y - 8, label, mono ? "t-m" : "t-s"));
+  });
+  return figure(
+    svg(id, W, H, "What happens when a founder says “put it on example.com”", "A sequence between five parties: the founder, their AI, Firmkit, Cloudflare for SaaS and the domain's DNS provider. The founder asks their AI to put the site on example.com. The AI calls setupDomain. Firmkit reads the domain's live DNS to find its provider and what it points to now, and creates custom hostnames at Cloudflare for www and the bare domain. Firmkit gives the AI the records in the provider's own field names. The founder adds a CNAME for www, or signs in once with Cloudflare so Firmkit adds the records. Cloudflare sees the record, validates the hostname and issues the certificate. A check every 15 minutes notices the domain is live, and the founder gets an email.", b.join("")),
+    "<b>One sentence from the founder, one record at their DNS.</b> Everything else is a call we make, and a check every 15 minutes that tells them when it's live.",
+    ["cf", "fk", "app"]
+  );
+}
+
+/** Hostname to (company, app, environment): the order the edge tries
+ *  (worker.ts resolveCompanyHost) */
+function domainRouting(): string {
+  const id = "dg-droute";
+  const W = 760;
+  const H = 430;
+  const b: string[] = [];
+  b.push(txt(16, 22, "HOSTNAME", "t-k", "start"));
+  b.push(txt(372, 22, "HOW IT'S FOUND, IN THIS ORDER", "t-k"));
+  b.push(txt(504, 22, "COMPANY · APP · ENVIRONMENT", "t-k", "start"));
+  const rows: [string, string, string, Tone][] = [
+    ["shop--yourco.firmkit.cloud", "app--company", "yourco · shop · production", "fk"],
+    ["yourco.firmkit.cloud", "the company's name", "yourco · site · production", "fk"],
+    ["www.example.com", "a custom hostname row", "yourco · site · production", "fk"],
+    ["preview.example.com", "a custom hostname row", "yourco · site · preview", "fk"],
+    ["example.com", "the bare domain of www", "301 → www.example.com", "n"],
+    ["anything.example.com", "the catch-all, on our DNS", "yourco · an app · production", "fk"],
+    ["anything else", "", "404", "bad"]
+  ];
+  rows.forEach(([host, how, target, tone], k) => {
+    const y = 38 + k * 54;
+    b.push(`<rect class="b b-n" x="16" y="${y}" width="226" height="40" rx="9"/>`);
+    b.push(txt(30, y + 25, host, host === "anything else" ? "t-s" : "t-m", "start"));
+    b.push(arrow(id, [[244, y + 20], [500, y + 20]], tone === "bad" ? { kind: "bad", dash: true } : tone === "n" ? { dash: true } : {}));
+    if (how) {
+      b.push(`<rect class="b b-n" x="${372 - 92}" y="${y + 8}" width="184" height="24" rx="12"/>`);
+      b.push(txt(372, y + 24.5, how, "t-s"));
+    }
+    b.push(`<rect class="b b-${tone}" x="502" y="${y}" width="242" height="40" rx="9"/>`);
+    b.push(txt(623, y + 25, target, tone === "bad" ? "t-bad" : "t-b"));
+  });
+  return figure(
+    svg(id, W, H, "From a hostname to a company, an app and an environment", "Seven example hostnames and how the edge Worker resolves each, in order. shop--yourco.firmkit.cloud: the app and company in the name, the shop app in production. yourco.firmkit.cloud: the company's name, its website in production. www.example.com and preview.example.com: a custom hostname row, the website in production or preview. example.com: the bare domain of a www address, redirected with a 301. anything.example.com: the catch-all on a zone whose DNS we host, one app in production. Anything else: 404.", b.join("")),
+    "<b>Every hostname ends up as three names.</b> The edge resolves it once and keeps the answer for a few seconds per isolate; after that it's the same record and the same serving path for every app.",
+    ["fk"]
+  );
+}
+
 /** Everything is a Durable Object: a periodic table of the primitives we
  *  rebuilt on objects (app-runtime.ts KV and queues, app-crons.ts,
  *  app-host.ts, the company DO), and the strip of what still needs
- *  Cloudflare itself. D1 is PR #380 (in review), drawn dashed. */
+ *  Cloudflare itself. */
 function doTable(): string {
   const id = "dg-do";
   const W = 760;
@@ -584,7 +670,7 @@ function doTable(): string {
   const cells: [string, string, string[], boolean?][] = [
     ["Db", "App database", ["a facet in its own AppHost:", "the app's class, its SQLite"]],
     ["Kv", "KV", ["one object per namespace; list", "is a key range, expiry a column"]],
-    ["D1", "D1 (in review)", ["env.DB with D1's own API", "on one object's SQLite: PR #380"], true],
+    ["D1", "D1 databases", ["env.DB with D1's own API on", "one object's SQLite per binding"]],
     ["Qu", "Queues", ["one object per queue, or shards;", "its alarm delivers each batch"]],
     ["Cr", "Crons", ["the company object's alarm finds", "them; a runner object runs each"]],
     ["Al", "Alarms for facets", ["facets can't set one: the AppHost", "sets its own and forwards it"]],
@@ -608,7 +694,7 @@ function doTable(): string {
   b.push(txt(34, sy + 28, "Not Durable Objects: what we still need Cloudflare for", "t-b", "start"));
   b.push(chips(34, sy + 44, ["R2: bytes", "edge + certificates", "Worker Loader", "Tail Workers: CPU", "D1: cross-company"], "n", 8, 28));
   return figure(
-    svg(id, W, H, "Everything is a Durable Object", "A grid of nine primitives and the Durable Object shape behind each. App database: a facet in its own AppHost. KV: one object per namespace; list is a key range on its SQLite table, expiry a column. D1: env.DB with D1's API on one object's SQLite, in review as PR 380. Queues: one object per queue or several shards, whose alarm delivers batches. Crons: the company object's alarm finds due crons and a runner object runs each. Alarms for facets: the AppHost sets its own alarm and forwards it. The company: one object per company with apps, versions, documents, email and trash. Usage and quotas: counters per app and day, the mail quota and analytics aggregates in the company object. The edge record: built by the company object and cached at the edge with a stamp. Below, what is not built from objects: R2 for bytes, the edge network and certificates, the Worker Loader, Tail Workers for CPU time, and D1 for our own data that spans companies.", b.join("")),
+    svg(id, W, H, "Everything is a Durable Object", "A grid of nine primitives and the Durable Object shape behind each. App database: a facet in its own AppHost. KV: one object per namespace; list is a key range on its SQLite table, expiry a column. D1: env.DB with D1's API on one object's SQLite per binding. Queues: one object per queue or several shards, whose alarm delivers batches. Crons: the company object's alarm finds due crons and a runner object runs each. Alarms for facets: the AppHost sets its own alarm and forwards it. The company: one object per company with apps, versions, documents, email and trash. Usage and quotas: counters per app and day, the mail quota and analytics aggregates in the company object. The edge record: built by the company object and cached at the edge with a stamp. Below, what is not built from objects: R2 for bytes, the edge network and certificates, the Worker Loader, Tail Workers for CPU time, and D1 for our own data that spans companies.", b.join("")),
     "<b>A periodic table with one element.</b> Every primitive above is a Durable Object: SQLite, an alarm and a single thread. The strip at the bottom is what an object can't be.",
     ["cf", "fk"]
   );
@@ -616,6 +702,8 @@ function doTable(): string {
 
 const DIAGRAMS: Record<string, () => string> = {
   "do-table": doTable,
+  "domain-sequence": domainSequence,
+  "domain-routing": domainRouting,
   "same-engine": sameEngine,
   "whole-picture": wholePicture,
   "before-after": beforeAfter,
