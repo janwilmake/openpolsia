@@ -7480,6 +7480,16 @@ export class CompanyApps {
       stamp,
       r.id
     );
+    // The kit answered getMany as one before 1.4 (the old worker's new kit
+    // still rolling out): the next pages one object each, until a listing
+    // says the kit has getMany again
+    if (rep.noMany && typeof rep.noMany === "object") {
+      const st = JSON.parse(this.importJobRow(r.id)!.state) as ImportJobState;
+      if (st.runners && moveKitHasMany(st.runners.kit)) {
+        st.runners.kit = typeof rep.noMany.kit === "string" ? rep.noMany.kit.slice(0, 40) : null;
+        this.sql.exec("UPDATE app_import_job SET state = ? WHERE id = ?", JSON.stringify(st), r.id);
+      }
+    }
     if (rep.stop?.pause) this.importSetStatus(r.id, "paused", rep.stop.error.slice(0, 400));
     if (running()) {
       const left = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_import_page WHERE job = ?", r.id)][0] as any)?.n) || 0;

@@ -50,6 +50,7 @@
 // tests can fake it.
 
 import { CF_API_GAP_MS, RetryLater, type KvEntry } from "./app-import";
+import { KitWithoutMany } from "./move-kit";
 import { importObjects, refKey, type DoImportPort, type ObjectRef } from "./do-import";
 
 export const IMPORT_JOB_LIMITS = {
@@ -477,6 +478,9 @@ export interface R2Report {
   puts: number;
   /** The job pauses (pause) or the page waits (afterMs) */
   stop?: { pause: boolean; error: string; afterMs?: number };
+  /** A getMany reached a kit before 1.4 (this version): the next pages
+   *  are got one object each, until a listing says otherwise */
+  noMany?: { kit: string | null };
 }
 
 /** The runner's ends of a page (app-import-runner.ts; fakes in tests) */
@@ -604,7 +608,12 @@ export async function copyR2Page(w: R2Work, port: R2PagePort, slot: number): Pro
         port.spend(1);
         got = await port.getMany(ask, Math.max(1, Math.min(L.manyBytes, L.pageBytes - r.bytes)));
       } catch (e) {
-        stopWith(e, ask);
+        if (e instanceof KitWithoutMany) {
+          // The old worker still (or again) runs a kit before 1.4: these
+          // one by one, as from an older kit
+          r.noMany = { kit: e.version };
+          await pool(ask.filter((k) => !settled.has(k)), L.r2Concurrency, single);
+        } else stopWith(e, ask);
         break;
       }
       for (const k of got.gone) mark(k, "gone");

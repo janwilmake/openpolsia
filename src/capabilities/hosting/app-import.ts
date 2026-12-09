@@ -24,7 +24,7 @@
 // or ScopedFiles (the files' quota and daily limits); nothing is deleted.
 // No platform imports beyond the move kit's constants, so tests can fake fetch.
 
-import { MOVE_KIT_MAJOR, MOVE_KIT_STORE_MINOR, MOVE_KIT_VERSION_HEADER, moveKitStoreError } from "./move-kit";
+import { KitWithoutMany, MOVE_KIT_MAJOR, MOVE_KIT_STORE_MINOR, MOVE_KIT_VERSION_HEADER, moveKitHasMany, moveKitStoreError } from "./move-kit";
 
 export const IMPORT_LIMITS = {
   /** KV keys per call (one list page of Cloudflare's API) */
@@ -298,10 +298,17 @@ async function kitFetch(base: string, token: string, route: "r2" | "kv", body: R
     res.body?.cancel().catch(() => {});
     throw new RetryLater(`The old worker answered ${res.status}.`, retryAfterMs(res), res.status === 429);
   }
-  const old = moveKitStoreError(res.headers.get(MOVE_KIT_VERSION_HEADER));
+  const version = res.headers.get(MOVE_KIT_VERSION_HEADER);
+  const old = moveKitStoreError(version);
   if (old) {
     res.body?.cancel().catch(() => {});
     throw new ImportError(old);
+  }
+  // A getMany that reached a kit before 1.4 (whatever it answered): not the
+  // job's fault, the caller gets each object by itself
+  if (body.op === "getMany" && !moveKitHasMany(version)) {
+    res.body?.cancel().catch(() => {});
+    throw new KitWithoutMany(version);
   }
   if (res.status === 400) {
     let j: any = null;
