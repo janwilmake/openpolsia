@@ -5,9 +5,8 @@ What's left, by owner. Done items are deleted (git history and `research/` hold 
 ## Next time (Jan's priorities, in order)
 
 1. **Finish moving Jan's own Cloudflare account** into Firmkit. Done: the uithub/forgithub long tail, screenless, 89 domain registrations (auto-renew kept per domain). Running (Claude): the 17 zones a Worker still serves, then the githus.com and shufflesite.com registrations; wilmake.com and janwilmake.com last. Clean-up: screenless's old worker, D1 and R2 after 10 Dec 22:00 UTC; the emptied R2 buckets (uithub-cache, chatcompletions, chatcompletions2) from 11 Dec. Staying on Cloudflare by choice: uithub.com, googllm.com, test.ambsearch.com (own live Stripe), the platform's own domains and workers; domains under 60 days old move once they may.
-2. **Organise Jan's companies**: stale ones up for sale; add Hyre and Wilmake as companies, properly installed (repos, domains, apps).
-3. **Generate leads for a client** (details in Jan's private notes).
-4. **Agency partners** (/for/agencies), not now: 29 builders who serve SMBs in Firmkit's `crm/leads/ai-native-builders.md`, nobody contacted.
+2. **Generate leads for a client** (details in Jan's private notes).
+3. **Agency partners** (/for/agencies), not now: 29 builders who serve SMBs in Firmkit's `crm/leads/ai-native-builders.md`, nobody contacted.
 
 ## Ads (top priority): live on Google, Microsoft, Snapchat, Meta, TikTok by 31 Dec
 
