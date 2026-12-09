@@ -88,6 +88,14 @@ export function moveKitHasMany(version: string | null | undefined): boolean {
   const m = typeof version === "string" ? /^(\d{1,6})\.(\d{1,6})\.\d{1,6}$/.exec(version.trim()) : null;
   return !!m && Number(m[1]) === MOVE_KIT_MAJOR && Number(m[2]) >= MOVE_KIT_MANY_MINOR;
 }
+/** A getMany answered by a kit before 1.4 (its version): while the old
+ *  worker's new kit is still rolling out, its listing may come from the
+ *  new one and the getMany after it from the old. One get each instead. */
+export class KitWithoutMany extends Error {
+  constructor(readonly version: string | null) {
+    super(`The old worker's kit (${version === null ? "without a version" : version.slice(0, 40)}) has no getMany: one object per request.`);
+  }
+}
 /** The export token's format: kit version, expiry (unix seconds), the
  *  company's id, the old worker's host (lower case), 32 random bytes */
 export const MOVE_TOKEN = /^fkm1\.(\d{10})\.([A-Za-z0-9_-]{1,64})\.([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)\.[0-9a-f]{64}$/;

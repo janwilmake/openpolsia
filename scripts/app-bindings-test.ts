@@ -997,6 +997,33 @@ await test("move-kit R2 by runners from a kit before 1.4 (no getMany): each obje
   }
 });
 
+await test("move-kit R2 by runners while the old worker's kit 1.4 rolls out: the listing comes from 1.4, a getMany reaches 1.2 (400 'op is list or get.'): those objects one by one, the job never pauses", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 300; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: `v${i}` };
+  const w = oldKitWorker({ r2 });
+  // Kit 1.2's own answer to an op it doesn't know
+  w.setHook((route, body) =>
+    route === "/__firmkit/r2" && body.op === "getMany"
+      ? new Response(JSON.stringify({ ok: false, error: "op is list or get." }), { status: 400, headers: { "content-type": "application/json", "x-firmkit-move-version": "1.2.0" } })
+      : null
+  );
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD });
+    await runJobs(t.c.apps);
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done, job.failed], ["done", 300, 0], JSON.stringify(job));
+    assert.ok(ops(w, "getMany").length <= 2, `one refused getMany per page at most (${ops(w, "getMany").length})`);
+    assert.equal(ops(w, "get").length, 300);
+    assert.equal((await t.req("/k299")).text, "v299");
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 await test("move-kit R2 by runners: a kit answer that leaves a key out, or sends a body larger than any it may send: that object fails after its strikes (never left out, never asked for forever, never held whole); each answer asked for at most manyBytes", async () => {
   const { saveSecret } = await import("../src/platform/secrets");
   const { IMPORT_JOB_LIMITS } = await import("../src/capabilities/hosting/import-jobs");
