@@ -1187,17 +1187,22 @@ function liveEmail(entries: DomainRow[][]): { subject: string; body: (name: stri
   if (entries.length === 1) {
     const [main, ...more] = entries[0];
     const preview = envOf(main) === "preview";
+    // An extra address next to the app's main one: the openpolsia.app address
+    // keeps sending visitors to the main one.
+    const extra = !preview && !entries[0].some((r) => r.is_primary === 1);
     return {
       subject: `${main.hostname} is live`,
       body: (name, company) =>
         [
           `Hi ${name},`,
           "",
-          preview ? `Your preview address for ${company} works now:` : `Good news: ${company} is now live on your own domain:`,
+          preview ? `Your preview address for ${company} works now:` : extra ? `Good news: ${company} works on another address of yours now:` : `Good news: ${company} is now live on your own domain:`,
           ...entries[0].map((r) => `https://${r.hostname}`),
           "",
           preview
             ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.app now opens this address too."
+            : extra
+            ? `It works next to ${appLabel(main)}'s main address, which stays the one your openpolsia.app address sends visitors to.`
             : `${more.length ? "Both work. Share either one" : "Share that address"} from now on. Your openpolsia.app address now sends visitors there, so old links keep working.`,
           "",
           "OpenPolsia",
