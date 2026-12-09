@@ -77,7 +77,7 @@ import { prevMonth } from "../capabilities/payments/builder-share";
 import { walletStripe } from "../capabilities/payments/wallet-stripe";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
 import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
-import { MEMBERS_TOOL, runMembersTool } from "./mcp-members";
+import { MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT, MEMBERS_TOOL, runMembersTool } from "./mcp-members";
 import { DOMAINS_TOOL, runDomainsTool } from "./mcp-domains";
 import { MOVE_TOOL, runMoveTool } from "./mcp-move";
 import { ROLE_NOTE, accessSql, roleSql, withMembers, type Role } from "../platform/members";
@@ -375,7 +375,11 @@ export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
  *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
 export const accountTools = (chatgpt = false, v3 = false): McpToolDef[] =>
   ACCOUNT_TOOLS.map((t) => (v3 && t.name === "setWalletCap" ? setWalletCapV3() : v3 && ACCOUNT_TOOLS_V3[t.name] ? { ...t, ...ACCOUNT_TOOLS_V3[t.name] } : t)).map((t) =>
-    chatgpt && t.name === "createCompany" ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") } : { ...t }
+    chatgpt && t.name === "createCompany"
+      ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") }
+      : chatgpt && t.name === MEMBERS_TOOL.name
+        ? { ...t, description: t.description.replace(MEMBERS_SEATS_TEXT, MEMBERS_SEATS_TEXT_CHATGPT) }
+        : { ...t }
   );
 
 /** Pricing v3 (pricing.ts): the account tools whose words change (no plan,
