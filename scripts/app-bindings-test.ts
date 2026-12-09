@@ -867,6 +867,15 @@ await test("importAppData move-kit KV with large values (kit 1.5): each large on
     assert.deepEqual((await t.req("/meta?key=big1")).json.metadata, { kind: "big" });
     assert.equal((await t.req("/get?key=z")).json, "small z");
     assert.equal((await t.req("/get?key=huge")).json, null);
+    // No staged parts left behind (huge's were dropped when it failed)
+    const partRows = [...t.c.facets.storages.values()].map((s: any) => {
+      try {
+        return Number(s.sql.exec("SELECT COUNT(*) AS n FROM kv_part").toArray()[0].n);
+      } catch {
+        return -1;
+      }
+    });
+    assert.ok(partRows.some((n) => n === 0) && partRows.every((n) => n <= 0), `kv_part rows: ${JSON.stringify(partRows)}`);
     // Large values only by op value; each get asked with maxValue (none in an answer)
     assert.deepEqual(w.calls.filter((c) => c.op === "value").map((c) => c.key).sort(), ["big1", "big2", "huge"]);
     // A page stopped after big1 goes on after it

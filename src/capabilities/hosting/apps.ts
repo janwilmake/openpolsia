@@ -7284,19 +7284,30 @@ export class CompanyApps {
           const writeLarge = async (key: string, body: ReadableStream<Uint8Array>, expiration: number | null, metadata: string | null): Promise<number> => {
             const upload = crypto.randomUUID().replace(/-/g, "");
             let whole: Uint8Array[] = [];
-            const size = await stageKvValue({
-              body: guardedBody(body),
-              chunk: KV_LIMITS.chunk,
-              perCall: IMPORT_LIMITS.kitKvPartsPerCall,
-              max: KV_LIMITS.valueBytes,
-              stage: async (n, list) => {
-                if (parts) await stub().call(spec, "stage", [upload, n, list]);
-                else whole.push(...list);
-              },
-              commit: async () => {
-                if (parts) await stub().call(spec, "commit", [upload, key, expiration, metadata]);
-              }
-            });
+            let staged = false;
+            let size: number;
+            try {
+              size = await stageKvValue({
+                body: guardedBody(body),
+                chunk: KV_LIMITS.chunk,
+                perCall: IMPORT_LIMITS.kitKvPartsPerCall,
+                max: KV_LIMITS.valueBytes,
+                stage: async (n, list) => {
+                  staged = parts;
+                  if (parts) await stub().call(spec, "stage", [upload, n, list]);
+                  else whole.push(...list);
+                },
+                commit: async () => {
+                  if (parts) await stub().call(spec, "commit", [upload, key, expiration, metadata]);
+                }
+              });
+            } catch (e) {
+              // Its parts go at once (stage from 0 with none), not a day later
+              // by the sweep: a value over 25 MiB leaves up to 25 MiB, again
+              // each time its page is done again
+              if (staged) await stub().call(spec, "stage", [upload, 0, []]).catch(() => {});
+              throw e;
+            }
             if (!parts) {
               const all = new Uint8Array(size);
               let at = 0;
