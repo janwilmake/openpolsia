@@ -1,6 +1,8 @@
 // Tests for app runtimes (runtimes/index.ts; the rules at the top of
 // app-runtime.ts): the frozen files are unchanged and RUNTIME_VERSION is
-// frozen as app-runtime.ts builds it now; a version keeps the runtime it was
+// frozen as app-runtime.ts builds it now; each frozen runtime's sandbox
+// (with what the platform adds) is as recorded in runtimes/sandboxes.json,
+// and the loader id follows it; a version keeps the runtime it was
 // deployed with when the platform's current runtime moves on, a new deploy
 // gets the current one, upgradeRuntime moves an app after its check (and
 // keeps it when the check fails), an insecure runtime's versions move by
@@ -12,7 +14,7 @@
 // Run: npm run check:app-runtimes (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeCompany } from "./app-fakes";
 import { RUNTIME_VERSION, WRAPPER_MODULE, RUNTIME_MODULE, KV_CLASS, QUEUE_CLASS, wrapperSource, runtimeModuleSource, type WrapperOptions } from "../src/capabilities/hosting/app-runtime";
@@ -327,10 +329,45 @@ await test("an insecure runtime: its versions run on the current one at once, an
   }
 });
 
-// ---------- Every kept runtime against the current platform ----------
+// ---------- What the platform builds into a pinned version's sandbox ----------
+// The wrapper's options (exportedClasses), the helper module's files
+// (servableFiles, isServerModule, isPrivateFile) and APP_COMPAT_DATE come
+// from the platform, outside rNN.js: hashed into the loader id
+// (sandboxShape), and recorded per frozen runtime in runtimes/sandboxes.json.
 
-const SUITE_TOML = `main = "index.js"
-[[kv_namespaces]]
+await test("the loader id hashes what the platform builds into the sandbox: the same build keeps the id, another build under the same runtime gets another", async () => {
+  const reg: RuntimeRegistry = { current: "rA", baseline: "rA", builds: { rA: marked("A") }, insecure: {} };
+  const t = await company(reg);
+  // A platform deploy: a new isolate, nothing memoized
+  const redeploy = () => {
+    t.apps.shapes.clear();
+    t.c.apps.recordsChanged();
+  };
+  try {
+    await t.deploy(`import { serveFiles } from "./__openpolsia.js";\n${SITE}`, true);
+    const first = await t.loaderId("production");
+    assert.match(first, /:rA:k[0-9a-f]{16}(:|$)/);
+    redeploy();
+    assert.equal(await t.loaderId("production"), first, "nothing changed: no cold start");
+    // The same runtime id, another wrapper (as a platform change to exportedClasses would make)
+    reg.builds.rA = { ...marked("A"), wrapperSource: (o) => marked("A").wrapperSource(o) + "//x\n" };
+    redeploy();
+    const wrapperMoved = await t.loaderId("production");
+    assert.notEqual(wrapperMoved, first);
+    assert.equal(wrapperMoved.replace(/:k[0-9a-f]+/, ""), first.replace(/:k[0-9a-f]+/, ""), "only the shape differs");
+    // Another helper module (as a change to servableFiles would make)
+    reg.builds.rA = { ...marked("A"), runtimeModuleSource: (f) => marked("A").runtimeModuleSource({ ...f, "extra.txt": "x" }) };
+    redeploy();
+    const helperMoved = await t.loaderId("production");
+    assert.ok(![first, wrapperMoved].includes(helperMoved));
+    assert.equal((await t.get("production")).text, "v1 /");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+/** The basic suite's bindings (below), also a fixture's */
+const SUITE_TOML_BINDINGS = `[[kv_namespaces]]
 binding = "KV"
 [[durable_objects.bindings]]
 name = "COUNTER"
@@ -344,6 +381,121 @@ max_batch_timeout = 0
 [triggers]
 crons = ["0 9 * * *"]
 `;
+
+/** Versions that reach what the platform decides: classes (export class,
+ *  export { X as Y }, App), the helper module's files (pages, a browser
+ *  script, a module, images, private files), an assets folder with its
+ *  server modules, Durable Object, KV, D1 and queue bindings. */
+const SHAPE_FIXTURES: Record<string, Record<string, string>> = {
+  helper: {
+    "index.js": `import { DurableObject } from "cloudflare:workers";
+import { serveFiles } from "./__openpolsia.js";
+import { x } from "./lib.mjs";
+export class Room extends DurableObject { async hi() { return "hi" + x; } }
+class Hall extends DurableObject {}
+export { Hall as Lobby };
+export default { async fetch(request) { return serveFiles(request); } };`,
+    "lib.mjs": "export const x = 1;\n",
+    "util.js": "export function y() { return 2; }\n",
+    "app.js": 'document.title = "x";\n',
+    "index.html": "<h1>hi</h1>",
+    "about/index.html": "<h1>about</h1>",
+    "style.css": "a{}",
+    "data.json": '{"a":1}',
+    "notes.md": "# notes",
+    "logo.svg": "<svg></svg>",
+    "photo.png": "png",
+    "openpolsia.json": "{}",
+    "tsconfig.json": "{ // comment\n}"
+  },
+  app: {
+    "index.js": `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject { async fetch() { return new Response("app"); } }
+export class Counter extends DurableObject {}`,
+    "page.html": "<p>x</p>"
+  },
+  wrangler: {
+    "wrangler.toml": `name = "w"
+main = "src/index.js"
+[assets]
+directory = "./public"
+binding = "ASSETS"
+${SUITE_TOML_BINDINGS}
+[[d1_databases]]
+binding = "DB"
+database_name = "w-db"
+database_id = "11111111-2222-3333-4444-555555555555"
+`,
+    "src/index.js": `import { DurableObject } from "cloudflare:workers";
+import { two } from "./util.js";
+export class Counter extends DurableObject {}
+export default { async fetch(request, env) { return env.ASSETS.fetch(request); }, async queue() {}, async scheduled() {} };`,
+    "src/util.js": "export const two = 2;\n",
+    "public/index.html": "<h1>w</h1>",
+    "public/app.js": 'import { z } from "./z.js";\nconsole.log(z);\n',
+    "public/z.js": "export const z = 1;\n"
+  }
+};
+
+const SANDBOXES = join(DIR, "sandboxes.json");
+
+/** What of a sandbox a frozen runtime's versions must keep: no version ids */
+function shapeOf(code: { compatibilityDate: string; mainModule: string; modules: Record<string, any>; assets?: Record<string, unknown> }) {
+  const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+  const js = (p: string) => (code.modules[p] ? sha(String(code.modules[p].js)) : null);
+  const { filesId: _, ...assets } = code.assets || {};
+  return {
+    compatibilityDate: code.compatibilityDate,
+    mainModule: code.mainModule,
+    modules: Object.entries(code.modules).map(([p, m]) => `${p} ${typeof m === "string" ? "js" : Object.keys(m).join(",")}`),
+    assets: code.assets ? assets : null,
+    wrapper: js(WRAPPER_MODULE),
+    helper: js(RUNTIME_MODULE)
+  };
+}
+
+await test("every frozen runtime builds the sandbox it was recorded with (runtimes/sandboxes.json): a platform change can't alter a pinned version's sandbox", async () => {
+  const c = fakeCompany({ runtimes: RUNTIMES });
+  const apps = c.apps as any;
+  try {
+    for (const [name, files] of Object.entries(SHAPE_FIXTURES)) {
+      for (const [path, content] of Object.entries(files)) c.write(`apps/${name}/${path}`, content);
+      const out = (await c.apps.deploy({ name }, "acme")) as any;
+      assert.equal(out.error, undefined, `${name}: ${out.error}`);
+    }
+    const tier = await apps.tier();
+    const now: Record<string, Record<string, ReturnType<typeof shapeOf>>> = {};
+    for (const id of runtimeOrder(Object.keys(FROZEN))) {
+      c.sql.exec("UPDATE app_version SET runtime = ?", id);
+      now[id] = {};
+      for (const name of Object.keys(SHAPE_FIXTURES)) now[id][name] = shapeOf(apps.sandboxModules(apps.version(apps.app(name).preview_version), tier));
+    }
+    const recorded: typeof now = JSON.parse(readFileSync(SANDBOXES, "utf8"));
+    if (process.env.OP_RECORD_SANDBOXES) {
+      // Only runtimes not recorded yet
+      for (const id of Object.keys(now)) recorded[id] ??= now[id];
+      const kept = Object.fromEntries(runtimeOrder(Object.keys(recorded)).filter((id) => id in FROZEN).map((id) => [id, recorded[id]]));
+      writeFileSync(SANDBOXES, JSON.stringify(kept, null, 2) + "\n");
+    }
+    for (const id of Object.keys(now)) {
+      assert.ok(recorded[id], `${id} isn't in runtimes/sandboxes.json: record it with OP_RECORD_SANDBOXES=1 npm run check:app-runtimes`);
+      for (const name of Object.keys(SHAPE_FIXTURES)) {
+        assert.deepEqual(
+          now[id][name],
+          recorded[id][name],
+          `The platform changed what versions pinned to ${id} load (fixture "${name}"): exportedClasses, servableFiles, isServerModule, isPrivateFile, APP_COMPAT_DATE or sandboxModules in apps.ts. Keep it as it was for older runtimes (compare with runtimeOrder, as QUEUE_SHARDS_RUNTIME does). Only a deliberate change (a security fix, said in the PR) deletes ${id} from runtimes/sandboxes.json and records it again (OP_RECORD_SANDBOXES=1).`
+        );
+      }
+    }
+  } finally {
+    c.cleanup();
+  }
+});
+
+// ---------- Every kept runtime against the current platform ----------
+
+const SUITE_TOML = `main = "index.js"
+${SUITE_TOML_BINDINGS}`;
 const SUITE_APP = `import { DurableObject } from "cloudflare:workers";
 export class Counter extends DurableObject {
   async add() { const n = ((await this.ctx.storage.get("n")) || 0) + 1; await this.ctx.storage.put("n", n); this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (n INTEGER)"); this.ctx.storage.sql.exec("INSERT INTO t VALUES (?)", n); return n; }
