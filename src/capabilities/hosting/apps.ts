@@ -3427,9 +3427,9 @@ export class CompanyApps {
     const p = (async () => {
       if (await this.o.evalCompany?.()) return;
       const companyId = await this.o.companyId();
-      // An own domain that isn't this address (yet): not here
+      // An own main address that isn't this address (yet): not here
       if (app && env.DB) {
-        const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production'")
+        const own = await env.DB.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production' ORDER BY COALESCE(is_primary, 0) DESC, created_at, hostname LIMIT 1")
           .bind(companyId, app)
           .first<{ hostname: string }>()
           .catch(() => null);

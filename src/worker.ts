@@ -270,9 +270,12 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
     const t = targetOf(domain);
     // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
     if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
-    // The own domain is the app's canonical address itself; a preview
-    // domain: noindex
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
+    // The own domain is the app's canonical address itself; another address
+    // of the same app (it serves it too, no redirect: a POST to an API host
+    // keeps working) names the app's main address as canonical, once that
+    // one is active; a preview domain: noindex
+    const main = domain.is_primary ? null : (await activeOwnDomains(env.DB, company.id))[t.app]?.[t.env];
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, main || hostname) };
   }
   return null;
 }

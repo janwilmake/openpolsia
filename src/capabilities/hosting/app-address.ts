@@ -1,8 +1,10 @@
 // Where an app is for people: its own domain once that domain is active,
 // else its openpolsia.app address (SITES_DOMAIN, hosts.ts).
 //
-// An app environment (production or preview) has at most one own domain
-// (custom_domain, see domains.ts and domain-setup.ts). Once it is active
+// An app environment (production or preview) can have several own domains
+// (custom_domain, see domains.ts and domain-setup.ts); each serves it, and
+// its main one (is_primary; none marked: the oldest) is its address for
+// people. When the main one isn't active, the next active one is. Once it is active
 // (proven, created at Cloudflare, and Cloudflare said within the last
 // ACTIVE_TRUSTED_MS that the hostname and its certificate are active; the
 // cron reads live domains again hourly) it is the app's only address:
@@ -38,7 +40,13 @@ export interface DomainLike {
   ssl_status: string | null;
   /** When Cloudflare was last read for it (a failed read leaves it) */
   updated_at?: string | null;
+  /** 1: the app environment's main address (domains.ts) */
+  is_primary?: number | null;
 }
+
+/** SQL ORDER BY: each app environment's main address first (PRIMARY_ORDER
+ *  in domains.ts; not imported: this file imports only hosts.ts) */
+const MAIN_FIRST = "COALESCE(is_primary, 0) DESC, created_at, hostname";
 
 /** An "active" row is trusted this long after Cloudflare last said so. The
  *  cron reads live domains again about hourly (recheckLiveDomains in
@@ -69,9 +77,12 @@ export function isActiveDomain(row: DomainLike, now = Date.now()): boolean {
   );
 }
 
+/** rows: the main addresses first (MAIN_FIRST); sorted here again, so a
+ *  caller's order doesn't matter. */
 export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
   const out: OwnDomains = {};
-  for (const r of rows) {
+  const sorted = [...rows].sort((a, b) => (b.is_primary ? 1 : 0) - (a.is_primary ? 1 : 0));
+  for (const r of sorted) {
     if (!isActiveDomain(r, now)) continue;
     const app = r.app_name || WEBSITE;
     const env: AddressEnv = r.env === "preview" ? "preview" : "production";
@@ -88,7 +99,7 @@ export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
 export async function ownDomainHosts(db: D1Database | undefined, companyId: string): Promise<Record<string, string>> {
   if (!db || !companyId) return {};
   try {
-    const { results } = await db.prepare("SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' ORDER BY created_at").bind(companyId).all<DomainLike>();
+    const { results } = await db.prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = ? AND env = 'production' ORDER BY ${MAIN_FIRST}`).bind(companyId).all<DomainLike>();
     const out: Record<string, string> = {};
     for (const r of results || []) if ((r.env || "production") === "production") out[r.app_name || WEBSITE] ||= r.hostname;
     return out;
@@ -103,7 +114,7 @@ export async function activeOwnDomains(db: D1Database | undefined, companyId: st
   try {
     const { results } = await db
       .prepare(
-        "SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at FROM custom_domain WHERE company_id = ? AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY created_at"
+        `SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at, is_primary FROM custom_domain WHERE company_id = ? AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY ${MAIN_FIRST}`
       )
       .bind(companyId)
       .all<DomainLike>();

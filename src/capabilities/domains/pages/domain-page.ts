@@ -18,6 +18,8 @@ export interface DomainPageInput {
   /** DomainStatus (domain-setup.ts) as stored, or null; the panels fetch a fresh one */
   production: unknown;
   preview: unknown;
+  /** The app's other addresses (each serves it too; the panels show the main ones) */
+  others?: { hostname: string; env: string; live: boolean }[];
   showPreview: boolean;
   /** The "Email from hello@yourdomain" section (website page only), or null */
   mail?: string | null;
@@ -92,6 +94,19 @@ ${ACCOUNT_NAV_CSS}
       <h2>Your address</h2>
       ${domainPanelHTML({ ...base, env: "production", status: i.production, ticks: ["bare", "www", "preview", ...(i.emailTick ? ["email"] : []), "wildcard"] })}
     </section>
+    ${
+      (i.others || []).length
+        ? `<section>
+      <h2>Other addresses</h2>
+      <div class="domain-panel">${(i.others || [])
+        .map(
+          (o) =>
+            `<div class="dp-head"><span class="dp-host">${e(o.hostname)}</span>${o.env === "preview" ? '<span class="dp-muted">preview</span>' : ""}<span class="dp-pill dp-pill-${o.live ? "live" : "setting_up"}">${o.live ? "Live" : "Setting up"}</span></div>`
+        )
+        .join("")}</div>
+    </section>`
+        : ""
+    }
     ${
       (i.wildcards || []).length || (i.wildcardOffer || []).length
         ? `<section>

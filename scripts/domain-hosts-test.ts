@@ -1,0 +1,338 @@
+// Several hostnames on one app environment (domains.ts, migration 0110), as a
+// Cloudflare Worker has several custom domains: two hostnames serve the same
+// app through the real worker (GET and POST, no redirect; the other one
+// names the main one as canonical), the main address is the one for links
+// (the openpolsia.app redirect, activeOwnDomains), primary makes another one
+// main, removing the main one makes the oldest other one main, the panel's
+// "change" replaces only the main one, a hostname of another company can't
+// be taken, one of another app of the company moves there with the move
+// tool, and the migration on rows from before it.
+// Nothing live: Cloudflare's API is faked (any other request fails the
+// test); Node's SQLite stands in for D1, with every migration applied;
+// worker apps run in the fake loader (scripts/app-fakes.ts).
+// Run: node scripts/check.mjs domain-hosts
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import { connectDomain, getTargetDomain, getTargetDomains, releaseDomain, removeAppDomain } from "../src/capabilities/domains/domains";
+import { connectAppDomain } from "../src/capabilities/domains/domain-setup";
+import { activeOwnDomains, ownDomainHosts } from "../src/capabilities/hosting/app-address";
+import { runMoveTool } from "../src/mcp/mcp-move";
+import { edgeControlOf, fakeCompany, hostControlOf } from "./app-fakes";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const MIGRATIONS = readdirSync(join(ROOT, "migrations")).filter((f) => f.endsWith(".sql")).sort();
+
+// ---------- D1 on Node's SQLite ----------
+
+function fakeD1(db: DatabaseSync) {
+  const exec = (sql: string, args: any[]) => {
+    const r = db.prepare(sql).run(...args);
+    return { meta: { changes: Number(r.changes) } };
+  };
+  const stmt = (sql: string, args: any[] = []): any => ({
+    bind: (...a: any[]) => stmt(sql, a.map((x) => (x === undefined ? null : typeof x === "boolean" ? (x ? 1 : 0) : x))),
+    first: async () => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? { ...r } : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => exec(sql, args),
+    runNow: () => exec(sql, args)
+  });
+  // D1's batch: in order, all or nothing
+  const batch = async (list: any[]) => {
+    db.exec("BEGIN");
+    try {
+      const out = list.map((s) => s.runNow());
+      db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
+  return { prepare: (sql: string) => stmt(sql), batch } as unknown as D1Database;
+}
+
+function freshDb(upTo?: string) {
+  const db = new DatabaseSync(":memory:");
+  for (const f of MIGRATIONS) {
+    if (upTo && f >= upTo) break;
+    db.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+  }
+  const now = new Date().toISOString();
+  db.exec(`
+    INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES
+      ('u1', 'Ada', 'ada@acme-co.com', 1, '${now}', '${now}'), ('u2', 'Bob', 'bob@other.example', 1, '${now}', '${now}');
+    INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES
+      ('c1', 'u1', 'Acme', 'acme', 'manual', '${now}', 1), ('c2', 'u2', 'Other', 'other', 'manual', '${now}', 1), ('c3', 'u1', 'Side', 'side', 'manual', '${now}', 1);
+  `);
+  return { db, d1: fakeD1(db) };
+}
+const q = (db: DatabaseSync, sql: string, ...a: any[]) => (db.prepare(sql).all(...a) as any[]).map((r) => ({ ...r }));
+
+// ---------- Cloudflare for SaaS, faked: every hostname active at once ----------
+
+const cf = { hostnames: new Map<string, string>(), calls: [] as string[], n: 0 };
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const req = new Request(input as any, init);
+  const u = new URL(req.url);
+  // DNS-over-HTTPS: nothing (no record anywhere)
+  if (u.hostname === "cloudflare-dns.com" || u.hostname === "dns.google") return Response.json({ Status: 0, Answer: [] });
+  if (u.hostname !== "api.cloudflare.com") throw new Error("unexpected fetch: " + u.hostname);
+  const path = u.pathname.replace("/client/v4", "");
+  cf.calls.push(`${req.method} ${path}`);
+  const m = path.match(/^\/zones\/z_saas\/custom_hostnames(?:\/([^/]+))?$/);
+  if (!m) return Response.json({ success: false, errors: [{ code: 7000, message: "No route" }] }, { status: 404 });
+  const view = (id: string) => ({ id, hostname: cf.hostnames.get(id), status: "active", ssl: { status: "active", method: "http" } });
+  if (req.method === "POST") {
+    const body = (await req.json()) as { hostname: string };
+    const id = `ch_${++cf.n}`;
+    cf.hostnames.set(id, body.hostname);
+    return Response.json({ success: true, errors: [], result: view(id) });
+  }
+  if (!m[1] || !cf.hostnames.has(m[1])) return Response.json({ success: false, errors: [{ code: 1436, message: "not found" }] }, { status: 404 });
+  if (req.method === "DELETE") {
+    cf.hostnames.delete(m[1]);
+    return Response.json({ success: true, errors: [], result: { id: m[1] } });
+  }
+  return Response.json({ success: true, errors: [], result: view(m[1]) });
+}) as typeof fetch;
+
+function envOf(d1: D1Database, more: Record<string, unknown> = {}): any {
+  return { DB: d1, BETTER_AUTH_URL: "https://openpolsia.com", BETTER_AUTH_SECRET: "test-auth-secret", CF_SAAS_TOKEN: "saas", CF_ZONE_ID: "z_saas", ...more };
+}
+const ctx: any = { waitUntil() {}, passThroughOnException() {}, exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) } };
+
+/** Echoes what it was asked: the app, so two hostnames can be compared */
+const ECHO = `export default {
+  async fetch(request) {
+    return Response.json({ app: "voice", url: request.url, method: request.method, body: request.method === "GET" ? null : await request.text() });
+  }
+};`;
+
+/** connectDomain, a moment apart (the oldest address is main: its time
+ *  tells them apart) */
+async function connect(...a: Parameters<typeof connectDomain>) {
+  const r = await connectDomain(...a);
+  await new Promise((done) => setTimeout(done, 3));
+  return r;
+}
+
+const main = (db: DatabaseSync, app: string, company = "c1") =>
+  q(db, `SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = 'production' AND is_primary = 1`, company, app).map((r) => r.hostname);
+
+// ---------- Tests ----------
+
+await test("two hostnames on one app: both rows, the first is main; each serves the same app through the real worker, GET and POST, no redirect; the other one names the main one as canonical", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.write("apps/voice/index.js", ECHO);
+    assert.equal((await c.apps.deploy({ name: "voice", goLive: true }, "acme")).error, undefined);
+    const env = envOf(d1, { LOADER: c.workerEnv.LOADER, APP_HOST: c.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), ...edgeControlOf(c.apps) }) } });
+    const site = await connect(env, "c1", "voice.example.com", { app: "voice", env: "production" });
+    assert.equal(site.ok, true, JSON.stringify(site));
+    const api = await connect(env, "c1", "api.voice.example.com", { app: "voice", env: "production" });
+    assert.equal(api.ok, true, JSON.stringify(api));
+    assert.deepEqual(
+      q(db, `SELECT hostname, app_name, env, is_primary, status FROM custom_domain ORDER BY hostname`),
+      [
+        { hostname: "api.voice.example.com", app_name: "voice", env: "production", is_primary: null, status: "active" },
+        { hostname: "voice.example.com", app_name: "voice", env: "production", is_primary: 1, status: "active" }
+      ]
+    );
+    assert.equal(cf.calls.filter((x) => x === "POST /zones/z_saas/custom_hostnames").length, 2, "a Cloudflare custom hostname for each");
+    // Telnyx-style webhook: a POST with a body, answered by the app itself
+    for (const host of ["voice.example.com", "api.voice.example.com"]) {
+      const get = await worker.fetch(new Request(`https://${host}/calls?x=1`), env, ctx);
+      assert.equal(get.status, 200, host);
+      assert.deepEqual(await get.json(), { app: "voice", url: `https://${host}/calls?x=1`, method: "GET", body: null });
+      const post = await worker.fetch(new Request(`https://${host}/hooks/inbound`, { method: "POST", body: '{"event":"call.initiated"}', headers: { "content-type": "application/json" } }), env, ctx);
+      assert.equal(post.status, 200, `POST ${host}: not redirected`);
+      assert.deepEqual(await post.json(), { app: "voice", url: `https://${host}/hooks/inbound`, method: "POST", body: '{"event":"call.initiated"}' });
+    }
+    const other = await worker.fetch(new Request("https://api.voice.example.com/page"), env, ctx);
+    assert.match(other.headers.get("link") || "", /<https:\/\/voice\.example\.com\/page>; rel="canonical"/, "the other address names the main one");
+    const own = await worker.fetch(new Request("https://voice.example.com/page"), env, ctx);
+    assert.doesNotMatch(own.headers.get("link") || "", /canonical/, "the main address is its own canonical");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("links use the main address: activeOwnDomains, ownDomainHosts and the openpolsia.app redirect; primary makes another one main (never two); not live yet, the next live one is used", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  assert.equal((await connect(env, "c1", "zz.example.com", { app: "voice", env: "production" })).ok, true);
+  assert.equal((await connect(env, "c1", "aa.example.com", { app: "voice", env: "production" })).ok, true);
+  assert.equal((await activeOwnDomains(d1, "c1")).voice?.production, "zz.example.com", "the first one, not the first by name");
+  assert.equal((await ownDomainHosts(d1, "c1")).voice, "zz.example.com");
+  assert.equal((await getTargetDomain(env, "c1", { app: "voice", env: "production" }))?.hostname, "zz.example.com");
+  // primary: aa is main now, zz stays as another address
+  assert.equal((await connect(env, "c1", "aa.example.com", { app: "voice", env: "production" }, { primary: true })).ok, true);
+  assert.deepEqual(main(db, "voice"), ["aa.example.com"]);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM custom_domain WHERE app_name = 'voice'`)[0].n, 2);
+  assert.equal((await activeOwnDomains(d1, "c1")).voice?.production, "aa.example.com");
+  // A new one made main at once: the other main one steps back
+  assert.equal((await connect(env, "c1", "new.example.com", { app: "voice", env: "production" }, { primary: true })).ok, true);
+  assert.deepEqual(main(db, "voice"), ["new.example.com"]);
+  // The main one not live (yet): links name the next live one, not a dead host
+  db.prepare(`UPDATE custom_domain SET status = 'pending', ssl_status = 'pending_validation' WHERE hostname = 'new.example.com'`).run();
+  assert.equal((await activeOwnDomains(d1, "c1")).voice?.production, "zz.example.com");
+  // The database refuses two main ones
+  assert.throws(() => db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = 'aa.example.com'`).run(), /UNIQUE/);
+});
+
+await test("the openpolsia.app address redirects page loads to the main address", async () => {
+  const { db, d1 } = freshDb();
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.write("apps/voice/index.js", ECHO);
+    assert.equal((await c.apps.deploy({ name: "voice", goLive: true }, "acme")).error, undefined);
+    const env = envOf(d1, { LOADER: c.workerEnv.LOADER, APP_HOST: c.workerEnv.APP_HOST, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ ...hostControlOf(c.apps), ...edgeControlOf(c.apps) }) } });
+    assert.equal((await connect(env, "c1", "voice.example.com", { app: "voice", env: "production" })).ok, true);
+    assert.equal((await connect(env, "c1", "api.voice.example.com", { app: "voice", env: "production" })).ok, true);
+    assert.deepEqual(main(db, "voice"), ["voice.example.com"]);
+    const res = await worker.fetch(new Request("https://voice--acme.openpolsia.app/start?a=1"), env, ctx);
+    assert.equal(res.status, 301);
+    assert.equal(res.headers.get("location"), "https://voice.example.com/start?a=1");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("removing the main address: the oldest other one is main, at Cloudflare only that one goes; removing the last: none; deleting the app removes all its hostnames", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const h of ["one.example.com", "two.example.com", "three.example.com"]) assert.equal((await connect(env, "c1", h, { app: "voice", env: "production" })).ok, true);
+  assert.deepEqual(main(db, "voice"), ["one.example.com"]);
+  const before = cf.hostnames.size;
+  const one = (await getTargetDomain(env, "c1", { app: "voice", env: "production" }))!;
+  assert.equal((await releaseDomain(env, one, false)).ok, true);
+  assert.equal(cf.hostnames.size, before - 1, "one Cloudflare hostname deleted");
+  assert.deepEqual(main(db, "voice"), ["two.example.com"], "the oldest other one is main");
+  assert.equal((await activeOwnDomains(d1, "c1")).voice?.production, "two.example.com");
+  // Removing one that isn't main: the main one stays
+  const three = (await getTargetDomains(env, "c1", { app: "voice", env: "production" })).find((r) => r.hostname === "three.example.com")!;
+  assert.equal((await releaseDomain(env, three, false)).ok, true);
+  assert.deepEqual(main(db, "voice"), ["two.example.com"]);
+  // The app deleted: every hostname of it goes
+  assert.equal((await connect(env, "c1", "four.example.com", { app: "voice", env: "production" })).ok, true);
+  assert.equal((await removeAppDomain(env, "c1", { app: "voice", env: "production" }, true)).ok, true);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM custom_domain`)[0].n, 0);
+  assert.deepEqual(await activeOwnDomains(d1, "c1"), {});
+});
+
+await test("the domain page's change replaces only the main address; the other addresses stay", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  assert.equal((await connect(env, "c1", "old.example.com", { app: "voice", env: "production" })).ok, true);
+  assert.equal((await connect(env, "c1", "api.example.com", { app: "voice", env: "production" })).ok, true);
+  const r = await connectAppDomain(env, "c1", "voice", "production", "new.example.com", { replace: true, move: false });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(q(db, `SELECT hostname, is_primary FROM custom_domain ORDER BY hostname`), [
+    { hostname: "api.example.com", is_primary: null },
+    { hostname: "new.example.com", is_primary: 1 }
+  ]);
+});
+
+await test("a hostname of another company can't be taken (connect, also as primary); one of another app of the same company stays there unless moved", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  assert.equal((await connect(env, "c1", "api.acme-co.com", { app: "voice", env: "production" })).ok, true);
+  for (const opts of [{}, { primary: true }, { replace: true }]) {
+    const r = await connect(env, "c2", "api.acme-co.com", { app: "site", env: "production" }, opts);
+    assert.equal(r.ok, false);
+    assert.equal((r as any).status, 409);
+    assert.match((r as any).error, /already connected to another company/);
+  }
+  const other = await connect(env, "c1", "api.acme-co.com", { app: "site", env: "production" });
+  assert.equal(other.ok, false);
+  assert.match((other as any).error, /already connected to the app voice\. Remove it there first, or move it to site without downtime \(the move tool/);
+  assert.deepEqual(q(db, `SELECT company_id, app_name, is_primary FROM custom_domain`), [{ company_id: "c1", app_name: "voice", is_primary: 1 }]);
+});
+
+// The move tool's half in the company DOs: only what the domain kind asks
+const LIVE = { production: true, preview: true, off: false };
+const moveDOs = (apps: Record<string, Record<string, typeof LIVE>>) =>
+  ({
+    idFromName: (n: string) => n,
+    get: (id: string) => ({
+      moveStep: async (_companyId: string, step: string, a: any) => (step === "appsState" ? Object.fromEntries(a.names.map((n: string) => [n, apps[id]?.[n] || null])) : { error: `no step ${step}` }),
+      mcpAccountNote: async () => {}
+    })
+  }) as any;
+const founder = () => ({ grant: { user_id: "u1", client_name: "test" }, origin: "https://openpolsia.com" }) as any;
+
+await test("the move tool: one address to another app of the same company (no downtime: the same Cloudflare hostname); it joins that app's addresses, its main one stays; the app it left gets a main one", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { COMPANY_DO: moveDOs({ c1: { voice: LIVE, site: LIVE } }) });
+  for (const [h, app] of [["www.acme-co.com", "site"], ["voice.acme-co.com", "voice"], ["api.acme-co.com", "voice"]] as const) assert.equal((await connect(env, "c1", h, { app, env: "production" })).ok, true);
+  const cfId = q(db, `SELECT cf_id FROM custom_domain WHERE hostname = 'voice.acme-co.com'`)[0].cf_id;
+  const noApp = await runMoveTool(env, founder(), { kind: "domain", name: "voice.acme-co.com", from: "acme", to: "acme" });
+  assert.equal(noApp.isError, true);
+  assert.match((noApp as any).content[0].text, /same company: give app/);
+  const out = await runMoveTool(env, founder(), { kind: "domain", name: "voice.acme-co.com", from: "acme", to: "acme", app: "site" });
+  assert.equal(out.isError, false, (out as any).content[0].text);
+  assert.deepEqual(q(db, `SELECT hostname, app_name, is_primary, cf_id FROM custom_domain WHERE hostname = 'voice.acme-co.com'`), [{ hostname: "voice.acme-co.com", app_name: "site", is_primary: null, cf_id: cfId }]);
+  assert.deepEqual(main(db, "site"), ["www.acme-co.com"], "the website keeps its main address");
+  assert.deepEqual(main(db, "voice"), ["api.acme-co.com"], "voice's other address is its main one now");
+  const again = await runMoveTool(env, founder(), { kind: "domain", name: "voice.acme-co.com", from: "acme", to: "acme", app: "site" });
+  assert.match((again as any).content[0].text, /serves site already/);
+});
+
+await test("the move tool: an address to another company's app that has addresses joins them (not main); one main address moving to an app with none stays main", async () => {
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { COMPANY_DO: moveDOs({ c3: { voice: LIVE } }) });
+  assert.equal((await connect(env, "c1", "voice.acme-co.com", { app: "voice", env: "production" })).ok, true);
+  assert.equal((await connect(env, "c3", "voice.side-co.com", { app: "voice", env: "production" })).ok, true);
+  assert.equal((await connect(env, "c1", "solo.acme-co.com", { app: "solo", env: "production" })).ok, true);
+  const out = await runMoveTool(env, founder(), { kind: "domain", name: "voice.acme-co.com", from: "acme", to: "side" });
+  assert.equal(out.isError, false, (out as any).content[0].text);
+  assert.deepEqual(main(db, "voice", "c3"), ["voice.side-co.com"]);
+  assert.equal(q(db, `SELECT COUNT(*) AS n FROM custom_domain WHERE company_id = 'c3' AND app_name = 'voice'`)[0].n, 2);
+  const solo = await runMoveTool(env, founder(), { kind: "domain", name: "solo.acme-co.com", from: "acme", to: "side", app: "voice" });
+  assert.equal(solo.isError, false, (solo as any).content[0].text);
+  assert.deepEqual(main(db, "voice", "c3"), ["voice.side-co.com"], "never two main ones");
+});
+
+await test("migration 0110 on rows from before it: each one is main; the old index is gone (several per app); the new one allows one main per app environment", async () => {
+  const { db } = freshDb("0110");
+  const now = new Date().toISOString();
+  const ins = db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, created_at, updated_at) VALUES (?, 'c1', ?, ?, 't', ?, ?)`);
+  ins.run("www.acme-co.com", "site", "production", now, now);
+  ins.run("preview.acme-co.com", "site", "preview", now, now);
+  ins.run("shop.acme-co.com", "shop", "production", now, now);
+  assert.throws(() => ins.run("api.acme-co.com", "site", "production", now, now), /UNIQUE/, "before: one per app environment");
+  db.exec(readFileSync(join(ROOT, "migrations", MIGRATIONS.find((f) => f.startsWith("0110"))!), "utf8"));
+  assert.deepEqual(q(db, `SELECT hostname, is_primary FROM custom_domain ORDER BY hostname`), [
+    { hostname: "preview.acme-co.com", is_primary: 1 },
+    { hostname: "shop.acme-co.com", is_primary: 1 },
+    { hostname: "www.acme-co.com", is_primary: 1 }
+  ]);
+  // The code from before 0110 inserts without is_primary: allowed now
+  ins.run("api.acme-co.com", "site", "production", now, now);
+  assert.throws(() => db.prepare(`UPDATE custom_domain SET is_primary = 1 WHERE hostname = 'api.acme-co.com'`).run(), /UNIQUE/);
+  // A hostname stays unique across companies (the table's primary key)
+  assert.throws(() => db.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, created_at, updated_at) VALUES ('api.acme-co.com', 'c2', 'site', 'production', 't', ?, ?)`).run(now, now), /UNIQUE|PRIMARY/);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
