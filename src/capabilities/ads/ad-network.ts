@@ -247,5 +247,7 @@ export function imageShape(w?: number, h?: number): "landscape" | "square" | "po
   return near(1.91) ? "landscape" : near(1) ? "square" : near(0.8) ? "portrait" : near(9 / 16) ? "story" : null;
 }
 
-/** Meta: one ad per variation (the most of headlines, texts and images, at most 3) */
-export const metaVariations = (s: Pick<AdSpec, "headlines" | "descriptions" | "images">) => Math.min(3, Math.max(1, s.headlines.length, s.descriptions.length, s.images?.length || 0));
+/** Meta: one ad per variation (the most of headlines, texts and images, at most 3). A spec drafted
+ *  before variations (no automated: up to 5 headlines and texts, "the first shows") is one ad, as approved */
+export const metaVariations = (s: Pick<AdSpec, "headlines" | "descriptions" | "images" | "automated">) =>
+  s.automated === undefined ? 1 : Math.min(3, Math.max(1, s.headlines.length, s.descriptions.length, s.images?.length || 0));

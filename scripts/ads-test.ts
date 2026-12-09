@@ -931,16 +931,22 @@ await test("a campaign drafted before variations (one image, image and imageSha2
   reset();
   const d = fresh(500);
   const e = env(d, { META_ADS_PAGE_ID: "999" });
-  const row = await approved(e, { ...googleDraft, automated: false, network: "meta", headlines: ["Hi"], descriptions: ["Text"], keywords: undefined, image: "ads/hero.jpg" });
+  // Before variations Meta took up to 5 headlines and texts ("the first shows"): still one ad
+  const row = await approved(e, { ...googleDraft, automated: false, network: "meta", headlines: ["Hi", "Hello", "Hey"], descriptions: ["Text", "Other text"], keywords: undefined, image: "ads/hero.jpg" });
   const spec = JSON.parse(row.spec);
   const legacy = { ...spec, image: spec.images[0].path, imageSha256: spec.images[0].sha256 };
   delete legacy.images;
   delete legacy.automated;
   d.db.prepare(`UPDATE ad_campaign SET spec = ? WHERE id = ?`).run(JSON.stringify(legacy), row.id);
   const after = (await getCampaign(e.DB, "c1", row.id))!;
-  assert.match(Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines(after)).Image, /^ads\/hero.jpg \(sha256 [0-9a-f]{16}\)$/);
+  const legacyCard = Object.fromEntries((await import("../src/capabilities/ads/ads")).cardLines(after));
+  assert.match(legacyCard.Image, /^ads\/hero.jpg \(sha256 [0-9a-f]{16}\)$/);
+  assert.equal(legacyCard.Ads, undefined, "no variations on an old card");
   await approveCampaign(e, "c1", row.id, row.spec_hash);
-  assert.equal(JSON.parse((await getCampaign(e.DB, "c1", row.id))!.ext).ad, "604");
+  const legacyExt = JSON.parse((await getCampaign(e.DB, "c1", row.id))!.ext);
+  assert.equal(legacyExt.ad, "604");
+  assert.equal(legacyExt.ad2, undefined, "one ad, as approved");
+  assert.equal(calls.filter((x) => x.url.pathname.endsWith("/ads")).length, 1);
   assert.equal(JSON.parse(new URLSearchParams(calls.find((x) => x.url.pathname.endsWith("/adsets"))!.body).get("targeting")!).targeting_automation.advantage_audience, 0, "no automated in the spec: as before");
 });
 

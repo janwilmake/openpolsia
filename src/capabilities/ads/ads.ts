@@ -544,7 +544,7 @@ export function cardLines(row: CampaignRow): [string, string][] {
   for (const [i, im] of (s.images || []).entries()) out.push([(s.images!.length > 1 ? `Image ${i + 1}` : "Image"), `${im.path}${im.width ? ` (${im.width}x${im.height})` : ""} (sha256 ${String(im.sha256 || "").slice(0, 16)})`]);
   if (s.logo) out.push(["Logo", `${s.logo.path} (sha256 ${s.logo.sha256.slice(0, 16)})`]);
   if (s.businessName) out.push(["Business name", s.businessName]);
-  if (row.network === "meta" && metaVariations(s) > 1) out.push(["Ads", `${metaVariations(s)} variations (the i-th headline, text and image): Meta shows each and favours the one that works best`]);
+  if (row.network === "meta" && metaVariations(s) > 1) out.push(["Ads", `${metaVariations(s)} variations (the i-th headline, text and image; the first where there are fewer): Meta shows each and favours the one that works best`]);
   out.push(["Advertiser", `${s.advertiser} (shown as who the ad is for); paid for by ${ADS_PAYOR}`]);
   return out;
 }
