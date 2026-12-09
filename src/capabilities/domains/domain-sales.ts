@@ -51,10 +51,9 @@
 // account; the daily reconcile lists the account's registrations against
 // our rows and alerts the owner about any mismatch.
 // Caps (at payment): BUYS_PER_COMPANY a day per company and
-// DAILY_CAPS.domain_buy for all; names that look like big brands' or ours
-// are refused.
-// DOMAIN_SALES=1 sells; with it off, domains already bought keep renewing
-// and showing (CF_REGISTRAR_TOKEN set). DOMAIN_SALES_SANDBOX=1: the
+// DAILY_CAPS.domain_buy for all.
+// Every company can buy once the registrar is set (CF_REGISTRAR_TOKEN and
+// CF_REGISTRAR_ACCOUNT_ID). DOMAIN_SALES_SANDBOX=1: the
 // Registrar's sandbox, and the page's button registers without a payment.
 // A row remembers which registrar it is on (sandbox): the crons only take
 // rows of the mode the worker is in, and never call the other registrar.
@@ -66,7 +65,7 @@ import { rechargeNow } from "../payments/wallet-stripe";
 import { parse } from "tldts";
 import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
-import { brandOf, ALL_BRANDS, type Brand } from "../../platform/brand";
+import { brandOf, type Brand } from "../../platform/brand";
 import { escapeHtml, type Company, type Env } from "../../platform/types";
 import { getPlan, isInactive } from "../../platform/plan";
 import { sendPlatformEmail } from "../email/mail";
@@ -90,8 +89,6 @@ import {
   registrarConfigured,
   registrationStatus,
   sandboxOn,
-  salesOn,
-  salesOnFor as salesOnForCompany,
   setAutoRenew,
   zoneFor,
   type DnsRecord,
@@ -155,30 +152,8 @@ const DAY = 86_400_000;
 
 // ---------- Names ----------
 
-/** Brands whose names a domain bought here may not contain (a small list
- *  against obvious phishing and trademark trouble, not a trademark search):
- *  `inside` anywhere in the name, `word` as a whole part (between hyphens). */
-const BRAND_TERMS = {
-  inside: [
-    "google", "youtube", "facebook", "instagram", "whatsapp", "microsoft", "office365", "linkedin", "paypal", "netflix", "openai", "chatgpt",
-    "anthropic", "cloudflare", "coinbase", "binance", "metamask", "tiktok", "icloud", "wellsfargo", "bankofamerica", "mastercard", "docusign", "dropbox"
-  ],
-  word: ["apple", "amazon", "claude", "stripe", "twitter", "gmail", "outlook", "ebay", "shopify", "adobe", "aws", "dhl", "fedex", "irs", "hsbc", "visa", "meta"]
-};
-/** Our own brands (openpolsia, firmkit) and Polsia's */
-const OWN_TERMS = [...new Set(["polsia", ...ALL_BRANDS.flatMap((b) => [b.siteDomain, b.appsDomain].map((d) => d.split(".")[0]))])];
-
-/** The brand a name seems to use, or null. */
-export function brandTerm(label: string): string | null {
-  const flat = label.toLowerCase().replace(/-/g, "");
-  const parts = label.toLowerCase().split("-");
-  for (const t of [...OWN_TERMS, ...BRAND_TERMS.inside]) if (flat.includes(t)) return t;
-  for (const t of BRAND_TERMS.word) if (parts.includes(t)) return t;
-  return null;
-}
-
 /** A name to buy: the registrable domain itself (mybakery.com, no www or
- *  other subdomain), ASCII, not a big brand's or ours. */
+ *  other subdomain), ASCII. Any name that is free may be bought. */
 export function cleanBuyName(input: unknown): { domain: string } | { error: string } {
   const n = normalizeHostname(input);
   if ("error" in n) return n;
@@ -186,8 +161,6 @@ export function cleanBuyName(input: unknown): { domain: string } | { error: stri
   const p = parse(h);
   if (!p.domain || !p.isIcann || p.domain !== h || !p.domainWithoutSuffix) return { error: `Enter the domain itself, e.g. ${p.domain || "mybakery.com"}: no subdomain.` };
   if (h.split(".").some((l) => l.startsWith("xn--"))) return { error: "Only names in plain letters (a to z), digits and hyphens can be bought here." };
-  const brand = brandTerm(p.domainWithoutSuffix);
-  if (brand) return { error: `That name contains "${brand}", a well-known brand's name. Pick a name of your own.` };
   return { domain: h };
 }
 
@@ -352,45 +325,6 @@ export const isoOf = (v: unknown): string | null => {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 
-/** Anything bought here ever (beyond checkouts never paid). With
- *  DOMAIN_SALES off and nothing bought, the token alone changes nothing:
- *  no page, no crons, no owner alerts. False when the table isn't there
- *  yet (the migration not applied). */
-export async function anyRegistrations(env: Env): Promise<boolean> {
-  if (!registrarConfigured(env)) return false;
-  const r = await env.DB.prepare(`SELECT 1 AS x FROM domain_registration WHERE state NOT IN ('checkout', 'expired') LIMIT 1`)
-    .first()
-    .catch(() => null);
-  return !!r;
-}
-
-/** This company may buy (DOMAIN_SALES "1", or a list naming its id or slug). */
-async function salesOnForId(env: Env, companyId: string): Promise<boolean> {
-  if (!salesOn(env)) return false;
-  const co = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`).bind(companyId).first<{ id: string; slug: string | null }>();
-  return !!co && salesOnForCompany(env, co);
-}
-
-/** Daily: DOMAIN_SALES is set but the registrar isn't (token or account id
- *  missing): nothing sells or renews, so the owner hears of it. */
-export async function checkSalesSetup(env: Env): Promise<boolean> {
-  const flag = String(env.DOMAIN_SALES || "").trim();
-  if (!flag || flag === "0" || registrarConfigured(env)) return true;
-  await alertOwner(
-    env,
-    "domain_setup_missing",
-    "DOMAIN_SALES is set, but the registrar isn't",
-    `<p>DOMAIN_SALES is "${escapeHtml(flag.slice(0, 100))}", but ${env.CF_REGISTRAR_TOKEN ? "" : "CF_REGISTRAR_TOKEN "}${env.CF_REGISTRAR_ACCOUNT_ID ? "" : "CF_REGISTRAR_ACCOUNT_ID "}is missing: no domain is sold, followed or renewed until it is set.</p>`,
-    20 * 3600_000
-  );
-  return false;
-}
-
-/** The crons and the page run: selling, or something was bought before. */
-export async function domainSalesActive(env: Env): Promise<boolean> {
-  return salesOn(env) || (await anyRegistrations(env));
-}
-
 export async function getReg(db: D1Database, id: string): Promise<RegRow | null> {
   return db.prepare(`SELECT * FROM domain_registration WHERE id = ?`).bind(id).first<RegRow>();
 }
@@ -518,7 +452,7 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
       note: `The founder sees the same on the page: dates, renewal, DNS records, transfer out.${v.needsCard && mine.expires_at ? ` No card is saved for its renewal (it came with the company): the owner adds one on the page ("Add a card for renewals") before ${day(plusDays(mine.expires_at, -DOMAIN_SALES.renewDays))}, or auto-renew turns off then.` : ""}`
     };
   }
-  if (!(await salesOnForId(env, o.companyId))) return { error: "Buying domains isn't available yet." };
+  if (!registrarConfigured(env)) return { error: "Buying domains isn't available yet." };
   const c = cleanBuyName(o.name);
   if ("error" in c) return { error: c.error };
   const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years) || 1)));
@@ -774,7 +708,7 @@ export async function startPurchase(
   env: Env,
   o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null; agent?: boolean }
 ): Promise<PurchaseResult & { charged?: boolean; fallback?: boolean; spendId?: string }> {
-  if (!(await salesOnForId(env, o.companyId))) return { ok: false, error: "Buying domains isn't available yet." };
+  if (!registrarConfigured(env)) return { ok: false, error: "Buying domains isn't available yet." };
   const el = await eligibility(env, o.companyId);
   if (!el.ok) return el;
   const c = cleanBuyName(o.form.domain);

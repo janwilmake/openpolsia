@@ -22,7 +22,6 @@ import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domai
 import { companyBrand } from "../../platform/brand";
 import { pricingV3On } from "../../platform/pricing";
 import { accountView } from "../../capabilities/payments/billing-cycle";
-import { salesOnFor } from "../../capabilities/domains/registrar";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { wrapUntrusted } from "../../platform/cards";
@@ -124,36 +123,29 @@ export function companyInfoTools(ctx: ToolContext) {
       }
     }),
 
-    // With DOMAIN_SALES on (domain-sales.ts), also a name to buy: the tool
-    // list stays the same, only this tool's text and schema grow
-    checkDomain: ctx.env && salesOnFor(ctx.env, { id: ctx.companyId, slug: ctx.companySlug })
-      ? tool({
-          description:
-            "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
-            `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page${pricingV3On(ctx.env) ? ". With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why" : " (you can't buy)"}. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
-          // Pricing v3 only: buy (the schema stays as it was before)
-          inputSchema: ((base) => (pricingV3On(ctx.env) ? base.extend({ buy: z.boolean().optional().describe("With name: buy it now on the founder's saved card (only after they said yes)") }) : base) as ReturnType<typeof withBuy>)(
-            z.object({
-              app: z.string().optional().describe('App name; leave out for the main website ("site")'),
-              env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
-              name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
-              years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)")
-            })
-          ),
-          execute: async ({ app, env, name, years, buy }: { app?: string; env?: "production" | "preview"; name?: string; years?: number; buy?: boolean }) =>
-            name && buy === true
-              ? buyAsAgent(ctx, name, years ?? 1)
-              : name ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt }) : checkDomainForAi(ctx.db, ctx.companyId, app, env)
+    // The founder's own domain, or a name to buy here (domain-sales.ts)
+    checkDomain: tool({
+      description:
+        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't. " +
+        `With name (e.g. mybakery.com): whether that domain can be bought here and its price (Cloudflare's + 10% a year), free alternatives when it's taken, and buyUrl: give it to the founder, who pays on that page${pricingV3On(ctx.env) ? ". With buy: true (after the founder said yes to the name, years and price), you buy it yourself on the founder's saved card (auto-charge, within their limits; a receipt is emailed); above a limit or when the card is refused, the answer gives Stripe's page for the founder instead and says why" : " (you can't buy)"}. For a domain bought here: its registration, expiry, renewal and transfer state. Offer a domain when the founder has none and wants one.`,
+      // Pricing v3 only: buy (the schema stays as it was before)
+      inputSchema: ((base) => (pricingV3On(ctx.env) ? base.extend({ buy: z.boolean().optional().describe("With name: buy it now on the founder's saved card (only after they said yes)") }) : base) as ReturnType<typeof withBuy>)(
+        z.object({
+          app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+          env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address"),
+          name: z.string().max(253).optional().describe("A domain to buy or one bought here, e.g. mybakery.com"),
+          years: z.number().int().min(1).max(10).optional().describe("With name: years to price (default 1)")
         })
-      : tool({
-          description:
-            "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
-          inputSchema: z.object({
-            app: z.string().optional().describe('App name; leave out for the main website ("site")'),
-            env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address")
-          }),
-          execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
-        }),
+      ),
+      execute: async ({ app, env, name, years, buy }: { app?: string; env?: "production" | "preview"; name?: string; years?: number; buy?: boolean }) =>
+        name && !ctx.env
+          ? { error: "Domains can't be bought from here." }
+          : name && buy === true
+            ? buyAsAgent(ctx, name, years ?? 1)
+            : name
+              ? checkNameForAi(ctx.env!, { companyId: ctx.companyId, name, years, origin: platformOrigin(ctx), chatgpt: !!ctx.mcp?.chatgpt })
+              : checkDomainForAi(ctx.db, ctx.companyId, app, env)
+    }),
 
     assignDomain: tool({
       description:
