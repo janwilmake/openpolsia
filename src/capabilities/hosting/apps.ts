@@ -423,16 +423,21 @@ export { APP_OBJECT_LIMITS } from "./app-serve";
  *  (developers.cloudflare.com/workers/platform/limits/):
  *  - No time limit of ours: Cloudflare sets none on a subrequest ("no set
  *    time limit on individual subrequests"), so a 30 s or 2 minute AI call
- *    just works. What ends a hung one is what ends it on Workers: the app's
- *    own invocation ending (a visitor gone, a cron or queue run or alarm
- *    stopped after its 15 minutes) cancels the gateway call with it, and
- *    the gateway's wall time costs nothing (Workers bill CPU).
+ *    just works. What ends a hung one is what ends it on Workers: on
+ *    stateless paths, the app's own invocation ending (a visitor gone, a
+ *    cron run stopped after its 15 minutes) should cancel the gateway call
+ *    with it (not verified locally: Miniflare doesn't cancel on a client
+ *    abort). In an app's Durable Object nothing is shown to cancel it: a
+ *    call that never answers keeps the object awake, as it would on
+ *    Workers; that time is the company's do_ms (metered, reconciled). The
+ *    gateway's own wall time costs nothing (Workers bill CPU).
  *  - The request body streams through, up to maxBodyBytes: 100 MiB,
  *    Cloudflare's cap on an outbound body from a Durable Object (where
  *    most app code runs), and the request body limit of a Free or Pro zone.
  *    The gateway is called over a binding, not through a zone, so that
  *    limit wouldn't apply by itself. A declared Content-Length over it is
- *    refused up front; a chunked body is counted while it streams.
+ *    refused up front; a chunked body is counted while it streams, and
+ *    the call is aborted past the cap (sendOutbound).
  *  - The response streams back as it comes, of any size. */
 export const OUTBOUND_LIMITS = { maxBodyBytes: 100 * 1024 * 1024 };
 /** At most one app_failed metric per app and environment per minute. */
@@ -743,51 +748,70 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
     // The body streams through (OUTBOUND_LIMITS), never held here
     const max = OUTBOUND_LIMITS.maxBodyBytes;
-    const tooLarge = () => {
+    const out = await sendOutbound(request, max);
+    if ("tooLarge" in out) {
       log("too_large");
       return new Response(`Blocked by OpenPolsia: request body over ${max / 1024 / 1024} MB.`, { status: 413 });
-    };
-    let body: ReadableStream<Uint8Array> | null = null;
-    let overCap = false;
-    if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
-      const declared = request.headers.get("content-length");
-      if (declared !== null && Number(declared) > max) return tooLarge();
-      if (declared !== null && Number.isFinite(Number(declared))) {
-        // Its length is known and held to: passed on as it is (it stays a
-        // fixed-length body, not chunked)
-        body = request.body;
-      } else {
-        // Chunked: counted on the way, cut past the cap
-        let sent = 0;
-        body = request.body.pipeThrough(
-          new TransformStream<Uint8Array, Uint8Array>({
-            transform(chunk, ctl) {
-              sent += chunk.byteLength;
-              if (sent > max) {
-                overCap = true;
-                ctl.error(new Error(`request body over ${max / 1024 / 1024} MB`));
-              } else ctl.enqueue(chunk);
-            }
-          })
-        );
-      }
     }
-    try {
-      const res = await fetch(request.url, {
-        method: request.method,
-        headers: request.headers,
-        body,
-        redirect: "manual",
-        // A streamed body (required by Node's fetch, accepted by workerd's)
-        ...(body ? { duplex: "half" } : {})
-      } as RequestInit);
-      log(res.status);
-      return res;
-    } catch (e) {
-      if (overCap) return tooLarge();
+    if ("error" in out) {
       log("error");
-      return new Response(`Request failed: ${String((e as Error)?.message || e).slice(0, 200)}`, { status: 502 });
+      return new Response(`Request failed: ${out.error.slice(0, 200)}`, { status: 502 });
     }
+    log(out.res.status);
+    return out.res;
+  }
+}
+
+/**
+ * An app's fetch() sent upstream by AppGateway (OUTBOUND_LIMITS): the body
+ * streamed, at most `max` bytes. A declared Content-Length over it is
+ * refused before anything is sent; one under it is passed on as it is (a
+ * fixed-length body, its length held to by the runtime). A chunked body is
+ * counted as it streams. Past the cap the upstream call is aborted, not
+ * just the body stream errored: workerd ends a chunked body whose stream
+ * errors as if it were complete, so the upstream would take a cut-off
+ * upload for a whole one (scripts/app-gateway-workerd-test.ts).
+ * Self-contained (no outside names): that test runs its source in workerd.
+ */
+export async function sendOutbound(request: Request, max: number): Promise<{ res: Response } | { tooLarge: true } | { error: string }> {
+  const abort = new AbortController();
+  let overCap = false;
+  let body: ReadableStream<Uint8Array> | null = null;
+  if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
+    const declared = request.headers.get("content-length");
+    if (declared !== null && Number(declared) > max) return { tooLarge: true };
+    if (declared !== null && Number.isFinite(Number(declared))) body = request.body;
+    else {
+      let sent = 0;
+      body = request.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, ctl) {
+            sent += chunk.byteLength;
+            if (sent <= max) return ctl.enqueue(chunk);
+            overCap = true;
+            const e = new Error(`request body over ${max} bytes`);
+            abort.abort(e);
+            ctl.error(e);
+          }
+        })
+      );
+    }
+  }
+  try {
+    const res = await fetch(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body,
+      redirect: "manual",
+      // Only the cap aborts it: no timeout (OUTBOUND_LIMITS)
+      signal: abort.signal,
+      // A streamed body (required by Node's fetch, accepted by workerd's)
+      ...(body ? { duplex: "half" } : {})
+    } as RequestInit);
+    return { res };
+  } catch (e) {
+    if (overCap) return { tooLarge: true };
+    return { error: String((e as Error)?.message || e) };
   }
 }
 

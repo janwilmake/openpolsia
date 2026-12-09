@@ -4,7 +4,9 @@
 // 100 MiB (a 5 MB POST arrives whole, a declared or chunked body over the
 // cap is a 413), the response streamed back; and what stays: blocked hosts,
 // the daily limit, metering, redirects handed back. The upstream is a fake
-// fetch; D1 is Node's SQLite.
+// fetch; D1 is Node's SQLite. Node's fetch rejects when a streamed body
+// errors; workerd doesn't: the cut past the cap there is in
+// app-gateway-workerd-test.
 // Run: node scripts/check.mjs app-gateway
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
@@ -105,10 +107,13 @@ const chunked = (total: number) => {
 const slowStarted = Date.now();
 const slow = call("https://slow.upstream-test.com/v1/messages", { method: "POST", body: JSON.stringify({ model: "x" }) });
 
-await test("no timeout of ours: the fetch carries no abort signal", async () => {
+await test("no timeout of ours: the fetch's signal is only the cap's (not aborted, no timeout)", async () => {
   const res = await call("https://api.upstream-test.com/ok");
   assert.equal(res.status, 200);
-  assert.equal(seen.at(-1)!.init?.signal ?? null, null);
+  const signal = seen.at(-1)!.init?.signal;
+  assert.ok(signal && !signal.aborted);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!signal.aborted);
 });
 
 await test("a 5 MB POST arrives whole, streamed (not buffered by the gateway)", async () => {
