@@ -195,7 +195,7 @@ const KINDS: Record<string, RegExp> = {
 export const FTS5_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|`[^`]*`|\[[^\]]*\]|[^\s("'`[]+)\s+USING\s+fts5\s*\(/i;
 /** The app runtime from which the import makes full-text tables (and KV
  *  takes a large value in parts: stage, commit) */
-export const IMPORT_FTS_RUNTIME = 26;
+export const IMPORT_FTS_RUNTIME = 27;
 
 export interface ExportSchema {
   tables: { name: string; sql: string; cols: string[]; rowid: boolean; rows: number; bytes: number }[];
