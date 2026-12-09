@@ -160,6 +160,10 @@ export class CompanyDO extends DurableObject<Env> {
       onNewsletterQueued: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
+      // A bulk import started or resumed: the alarm runs its steps (import-jobs.ts)
+      onImportQueued: () => {
+        this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
+      },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
         // Its payment keys stop working (stripe-apps.ts)
@@ -1251,6 +1255,10 @@ export class CompanyDO extends DurableObject<Env> {
     const postAt = this.nextPostAt();
     const postAlarm = postAt === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(postAt, Date.now() + 1000));
     if (postAlarm !== null) await this.ctx.storage.setAlarm(postAlarm);
+    // ... or the next step of a bulk import (import-jobs.ts)
+    const jobAt = this.importJobAt();
+    const jobAlarm = jobAt === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(jobAt, Date.now() + 1000));
+    if (jobAlarm !== null) await this.ctx.storage.setAlarm(jobAlarm);
   }
 
   /** When the next scheduled post is due (ms), or null. */
@@ -1879,8 +1887,20 @@ export class CompanyDO extends DurableObject<Env> {
     // ... or the next batch of a newsletter being sent (newsletter.ts)
     const listAt = this.newsletterAt();
     if (listAt !== null && (at === null || listAt < at)) at = Math.max(listAt, Date.now() + 1000);
+    // ... or the next step of a bulk import (import-jobs.ts)
+    const jobAt = this.importJobAt();
+    if (jobAt !== null && (at === null || jobAt < at)) at = Math.max(jobAt, Date.now() + 1000);
     const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
     if (want !== null) await this.ctx.storage.setAlarm(want);
+  }
+
+  /** When a running bulk import has its next step (ms), or null. */
+  private importJobAt(): number | null {
+    try {
+      return this.hasApps() ? this.apps.importJobNextAt() : null;
+    } catch {
+      return null;
+    }
   }
 
   /** When a newsletter being sent has its next batch (ms), or null. */
@@ -2003,6 +2023,15 @@ export class CompanyDO extends DurableObject<Env> {
       }
       const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
       if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
+      // A bulk import: one step (bounded in time and subrequests), and the
+      // alarm for the next (import-jobs.ts)
+      try {
+        await this.apps.importJobTick();
+      } catch (e) {
+        console.error("import job step failed", String(e).slice(0, 200));
+      }
+      const job = earlierAlarm(await this.ctx.storage.getAlarm(), this.importJobAt());
+      if (job !== null) await this.ctx.storage.setAlarm(Math.max(job, Date.now() + 1000));
     }
     // The trash purged a repo, or this DO hasn't written its list yet
     this.ctx.waitUntil(this.syncRepoIndex().catch(() => {}));

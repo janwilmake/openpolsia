@@ -502,9 +502,21 @@ function fakeCloudflare(kv: Record<string, { value: string; metadata?: unknown; 
       assert.ok(body.keys.length <= 100);
       return Response.json({ success: true, result: { values: Object.fromEntries(body.keys.map((k: string) => [k, kv[k]?.value ?? null])) } });
     }
-    if (u.pathname === r2Base) return Response.json({ success: true, result: Object.keys(r2).map((key) => ({ key, size: r2[key].length })), result_info: { is_truncated: false } });
+    if (u.pathname === r2Base) {
+      // Pages of per_page (default 20) with a cursor, as Cloudflare's listing
+      const keys = Object.keys(r2).sort();
+      const start = Number(u.searchParams.get("cursor") || 0);
+      const n = Number(u.searchParams.get("per_page") || 20);
+      const page = keys.slice(start, start + n);
+      const more = start + n < keys.length;
+      return Response.json({ success: true, result: page.map((key) => ({ key, size: r2[key].length })), result_info: { is_truncated: more, cursor: more ? String(start + n) : "" } });
+    }
+    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/r2/buckets/media/usage`) {
+      return Response.json({ success: true, result: { objectCount: String(Object.keys(r2).length), payloadSize: String(Object.values(r2).reduce((n, v) => n + v.length, 0)) } });
+    }
     if (u.pathname.startsWith(r2Base + "/")) {
       const key = decodeURIComponent(u.pathname.slice(r2Base.length + 1));
+      if (key.startsWith("broken")) return new Response("oops", { status: 500 });
       return r2[key] === undefined ? new Response("no", { status: 404 }) : new Response(r2[key], { headers: { "content-type": "text/plain", "content-length": String(r2[key].length) } });
     }
     return Response.json({ success: false, errors: [{ code: 7003, message: "no route" }] }, { status: 404 });
@@ -582,6 +594,119 @@ await test("importAppData from Cloudflare R2: objects streamed into the app's fi
     assert.deepEqual([out.imported, out.bytes, out.done], [2, 9, true], JSON.stringify(out));
     assert.equal((await t.req("/docs/a.txt")).text, "alpha");
     assert.equal((await t.req("/b.txt")).text, "beta");
+  } finally {
+    cf.restore();
+    t.cleanup();
+  }
+});
+
+const R2_APP = { "wrangler.toml": 'main = "index.js"\n[[r2_buckets]]\nbinding = "MEDIA"\nbucket_name = "media"', "index.js": "export default { async fetch(r, env) { const o = await env.MEDIA.get(new URL(r.url).pathname.slice(1)); return new Response(o ? o.body : 'none'); } };" };
+/** The alarm's steps until no job runs (each step due at once) */
+const runJobs = async (apps: any, most = 50) => {
+  let steps = 0;
+  while (apps.importJobNextAt() !== null && steps < most) {
+    await apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    steps++;
+  }
+  return steps;
+};
+
+await test("importAppData bulk R2: a job the alarm runs page by page to the end (status, total, bytes, failures), one per binding; pages refused meanwhile; the token never stored or answered", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const r2: Record<string, string> = {};
+  for (let i = 0; i < 250; i++) r2[`o/${String(i).padStart(3, "0")}.txt`] = `object ${i}`;
+  r2["broken.txt"] = "x";
+  const cf = fakeCloudflare({}, r2);
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "cloudflare", accountId: ACCOUNT, bulk: true };
+    const start = (await t.c.apps.importAppData(args)) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    assert.deepEqual([start.total, start.totalBytes], [251, Object.values(r2).reduce((n, v) => n + v.length, 0)]);
+    assert.equal(((await t.c.apps.importAppData(args)) as any).already, true, "the same call twice: one job");
+    assert.match((await t.c.apps.importAppData({ ...args, bulk: undefined })).error as string, /A bulk import into demo \(preview, MEDIA\) is running/);
+    assert.match((await t.c.apps.importAppData({ ...args, bucket: "other" })).error as string, /with other settings is running: cancel it first/);
+    const steps = await runJobs(t.c.apps);
+    assert.ok(steps >= 3, `pages that fit a step's subrequests (${steps} steps)`);
+    const lists = cf.calls.filter((c) => c.includes("/objects?per_page="));
+    assert.ok(lists.every((c) => /per_page=(\d+)/.exec(c)![1] !== "20"), "bigger pages than interactive calls");
+    const s = (await t.c.apps.importAppData({ app: "demo", status: true })) as any;
+    const job = s.jobs[0];
+    assert.deepEqual([job.status, job.done, job.failed, job.total, job.percent], ["done", 250, 1, 251, 99.6], JSON.stringify(job));
+    assert.equal(job.bytes, Object.entries(r2).filter(([k]) => k !== "broken.txt").reduce((n, [, v]) => n + v.length, 0));
+    assert.deepEqual(job.failures, [{ item: "broken.txt", error: "HTTP 500" }]);
+    assert.equal((await t.req("/o/249.txt")).text, "object 249");
+    assert.equal(((await t.c.apps.importAppData({ ...args, bulk: undefined, cursor: undefined })) as any).error, undefined, "pages again once it's done");
+    const stored = JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]);
+    assert.ok(!stored.includes(TOKEN) && !JSON.stringify([start, s]).includes(TOKEN), "the token is read from the secret at each step, never kept or answered");
+  } finally {
+    cf.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData bulk R2: a refused token pauses the job (lastError); the same call resumes it where it stopped (no page twice); cancel stops it and keeps what was copied", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const r2: Record<string, string> = {};
+  for (let i = 0; i < 300; i++) r2[`k${String(i).padStart(3, "0")}`] = `v${i}`;
+  const cf = fakeCloudflare({}, r2);
+  const t = await deployed(R2_APP, "demo", { files: true });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "cloudflare", accountId: ACCOUNT, bulk: true };
+    await t.c.apps.importAppData(args);
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const first = ((await t.c.apps.importAppData({ app: "demo", status: true })) as any).jobs[0];
+    assert.ok(first.done > 0 && first.done < 300, JSON.stringify(first));
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: "wrong-token-1234567890" });
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const paused = ((await t.c.apps.importAppData({ app: "demo", status: true })) as any).jobs[0];
+    assert.equal(paused.status, "paused");
+    assert.match(paused.lastError, /Cloudflare refused the token/);
+    assert.equal(t.c.apps.importJobNextAt(), null, "a paused job has no steps");
+    assert.ok(!JSON.stringify(paused).includes("wrong-token"));
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: TOKEN });
+    const resumed = (await t.c.apps.importAppData(args)) as any;
+    assert.equal(resumed.resumed, true);
+    cf.calls.length = 0;
+    await runJobs(t.c.apps);
+    assert.ok(!cf.calls.some((c) => c.endsWith("/objects/k000")), "the first page isn't copied again");
+    const done = ((await t.c.apps.importAppData({ app: "demo", status: true })) as any).jobs[0];
+    assert.deepEqual([done.status, done.done, done.failed], ["done", 300, 0]);
+    // Cancel: a new job stops after its first step; what it copied stays
+    const again = (await t.c.apps.importAppData(args)) as any;
+    assert.equal(again.started, true);
+    await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    const c = (await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", cancel: true })) as any;
+    assert.equal(c.cancelled, 1);
+    assert.equal(t.c.apps.importJobNextAt(), null);
+    const jobs = ((await t.c.apps.importAppData({ app: "demo", status: true })) as any).jobs;
+    assert.equal(jobs[0].status, "cancelled");
+    assert.ok(jobs[0].done > 0);
+    assert.equal((await t.req("/k299")).text, "v299");
+    assert.equal(((await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", cancel: true })) as any).cancelled, 0);
+  } finally {
+    cf.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData bulk KV: all pages in steps; a file can't be bulk", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const kv: Record<string, { value: string }> = {};
+  for (let i = 0; i < 260; i++) kv[`k${String(i).padStart(3, "0")}`] = { value: `v${i}` };
+  const cf = fakeCloudflare(kv, {}, 100);
+  const t = await deployed({ "wrangler.toml": KV_TOML, "src/index.js": KV_WORKER });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "CLOUDFLARE_IMPORT_TOKEN", value: TOKEN });
+    const args = { app: "demo", env: "preview", binding: "CACHE", from: "cloudflare", accountId: ACCOUNT, namespaceId: NAMESPACE, bulk: true };
+    assert.equal(((await t.c.apps.importAppData(args)) as any).started, true);
+    await runJobs(t.c.apps);
+    const job = ((await t.c.apps.importAppData({ app: "demo", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.kind], ["done", 260, "KV namespace"], JSON.stringify(job));
+    assert.equal((await t.req("/get?key=k259")).json, "v259");
+    assert.match((await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "SESSIONS", from: "file", file: "x.json", bulk: true })).error as string, /bulk: true imports from "cloudflare"/);
   } finally {
     cf.restore();
     t.cleanup();

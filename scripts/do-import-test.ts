@@ -1287,5 +1287,116 @@ await test("review4 T3: an object the app served keeps a mark of it: without its
   }
 });
 
+// ---------- Bulk jobs (import-jobs.ts): the alarm imports them all ----------
+
+const runJobs = async (apps: any, most = 100) => {
+  let steps = 0;
+  while (apps.importJobNextAt() !== null && steps < most) {
+    await apps.importJobTick(Number.MAX_SAFE_INTEGER);
+    steps++;
+  }
+  return steps;
+};
+
+await test("importAppData durable-object bulk: by names, the alarm imports every object with all the checks; pages refused meanwhile; onlyChanged as a job; by Cloudflare's listing (ids with data), the tokens each to their own host", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  const ACCOUNT = "f".repeat(32);
+  const CF = "cf-scripts-read-token-123456";
+  const withKit = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (u.hostname !== "api.cloudflare.com") {
+      // The kit's token, never Cloudflare's, to the old worker
+      if (u.origin === OLD) assert.ok(!JSON.stringify([...req.headers]).includes(CF));
+      return withKit(input, init);
+    }
+    seen.push(req.headers.get("authorization") || "");
+    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces`) return Response.json({ success: true, result: [{ id: "ns2", script: "rooms", class: "Room" }] });
+    if (u.pathname === `/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces/ns2/objects`) {
+      const first = !u.searchParams.get("cursor");
+      const ids = first ? ["a1", "a2"] : ["a3"];
+      return Response.json({
+        success: true,
+        result: [...ids.map((n) => ({ id: w.rooms.hexOf(n), hasStoredData: true })), ...(first ? [{ id: "9".repeat(64), hasStoredData: false }] : [])],
+        result_info: { cursor: first ? "c2" : "" }
+      });
+    }
+    return Response.json({ success: false, errors: [{ code: 7003, message: "no route" }] }, { status: 404 });
+  }) as typeof fetch;
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 30 }, (_, i) => `room-${i}`);
+    for (const [i, n] of names.entries()) w.rooms.byName(n).storage.kv.set("n", i);
+    assert.match((await t.c.apps.importAppData({ ...base, bulk: true, objects: names, ids: ["1".repeat(64)] })).error as string, /leave ids out/);
+    const start = (await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any;
+    assert.equal(start.started, true, JSON.stringify(start));
+    assert.match((await t.c.apps.importAppData({ ...base, objects: ["room-1"] })).error as string, /A bulk import into rooms \(preview, ROOMS\) is running/);
+    await runJobs(t.c.apps);
+    let job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.listed, job.failed, job.kind], ["done", 30, 30, 0, "Durable Objects"], JSON.stringify(job));
+    assert.deepEqual((await t.room("name=room-7")).kv, { n: 7 });
+    // The final delta as a job: nothing changed but room-3
+    w.rooms.byName("room-3").storage.kv.set("n", 333);
+    await t.c.apps.importAppData({ ...base, bulk: true, objects: names, onlyChanged: true });
+    await runJobs(t.c.apps);
+    job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.unchanged], ["done", 1, 29], JSON.stringify(job));
+    assert.deepEqual((await t.room("name=room-3")).kv, { n: 333 });
+    // By the listing: without objects, Cloudflare's ids of objects with data
+    for (const n of ["a1", "a2", "a3"]) w.rooms.byName(n).storage.kv.set("from", n);
+    assert.match((await t.c.apps.importAppData({ ...base, bulk: true })).error as string, /give accountId/);
+    assert.match((await t.c.apps.importAppData({ ...base, bulk: true, accountId: ACCOUNT, script: "rooms" })).error as string, /No secret CLOUDFLARE_IMPORT_TOKEN.*Workers Scripts > Read/);
+    await t.secret("CLOUDFLARE_IMPORT_TOKEN", CF);
+    assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, accountId: ACCOUNT, script: "rooms" })) as any).started, true);
+    await runJobs(t.c.apps);
+    job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+    assert.deepEqual([job.status, job.done, job.listed, job.skipped], ["done", 3, 3, 1], JSON.stringify(job));
+    assert.ok(seen.length && seen.every((h) => h === `Bearer ${CF}`), "only Cloudflare's token to Cloudflare");
+    assert.ok(!JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(TOKEN.slice(0, 20)) && !JSON.stringify([...t.c.sql.exec("SELECT * FROM app_import_job")]).includes(CF));
+  } finally {
+    globalThis.fetch = withKit;
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("importAppData durable-object bulk: the old worker unreachable is retried with a growing wait, then pauses the job; resumed, it goes on where it was", async () => {
+  const t = await deployed();
+  const w = oldWorker();
+  try {
+    await t.secret("FIRMKIT_EXPORT_TOKEN", TOKEN);
+    const names = Array.from({ length: 6 }, (_, i) => `r${i}`);
+    for (const n of names) w.rooms.byName(n).storage.kv.set("x", n);
+    const withKit = globalThis.fetch;
+    let down = true;
+    globalThis.fetch = (async (input: any, init?: any) => (down && new URL(new Request(input, init).url).origin === OLD ? Promise.reject(new Error("connection refused")) : withKit(input, init))) as typeof fetch;
+    try {
+      await t.c.apps.importAppData({ ...base, bulk: true, objects: names });
+      const before = Date.now();
+      await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+      const next = t.c.apps.importJobNextAt()!;
+      assert.ok(next >= before + 1500, "a wait after an error");
+      for (let i = 0; i < 10; i++) await t.c.apps.importJobTick(Number.MAX_SAFE_INTEGER);
+      const job = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.equal(job.status, "paused");
+      assert.match(job.lastError, /didn't answer.*8 times in a row/);
+      down = false;
+      assert.equal(((await t.c.apps.importAppData({ ...base, bulk: true, objects: names })) as any).resumed, true);
+      await runJobs(t.c.apps);
+      const done = ((await t.c.apps.importAppData({ app: "rooms", status: true })) as any).jobs[0];
+      assert.deepEqual([done.status, done.done], ["done", 6], JSON.stringify(done));
+      assert.deepEqual((await t.room("name=r5")).kv, { x: "r5" });
+    } finally {
+      globalThis.fetch = withKit;
+    }
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

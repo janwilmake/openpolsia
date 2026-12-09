@@ -147,25 +147,37 @@ export async function importKvFromFile(o: {
   return { imported: entries.length, skipped, cursor: end < list.length ? String(end) : null, total: list.length };
 }
 
-/** One page of a Cloudflare R2 bucket, each object streamed to `put`. */
+/** One page of a Cloudflare R2 bucket, each object streamed to `put`:
+ *  perPage objects (default IMPORT_LIMITS.r2Objects), `concurrency` at a
+ *  time (default 1). An object's own error is listed in failed; one that
+ *  stopOn picks (the files' quota, say) stops the page and is thrown: the
+ *  page then runs again from the same cursor (puts replace, so a copy
+ *  twice is the same). */
 export async function importR2FromCloudflare(o: {
   token: string;
   accountId: string;
   bucket: string;
   cursor?: string;
+  perPage?: number;
+  concurrency?: number;
+  stopOn?: (e: unknown) => boolean;
   put: (key: string, body: ReadableStream, size: number, contentType: string | undefined) => Promise<void>;
 }): Promise<{ imported: number; bytes: number; failed: { key: string; error: string }[]; cursor: string | null }> {
   const base = `${CF_API}/accounts/${o.accountId}/r2/buckets/${encodeURIComponent(o.bucket)}/objects`;
-  const page = await cfJson(`${base}?per_page=${IMPORT_LIMITS.r2Objects}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ""}`, o.token);
+  const perPage = Math.max(1, Math.min(1000, Math.floor(o.perPage ?? IMPORT_LIMITS.r2Objects)));
+  const page = await cfJson(`${base}?per_page=${perPage}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ""}`, o.token);
   const objects: { key: string; size?: number | string }[] = Array.isArray(page.result) ? page.result : Array.isArray(page.result?.objects) ? page.result.objects : [];
   let imported = 0;
   let bytes = 0;
   const failed: { key: string; error: string }[] = [];
-  for (const obj of objects) {
+  let stop: unknown = null;
+  let next = 0;
+  const one = async (obj: { key: string; size?: number | string }) => {
     const res = await fetch(`${base}/${obj.key.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${o.token}` } });
     if (!res.ok || !res.body) {
+      res.body?.cancel().catch(() => {});
       failed.push({ key: obj.key, error: `HTTP ${res.status}` });
-      continue;
+      return;
     }
     const size = Number(res.headers.get("content-length") ?? obj.size);
     try {
@@ -173,10 +185,32 @@ export async function importR2FromCloudflare(o: {
       imported++;
       bytes += size;
     } catch (e) {
+      if (o.stopOn?.(e)) {
+        stop ??= e;
+        return;
+      }
       failed.push({ key: obj.key, error: String((e as Error)?.message || e).slice(0, 200) });
     }
-  }
+  };
+  const worker = async () => {
+    while (stop === null && next < objects.length) await one(objects[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(o.concurrency ?? 1, objects.length || 1)) }, worker));
+  if (stop !== null) throw stop;
   const info = page.result_info || {};
-  const next = typeof info.cursor === "string" && info.cursor && info.is_truncated !== false && objects.length ? info.cursor : null;
-  return { imported, bytes, failed, cursor: next };
+  const more = typeof info.cursor === "string" && info.cursor && info.is_truncated !== false && objects.length ? info.cursor : null;
+  return { imported, bytes, failed, cursor: more };
+}
+
+/** A bucket's object count and bytes (Cloudflare's usage endpoint), or
+ *  null when it doesn't tell: a bulk import's total, best effort. */
+export async function r2BucketUsage(o: { token: string; accountId: string; bucket: string }): Promise<{ objects: number; bytes: number } | null> {
+  try {
+    const j = await cfJson(`${CF_API}/accounts/${o.accountId}/r2/buckets/${encodeURIComponent(o.bucket)}/usage`, o.token);
+    const objects = Number(j.result?.objectCount);
+    const bytes = Number(j.result?.payloadSize);
+    return Number.isFinite(objects) && objects >= 0 ? { objects, bytes: Number.isFinite(bytes) && bytes >= 0 ? bytes : 0 } : null;
+  } catch {
+    return null;
+  }
 }
