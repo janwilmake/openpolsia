@@ -57,7 +57,7 @@ export default {
           }
           return out;
         },
-        getMany: (ks) => kitR2GetMany({ ...kit, keys: ks }),
+        getMany: (ks, maxBytes) => kitR2GetMany({ ...kit, keys: ks, maxBytes }),
         get: (key) => kitR2Get({ ...kit, key }),
         putMany: (items) => files.putMany(items, { concurrency: IMPORT_JOB_LIMITS.putConcurrency }),
         delta: () => delta,

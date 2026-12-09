@@ -369,11 +369,21 @@ ok(JSON.stringify(sizes) === "[30,-20,-10]", "size changes reported", sizes);
   ]);
   ok([...h.files.keys()].join() === "r2/b/a.txt" && h.heads === 2, "held: the same size and in R2 (a row without its file isn't held)", { files: [...h.files], heads: h.heads });
   db.raw.prepare("DELETE FROM file_object WHERE key = 'c1/apps/imp/preview/r2/b/ghost'").run();
-  // Storage full: each file through put (growing is refused)
+  // Storage full: the whole batch refused with put's 507 (the import
+  // pauses), one D1 read for it: not put by put (each would sum the
+  // company's files: hundreds of subrequests for one batch)
   db.raw.prepare("UPDATE company_usage SET amount = 1 WHERE company_id = 'c1' AND metric = 'storage_full'").run();
-  const full = await imp.putMany([{ path: "r2/b/new.txt", body: new Uint8Array(5), size: 5 }]);
+  const realPrepare = db.prepare;
+  let queries = 0;
+  db.prepare = (q: string) => (queries++, realPrepare(q));
+  const full = await imp.putMany(
+    Array.from({ length: 50 }, (_, i) => ({ path: `r2/b/new${i}.txt`, body: new Response(new Uint8Array(5)).body!, size: 5 })),
+    { concurrency: 6 }
+  );
+  db.prepare = realPrepare;
   db.raw.prepare("UPDATE company_usage SET amount = 0 WHERE company_id = 'c1' AND metric = 'storage_full'").run();
-  ok(!full[0].ok && (full[0] as any).error.status === 507 && !r2.objects.has("c1/apps/imp/preview/r2/b/new.txt"), "putMany: storage full refuses growth, as put does", full);
+  ok(full.every((x) => !x.ok && (x as any).error.status === 507 && /storage can't grow/.test((x as any).error.message)) && !r2.objects.has("c1/apps/imp/preview/r2/b/new0.txt"), "putMany: storage full refuses the batch, as put refuses growth", full[0]);
+  ok(queries === 1, "putMany: storage full costs one D1 read for the batch, not a few per path", queries);
   db.batch = realBatch;
   for (const p of ["r2/b/a.txt", "r2/b/b.bin", "r2/b/c.txt"]) await imp.delete(p);
 }

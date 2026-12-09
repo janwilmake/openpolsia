@@ -353,6 +353,14 @@ export interface KitMany {
 
 /** Between two parts of a getMany answer at most this long */
 const KIT_MANY_IDLE_MS = 30_000;
+/** What one getMany answer may hold here, whatever the old worker sends:
+ *  a frame's line (a key and its metadata), one body (the kit's own most
+ *  for maxObject), all bodies together (the kit's own most for maxBytes).
+ *  More: the answer counts as cut there (a runner's memory is shared with
+ *  other Durable Objects in its isolate) */
+const KIT_MANY_LINE = 64 * 1024;
+const KIT_MANY_OBJECT = 8_000_000;
+const KIT_MANY_TOTAL = 32_000_000;
 
 /** Many objects of the old worker's R2 bucket in one answer (kit 1.4,
  *  getMany): the frames read as they come, held in memory (the kit sends
@@ -370,6 +378,8 @@ export async function kitR2GetMany(o: { base: string; token: string; binding: st
   const out: KitMany = { objects: [], gone: [], big: [], errors: [], rest: [], cut: null };
   const asked = new Set(o.keys);
   const seen = new Set<string>();
+  const maxObject = Math.min(KIT_MANY_OBJECT, o.maxObject || KIT_MANY_OBJECT);
+  let total = 0;
   const reader = res.body.getReader();
   let buf: Uint8Array = new Uint8Array(0);
   let ended = false;
@@ -399,9 +409,11 @@ export async function kitR2GetMany(o: { base: string; token: string; binding: st
       if (!head) {
         const nl = buf.indexOf(10);
         if (nl < 0) {
+          if (buf.length > KIT_MANY_LINE) throw new Error("a frame's line too long");
           if (!(await read())) break;
           continue;
         }
+        if (nl > KIT_MANY_LINE) throw new Error("a frame's line too long");
         head = JSON.parse(dec.decode(buf.subarray(0, nl)));
         buf = buf.subarray(nl + 1);
         if (!head || typeof head !== "object") throw new Error("not a getMany frame");
@@ -417,7 +429,11 @@ export async function kitR2GetMany(o: { base: string; token: string; binding: st
         else if (head.big) out.big.push({ key, size: Number(head.size) || 0 });
         else if (typeof head.error === "string") out.errors.push({ key, error: head.error.slice(0, 300) });
         else if (!(Number.isInteger(head.size) && head.size >= 0)) throw new Error("a frame without its size");
-        else continue;
+        else if (head.size > maxObject || total + head.size > KIT_MANY_TOTAL) throw new Error("more bytes than asked for");
+        else {
+          total += head.size;
+          continue;
+        }
         head = null;
         continue;
       }
@@ -452,10 +468,17 @@ export async function kitR2GetMany(o: { base: string; token: string; binding: st
     reader.cancel().catch(() => {});
   }
   if (!ended) {
-    // Cut: the one being sent first, then the rest not seen
-    const missing = o.keys.filter((k) => !seen.has(k) || (head && head.key === k && !head.gone && !head.big && head.error === undefined));
+    // Cut: the one being sent (its frame came, not all of its body) is the
+    // one cut, else the first not seen; then the rest not seen
+    const sending = head && typeof head.key === "string" && asked.has(head.key) && !head.gone && !head.big && head.error === undefined ? (head.key as string) : null;
+    const missing = o.keys.filter((k) => !seen.has(k) || k === sending);
     out.rest = missing;
-    out.cut = missing[0] ?? null;
+    out.cut = sending ?? missing[0] ?? null;
+  } else {
+    // Whole, but a key asked for is in no frame and not in rest: never
+    // left out quietly (it would be asked for again and again)
+    const rest = new Set(out.rest);
+    for (const k of o.keys) if (!seen.has(k) && !rest.has(k)) out.errors.push({ key: k, error: "not in the old worker's answer" });
   }
   return out;
 }

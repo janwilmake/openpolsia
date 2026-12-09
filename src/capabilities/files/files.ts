@@ -91,6 +91,12 @@ export async function storageBlocked(db: D1Database, companyId: string, now = Da
     return last && last.month === month ? last.v : null;
   }
 }
+/** Why the files can't grow now (storageBlocked), for the 507 */
+function blockedText(blocked: "stopped" | "full"): string {
+  return blocked === "stopped"
+    ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (wallet), or delete files first. Nothing is deleted."
+    : "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete files first. Nothing is deleted.";
+}
 /** Per company per UTC day: reads (get, head, list) and writes (put, delete). */
 export const FILE_DAILY_OPS = {
   free: { read: 1_000, write: 200 },
@@ -540,11 +546,9 @@ export class ScopedFiles {
       cancel();
       throw new FilesError(
         507,
-        blocked === "stopped"
-          ? "This company's monthly budget is used (included amount, then the wallet: empty, paused or at its monthly cap), so its files can't grow now: the founder tops up the wallet or raises the cap (wallet), or delete files first. Nothing is deleted."
-          : blocked === "full"
-            ? "This company's storage can't grow this month: what it holds, kept to the month's end, would cost more than its budget can still pay (the included amount, then the wallet). The founder tops up the wallet or raises its cap (wallet), or delete files first. Nothing is deleted."
-            : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
+        blocked
+          ? blockedText(blocked)
+          : `The files of this company would be over ${sizeLabel(quota ?? 0)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`,
         this.o.tier === "paid" || blocked ? undefined : "storage"
       );
     }
@@ -567,9 +571,11 @@ export class ScopedFiles {
    *  (after the puts: a put that failed leaves its row as it was; a crash
    *  between a put and the rows is corrected by reconcileFileUsage), and
    *  one size change for the billing. The daily write count: lifted for a
-   *  paid company (not counted), else reserved for all at once. Where put
-   *  would check a limit (free files, the budget stopped, storage full)
-   *  each file goes through put itself. Never throws: each path's result. */
+   *  paid company (not counted), else reserved for all at once. The budget
+   *  stopped or storage full (storageBlocked): nothing is stored, each path
+   *  gets put's 507 (put by put would sum the company's files for each, a
+   *  few subrequests a path). The free tier's fixed limit: each file goes
+   *  through put itself. Never throws: each path's result. */
   async putMany(items: { path: string; body: Uint8Array | ReadableStream; size: number; contentType?: string }[], o: { concurrency?: number } = {}): Promise<PutManyResult[]> {
     const out: PutManyResult[] = items.map((x) => ({ path: x.path, ok: false, error: new FilesError(500, "Not stored.") }));
     const fail = (i: number, e: unknown) => {
@@ -602,8 +608,14 @@ export class ScopedFiles {
       items.forEach((_, i) => fail(i, new FilesError(503, "The files couldn't be stored right now. Try again.")));
       return out;
     }
-    // A limit to check: each by itself, as put does it
-    if (blocked || fileQuotaBytes(this.o.tier) !== null) {
+    // The files can't grow now: none of them (the import pauses)
+    if (blocked) {
+      const text = blockedText(blocked);
+      items.forEach((_, i) => fail(i, new FilesError(507, text)));
+      return out;
+    }
+    // A fixed limit to check: each by itself, as put does it
+    if (fileQuotaBytes(this.o.tier) !== null) {
       await pool(items.map((_, i) => i), one);
       return out;
     }

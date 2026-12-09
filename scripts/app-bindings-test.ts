@@ -666,7 +666,7 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
   const env: any = { FIRMKIT_EXPORT_TOKEN: KIT_TOKEN, MEDIA, CACHE };
   let failGet = o.failGet || null;
   const calls: { route: string; op: string; key?: string; keys?: string[] }[] = [];
-  let hook: ((route: string, body: any) => Response | null) | null = null;
+  let hook: ((route: string, body: any) => Response | Promise<Response | null> | null) | null = null;
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => {
     const req = new Request(input, init);
@@ -684,7 +684,7 @@ function oldKitWorker(o: { r2?: Record<string, { body: Uint8Array | string; type
     }
     return res;
   }) as typeof fetch;
-  return { r2, kv, calls, setHook: (h: typeof hook) => (hook = h), setFailGet: (f: typeof failGet) => (failGet = f), restore: () => (globalThis.fetch = real) };
+  return { r2, kv, calls, media: MEDIA, setHook: (h: typeof hook) => (hook = h), setFailGet: (f: typeof failGet) => (failGet = f), restore: () => (globalThis.fetch = real) };
 }
 
 await test("importAppData move-kit R2: a job through the old worker's own binding (no API token); objects that fail now are retried, never skipped; one that keeps failing is kept as failed; done-with-failures says so; retryFailed copies it again", async () => {
@@ -997,7 +997,117 @@ await test("move-kit R2 by runners from a kit before 1.4 (no getMany): each obje
   }
 });
 
-await test("a move-kit R2 job begun before the runners goes on in place: the same job, from its cursor; its page's objects left come first, the ones already here (the same size) unchanged; nothing before is read again", async () => {
+await test("move-kit R2 by runners: a kit answer that leaves a key out, or sends a body larger than any it may send: that object fails after its strikes (never left out, never asked for forever, never held whole); each answer asked for at most manyBytes", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { IMPORT_JOB_LIMITS } = await import("../src/capabilities/hosting/import-jobs");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 30; i++) r2[`k${String(i).padStart(2, "0")}`] = { body: `v${i}` };
+  r2["dropped.txt"] = { body: "dropped" };
+  r2["huge.txt"] = { body: "huge" };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  const asked: number[] = [];
+  const enc = new TextEncoder();
+  // getMany answered by hand: dropped.txt in no frame and not in rest (the
+  // answer whole); huge.txt a frame of 9 MB (the kit sends at most 8 MB in
+  // one) and its bytes, the rest after it
+  const line = (o: unknown) => enc.encode(JSON.stringify(o) + "\n");
+  w.setHook((route, body) => {
+    if (body.op !== "getMany") return null;
+    asked.push(body.maxBytes);
+    const parts: Uint8Array[] = [];
+    let rest: string[] = [];
+    for (let i = 0; i < body.keys.length; i++) {
+      const k = body.keys[i];
+      if (k === "dropped.txt") continue;
+      if (k === "huge.txt") {
+        parts.push(line({ key: k, size: 9_000_000, etag: "x" }), new Uint8Array(9_000_000));
+        rest = body.keys.slice(i + 1);
+        break;
+      }
+      const b = enc.encode(r2[k].body);
+      parts.push(line({ key: k, size: b.byteLength, etag: "e" }), b);
+    }
+    parts.push(line({ end: true, rest }));
+    return new Response(new Blob(parts).stream(), { headers: { "x-firmkit-move-version": "1.4.0" } });
+  });
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    await t.c.apps.importAppData({ app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD });
+    await runJobs(t.c.apps);
+    const job = (await jobs(t))[0];
+    assert.deepEqual([job.status, job.done, job.failed], ["done-with-failures", 30, 2], JSON.stringify(job));
+    assert.deepEqual(job.failures.map((f: any) => f.item).sort(), ["dropped.txt", "huge.txt"]);
+    assert.match(job.failures.find((f: any) => f.item === "dropped.txt").error, /not in the old worker's answer \(3 times\)/);
+    assert.match(job.failures.find((f: any) => f.item === "huge.txt").error, /answer was cut\. \(3 times\)/);
+    assert.equal((await rowsOf(t, "SELECT key FROM file_object WHERE key LIKE '%huge.txt'")).length, 0, "never stored");
+    assert.equal((await t.req("/k29")).text, "v29");
+    assert.ok(asked.length && asked.every((n) => n === IMPORT_JOB_LIMITS.manyBytes), JSON.stringify(asked));
+  } finally {
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("move-kit R2 by runners: storage full found by the files mid-page pauses the job (nothing failed, no strike); a page ends after pageBytes so the billing and the guard see each runner's bytes soon; resumed, everything comes", async () => {
+  const { saveSecret } = await import("../src/platform/secrets");
+  const { IMPORT_JOB_LIMITS } = await import("../src/capabilities/hosting/import-jobs");
+  const { COMPANY_STORAGE_APP } = await import("../src/platform/usage");
+  const r2: Record<string, { body: string }> = {};
+  for (let i = 0; i < 120; i++) r2[`k${String(i).padStart(3, "0")}`] = { body: "x".repeat(100) };
+  const w = oldKitWorker({ r2 });
+  const t = await deployed(R2_APP, "demo", { files: true });
+  const pageBytes = IMPORT_JOB_LIMITS.pageBytes;
+  const reports: { done: number; sizeDelta: number }[] = [];
+  const realReport = t.c.apps.importReport.bind(t.c.apps);
+  t.c.apps.importReport = async (rep: any) => (reports.push({ done: rep.done.length, sizeDelta: rep.sizeDelta }), realReport(rep));
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "FIRMKIT_EXPORT_TOKEN", value: KIT_TOKEN });
+    const args = { app: "demo", env: "preview", binding: "MEDIA", from: "move-kit", exportUrl: OLD };
+    // The guard's flag in D1 as the company DO writes it (files.ts
+    // storageBlocked reads it), set with the second answer
+    let full = false;
+    const realDb = t.c.workerEnv.DB;
+    t.c.workerEnv.DB = {
+      ...realDb,
+      prepare: (q: string) => (/FROM company_usage/.test(q) ? { bind: () => ({ all: async () => ({ results: full ? [{ metric: "storage_full", amount: 1 }] : [] }) }) } : realDb.prepare(q))
+    };
+    let n = 0;
+    w.setHook((route, body) => {
+      if (body.op === "getMany" && n++ === 1) full = true;
+      return null;
+    });
+    IMPORT_JOB_LIMITS.pageBytes = 1000;
+    await t.c.apps.importAppData(args);
+    await runJobs(t.c.apps);
+    const paused = (await jobs(t))[0];
+    assert.equal(paused.status, "paused", JSON.stringify(paused));
+    assert.match(paused.lastError, /storage can't grow this month/);
+    assert.equal(paused.failed, 0);
+    assert.ok(paused.done > 0 && paused.done < 120, JSON.stringify(paused));
+    const stops = [...t.c.sql.exec("SELECT stops FROM app_import_page")].map((p: any) => p.stops).filter(Boolean);
+    assert.deepEqual(stops, [], "no strike for storage full");
+    // A page reported after pageBytes (each answer asked for what the page has left)
+    assert.ok(reports.length > 1 && reports.every((r) => r.done * 100 <= 1000), JSON.stringify(reports));
+    // Lifted and resumed: all of it, billed once each
+    full = false;
+    w.setHook(null);
+    const before = t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP);
+    const copied = paused.done;
+    assert.equal(((await t.c.apps.importAppData(args)) as any).resumed, true);
+    await runJobs(t.c.apps);
+    const done = (await jobs(t))[0];
+    assert.deepEqual([done.status, done.done, done.failed], ["done", 120, 0], JSON.stringify(done));
+    assert.equal(t.c.apps.usage.storageBytes("r2", COMPANY_STORAGE_APP) - before, (120 - copied) * 100);
+    assert.equal(reports.reduce((s, r) => s + r.sizeDelta, 0), 120 * 100, "the reports' size changes: each object once");
+  } finally {
+    IMPORT_JOB_LIMITS.pageBytes = pageBytes;
+    w.restore();
+    t.cleanup();
+  }
+});
+
+await test("a move-kit R2 job begun before the runners goes on in place:the same job, from its cursor; its page's objects left come first, the ones already here (the same size) unchanged; nothing before is read again", async () => {
   const { saveSecret } = await import("../src/platform/secrets");
   const r2: Record<string, { body: string }> = {};
   for (let i = 0; i < 1200; i++) r2[`k${String(i).padStart(4, "0")}`] = { body: `v${i}` };

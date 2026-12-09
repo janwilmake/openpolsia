@@ -94,9 +94,16 @@ export const IMPORT_JOB_LIMITS = {
    *  died: a restart, a crash); one that goes back `retries` times in a
    *  row pauses the job */
   leaseMs: 10 * 60_000,
-  /** A page copied for at most about this long (the rest of it goes back
-   *  with the report), well within its lease */
+  /** A page copied for at most about this long, and about this many bytes
+   *  (the rest of it goes back with the report), well within its lease.
+   *  The bytes: the files' size change reaches the company DO (the billing,
+   *  the storage guard, #377) with the report, so a runner copies at most
+   *  this much before the guard sees it */
   pageMs: 2 * 60_000,
+  pageBytes: 64 * 1024 * 1024,
+  /** One getMany answer's bodies at most (held in the runner's memory,
+   *  which it shares with other Durable Objects in its isolate) */
+  manyBytes: 4_000_000,
   /** The company DO's look at a job copied by runners (leases, runners) */
   coordinatorMs: 5_000,
   /** The same object stopping its page this often: counted as failed */
@@ -476,8 +483,8 @@ export interface R2Report {
 export interface R2PagePort {
   /** What these keys hold here now (size, etag), for the ones held */
   existing(keys: string[]): Promise<Map<string, { size: number; etag?: string }>>;
-  /** Kit 1.4: many objects in one answer */
-  getMany(keys: string[]): Promise<{
+  /** Kit 1.4: many objects in one answer, their bodies about maxBytes */
+  getMany(keys: string[], maxBytes: number): Promise<{
     objects: { key: string; size: number; contentType?: string; bytes: Uint8Array }[];
     gone: string[];
     big: { key: string; size: number }[];
@@ -500,6 +507,9 @@ export interface R2PagePort {
 }
 
 const bareEtag = (e: string | undefined) => (e ? e.replace(/^W\//, "").replace(/"/g, "") : "");
+/** D1 calls of one putMany beside its puts (files.ts: the storage guard,
+ *  the paid check, the daily count, the old sizes, the rows) */
+const PUT_MANY_D1 = 5;
 
 /** Copy one page (see above). The report names every key of the page
  *  once, unless the runner's subrequests ran out (those stay leased: they
@@ -576,7 +586,7 @@ export async function copyR2Page(w: R2Work, port: R2PagePort, slot: number): Pro
     let next = 0;
     await Promise.all(
       Array.from({ length: Math.max(1, Math.min(n, keys.length)) }, async () => {
-        while (next < keys.length && !r.stop && Date.now() < until) {
+        while (next < keys.length && !r.stop && Date.now() < until && r.bytes < L.pageBytes) {
           if (port.left() < L.r2CallsPerObject) return;
           await fn(keys[next++]);
         }
@@ -588,11 +598,11 @@ export async function copyR2Page(w: R2Work, port: R2PagePort, slot: number): Pro
   } else {
     // 3. Many in one answer, until all came (the rest asked again)
     let ask = todo;
-    while (ask.length && !r.stop && port.left() >= ask.length + 4 && Date.now() < until) {
+    while (ask.length && !r.stop && port.left() >= ask.length + 1 + PUT_MANY_D1 && Date.now() < until && r.bytes < L.pageBytes) {
       let got;
       try {
         port.spend(1);
-        got = await port.getMany(ask);
+        got = await port.getMany(ask, Math.max(1, Math.min(L.manyBytes, L.pageBytes - r.bytes)));
       } catch (e) {
         stopWith(e, ask);
         break;
@@ -600,17 +610,20 @@ export async function copyR2Page(w: R2Work, port: R2PagePort, slot: number): Pro
       for (const k of got.gone) mark(k, "gone");
       for (const x of got.errors) again(x.key, `The old worker: ${x.error}`, true);
       if (got.objects.length) {
-        port.spend(got.objects.length + 2);
+        port.spend(got.objects.length + PUT_MANY_D1);
         const res = await port.putMany(got.objects.map((o) => ({ path: path(o.key), body: o.bytes, size: o.size, contentType: o.contentType })));
         got.objects.forEach((o, i) => stored(o.key, res[i]));
       }
       if (got.big.length) await pool(got.big.map((b) => b.key), L.r2Concurrency, single);
-      if (got.cut) {
-        // The answer stopped: the one it was sending counts, the rest not
-        for (const k of got.rest) if (!settled.has(k)) again(k, "The old worker's answer was cut.", k === got.cut);
+      const rest = got.rest.filter((k) => !settled.has(k));
+      if (got.cut || rest.length >= ask.length) {
+        // The answer stopped (or gave nothing): the one it was sending
+        // counts, the rest not
+        const cut = got.cut ?? rest[0];
+        for (const k of rest) again(k, got.cut ? "The old worker's answer was cut." : "The old worker's answer gave none of these.", k === cut);
         break;
       }
-      ask = got.rest.filter((k) => !settled.has(k));
+      ask = rest;
     }
   }
   r.sizeDelta = port.delta();

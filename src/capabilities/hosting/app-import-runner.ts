@@ -197,7 +197,7 @@ export class AppImportRunner extends DurableObject<Env> {
         }
         return out;
       },
-      getMany: (keys) => kitR2GetMany({ ...kit, keys }),
+      getMany: (keys, maxBytes) => kitR2GetMany({ ...kit, keys, maxBytes }),
       get: (key) => kitR2Get({ ...kit, key }),
       putMany: (items) => files.putMany(items, { concurrency: IMPORT_JOB_LIMITS.putConcurrency }),
       delta: () => delta,
