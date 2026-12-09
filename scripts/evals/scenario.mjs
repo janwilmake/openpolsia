@@ -257,7 +257,7 @@ export function evaluateChecks(checks, run) {
         break;
       }
       case "appDeployed": {
-        const deployed = calls.some((c) => c.tool === "deployApp" && c.input?.name === v && !c.error && c.result && !hasError(c.result));
+        const deployed = calls.some((c) => c.tool === "deployApp" && (c.input?.app ?? c.input?.name) === v && !c.error && c.result && !hasError(c.result));
         const tested = calls.some((c) => c.tool === "testApp" && c.input?.name === v && c.result?.status === 200);
         pass = deployed && tested;
         detail = pass ? "" : `${deployed ? "" : `no successful deployApp of "${v}"`}${!deployed && !tested ? "; " : ""}${tested ? "" : `no testApp of "${v}" answered 200`}`;

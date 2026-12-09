@@ -230,7 +230,7 @@ export async function planDomainMove(
   const name = moveHostname(o.name);
   if (!HOSTNAME_RE.test(name)) return { error: `"${String(o.name).slice(0, 80)}" isn't a domain or address (e.g. example.com or app.example.com).` };
   const app = o.app ? String(o.app).trim().toLowerCase() : null;
-  if (app !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)) return { error: "Unknown app name." };
+  if (app !== null && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)) return { error: `app "${app.slice(0, 80)}" isn't an app's name (listApps in the target company).` };
   const all = async <T>(sql: string, ...args: unknown[]) => ((await db.prepare(sql).bind(...args).all<T>()).results || []) as T[];
   const stays: string[] = [];
   let rows: { hostname: string; app_name: string | null; env: string | null; status: string | null; move: string | null; is_primary: number | null }[] = [];
@@ -327,7 +327,7 @@ export async function planDomainMove(
       if (t.off) return { error: `${h.toApp} in ${o.to.slug} is turned off: turn it on there first (setAppEnabled), then move ${h.hostname}.` };
       if (h.env === "production" ? !t.production : !t.preview) {
         return {
-          error: `${h.toApp} in ${o.to.slug} isn't ${h.env === "production" ? "live" : "deployed"} yet: ${h.env === "production" ? `promoteApp {name: "${h.toApp}"} there first` : `deployApp {name: "${h.toApp}"} there first`}, so ${h.hostname} never shows an empty page.`
+          error: `${h.toApp} in ${o.to.slug} isn't ${h.env === "production" ? "live" : "deployed"} yet: ${h.env === "production" ? `promoteApp {app: "${h.toApp}"} there first` : `deployApp {app: "${h.toApp}"} there first`}, so ${h.hostname} never shows an empty page.`
         };
       }
     }

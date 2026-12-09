@@ -161,7 +161,7 @@ export function normalizeHostname(input: unknown): { hostname: string } | { erro
   h = h.replace(/\.$/, ""); // trailing dot
   if (!h) return { error: "Enter a domain, for example www.mybusiness.com." };
   if (h.length > MAX_HOSTNAME_LENGTH) return { error: "That domain is too long." };
-  if (/[@:\s*]/.test(h)) return { error: "Enter just the domain, for example www.mybusiness.com." };
+  if (/[@:\s*]/.test(h)) return { error: "Enter one domain only (no spaces, @ or :), for example www.mybusiness.com." };
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes("[")) return { error: "IP addresses can't be used, enter a domain name." };
   const labels = h.split(".");
   if (labels.length < 2) return { error: "Enter a full domain, for example www.mybusiness.com." };

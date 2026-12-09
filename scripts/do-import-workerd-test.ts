@@ -9,7 +9,7 @@
 // Run: npm run check:do-import-workerd (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
+import { MOVE_OPS_SOURCE, MOVE_IMPORT_OP, OP_HEADER, SCRIPT_OP, IMPORT_MARK_TABLE, WRAPPER_MODULE, RUNTIME_MODULE, USAGE_HEADER, OBJECT_MODE_HEADER, wrapperSource, runtimeModuleSource } from "../src/capabilities/hosting/app-runtime";
 import { APP_COMPAT_DATE } from "../src/capabilities/hosting/app-serve";
 
 let passed = 0;
@@ -151,10 +151,12 @@ export class Room extends DurableObject {
     const u = new URL(request.url);
     if (u.searchParams.get("abort")) this.ctx.abort("restart");
     if (u.searchParams.get("put")) await this.ctx.storage.put("own", 1);
+    if (u.searchParams.get("kvput")) this.ctx.storage.kv.put("k", u.searchParams.get("kvput"));
+    if (u.searchParams.get("kvdel")) this.ctx.storage.kv.delete("k");
     const sql = this.ctx.storage.sql;
     const has = sql.exec("SELECT 1 FROM sqlite_master WHERE name = '${IMPORT_MARK_TABLE}'").toArray().length > 0;
     const mark = has ? sql.exec("SELECT dirty FROM ${IMPORT_MARK_TABLE}").toArray()[0] : null;
-    return Response.json({ dirty: mark ? mark.dirty : null, bootedAt: (await this.ctx.storage.get("bootedAt")) || null });
+    return Response.json({ dirty: mark ? mark.dirty : null, bootedAt: (await this.ctx.storage.get("bootedAt")) || null, k: this.ctx.storage.kv.get("k") ?? null });
   }
 }
 export default { fetch() { return new Response("app"); } };`;
@@ -214,6 +216,23 @@ export default { async fetch(request, env) { const o = new URL(request.url).sear
       assert.equal(after.bootedAt, 1, JSON.stringify(after));
       assert.equal(after.dirty, 0, "the constructor's setup isn't the app's write");
       assert.equal((await get("b", "&put=1")).dirty, 1, "a request's put is");
+    });
+
+    await test("workerd, the wrapper (B2): ctx.storage.kv's put and delete mark an imported object written, count as rows written, and pass the write guard", async () => {
+      assert.equal((await begin("kv", { fresh: true })).ok, true);
+      await get("kv", "&abort=1");
+      assert.equal((await get("kv")).dirty, 0);
+      const res = await app.dispatchFetch("http://x/?o=kv&kvput=a");
+      const body = (await res.json()) as any;
+      assert.deepEqual([body.dirty, body.k], [1, "a"], "kv.put is a write");
+      assert.ok(Number(String(res.headers.get(USAGE_HEADER) || "").split(",")[1]) >= 1, "counted: " + res.headers.get(USAGE_HEADER));
+      assert.equal((await get("kv2", "&kvput=a")).k, "a");
+      // Read-only (the guard): both refused, nothing changed
+      const ro = { headers: { [OBJECT_MODE_HEADER]: "ro" } };
+      assert.equal((await app.dispatchFetch("http://x/?o=kv2&kvput=b", ro)).status, 500);
+      assert.equal((await app.dispatchFetch("http://x/?o=kv2&kvdel=1", ro)).status, 500);
+      assert.equal((await get("kv2")).k, "a");
+      assert.equal((await get("kv2", "&kvdel=1")).k, null, "kv.delete works");
     });
   } finally {
     await app.dispose();

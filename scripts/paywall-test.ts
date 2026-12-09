@@ -184,7 +184,7 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
     co.write("apps/db/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("ok") } }\nexport default { async scheduled() {} };');
     co.write("apps/db/openpolsia.json", JSON.stringify({ crons: [{ name: "daily", schedule: "0 9 * * *" }] }));
     co.write("apps/db/scripts/fix.sql", "UPDATE x SET y = 1;");
-    assert.equal((await call("deployApp", { name: "db" }, true)).error, undefined);
+    assert.equal((await call("deployApp", { app: "db" }, true)).error, undefined);
     setTier(false);
     const cases: [string, Record<string, unknown>, string][] = [
       ["queryAppDb", { app: "db", env: "preview", sql: "SELECT 1" }, "database"],
@@ -206,7 +206,7 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
     ];
     for (const [name, files, feature] of deploys) {
       for (const [p, c] of Object.entries(files)) co.write(`apps/site/${p}`, c);
-      const out = await call("deployApp", { name: "site" });
+      const out = await call("deployApp", { app: "site" });
       if (out.paywall !== feature) {
         // A settings file this check got wrong is refused before the plan: say so
         assert.fail(`${name}: ${JSON.stringify(out)}`);
@@ -215,7 +215,7 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
     }
     // More apps than the free plan's one (db counts already)
     co.write("apps/second/index.html", "<h1>2</h1>");
-    const more = await call("deployApp", { name: "second" });
+    const more = await call("deployApp", { app: "second" });
     assert.equal(more.paywall, "more_apps");
     assert.match(more.error, /This plan allows 1 app besides the website .* or add a card with auto-recharge \(up to 500 apps\)\./);
     // Repos: 2 on the free plan
@@ -460,8 +460,8 @@ await test("a free company's static site: testAppWrite on /signup saves the sign
   const ctx = mcpContext({ sql: co.sql, db: d1(mainDb()), apps: co.apps, companyId: "c7", companySlug: "acme", companyName: "Acme", paid: false }, { userId: "u7", grantId: "g7", client: "x" });
   try {
     co.write("apps/site/index.html", '<form method="post" action="/signup"><input name="email"></form>');
-    assert.equal(textOf(await mcpRunTool(ctx, "deployApp", { name: "site" })).error, undefined);
-    const w = textOf(await mcpRunTool(ctx, "testAppWrite", { name: "site", method: "POST", path: "/signup", contentType: "application/x-www-form-urlencoded", body: "email=test%40example.com&name=Test" }));
+    assert.equal(textOf(await mcpRunTool(ctx, "deployApp", { app: "site" })).error, undefined);
+    const w = textOf(await mcpRunTool(ctx, "testAppWrite", { app: "site", method: "POST", path: "/signup", contentType: "application/x-www-form-urlencoded", body: "email=test%40example.com&name=Test" }));
     assert.equal(w.status, 200, JSON.stringify(w));
     const q = textOf(await mcpRunTool(ctx, "queryAppDb", { app: "site", env: "preview", sql: "SELECT email FROM signups" }));
     assert.equal(q.total, 1);
@@ -469,11 +469,11 @@ await test("a free company's static site: testAppWrite on /signup saves the sign
     assert.match(q.rows[0].email, /UNTRUSTED/);
     assert.match(q.rows[0].email, /test@example\.com/);
     assert.equal(textOf(await mcpRunTool(ctx, "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" })).error, "site isn't live, so it has no live database yet. Read its preview database with env \"preview\", or put it live first (promoteApp).");
-    assert.equal(textOf(await mcpRunTool(ctx, "promoteApp", { name: "site" })).error, undefined);
+    assert.equal(textOf(await mcpRunTool(ctx, "promoteApp", { app: "site" })).error, undefined);
     const who = textOf(await mcpRunTool(ctx, "whoami", {}));
     assert.equal(who.stage.signUps, 0, "the preview's test sign-up isn't a real one");
     // deleteSignups: by address, or before a time
-    await mcpRunTool(ctx, "testAppWrite", { name: "site", method: "POST", path: "/signup", contentType: "application/x-www-form-urlencoded", body: "email=two%40example.com" });
+    await mcpRunTool(ctx, "testAppWrite", { app: "site", method: "POST", path: "/signup", contentType: "application/x-www-form-urlencoded", body: "email=two%40example.com" });
     assert.match(textOf(await mcpRunTool(ctx, "deleteSignups", { app: "site", env: "preview" })).error, /Give emails, or before/);
     assert.deepEqual(textOf(await mcpRunTool(ctx, "deleteSignups", { app: "site", env: "preview", emails: ["TEST@example.com"] })), { deleted: 1, app: "site", env: "preview" });
     assert.equal(textOf(await mcpRunTool(ctx, "deleteSignups", { app: "site", env: "preview", before: "2999-01-01T00:00:00Z" })).deleted, 1);
@@ -489,12 +489,12 @@ await test("sign-ups saved on the free plan stay listed after the upgrade to an 
   const ctx = (paid: boolean) => mcpContext({ sql: co.sql, db: d1(mainDb()), apps: co.apps, companyId: "c8", companySlug: "acme", companyName: "Acme", paid }, { userId: "u8", grantId: "g8", client: "x" });
   try {
     co.write("apps/site/index.html", '<form method="post" action="/signup"><input name="email"></form>');
-    assert.equal(textOf(await mcpRunTool(ctx(false), "deployApp", { name: "site", goLive: true })).error, undefined);
+    assert.equal(textOf(await mcpRunTool(ctx(false), "deployApp", { app: "site", goLive: true })).error, undefined);
     assert.equal((await apps.staticSignup("site", "production", signup("early@x.co"), "v1")).ok, true);
     // The upgrade: a database app with handleSignup
     apps.paidCache = { value: true, at: Date.now() };
     co.write("apps/site/index.js", 'import { DurableObject } from "cloudflare:workers";\nimport { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";\nexport class App extends DurableObject { async fetch(request) { if (isSignup(request)) return handleSignup(request, this.ctx.storage.sql); return serveFiles(request); } }');
-    assert.equal(textOf(await mcpRunTool(ctx(true), "deployApp", { name: "site", goLive: true })).error, undefined);
+    assert.equal(textOf(await mcpRunTool(ctx(true), "deployApp", { app: "site", goLive: true })).error, undefined);
     const q = textOf(await mcpRunTool(ctx(true), "queryAppDb", { app: "site", env: "production", sql: "SELECT COUNT(*) AS n FROM sqlite_master" }));
     assert.equal(q.savedWhileStatic.total, 1, JSON.stringify(q).slice(0, 300));
     assert.match(q.savedWhileStatic.rows[0].email, /UNTRUSTED[\s\S]*early@x\.co/);

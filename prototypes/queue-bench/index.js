@@ -117,15 +117,16 @@ export default {
   },
   async queue(batch, env) {
     const at = Date.now();
-    const hist = {};
-    let run = "r";
+    // Per run: a batch can hold the warm-up message next to a run's
+    const runs = {};
     for (const m of batch.messages) {
       const b = m.body || {};
-      run = b.r || run;
+      const r = (runs[b.r || "r"] ||= { n: 0, hist: {} });
       const k = bucket(Math.max(0, at - Number(b.t || at)));
-      hist[k] = (hist[k] || 0) + 1;
+      r.hist[k] = (r.hist[k] || 0) + 1;
+      r.n++;
     }
     if (batch.queue.endsWith("s")) await new Promise((r) => setTimeout(r, 50));
-    await env.STATS.get(env.STATS.idFromName("run-" + run)).record(at, batch.messages.length, hist, batch.queue);
+    for (const [run, r] of Object.entries(runs)) await env.STATS.get(env.STATS.idFromName("run-" + run)).record(at, r.n, r.hist, batch.queue);
   }
 };
